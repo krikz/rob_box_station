@@ -8,6 +8,7 @@
 import asyncio
 import os
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -15,6 +16,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_host as sh  # noqa: E402
+
+#: Fifo — POSIX: на Windows (ПК разработчика) ``os.mkfifo`` нет, эти тесты идут в CI на Linux.
+needs_fifo = pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="fifo — POSIX, на Windows его нет")
 
 
 class _Arecord:
@@ -41,6 +45,10 @@ class _Arecord:
         return 0
 
     def read(self, n: int) -> bytes:
+        # В темпе, а не мгновенно: поток качалки ``Mic._pump`` — демон и живёт до конца сессии pytest. Чтение без
+        # паузы превращало его в занятой цикл: два-три таких потока, и остальные тесты того же процесса вставали
+        # (07.12: полный ``pytest tests`` на ПК не закончился за 3,5 мин, 135 с процессора).
+        time.sleep(0.005)
         return b"\x00" * n
 
     def close(self) -> None:
@@ -137,6 +145,7 @@ def _fifo_with(line: str) -> "tuple[int, Path]":
     return fd, path
 
 
+@needs_fifo
 def test_fifo_phrase_reaches_heard_text_branch():
     """Фраза из fifo доходит до ``stand.hear`` — та же ветка, что ``heard.text`` после STT."""
     fd, path = _fifo_with("Игорёк, который час?\n")
@@ -165,6 +174,7 @@ def test_fifo_phrase_reaches_heard_text_branch():
     assert heard == [("Игорёк, который час?", "console", "voice")]
 
 
+@needs_fifo
 def test_fifo_phrase_absent_does_not_touch_stand():
     """Без фразы (вход выключен или fifo пуст) ход не начинается: поведение прежнее."""
     called: list = []
@@ -185,6 +195,7 @@ def test_fifo_phrase_absent_does_not_touch_stand():
     assert got is False and called == []
 
 
+@needs_fifo
 def test_fifo_phrase_goes_through_address_and_code_command(monkeypatch):
     """Фраза проходит ``buttons.address``, а код-команда съедает её раньше хода — как ``heard.text``."""
     fd, path = _fifo_with("игорек обновись\n")
@@ -217,6 +228,7 @@ def _async_none():
     return run
 
 
+@needs_fifo
 def test_read_mic_fifo_skips_empty_and_drops_long():
     """Пустая строка — не фраза. Длиннее предела — отбрасывается целиком, следующая за ней не теряется."""
     path = Path("/tmp/rbx_mic_test_read")
@@ -239,6 +251,7 @@ def test_read_mic_fifo_skips_empty_and_drops_long():
         path.unlink()
 
 
+@needs_fifo
 def test_read_mic_fifo_keeps_tail_between_calls():
     """Недописанная строка не теряется: хвост помнится до следующего захода, вторая фраза не съедается."""
     path = Path("/tmp/rbx_mic_test_tail")

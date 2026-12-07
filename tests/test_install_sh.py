@@ -1,8 +1,11 @@
 """install.sh: глушение Алисы и старт хоста по ssh не должны умирать вместе с ssh-сессией
 (SIGHUP, krikz/rob_box_project#4551): небезопасный фоновый запуск запрещён, глушение — с
 проверкой ps и повтором, старт хоста — отсоединённым (setsid/nohup) с перенаправлением в /dev/null."""
+import shutil
 import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL = (ROOT / "install.sh").read_text(encoding="utf-8")
@@ -37,6 +40,7 @@ def test_host_start_detached_from_ssh_session():
     assert "</dev/null" in line and ">/dev/null" in line and "2>&1" in line
 
 
+@pytest.mark.skipif(shutil.which("sh") is None, reason="нужен sh (на Windows без Git Bash в PATH его нет)")
 def test_shell_syntax():
     for f in ("install.sh", "scripts/S99zzyandexoff", "scripts/S99zzzrbxhost"):
         assert subprocess.run(["sh", "-n", str(ROOT / f)]).returncode == 0, f
