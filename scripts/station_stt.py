@@ -12,6 +12,8 @@
 * фраза короче ``RBX_STT_SHORT_S`` (2 с) — следующий запускается сразу, но не чаще ``RBX_STT_SHORT_PER_HOUR`` (30)
   раз в час: на коротких фразах первый почти всегда отвечает пусто (см. :class:`SttChain`);
 * пустой ответ, пока спрошен кто-то ещё, — не тишина: ждём второго до ``RBX_STT_EMPTY_WAIT_S`` (1,5 с);
+* перед отправкой фраза усиливается до полной шкалы (:func:`loud`, не больше чем в ``RBX_STT_GAIN_MAX`` раз, 60):
+  на тихий звук MiniMax отвечает пусто;
 * отказали все — :class:`Heard` с ``error`` (``limited`` — все упёрлись в лимит, ``offline`` — сеть, ``error``).
 
 Решает код (ADR-0148): что считать отказом и кого звать — здесь, а не в модели.
@@ -38,9 +40,41 @@ YANDEX_MAX_BYTES = 1024 * 1024
 EMPTY_WAIT_S = 1.5
 
 
+#: До какого пика (из 32767) усиливать фразу перед облаком и во сколько раз самое большее.
+GAIN_PEAK = 29000
+GAIN_MAX = 60.0
+
+
 def seconds_of(pcm: bytes) -> float:
     """Длительность фразы: PCM s16le 16 кГц моно, с заголовком WAV или без."""
     return max(0, len(pcm) - (44 if pcm[:4] == b"RIFF" else 0)) / 2 / RATE
+
+
+def loud(pcm: bytes, top: float = GAIN_MAX) -> bytes:
+    """Та же фраза, усиленная до полной шкалы: пик — ``GAIN_PEAK``, но не больше чем в ``top`` раз.
+
+    Микрофон колонки пишет тихо: у настоящих обращений пик 850–1550 из 32767. Замер 07.12 на ``10.1.1.13``, девять
+    записей голого «Игорёк», которые оба облака распознают: речь вдвое тише при том же шуме микрофона — MiniMax
+    отвечает пусто на 5 из 9, вчетверо тише — на 8 из 9; те же записи после усиления — имя в 9 и в 8 из 9. Яндекс
+    слышит имя во всех вариантах. Отсюда «вейк с четвёртой попытки»: человек зовёт чуть дальше или тише, MiniMax
+    молчит, а пустой текст цепочка считала тишиной. Двадцать записей, где имя и так слышно, усиление не испортило
+    (MiniMax 19 из 20, Яндекс 20 из 20).
+
+    Усиливается только копия для облака: своя модель вейка и сбор примеров получают звук как есть.
+    ``top`` ≤ 1 — выключено. Звук уже громкий (хватает усиления меньше чем в 1,25 раза) или тишина — как есть.
+    """
+    if top <= 1:
+        return pcm
+    try:
+        import audioop  # noqa: PLC0415  (в Питоне колонки 3.12 есть; с 3.13 убран — тогда без усиления)
+    except ImportError:
+        return pcm
+    head = pcm[:44] if pcm[:4] == b"RIFF" else b""
+    body = pcm[len(head):]
+    body = body[:len(body) - len(body) % 2]
+    peak = audioop.max(body, 2) if body else 0
+    gain = min(top, GAIN_PEAK / peak) if peak else 0.0
+    return head + audioop.mul(body, 2, gain) if gain >= 1.25 else pcm
 
 
 class SttError(Exception):
@@ -187,11 +221,13 @@ class SttChain:
     """
 
     def __init__(self, providers: Sequence, hedge_s: Optional[float] = None, limited_retry_s: float = 0.6,
-                 short_s: float = 0.0, short_per_hour: int = 30, empty_wait_s: float = EMPTY_WAIT_S) -> None:
+                 short_s: float = 0.0, short_per_hour: int = 30, empty_wait_s: float = EMPTY_WAIT_S,
+                 gain_max: float = GAIN_MAX) -> None:
         self.providers: List = [p for p in providers if p is not None]
         self.hedge_s = _env_float("RBX_STT_HEDGE_S", 2.0) if hedge_s is None else hedge_s
         self.limited_retry_s = limited_retry_s
         self.short_s, self.short_per_hour, self.empty_wait_s = short_s, int(short_per_hour), empty_wait_s
+        self.gain_max = gain_max  # во сколько раз самое большее усиливать фразу перед облаком (:func:`loud`)
         #: Провайдеры, уже пущенные наперегонки (:meth:`hear_one`) на эту фразу; ``hear`` очищает в начале.
         self.racing: set = set()
         #: Провайдеры, которых на эту фразу спросила сама цепочка: хосту незачем пускать их наперегонки ещё раз.
@@ -210,7 +246,8 @@ class SttChain:
         chosen = [available.get(name) for name in order]
         return cls(chosen, short_s=_env_float("RBX_STT_SHORT_S", 2.0),
                    short_per_hour=int(_env_float("RBX_STT_SHORT_PER_HOUR", 30)),
-                   empty_wait_s=_env_float("RBX_STT_EMPTY_WAIT_S", EMPTY_WAIT_S))
+                   empty_wait_s=_env_float("RBX_STT_EMPTY_WAIT_S", EMPTY_WAIT_S),
+                   gain_max=_env_float("RBX_STT_GAIN_MAX", GAIN_MAX))
 
     def names(self) -> List[str]:
         return [p.name for p in self.providers]
@@ -230,7 +267,7 @@ class SttChain:
             return Heard(error="error", notes=(f"нет провайдера {name}",))
         self.racing.add(name)  # цепочка этого же провайдера хеджем второй раз не зовёт (платный запрос)
         try:
-            return Heard(text=provider.recognize(pcm), provider=name, seconds=time.time() - t0)
+            return Heard(text=provider.recognize(loud(pcm, self.gain_max)), provider=name, seconds=time.time() - t0)
         except SttError as exc:
             return Heard(error=exc.kind, seconds=time.time() - t0, notes=(f"{name}: {exc.kind} {exc.detail}".strip(),))
         except Exception as exc:  # noqa: BLE001
@@ -271,10 +308,12 @@ class SttChain:
         empty = ""  # кто первым ответил пусто, пока спрошен кто-то ещё
         empty_until = 0.0
 
+        audio = loud(pcm, self.gain_max)  # облаку — погромче: на тихий звук MiniMax отвечает пусто
+
         def launch() -> None:
             provider = queue.pop(0)
             self.launched.add(provider.name)
-            futures[self._pool.submit(self._call, provider, pcm)] = provider
+            futures[self._pool.submit(self._call, provider, audio)] = provider
 
         def heard(text: str, provider: str) -> Heard:
             for other in futures:  # проигравший: результат не нужен (поток досчитает сам)
