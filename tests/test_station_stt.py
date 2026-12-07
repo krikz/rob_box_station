@@ -184,3 +184,129 @@ def test_chain_does_not_hedge_to_provider_already_racing():
     worker.join(2)
 
     assert y.calls == 1 and out["h"].text == "поздно"
+
+
+# -- пустой ответ — не тишина, пока спрошен кто-то ещё (07.12: голое «Игорёк» доходило с четвёртой попытки) ---------
+
+#: Голое имя колонки: 1,3 с звука — столько длились фразы, на которые MiniMax 07.12 отвечал пусто.
+SHORT = b"\x00\x00" * int(1.3 * st.RATE)
+LONG = b"\x00\x00" * int(3.0 * st.RATE)
+
+
+def test_seconds_of_counts_pcm_and_wav():
+    assert st.seconds_of(SHORT) == 1.3
+    assert st.seconds_of(b"RIFF" + b"\x00" * 40 + SHORT) == 1.3
+    assert st.seconds_of(b"") == 0
+
+
+def test_short_phrase_asks_the_fallback_at_once():
+    """Короткая фраза: запасной стартует сразу, а не через хедж, — и его слова берутся, хотя первый ответил пусто."""
+    a, b = _Fake("minimax", [""], delay=0.8), _Fake("yandex", ["игорёк"])
+    t0 = time.time()
+    heard = st.SttChain([a, b], hedge_s=5, short_s=2.0).hear(SHORT)
+
+    assert (heard.text, heard.provider, heard.ok) == ("игорёк", "yandex", True)
+    assert time.time() - t0 < 0.6  # не ждали ни хеджа, ни ответа первого
+    assert any("короткая фраза 1.3 с: yandex сразу" in note for note in heard.notes)
+
+
+def test_empty_answer_waits_for_the_words_of_the_other():
+    """Быстрый ответил пусто, а запрос второму уже ушёл — ждём второго: «тише» слышал только он."""
+    a, b = _Fake("minimax", ["тише"], delay=0.3), _Fake("yandex", [""])
+    heard = st.SttChain([a, b], hedge_s=5, short_s=2.0).hear(SHORT)
+
+    assert (heard.text, heard.provider) == ("тише", "minimax")
+    assert any("пусто у yandex, слова у minimax" in note for note in heard.notes)
+
+
+def test_both_empty_is_silence():
+    a, b = _Fake("minimax", [""], delay=0.3), _Fake("yandex", [""])
+    heard = st.SttChain([a, b], hedge_s=5, short_s=2.0).hear(SHORT)
+
+    assert heard.ok and heard.text == "" and heard.provider == "yandex"  # кто первым сказал «пусто»
+    assert (a.calls, b.calls) == (1, 1)
+
+
+def test_empty_answer_does_not_wait_for_a_hanging_provider():
+    """08.11 MiniMax отвечал по 10–19 с: после пустого ответа ждём второго недолго, колонка не глохнет на шум."""
+    a, b = _Fake("minimax", ["поздно"], delay=2.0), _Fake("yandex", [""])
+    t0 = time.time()
+    heard = st.SttChain([a, b], hedge_s=5, short_s=2.0, empty_wait_s=0.1).hear(SHORT)
+
+    assert heard.ok and heard.text == "" and heard.provider == "yandex"
+    assert time.time() - t0 < 1.5
+    assert any("minimax молчит" in note and "тишина" in note for note in heard.notes)
+
+
+def test_error_after_empty_answer_is_still_silence():
+    """Один ответил пусто, второй отказал — это тишина, а не сбой облака: «не слышу» говорить не о чем."""
+    a, b = _Fake("minimax", [st.SttError("offline", "dns")], delay=0.2), _Fake("yandex", [""])
+    heard = st.SttChain([a, b], hedge_s=5, short_s=2.0).hear(SHORT)
+
+    assert heard.ok and heard.text == "" and heard.error == ""
+
+
+def test_long_phrase_with_empty_answer_does_not_call_the_fallback():
+    """Длинная пустая фраза — шум: платного запасного ради неё не зовём, как и раньше."""
+    a, b = _Fake("minimax", [""]), _Fake("yandex", ["x"])
+    heard = st.SttChain([a, b], hedge_s=5, short_s=2.0).hear(LONG)
+
+    assert heard.ok and heard.text == "" and b.calls == 0
+
+
+def test_hedged_request_is_not_thrown_away_for_an_empty_answer():
+    """07.12 четыре раза за час: хедж уже спросил Яндекс, пустой MiniMax пришёл раньше — и ответ Яндекса выбросили."""
+    a, b = _Fake("minimax", [""], delay=0.5), _Fake("yandex", ["игорёк"], delay=0.8)
+    heard = st.SttChain([a, b], hedge_s=0.1).hear(LONG)  # правило коротких фраз выключено: это обычный хедж
+
+    assert (heard.text, heard.provider) == ("игорёк", "yandex")
+    assert any("хедж" in note for note in heard.notes)
+
+
+def test_short_phrases_have_an_hourly_allowance():
+    """Запасной платный: сразу он запускается не чаще ``short_per_hour`` раз в час, дальше — как раньше."""
+    clock = [1000.0]
+    a, b = _Fake("minimax", [""]), _Fake("yandex", [""])
+    chain = st.SttChain([a, b], hedge_s=5, short_s=2.0, short_per_hour=2)
+    chain.clock = lambda: clock[0]
+
+    first, second, third, fourth = (chain.hear(SHORT) for _ in range(4))
+    assert b.calls == 2
+    assert not any("запас" in note for note in first.notes + second.notes)
+    assert any("запас 2 в час вышел" in note for note in third.notes)
+    assert not any("запас" in note for note in fourth.notes)  # про исчерпанный запас — один раз, а не на каждую фразу
+
+    clock[0] += 3600
+    chain.hear(SHORT)
+    assert b.calls == 3
+
+
+def test_short_rule_is_off_without_a_fallback_or_when_disabled():
+    only = _Fake("minimax", [""])
+    assert st.SttChain([only], hedge_s=5, short_s=2.0).hear(SHORT).text == "" and only.calls == 1
+    a, b = _Fake("minimax", [""]), _Fake("yandex", ["x"])
+    assert st.SttChain([a, b], hedge_s=5, short_s=0).hear(SHORT).text == "" and b.calls == 0
+
+
+def test_sprinter_skips_the_provider_the_chain_already_asked():
+    """Короткую фразу цепочка отдала Яндексу сама — хост не должен пускать его наперегонки вторым платным запросом."""
+    a, b = _Fake("minimax", [""]), _Fake("yandex", [""])
+    chain = st.SttChain([a, b], hedge_s=5, short_s=2.0)
+
+    chain.hear(SHORT)
+    assert chain.sprinter() == ""
+    chain.hear(LONG)
+    assert chain.sprinter() == "yandex"
+
+
+def test_from_env_turns_the_short_rule_on(monkeypatch):
+    for name in ("RBX_STT_SHORT_S", "RBX_STT_SHORT_PER_HOUR", "RBX_STT_EMPTY_WAIT_S", "RBX_STT_ORDER"):
+        monkeypatch.delenv(name, raising=False)
+    providers = {"minimax": _Fake("minimax", [""]), "yandex": _Fake("yandex", [""])}
+    chain = st.SttChain.from_env(providers)
+    assert (chain.short_s, chain.short_per_hour, chain.empty_wait_s) == (2.0, 30, 1.5)
+
+    monkeypatch.setenv("RBX_STT_SHORT_S", "0")
+    monkeypatch.setenv("RBX_STT_SHORT_PER_HOUR", "5")
+    off = st.SttChain.from_env(providers)
+    assert (off.short_s, off.short_per_hour) == (0.0, 5)

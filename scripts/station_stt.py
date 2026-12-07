@@ -8,13 +8,17 @@
 Порядок — ``RBX_STT_ORDER`` (по умолчанию ``minimax,yandex``; провайдер без ключа пропускается):
 
 * первый провайдер отказал (429, сеть, ошибка) — сразу следующий, без паузы;
-* первый молчит дольше ``RBX_STT_HEDGE_S`` (2 с) — следующий запускается параллельно, берётся первый ответ;
+* первый молчит дольше ``RBX_STT_HEDGE_S`` (2 с) — следующий запускается параллельно, берётся первый ответ со словами;
+* фраза короче ``RBX_STT_SHORT_S`` (2 с) — следующий запускается сразу, но не чаще ``RBX_STT_SHORT_PER_HOUR`` (30)
+  раз в час: на коротких фразах первый почти всегда отвечает пусто (см. :class:`SttChain`);
+* пустой ответ, пока спрошен кто-то ещё, — не тишина: ждём второго до ``RBX_STT_EMPTY_WAIT_S`` (1,5 с);
 * отказали все — :class:`Heard` с ``error`` (``limited`` — все упёрлись в лимит, ``offline`` — сеть, ``error``).
 
 Решает код (ADR-0148): что считать отказом и кого звать — здесь, а не в модели.
 """
 from __future__ import annotations
 
+import collections
 import concurrent.futures as cf
 import json
 import os
@@ -30,6 +34,13 @@ RATE = 16000
 YANDEX_URL = "https://stt.api.cloud.yandex.net/speech/v1/stt:recognize"
 #: REST v1: не больше 1 МБ и 30 с звука за запрос.
 YANDEX_MAX_BYTES = 1024 * 1024
+#: Пустой ответ одного провайдера, пока спрошен другой: столько секунд ждём слов от второго, потом — тишина.
+EMPTY_WAIT_S = 1.5
+
+
+def seconds_of(pcm: bytes) -> float:
+    """Длительность фразы: PCM s16le 16 кГц моно, с заголовком WAV или без."""
+    return max(0, len(pcm) - (44 if pcm[:4] == b"RIFF" else 0)) / 2 / RATE
 
 
 class SttError(Exception):
@@ -158,14 +169,36 @@ def _env_float(name: str, default: float) -> float:
 
 
 class SttChain:
-    """Провайдеры по порядку: отказ — следующий сразу, молчание дольше ``hedge_s`` — следующий параллельно."""
+    """Провайдеры по порядку: отказ — следующий сразу, молчание дольше ``hedge_s`` — следующий параллельно.
 
-    def __init__(self, providers: Sequence, hedge_s: Optional[float] = None, limited_retry_s: float = 0.6) -> None:
+    Пустой текст — тишина или шум, и запасного ради него не зовём: он платный, а фон мастерской — семь фраз в минуту.
+    Два исключения (07.12, живой лог ``10.1.1.13`` за 76 минут: MiniMax ответил пусто на 12 из 13 фраз короче 1,5 с —
+    голое «Игорёк» доходило с четвёртой попытки):
+
+    * **запрос второму уже ушёл** (хедж, короткая фраза) — пустой ответ первого ещё не тишина: ждём слов от второго
+      не дольше ``empty_wait_s``. В том логе четыре раза Яндекс был спрошен хеджем, а его ответ выброшен — пустой
+      MiniMax успел раньше;
+    * **фраза не длиннее** ``short_s`` — следующий провайдер запускается сразу, а не через ``hedge_s`` молчания
+      первого. Это платный запрос сверх обычного, поэтому не чаще ``short_per_hour`` раз в час; исчерпано — фраза
+      идёт как раньше. ``short_s=0`` — выключено (так цепочка и создаётся без :meth:`from_env`).
+
+    Что Яндекс слышит голое имя лучше MiniMax, записями не проверено: в том же логе он сам ответил пусто на две
+    короткие фразы из трёх.
+    """
+
+    def __init__(self, providers: Sequence, hedge_s: Optional[float] = None, limited_retry_s: float = 0.6,
+                 short_s: float = 0.0, short_per_hour: int = 30, empty_wait_s: float = EMPTY_WAIT_S) -> None:
         self.providers: List = [p for p in providers if p is not None]
         self.hedge_s = _env_float("RBX_STT_HEDGE_S", 2.0) if hedge_s is None else hedge_s
         self.limited_retry_s = limited_retry_s
+        self.short_s, self.short_per_hour, self.empty_wait_s = short_s, int(short_per_hour), empty_wait_s
         #: Провайдеры, уже пущенные наперегонки (:meth:`hear_one`) на эту фразу; ``hear`` очищает в начале.
         self.racing: set = set()
+        #: Провайдеры, которых на эту фразу спросила сама цепочка: хосту незачем пускать их наперегонки ещё раз.
+        self.launched: set = set()
+        self.clock: Callable[[], float] = time.monotonic  # часы запаса на час (в тестах — свои)
+        self._early: "collections.deque" = collections.deque()  # когда запасной запускался сразу, за последний час
+        self._early_out = False  # про исчерпанный запас в лог — один раз, пока он снова не появится
         self._pool = cf.ThreadPoolExecutor(max_workers=max(2, len(self.providers) + 1), thread_name_prefix="stt")
 
     @classmethod
@@ -175,7 +208,9 @@ class SttChain:
             available = {"minimax": MiniMaxSTT.maybe_from_env(), "yandex": YandexSTT.maybe_from_env()}
         order = [n.strip().lower() for n in os.environ.get("RBX_STT_ORDER", "minimax,yandex").split(",") if n.strip()]
         chosen = [available.get(name) for name in order]
-        return cls(chosen)
+        return cls(chosen, short_s=_env_float("RBX_STT_SHORT_S", 2.0),
+                   short_per_hour=int(_env_float("RBX_STT_SHORT_PER_HOUR", 30)),
+                   empty_wait_s=_env_float("RBX_STT_EMPTY_WAIT_S", EMPTY_WAIT_S))
 
     def names(self) -> List[str]:
         return [p.name for p in self.providers]
@@ -183,9 +218,9 @@ class SttChain:
     def sprinter(self) -> str:
         """Запасной, которого стоит пустить наперегонки с первым, когда фраза, похоже, обращение: Яндекс в 3 раза
         быстрее (09.11 на записях колонки 0,47–0,57 с против 1,29–2,43 с у MiniMax), но платный за запрос — на весь
-        фон мастерской (~7 фраз/мин) его не зовём."""
+        фон мастерской (~7 фраз/мин) его не зовём. Цепочка уже спросила его на эту фразу сама — пусто."""
         rest = [p.name for p in self.providers[1:]]
-        return "yandex" if "yandex" in rest else ""
+        return "yandex" if "yandex" in rest and "yandex" not in self.launched else ""
 
     def hear_one(self, name: str, pcm: bytes) -> Heard:
         """Один провайдер по имени (гонка с цепочкой): отказ — ``Heard.error``."""
@@ -211,6 +246,20 @@ class SttChain:
             time.sleep(self.limited_retry_s)
             return provider.recognize(pcm)
 
+    def _early_allowed(self, notes: list) -> bool:
+        """Можно ли запустить запасного сразу: таких запусков не больше ``short_per_hour`` за последний час."""
+        now = self.clock()
+        while self._early and now - self._early[0] >= 3600:
+            self._early.popleft()
+        if len(self._early) >= self.short_per_hour:
+            if not self._early_out:
+                notes.append(f"короткие фразы: запас {self.short_per_hour} в час вышел — запасной по молчанию первого")
+            self._early_out = True
+            return False
+        self._early.append(now)
+        self._early_out = False
+        return True
+
     def hear(self, pcm: bytes) -> Heard:
         t0 = time.time()
         if not self.providers:
@@ -219,16 +268,35 @@ class SttChain:
         errors: list = []
         futures: dict = {}
         queue = list(self.providers)
+        empty = ""  # кто первым ответил пусто, пока спрошен кто-то ещё
+        empty_until = 0.0
 
         def launch() -> None:
             provider = queue.pop(0)
+            self.launched.add(provider.name)
             futures[self._pool.submit(self._call, provider, pcm)] = provider
 
-        self.racing = set()
+        def heard(text: str, provider: str) -> Heard:
+            for other in futures:  # проигравший: результат не нужен (поток досчитает сам)
+                other.cancel()
+            return Heard(text=text, provider=provider, seconds=time.time() - t0, notes=tuple(notes))
+
+        self.racing, self.launched = set(), set()
         launch()
+        length = seconds_of(pcm)
+        if queue and 0 < length <= self.short_s and self._early_allowed(notes):
+            notes.append(f"короткая фраза {length:.1f} с: {queue[0].name} сразу")
+            launch()
         while futures:
-            hedge = self.hedge_s if queue and self.hedge_s > 0 else None
-            done, _ = cf.wait(list(futures), timeout=hedge, return_when=cf.FIRST_COMPLETED)
+            if empty:
+                wait = max(0.0, empty_until - time.time())
+            else:
+                wait = self.hedge_s if queue and self.hedge_s > 0 else None
+            done, _ = cf.wait(list(futures), timeout=wait, return_when=cf.FIRST_COMPLETED)
+            if not done and empty:  # второй слов не дал за отведённое — тишина
+                late = ", ".join(provider.name for provider in futures.values())
+                notes.append(f"пусто у {empty}, {late} молчит {self.empty_wait_s:.1f} с — тишина")
+                return heard("", empty)
             if not done and queue[0].name in self.racing:  # он уже в гонке у хоста — второй запрос не нужен
                 notes.append(f"хедж: {queue[0].name} уже в гонке")
                 queue.pop(0)
@@ -245,18 +313,25 @@ class SttChain:
                 except SttError as exc:
                     errors.append(exc.kind)
                     notes.append(f"{provider.name}: {exc.kind} {exc.detail}".strip())
-                    if queue and not futures:
+                    if queue and not futures and not empty:
                         launch()
                     continue
                 except Exception as exc:  # noqa: BLE001 — сбой провайдера не роняет хост
                     errors.append("error")
                     notes.append(f"{provider.name}: {type(exc).__name__}")
-                    if queue and not futures:
+                    if queue and not futures and not empty:
                         launch()
                     continue
-                for other in futures:  # проигравший хедж: результат не нужен (поток досчитает сам)
-                    other.cancel()
-                return Heard(text=text, provider=provider.name, seconds=time.time() - t0, notes=tuple(notes))
+                if text:
+                    if empty:
+                        notes.append(f"пусто у {empty}, слова у {provider.name}")
+                    return heard(text, provider.name)
+                if not futures:  # пусто, и больше никто не спрошен — тишина (запасного ради неё не зовём)
+                    return heard("", empty or provider.name)
+                if not empty:  # пусто, но запрос второму уже ушёл — дождаться его слов
+                    empty, empty_until = provider.name, time.time() + self.empty_wait_s
+        if empty:  # первый ответил пусто, остальные отказали — всё равно тишина, а не сбой
+            return heard("", empty)
         if errors and all(e == "limited" for e in errors):
             kind = "limited"
         elif errors and all(e == "offline" for e in errors):
