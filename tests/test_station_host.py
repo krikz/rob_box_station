@@ -718,3 +718,34 @@ def test_button_hold_files_bug_with_log_tail(tmp_path, monkeypatch):
     assert "удержанием кнопки" in body and "v0.7.10" in body
     assert "turn-v2" in body  # хвост лога на момент удержания
     assert "секретная реплика" not in body
+
+
+def test_safe_code_command_survives_a_crashing_command(monkeypatch):
+    """Сбой команды кода (обновление, клип, жалоба) не роняет хост: лог, тон ошибки, фраза считается обработанной."""
+    logs, tones, drained = [], [], []
+
+    async def crashing(text, *a):
+        raise RuntimeError("архив не распаковался")
+
+    class _Live:
+        def tone(self, kind):
+            tones.append(kind)
+
+        async def drain(self):
+            drained.append(True)
+
+    monkeypatch.setattr(sh, "code_command", crashing)
+    monkeypatch.setattr(sh, "log", logs.append)
+
+    assert asyncio.run(sh.safe_code_command("игорёк, обновись", _Live(), None, None, None, None)) is True
+    assert tones == ["error"] and drained == [True]
+    assert any("команда кода упала: RuntimeError: архив не распаковался" in line for line in logs)
+
+
+def test_safe_code_command_passes_the_answer_through(monkeypatch):
+    async def not_a_command(text, *a):
+        return False
+
+    monkeypatch.setattr(sh, "code_command", not_a_command)
+
+    assert asyncio.run(sh.safe_code_command("игорёк, который час", None, None, None, None, None)) is False

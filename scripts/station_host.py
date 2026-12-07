@@ -1260,6 +1260,20 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
     return False
 
 
+async def safe_code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: Mic, hfp=None) -> bool:
+    """:func:`code_command`, но сбой команды не роняет хост: строка в лог, тон ошибки, слушаем дальше.
+
+    До 07.12 вызов в цикле ``serve`` стоял вне ``try``: исключение в команде кода (обновление, клип, жалоба) завершало
+    процесс, и колонка молчала, пока её не поднимет init-цикл."""
+    try:
+        return await code_command(text, live, updater, reporter, bt, mic, hfp)
+    except Exception as exc:  # noqa: BLE001
+        log(f"команда кода упала: {type(exc).__name__}: {str(exc)[:200]}")
+        live.tone("error")
+        await live.drain()
+        return True
+
+
 #: Микрофон заглушён «на время речи» дольше этого — что-то зависло: колонка снова слушает.
 DEAF_MAX_S = float(os.environ.get("RBX_DEAF_MAX_S", "60"))
 
@@ -1339,7 +1353,7 @@ async def fifo_phrase(fd, buttons, live, updater, reporter, bt, mic, hfp, stand,
         return False
     text = buttons.address(phrase)
     log(f"🎤 fifo: «{text}»")
-    if await code_command(text, live, updater, reporter, bt, mic, hfp):
+    if await safe_code_command(text, live, updater, reporter, bt, mic, hfp):
         return True
     try:
         result = await asyncio.wait_for(stand.hear(text, chat.CONSOLE_VOICE, source=chat.SOURCE_VOICE),
@@ -1512,7 +1526,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 tries = kws.promote_misses(now=t1)
                 if tries:
                     log(f"🔑 вейк с {tries + 1}-й попытки: до этого {tries} фраз(ы) без имени — в kws_real/miss")
-            if await code_command(text, live, updater, reporter, bt, mic, hfp):
+            if await safe_code_command(text, live, updater, reporter, bt, mic, hfp):
                 mic.flush()
                 continue
             log(f"🧠 окно до хода: записей {len(stand.engine.log.window())}, токенов {stand.engine.log.tokens()}")
