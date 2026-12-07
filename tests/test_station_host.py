@@ -185,11 +185,61 @@ def test_station_tools_omit_motion_face_camera() -> None:
 
 
 def test_device_facts_tell_model_it_can_report(monkeypatch):
+    """Тул модели виден — факты велят им пользоваться (Шифу 09.11: «надо дать инструмент модели»)."""
     monkeypatch.setattr(sh, "wifi_now", lambda: {"ssid": "net", "ip": "10.1.1.13"})
-    facts = sh.device_facts()
+    facts = sh.device_facts({"report_issue", "phone_call", "search_web"})
 
     assert "report_issue" in facts and "never say you cannot" in facts
+    assert "`phone_call` tool" in facts
     assert "проверь обновление" in facts
+
+
+def test_device_facts_do_not_promise_tools_the_model_lacks(monkeypatch):
+    """Тула у модели нет (срез по владельцам его отрезал) — факты не велят его вызывать: это делает код, модель
+    называет человеку слова. 07.12 факты говорили «never say you cannot», а в запросе модели тула не было."""
+    monkeypatch.setattr(sh, "wifi_now", lambda: {"ssid": "net", "ip": "10.1.1.13"})
+    facts = sh.device_facts({"search_web", "get_current_time"})
+
+    assert "report_issue" not in facts and "phone_call" not in facts and "never say you cannot" not in facts
+    assert facts.count("You have no tool for it") == 2
+    assert "«Игорёк, пожалуйся, что …»" in facts and "«Игорёк, позвони маме»" in facts
+    assert "never say «звоню»" in facts  # главное правило звонка остаётся при любом раскладе
+    assert "проверь обновление" in facts and sh.JOKE_RULES in facts
+    assert sh.device_facts() == facts  # без сведений о срезе — как будто тулов нет
+
+
+def test_offered_tools_reads_the_slice_from_core(monkeypatch):
+    """Срез берётся у ядра: агент «Личность», владельцы профиля колонки."""
+    import types
+
+    asked = []
+    agents = types.ModuleType("rob_box_dialog.agents")
+    agents.agent_spec = lambda name: f"spec:{name}"
+    agents.tools_for = lambda spec, owners: asked.append((spec, owners)) or ("search_web", "set_volume")
+    dialog = types.ModuleType("rob_box_dialog")
+    dialog.agents = agents
+    monkeypatch.setitem(sys.modules, "rob_box_dialog", dialog)
+    monkeypatch.setitem(sys.modules, "rob_box_dialog.agents", agents)
+
+    assert sh.offered_tools(["speech", "web"]) == frozenset({"search_web", "set_volume"})
+    assert asked == [("spec:personality", ("speech", "web"))]
+
+
+def test_offered_tools_is_empty_when_core_cannot_tell(monkeypatch):
+    """Ядра нет или оно другое — пусто и строка в логе, а не падение старта хоста."""
+    import types
+
+    logs = []
+    monkeypatch.setattr(sh, "log", logs.append)
+    agents = types.ModuleType("rob_box_dialog.agents")
+    agents.agent_spec = lambda name: (_ for _ in ()).throw(KeyError(name))
+    dialog = types.ModuleType("rob_box_dialog")
+    dialog.agents = agents
+    monkeypatch.setitem(sys.modules, "rob_box_dialog", dialog)
+    monkeypatch.setitem(sys.modules, "rob_box_dialog.agents", agents)
+
+    assert sh.offered_tools(("speech",)) == frozenset()
+    assert len(logs) == 1 and "срез тулов у ядра не узнать" in logs[0]
 
 
 def _fake_core(monkeypatch):
