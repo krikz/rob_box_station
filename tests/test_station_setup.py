@@ -151,6 +151,13 @@ def test_write_profile_product_format(tmp_path):
         ss.Prompts(tmp_path / "own2", default_persona="только один блок").write_profile(tmp_path / "prof2", [])
 
 
+def test_write_profile_names_the_owners_it_is_given(tmp_path):
+    """Хост дописывает к портам ядра своего владельца тулов (жалоба, звонок) — профиль называет ровно их."""
+    profile = ss.Prompts(tmp_path / "own").write_profile(tmp_path / "prof", ["игорёк"], ("speech", "web", "station"))
+
+    assert profile.read_text(encoding="utf-8").endswith("owners:\n  - speech\n  - web\n  - station\n")
+
+
 def test_page_has_issue_token_but_no_update_token():
     """08.11: токен для карточек клали в поле обновлений и ломали обновления — поля обновлений на странице нет."""
     page = ss.render_page({"RBX_WAKE": "игорёк"}, {})

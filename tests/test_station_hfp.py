@@ -82,6 +82,15 @@ def test_dial_string_keeps_only_dial_chars():
     assert h.dial_string("+7 (916) 111-22-33") == "ATD+79161112233;"
 
 
+def test_number_to_dial_is_the_number_the_dialer_would_dial():
+    """Какой номер фраза велит набрать мимо книги контактов — тем же разбором, что и сам набор."""
+    assert h.number_to_dial("набери +7 916 111-22-33") == "+7 916 111-22-33"
+    assert h.number_to_dial("набери номер 8 916 111 22 33") == "8 916 111 22 33"
+    assert h.number_to_dial("позвони мне на номер 89161112233.") == "89161112233"
+    for phrase in ("набери Киру", "набери *100#", "прими", "который час", "набери"):
+        assert h.number_to_dial(phrase) == "", phrase  # имя, служебный код, не набор
+
+
 #: AT-канал — fd сокета RFCOMM колонки (Linux): ``add_reader`` и ``os.read`` по сокету на Windows не работают.
 linux_only = pytest.mark.skipif(sys.platform == "win32", reason="fd RFCOMM колонки — Linux")
 

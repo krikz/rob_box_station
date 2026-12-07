@@ -282,6 +282,97 @@ def _fake_core(monkeypatch):
     return tc, kn
 
 
+def _fake_owner_tables(monkeypatch):
+    """Таблицы владельцев тулов ядра (``rob_box_dialog.owners`` и копия списка портов в ``profile``) — подмена,
+    устроенная как в ядре v0.7: неизменяемые таблицы, срез с кэшем, чужой владелец — ``ValueError``."""
+    import functools
+    from types import MappingProxyType
+
+    ow = types.ModuleType("rob_box_dialog.owners")
+    ow.TOOL_OWNERS = MappingProxyType({"speech": ("set_volume",), "web": ("search_web",)})
+    ow.OWNERS = tuple(ow.TOOL_OWNERS)
+    ow._OWNER_OF = MappingProxyType({tool: port for port, tools in ow.TOOL_OWNERS.items() for tool in tools})
+    ow.owner_of = lambda tool: ow._OWNER_OF.get(tool)
+
+    @functools.lru_cache(maxsize=32)
+    def _owned(names):
+        unknown = sorted(set(names) - set(ow.OWNERS))
+        if unknown:
+            raise ValueError(f"незнакомые владельцы {unknown}")
+        return frozenset(tool for port in names for tool in ow.TOOL_OWNERS[port])
+
+    ow._owned = _owned
+    ow.owned_tools = lambda owners: ow._owned(tuple(owners))
+    pf = types.ModuleType("rob_box_dialog.profile")
+    pf.OWNERS = ow.OWNERS
+    dialog = types.ModuleType("rob_box_dialog")
+    dialog.owners, dialog.profile = ow, pf
+    for name, mod in (("rob_box_dialog", dialog), ("rob_box_dialog.owners", ow), ("rob_box_dialog.profile", pf)):
+        monkeypatch.setitem(sys.modules, name, mod)
+    return ow, pf
+
+
+def test_host_tools_get_an_owner_in_core_tables(monkeypatch):
+    """07.12: модель получала 7 тулов без ``report_issue`` и ``phone_call`` — у дописанных в каталог тулов не было
+    владельца, а ядро отдаёт модели только тулы владельцев профиля. Хост заводит им порт «station»."""
+    ow, pf = _fake_owner_tables(monkeypatch)
+    with pytest.raises(ValueError):
+        ow.owned_tools(("speech", "station"))  # до правки такого владельца ядро не знает
+
+    assert sh.adopt_host_tools(["report_issue", "phone_call"]) is True
+
+    assert ow.TOOL_OWNERS["station"] == ("report_issue", "phone_call")
+    assert ow.OWNERS == pf.OWNERS == ("speech", "web", "station")  # профиль сверяет владельцев со своей копией
+    assert ow.owner_of("phone_call") == "station" and ow.owner_of("set_volume") == "speech"
+    assert ow.owned_tools(("speech", "web", "station")) == {"set_volume", "search_web", "report_issue", "phone_call"}
+    with pytest.raises(TypeError):
+        ow.TOOL_OWNERS["extra"] = ()  # таблица осталась неизменяемой, как в ядре
+
+
+def test_host_tools_owner_refreshes_cached_slice(monkeypatch):
+    """Срез ядро кэширует: тул, добавленный порту позже, должен попасть в уже спрошенный срез; повтор — без дублей."""
+    ow, _ = _fake_owner_tables(monkeypatch)
+    assert sh.adopt_host_tools(["report_issue"])
+    assert ow.owned_tools(("web", "station")) == {"search_web", "report_issue"}  # теперь это в кэше
+
+    assert sh.adopt_host_tools(["report_issue", "phone_call"])
+
+    assert ow.TOOL_OWNERS["station"] == ("report_issue", "phone_call")
+    assert ow.owned_tools(("web", "station")) == {"search_web", "report_issue", "phone_call"}
+
+
+def test_host_tools_owner_fails_softly_on_another_core(monkeypatch):
+    """Ядро другое (у среза нет кэша) — таблицы возвращаются как были, старт хоста не падает, в логе одна строка."""
+    ow, pf = _fake_owner_tables(monkeypatch)
+    before = (ow.TOOL_OWNERS, ow.OWNERS, ow._OWNER_OF, pf.OWNERS)
+    del ow._owned
+    ow.owned_tools = lambda owners: frozenset()
+    logs = []
+    monkeypatch.setattr(sh, "log", logs.append)
+
+    assert sh.adopt_host_tools(["report_issue"]) is False
+
+    assert (ow.TOOL_OWNERS, ow.OWNERS, ow._OWNER_OF, pf.OWNERS) == before
+    assert len(logs) == 1 and "модель их не увидит" in logs[0]
+
+
+def test_host_tools_owner_is_not_claimed_when_slice_ignores_it(monkeypatch):
+    """Подмена легла, а срез ядра тулов не отдаёт (считает иначе) — владельца в профиль писать нельзя: ``False``."""
+    ow, pf = _fake_owner_tables(monkeypatch)
+    ow.owned_tools = lambda owners: frozenset({"set_volume"})
+    monkeypatch.setattr(sh, "log", lambda line: None)
+
+    assert sh.adopt_host_tools(["report_issue"]) is False
+    assert "station" not in ow.OWNERS and "station" not in pf.OWNERS and "station" not in ow.TOOL_OWNERS
+
+
+def test_host_tools_owner_without_core(monkeypatch):
+    monkeypatch.setitem(sys.modules, "rob_box_dialog", None)  # пакета ядра нет — ImportError
+    monkeypatch.setattr(sh, "log", lambda line: None)
+
+    assert sh.adopt_host_tools(["report_issue"]) is False
+
+
 def test_report_tool_registered_once(monkeypatch):
     tc, kn = _fake_core(monkeypatch)
 
@@ -387,6 +478,114 @@ def test_phone_tool_registered_and_dispatches(monkeypatch):
     ok, data, bad = asyncio.run(run())
     assert ok and data["status"] == "done" and bad[0] is False
     assert asked == ["набери Киру"] and spoken == ["Звоню: Кир."]
+
+
+def _phone_tool(monkeypatch, heard=()):
+    """Тул ``phone_call`` с телефоном-подменой: (вызов, что ушло в звонки, строки лога)."""
+    import collections
+
+    asked, logs = [], []
+
+    class _Hfp:
+        async def handle(self, text):
+            asked.append(text)
+            return ""
+
+    monkeypatch.setattr(sh, "HEARD", collections.deque(maxlen=20))
+    monkeypatch.setattr(sh, "log", logs.append)
+    for text in heard:
+        sh.remember_heard(text)
+    stand = types.SimpleNamespace(tools=types.SimpleNamespace())
+    sh.install_phone_tool(stand, _Hfp(), types.SimpleNamespace(speak=lambda text: None))
+
+    def call(args):
+        async def run():
+            result = stand.tools._t_phone_call(args)
+            await asyncio.sleep(0.01)
+            return result
+
+        return asyncio.run(run())
+
+    return call, asked, logs
+
+
+@pytest.mark.parametrize("number, heard, said", [
+    ("+7 916 123-45-67", "набери мне 8 916 123 45 67", True),  # «8…» и «+7…» — один номер
+    ("89161234567", "запиши: +7 (916) 123-45-67, это Кир", True),
+    ("123-45-67", "городской 123 45 67", True),  # короткий номер сверяется целиком
+    ("+7 900 000-00-00", "позвони в пиццерию", False),  # цифр человек не называл
+    ("+7 900 000-00-00", "набери 8 916 123 45 67", False),  # назвал другой номер
+    ("8 916 123 45 67", "", False),
+    ("+", "набери 8 916 123 45 67", False),  # в «номере» нет цифр
+])
+def test_number_was_said(number, heard, said):
+    assert sh.number_was_said(number, heard) is said
+
+
+def test_number_was_said_looks_at_each_phrase_separately():
+    assert sh.number_was_said("89161234567", ["привет", "запомни номер 8 916 123 45 67"])
+    assert not sh.number_was_said("12345", ["код 123", "через 45 минут"])  # цифры разных реплик не склеиваются
+    assert not sh.number_was_said("89161234567", [])
+
+
+def test_phone_tool_refuses_number_the_person_did_not_say(monkeypatch):
+    """Номер из выдачи поиска или из чужого текста колонка не набирает: решает код, а не модель (ADR-0148)."""
+    call, asked, logs = _phone_tool(monkeypatch, heard=["найди телефон пиццерии и позвони туда"])
+
+    ok, data = call({"action": "dial", "who": "+7 900 000-00-00"})
+
+    assert ok is False and data["status"] == "rejected" and data["reason"] == "number_not_said"
+    assert asked == []  # до телефона дело не дошло
+    assert not any("900" in line for line in logs)
+
+
+@pytest.mark.parametrize("who", ["номер 8 900 000 00 00", "мне +7 900 000-00-00", "на номер 89000000000"])
+def test_phone_tool_guard_reads_who_the_way_the_dialer_does(monkeypatch, who):
+    """Сверяется тот номер, который наберёт ``station_hfp``: «номер …» и «мне …» он отбрасывает перед набором."""
+    call, asked, _ = _phone_tool(monkeypatch, heard=["позвони в доставку"])
+
+    ok, data = call({"action": "dial", "who": who})
+
+    assert ok is False and data["reason"] == "number_not_said" and asked == []
+
+
+def test_phone_tool_dials_number_the_person_said(monkeypatch):
+    call, asked, logs = _phone_tool(monkeypatch, heard=["запомни номер Кира: 8 916 123-45-67", "а теперь набери его"])
+
+    ok, data = call({"action": "dial", "who": "+79161234567"})
+
+    assert ok and data["status"] == "done"
+    assert asked == ["набери +79161234567"]
+    assert any("«номер»" in line for line in logs) and not any("9161234567" in line for line in logs)
+
+
+def test_phone_tool_forgets_numbers_said_long_ago(monkeypatch):
+    call, asked, _ = _phone_tool(monkeypatch)
+    sh.HEARD.append((sh.time.monotonic() - sh.HEARD_KEEP_S - 1, "набери 8 916 123-45-67"))
+
+    ok, data = call({"action": "dial", "who": "89161234567"})
+
+    assert ok is False and data["reason"] == "number_not_said" and asked == []
+
+
+def test_phone_tool_dials_contact_whatever_was_said(monkeypatch):
+    """Имя идёт в книгу контактов телефона — сверять его с репликой незачем; принять и сбросить можно всегда."""
+    call, asked, logs = _phone_tool(monkeypatch)
+
+    assert call({"action": "dial", "who": "маме"})[0] is True
+    assert call({"action": "answer"})[0] is True and call({"action": "hangup"})[0] is True
+    assert asked == ["набери маме", "прими", "сбрось"]
+    assert any("«маме»" in line for line in logs)
+
+
+def test_phone_tool_without_phone_link_refuses(monkeypatch):
+    """Тул показан модели, а связи с телефоном нет (ход без микрофона, ``RBX_HFP=0``) — честный отказ."""
+    stand = types.SimpleNamespace(tools=types.SimpleNamespace())
+    sh.install_phone_tool(stand, None, None)
+
+    ok, data = stand.tools._t_phone_call({"action": "dial", "who": "маме"})
+
+    assert ok is False and data["reason"] == "unavailable"
 
 
 class _Updater:
