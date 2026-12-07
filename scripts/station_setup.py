@@ -310,7 +310,10 @@ class Prompts:
         return self._read(own) if own.is_file() else self.default_persona
 
     def is_own(self) -> bool:
-        return (self.own_dir / self.PERSONA).is_file()
+        """Персона правлена человеком. Файл с заводским текстом — не «своя»: его кладёт ``install.sh``, и до 07.12
+        лог и страница писали «персона своя» на колонке, где её никто не трогал."""
+        own = self.own_dir / self.PERSONA
+        return own.is_file() and self._read(own).strip() != self.default_persona.strip()
 
     def extra(self) -> str:
         return self._read(self.own_dir / self.EXTRA)
@@ -752,7 +755,9 @@ class SettingsServer:
             return "200 OK", await self._page()
         if method == "GET" and target.split("?")[0] == "/log":
             query = urllib.parse.parse_qs(target.partition("?")[2])
-            return "200 OK", render_log(self.log_path, query.get("all") == ["1"])
+            # в потоке: страница обновляется каждые 10 с и читает оба файла лога целиком, а цикл событий держит
+            # кольцо, очередь речи и кнопки
+            return "200 OK", await asyncio.to_thread(render_log, self.log_path, query.get("all") == ["1"])
         if target.split("?")[0] == "/bug":
             return await self._bug(method, target, body)
         if target.split("?")[0] == "/bug/hold":

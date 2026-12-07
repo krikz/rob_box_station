@@ -44,3 +44,21 @@ def test_host_start_detached_from_ssh_session():
 def test_shell_syntax():
     for f in ("install.sh", "scripts/S99zzyandexoff", "scripts/S99zzzrbxhost"):
         assert subprocess.run(["sh", "-n", str(ROOT / f)]).returncode == 0, f
+
+
+RBXHOST = (ROOT / "scripts" / "S99zzzrbxhost").read_text(encoding="utf-8")
+
+
+def test_restart_pause_counts_crashes_in_a_row_not_all_starts():
+    """Пауза перед рестартом растёт на падениях подряд; хост, проживший ``STABLE_S``, счёт обнуляет. Раньше
+    считались все старты с загрузки: тридцатое падение за месяц работы ждало 5 минут."""
+    assert 's=$((f * 10))' in RBXHOST and 's=$((n * 10))' not in RBXHOST
+    assert '-ge "$STABLE_S" ] && f=0' in RBXHOST and "t0=$(date +%s)" in RBXHOST
+    assert RBXHOST.index("t0=$(date +%s)") < RBXHOST.index("-u station_host.py") < RBXHOST.index("&& f=0")
+    assert 'rbxhost: старт #$n' in RBXHOST  # номер старта в логе остаётся сквозным
+
+
+def test_yandexoff_log_does_not_count_its_own_grep():
+    """Без ``grep -v grep`` в счёт попадал сам grep: «1 left» в логе при каждой загрузке, хотя Алиса заглушена."""
+    line = _line_with("yandex off:", YANDEXOFF)
+    assert "grep -v grep | grep -cE" in line

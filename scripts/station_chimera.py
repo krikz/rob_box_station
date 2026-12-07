@@ -75,13 +75,20 @@ def chimera_available(base: Path) -> bool:
 
     После отката ``VERSION`` снова прежняя, а клипы, которых не было в ``prev/``, на диске остаются
     (сторож v0.2.4 делает ``cp -a``, не удаляет новое). Без этой сверки остаток выглядел бы как установленный.
+    Версия колонки должна быть НЕ СТАРШЕ выпуска комплекта (``release`` манифеста), а не равна ему: иначе первый же
+    следующий тег, не тронувший манифест, объявил бы комплект неустановленным.
     """
+    import station_update  # noqa: PLC0415  (сравнение тегов — одно на обновление и комплект)
+
     try:
         version = (base / "VERSION").read_text(encoding="utf-8").strip()
         release = str(load_profile(base).get("release", "")).strip()
     except (OSError, ValueError):
         return False
-    return bool(release) and version == release and not verify_installed(base)
+    if not release.startswith("v") or not version.startswith("v"):
+        return False
+    current, since = station_update.version_key(version), station_update.version_key(release)
+    return current >= since and not verify_installed(base)
 
 
 def verify_installed(base: Path, required: "tuple[str, ...]" = (BIRD_CLIP,)) -> "list[str]":

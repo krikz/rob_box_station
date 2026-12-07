@@ -399,3 +399,60 @@ def test_read_mic_fifo_keeps_tail_between_calls():
         os.close(fd)
         os.close(wr)
         path.unlink()
+
+
+# ---------------------------------------------------------------- слишком длинная строка частями (ревью 07.12)
+
+
+def _pipe() -> "tuple[int, int]":
+    """Труба с неблокирующим чтением — как fifo хоста, но есть и на Windows (Питон 3.12)."""
+    r, w = os.pipe()
+    try:
+        os.set_blocking(r, False)
+    except (OSError, AttributeError):
+        os.close(r)
+        os.close(w)
+        pytest.skip("неблокирующая труба здесь недоступна")
+    return r, w
+
+
+def test_long_line_written_in_parts_is_dropped_whole():
+    """Строка длиннее предела, дописанная второй записью, отбрасывается целиком. Раньше её остаток уходил как фраза."""
+    r, w = _pipe()
+    try:
+        os.write(w, ("я" * sh.MIC_FIFO_MAX).encode())  # вдвое длиннее предела в байтах, перевода строки ещё нет
+        assert sh.read_mic_fifo(r) == ""
+        os.write(w, "остаток той же строки\nнастоящая фраза\n".encode())
+        assert sh.read_mic_fifo(r) == ""  # остаток мусора — не фраза
+        assert sh.read_mic_fifo(r) == "настоящая фраза"
+        assert sh.read_mic_fifo(r) == ""  # больше ничего
+    finally:
+        os.close(r)
+        os.close(w)
+
+
+def test_line_at_the_limit_is_a_phrase_and_one_byte_over_is_not():
+    r, w = _pipe()
+    try:
+        os.write(w, b"a" * sh.MIC_FIFO_MAX + b"\n" + b"b" * (sh.MIC_FIFO_MAX + 1) + b"\nok\n")
+        assert sh.read_mic_fifo(r) == "a" * sh.MIC_FIFO_MAX
+        assert sh.read_mic_fifo(r) == ""
+        assert sh.read_mic_fifo(r) == "ok"
+    finally:
+        os.close(r)
+        os.close(w)
+
+
+def test_writer_closing_mid_garbage_does_not_poison_the_next_phrase():
+    """Писатель закрыл трубу посреди слишком длинной строки — режим «выбросить остаток» снимается."""
+    r, w = _pipe()
+    try:
+        os.write(w, b"x" * (sh.MIC_FIFO_MAX + 50))
+        assert sh.read_mic_fifo(r) == "" and r in sh._FIFO_SKIP
+        os.close(w)
+        w = -1
+        assert sh.read_mic_fifo(r) == "" and r not in sh._FIFO_SKIP
+    finally:
+        os.close(r)
+        if w >= 0:
+            os.close(w)

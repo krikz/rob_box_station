@@ -217,3 +217,15 @@ def test_updater_keeps_three_times_archive(tmp_path, monkeypatch):
     assert not (tmp_path / "assets" / "chimera").exists()
     preserved(tmp_path)
     assert need == len(raw) * 3 + 2 * 2**20
+
+
+def test_chimera_stays_available_on_later_versions(tmp_path, monkeypatch):
+    """Комплект объявляется, пока версия колонки не старше его выпуска. Раньше требовалось равенство, и первый же
+    следующий тег, не тронувший манифест, объявил бы комплект неустановленным."""
+    installed_v024(tmp_path)
+    assert updater(tmp_path, monkeypatch, tarball(release_bytes())).install(TAG).startswith("Обновляюсь")
+    assert sc.chimera_available(tmp_path) is True
+
+    for version, available in (("v0.2.6", True), ("v0.3.0", True), ("v0.2.4", False), ("без версии", False)):
+        (tmp_path / "VERSION").write_text(version + "\n", encoding="utf-8")
+        assert sc.chimera_available(tmp_path) is available, version

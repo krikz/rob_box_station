@@ -1274,6 +1274,48 @@ async def safe_code_command(text: str, live: "LiveOut", updater, reporter, bt, m
         return True
 
 
+#: Лог хоста лежит в ``/tmp`` — это ОЗУ, и между перезапусками он только растёт: в шумной комнате около мегабайта в
+#: сутки, а памяти у колонки 244 МБ. Перерос столько мегабайт — прошлое уходит в ``.1``, файл начинается заново.
+LOG_MAX_MB = float(os.environ.get("RBX_LOG_MAX_MB", "8"))
+LOG_CHECK_S = 600.0
+
+
+def trim_log(path: Path, limit_bytes: int, fd: int = 1) -> bool:
+    """Обрезать свой лог, если он перерос предел: копия в ``<лог>.1`` (её читают страница и жалобы), файл — в ноль.
+
+    Только когда ``fd`` (stdout хоста) — этот самый файл и открыт на дозапись, как его открывает init-скрипт
+    (``>> "$LOG"``): тогда следующая строка ляжет в начало обрезанного файла. При запуске руками через ``>`` запись
+    шла бы с прежнего смещения и оставила бы дыру — такой лог не трогаем. Обрезал — ``True``."""
+    try:
+        import fcntl  # noqa: PLC0415  (на ПК разработчика его нет — там и лога колонки нет)
+        import stat  # noqa: PLC0415
+
+        mine = os.fstat(fd)
+        if limit_bytes <= 0 or mine.st_size <= limit_bytes or not stat.S_ISREG(mine.st_mode):
+            return False
+        if not fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_APPEND:
+            return False
+        target = os.stat(path)
+        if (target.st_dev, target.st_ino) != (mine.st_dev, mine.st_ino):
+            return False
+        import shutil  # noqa: PLC0415
+
+        shutil.copyfile(path, path.with_name(path.name + ".1"))
+        os.ftruncate(fd, 0)
+        return True
+    except (ImportError, OSError):
+        return False
+
+
+async def log_keeper(path: Path, every: float = LOG_CHECK_S) -> None:
+    """Сторож размера лога (:func:`trim_log`); копирование — в потоке, цикл событий не стоит."""
+    while True:
+        await asyncio.sleep(every)
+        size = int(LOG_MAX_MB * 2**20)
+        if await asyncio.to_thread(trim_log, path, size):
+            log(f"лог перерос {LOG_MAX_MB:g} МБ — прошлое в {path.name}.1, начинаю файл заново")
+
+
 #: Микрофон заглушён «на время речи» дольше этого — что-то зависло: колонка снова слушает.
 DEAF_MAX_S = float(os.environ.get("RBX_DEAF_MAX_S", "60"))
 
@@ -1311,34 +1353,38 @@ def open_mic_fifo() -> "int | None":
 
 #: Недописанный хвост строки по fd: между заходами в цикл строка ещё может дописываться.
 _FIFO_TAIL: "dict[int, bytes]" = {}
+#: fd, у которых идёт слишком длинная строка: её остаток дочитывается и отбрасывается, сколько бы заходов это ни заняло.
+_FIFO_SKIP: set = set()
 
 
 def read_mic_fifo(fd: int) -> str:
     """Одна строка из fifo — одна фраза. Пусто, оборвано или длиннее ``MIC_FIFO_MAX`` — пустая строка.
 
     Читает по байту до перевода строки, хвост без перевода строки помнит до следующего захода: иначе
-    недописанная фраза терялась бы. Строка длиннее предела вычитывается до конца и отбрасывается целиком."""
+    недописанная фраза терялась бы. Строка длиннее предела вычитывается до конца и отбрасывается целиком — и тогда,
+    когда её дописывают частями: до 07.12 остаток такой строки, пришедший следующей записью, уходил как фраза."""
     buf = _FIFO_TAIL.pop(fd, b"")
-    while b"\n" not in buf:
+    while True:
         try:
             chunk = os.read(fd, 1)
         except BlockingIOError:
-            _FIFO_TAIL[fd] = buf  # строка ещё не дописана — вернёмся за ней на следующем заходе
+            if fd not in _FIFO_SKIP:
+                _FIFO_TAIL[fd] = buf  # строка ещё не дописана — вернёмся за ней на следующем заходе
             return ""
-        if not chunk:
-            return ""  # писатель закрыл fifo на полустроке — хвост забываем
+        if not chunk:  # писатель закрыл fifo на полустроке — хвост (и недочитанный мусор) забываем
+            _FIFO_SKIP.discard(fd)
+            return ""
+        if fd in _FIFO_SKIP:
+            if chunk == b"\n":  # мусорная строка кончилась; следующая фраза — на следующем заходе
+                _FIFO_SKIP.discard(fd)
+                return ""
+            continue
+        if chunk == b"\n":
+            return buf.decode("utf-8", "replace").strip()
         buf += chunk
-        if len(buf) > MIC_FIFO_MAX + 1:  # мусор, а не фраза: дочитать до конца строки и выбросить
-            while not buf.endswith(b"\n"):
-                try:
-                    more = os.read(fd, 1)
-                except BlockingIOError:
-                    return ""
-                if not more:
-                    return ""
-                buf = more
-            return ""
-    return buf.split(b"\n", 1)[0].decode("utf-8", "replace").strip()
+        if len(buf) > MIC_FIFO_MAX:  # мусор, а не фраза: остаток строки — выбросить
+            _FIFO_SKIP.add(fd)
+            buf = b""
 
 
 async def fifo_phrase(fd, buttons, live, updater, reporter, bt, mic, hfp, stand, chat) -> bool:
@@ -1473,6 +1519,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     Keys(asyncio.get_running_loop(), buttons.on_key, buttons.on_hold, setup.BUG_HOLD_S)
     await start_setup(stand, mic, ring, buttons)
     asyncio.ensure_future(deaf_watchdog(mic, live, lambda: bool(hfp and hfp.in_call)))
+    asyncio.ensure_future(log_keeper(setup.LOG_PATH))  # лог в /tmp (ОЗУ) не растёт без предела
     fifo = open_mic_fifo()  # None, пока нет явного RBX_MIC_FIFO: живой хост не меняется (#5027)
     announce_start(live, version)
     live.refresh_offline(delay=8.0)  # пока сеть есть — досинтезировать фразы на случай, когда её не будет
