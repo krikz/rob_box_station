@@ -1254,21 +1254,35 @@ async def one_turn(voice: Voice, args: argparse.Namespace) -> None:
         stand.close()
 
 
-async def first_heard(chain_task: asyncio.Future, sprint_task: asyncio.Future):
-    """Гонка цепочки STT и быстрого запасного: первый удачный ответ; отказ одного — ждём другого."""
+async def first_heard(chain_task: asyncio.Future, sprint_task: asyncio.Future,
+                      empty_wait_s: float = station_stt.EMPTY_WAIT_S):
+    """Гонка цепочки STT и быстрого запасного: первый ответ со словами; отказ одного — ждём другого.
+
+    Пустой ответ одного — ещё не тишина: запрос второму уже ушёл, его слов ждём не дольше ``empty_wait_s``
+    (07.12 пустой ответ MiniMax на голое «Игорёк» обгонял Яндекс, и ответ Яндекса выбрасывался). Слов нет ни у кого —
+    пустой ответ; отказали оба — отказ того, кто ответил последним."""
     pending = {chain_task, sprint_task}
-    last = None
+    best, until = None, None
     while pending:
-        done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+        wait = None if until is None else max(0.0, until - time.monotonic())
+        done, pending = await asyncio.wait(pending, timeout=wait, return_when=asyncio.FIRST_COMPLETED)
+        if not done:  # второй слов не дал за отведённое — остаёмся с пустым ответом первого
+            break
         for task in done:
-            last = task.result()
-            if last.ok:
+            heard = task.result()
+            if heard.ok and heard.text:
                 for other in pending:  # проигравший досчитает в своём потоке, результат не нужен
                     other.add_done_callback(lambda t: t.exception())
                 if task is sprint_task:  # заметки цепочки уже в логе (Voice.hear), у гонщика — свои
-                    log(f"STT гонка: первым {last.provider} ({last.seconds:.2f} с)")
-                return last
-    return last
+                    log(f"STT гонка: первым {heard.provider} ({heard.seconds:.2f} с)")
+                return heard
+            if heard.ok and (best is None or not best.ok):
+                best, until = heard, time.monotonic() + empty_wait_s  # пусто: лучше отказа, хуже слов
+            elif not heard.ok and (best is None or not best.ok):
+                best = heard
+    for other in pending:
+        other.add_done_callback(lambda t: t.exception())
+    return best
 
 
 def without_wake(text: str) -> "str | None":
