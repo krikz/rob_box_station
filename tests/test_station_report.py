@@ -162,6 +162,59 @@ def test_log_lines_take_both_files_in_order_and_skip_noise(tmp_path):
     assert lines[-1] == "ход 2.10 с: MINIMAX_API_KEY=***"
 
 
+_HEARD_LOG = (
+    "10:00:01 🎤 2.4 с → STT yandex 0.61 с: «соседка опять приходила за солью»  🔑 kws _unknown_ 0.91\n"
+    "10:00:09 🎤 1.9 с → STT minimax 1.70 с: «Игорёк, пожалуйся, что долго думаешь»  🔑 kws igorek 0.97\n"
+    "10:00:09 🔎 [1] user: '<system_context> ход мыслей вслух'\n"
+    "10:00:12 ход 3.20 с: ['Передам разработчикам.']\n"
+    "10:00:13 🔊 синтез до звука 0.63 с: «Передам разработчикам.»\n"
+)
+
+
+def test_log_lines_drop_recognised_speech_by_default(tmp_path, monkeypatch):
+    """Репозиторий публичный: то, что колонка услышала в комнате, в issue не уходит. Служебное остаётся."""
+    monkeypatch.delenv("RBX_REPORT_SPEECH", raising=False)
+    log = tmp_path / "station.log"
+    log.write_text(_HEARD_LOG, encoding="utf-8")
+
+    text = "\n".join(_reporter(tmp_path, log_paths=[log]).log_lines())
+
+    assert "соседка" not in text and "пожалуйся, что долго думаешь" not in text and "мыслей вслух" not in text
+    assert "STT yandex 0.61 с: «…»" in text and "kws igorek 0.97" in text  # кто и за сколько распознал — видно
+    assert "[1] user: '<…>'" in text
+    assert "ход 3.20 с: ['Передам разработчикам.']" in text  # ответ колонки остаётся
+
+
+def test_issue_body_and_model_facts_carry_no_overheard_speech(tmp_path, posted, monkeypatch):
+    """Оба пути жалобы (фраза кодом и тул модели) и ФАКТЫ для оформления моделью — без подслушанного."""
+    monkeypatch.delenv("RBX_REPORT_SPEECH", raising=False)
+    log = tmp_path / "station.log"
+    log.write_text(_HEARD_LOG, encoding="utf-8")
+    reporter = _reporter(tmp_path, log_paths=[log])
+
+    assert "соседка" not in reporter.facts("долго думаешь", with_log=True)
+    reporter.file("долго думаешь")
+    reporter.state_path.unlink()  # вторая жалоба без паузы
+    reporter.file_by_model("медленно отвечаешь", "медленный ответ", "Человек спросил, колонка думала 3 с.")
+
+    for call in posted:
+        body = call["payload"]["body"]
+        assert "соседка" not in body and "«…»" in body
+    assert "> долго думаешь" in posted[0]["payload"]["body"]  # сама жалоба — дословно
+    assert "> медленно отвечаешь" in posted[1]["payload"]["body"]
+
+
+def test_speech_stays_in_log_lines_when_asked(tmp_path, monkeypatch):
+    """``RBX_REPORT_SPEECH=1`` — прежнее поведение: закрытый репозиторий или разбор распознавания."""
+    monkeypatch.setenv("RBX_REPORT_SPEECH", "1")
+    log = tmp_path / "station.log"
+    log.write_text(_HEARD_LOG, encoding="utf-8")
+
+    text = "\n".join(_reporter(tmp_path, log_paths=[log]).log_lines())
+
+    assert "соседка опять приходила за солью" in text and "пожалуйся, что долго думаешь" in text
+
+
 def test_body_has_complaint_version_and_settings_without_keys(tmp_path, monkeypatch):
     monkeypatch.setenv("RBX_VOICE", "English_Jovialman")
     monkeypatch.setenv("RBX_VOLUME", "230")
@@ -291,7 +344,8 @@ def test_tool_path_builds_body_without_second_model_call(tmp_path, posted):
     body = posted[0]["payload"]["body"]
     assert posted[0]["payload"]["title"] == "колонка: логи на странице настроек"
     assert "> нельзя посмотреть логи на странице" in body and "страницы у неё нет" in body
-    assert "v0.1.9" in body and "покажи логи" in body and "кольцо кадр" not in body
+    assert "v0.1.9" in body and "кольцо кадр" not in body
+    assert "STT 1 с: «…»" in body and "покажи логи" not in body  # строка лога есть, распознанной речи в ней нет
 
 
 def test_tool_path_refusals_are_data_for_model(tmp_path, posted):
