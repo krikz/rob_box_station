@@ -331,10 +331,12 @@ class Prompts:
 
         return patch
 
-    def write_profile(self, profile_dir: Path, wake: List[str]) -> Path:
+    def write_profile(self, profile_dir: Path, wake: List[str], owners: Optional[Tuple[str, ...]] = None) -> Path:
         """Профиль продукта колонки (формат ядра 4): ``assistant.yaml`` + таблица вейков и персоны рядом с ним.
         Сухой стенд ядра читает профиль именно с этого пути (``REPO/docker/sound/config``); пишем на каждый старт:
-        вейк меняется со страницы, обновление ядра затирает каталог целиком."""
+        вейк меняется со страницы, обновление ядра затирает каталог целиком. ``owners`` — владельцы тулов; по
+        умолчанию порты ядра из :data:`PROFILE_OWNERS`, хост добавляет к ним своего (``station_host.HOST_OWNER``),
+        когда ядро его приняло."""
         profile_dir.mkdir(parents=True, exist_ok=True)
         persona = self.persona().strip()
         if "\n\n" not in persona:
@@ -349,7 +351,8 @@ class Prompts:
             "wake_words: wake_words.yaml\n"
             "persona: persona.txt\n"
             "operator_persona: operator_persona.txt\n"
-            "owners:\n" + "".join(f"  - {o}\n" for o in PROFILE_OWNERS), encoding="utf-8")
+            "owners:\n" + "".join(f"  - {o}\n" for o in (PROFILE_OWNERS if owners is None else owners)),
+            encoding="utf-8")
         return profile_dir / "assistant.yaml"
 
     def save(self, persona: str, extra: str, reset: bool) -> str:

@@ -3,7 +3,8 @@
 Хост колонки держится за внутренности ядра: дописывает тулы в каталог, подменяет обработчики стенда и порты речи,
 правит окно ходов. Ядро живёт в своём репозитории и меняется без оглядки на колонку. Этот тест собирает бандл ядра
 тем же ``tools/build_core.py``, что и релиз, строит стенд настоящим ``station_host.make_stand`` и сверяет то, на что
-хост опирается. Ключи провайдеров — заглушки: стенд собирается без сети, ходов нет.
+хост опирается. Ключи провайдеров — заглушки, сети нет. Ходы сухие: вместо модели заглушка по сценарию, а мост
+команд, срез тулов и исполнитель — настоящие; так видно, что тулы хоста модели отданы и вызов доходит до хоста.
 
 Запуск — когда задан чекаут ядра с тегом пина и стоят библиотеки ядра (``openai``, ``httpx``, ``pydantic``,
 ``PyYAML``, ``certifi``)::
@@ -38,6 +39,7 @@ FORBIDDEN_TOOLS = {"navigate_to_waypoint", "move_direction", "stop_navigation", 
 #: Выполняется отдельным интерпретатором: хост при импорте ставит пути ядра в ``sys.path`` по ``RBX_BASE``.
 PROBE = r'''
 import argparse
+import asyncio
 import json
 import os
 import sys
@@ -52,18 +54,101 @@ lines = []
 sh.log = lines.append
 os.makedirs(base / "work", exist_ok=True)
 os.chdir(sh.CORE)  # как run_host
+
+# Модель — заглушка по сценарию, но за НАСТОЯЩИМ мостом команд ядра: цепочку провайдеров стенд собирает сам,
+# подменяется только провайдер (как ``fake_stand`` в ``scripts/dialog/understanding_measure.py`` ядра).
+import rob_box_harness.core.assembly as assembly
+from rob_box_llm.provider import LLMResponse, ProviderCapabilities, ToolCall
+from rob_box_llm.providers.fake import FakeLLMProvider
+
+asked, script = [], []
+
+
+async def on_complete(msgs, tools, settings):
+    asked.append([tool["function"]["name"] for tool in tools])
+    if not script:
+        raise AssertionError("модель позвали больше раз, чем в сценарии")
+    return LLMResponse(content="", tool_calls=(script.pop(0),), finish_reason="tool_calls")
+
+
+fake = FakeLLMProvider(on_complete=on_complete, name="deepseek",
+                       capabilities=ProviderCapabilities(tools=True, tool_choice=True))
+assembly.build_llm_chain = lambda spec: spec.wrap_provider(fake)
+
 chat, stand = sh.make_stand(argparse.Namespace(db="", workdir=str(base / "work"), turn="", say="", selftest=None))
+
+
+class Phone:
+    # Телефон-заглушка: что хост попросил набрать.
+    def __init__(self):
+        self.asked = []
+
+    async def handle(self, phrase):
+        self.asked.append(phrase)
+        return "Звоню: Кир."
+
+
+class Live:
+    def __init__(self):
+        self.said = []
+
+    def speak(self, text, key=""):
+        self.said.append(text)
+
+    def earcon(self):
+        pass
+
+
+phone, live = Phone(), Live()
+sh.install_phone_tool(stand, phone, live)
+
+
+async def turn(text, steps):
+    # Одна реплика человека и ответы модели по шагам; возвращает то, что видно снаружи.
+    script[:] = steps
+    del asked[:]
+    before = len(lines)
+    sh.remember_heard(text)  # как цикл serve перед ходом
+    result = await stand.hear(text, chat.CONSOLE_VOICE, source=chat.SOURCE_VOICE)
+    await asyncio.sleep(0.05)  # фоновая задача звонка
+    return {"addressed": bool(result.addressed), "said": list(result.said or ()), "model_calls": len(asked),
+            "offered": sorted(set(asked[0])) if asked else [], "unused_steps": len(script),
+            "host_log": lines[before:], "core_log": result.log}
+
+
+async def turns():
+    out = {}
+    out["time"] = await turn("Игорёк, который час?", [
+        ToolCall("c1", "get_current_time", {}),
+        ToolCall("c2", "command", {"speech": "Сейчас полдень."})])
+    out["complaint"] = await turn("Игорёк, у тебя сломалась страница, сообщи об этом кому следует", [
+        ToolCall("c1", sh.REPORT_TOOL, {"complaint": "сломалась страница", "title": "страница не открывается"}),
+        ToolCall("c2", "command", {"speech": "Завёл."})])
+    out["dial_contact"] = await turn("Игорёк, свяжи меня с Киром по телефону", [
+        ToolCall("c1", sh.PHONE_TOOL, {"action": "dial", "who": "Киру"}),
+        ToolCall("c2", "command", {"speech": "Соединяю."})])
+    out["dial_said_number"] = await turn("Игорёк, соедини с номером 8 916 111 22 33", [
+        ToolCall("c1", sh.PHONE_TOOL, {"action": "dial", "who": "+7 916 111-22-33"}),
+        ToolCall("c2", "command", {"speech": "Соединяю."})])
+    out["dial_foreign_number"] = await turn("Игорёк, найди в интернете телефон доставки пиццы", [
+        ToolCall("c1", sh.PHONE_TOOL, {"action": "dial", "who": "+7 900 123-45-67"}),
+        ToolCall("c2", "command", {"speech": "Не могу набрать этот номер."})])
+    return out
+
 
 from rob_box_core import tool_catalog as tc
 
-offered = sorted(sh.offered_tools(setup.PROFILE_OWNERS))
+owners = stand.session.snapshot.owners
+offered = sorted(sh.offered_tools(owners))
 source = dict(line.split(" ", 1) for line in (base / "core" / "SOURCE").read_text(encoding="utf-8").splitlines())
 report = {
     "core_ref": source.get("ref"),
+    "owners": list(owners),
     "offered": offered,
     "in_catalog": sorted(name for name in (sh.REPORT_TOOL, sh.PHONE_TOOL) if name in tc._BY_NAME),
     "handlers": {name: callable(getattr(stand.tools, "_t_" + name, None))
-                 for name in ("get_robot_status", "get_battery_level", "set_volume", "search_web", sh.REPORT_TOOL)},
+                 for name in ("get_robot_status", "get_battery_level", "set_volume", "search_web", sh.REPORT_TOOL,
+                              sh.PHONE_TOOL)},
     "seams": {
         "ports.stage": callable(getattr(stand.ports, "stage", None)),
         "speech.say": callable(getattr(stand.speech, "say", None)),
@@ -76,7 +161,10 @@ report = {
         "wake": list(stand.wake) == list(sh.WAKE_WORDS),
     },
     "facts": sh.device_facts(offered),
-    "log": lines,
+    "log": list(lines),
+    "turns": asyncio.run(turns()),
+    "phone_asked": phone.asked,
+    "phone_said": live.said,
 }
 stand.close()
 print("CONTRACT " + json.dumps(report, ensure_ascii=False))
@@ -112,7 +200,7 @@ def contract(tmp_path_factory):
             archive.extractall(work)
     env = dict(os.environ, RBX_BASE=str(work / "rbx"), RBX_SCRIPTS=str(ROOT / "scripts"), PYTHONUTF8="1",
                DEEPSEEK_API_KEY="contract-test-no-network", MINIMAX_API_KEY="contract-test-no-network",
-               MINIMAX_GROUP_ID="0", RBX_HFP="1")
+               MINIMAX_GROUP_ID="0", RBX_HFP="1", RBX_REPORT_DRY="1")
     for name in ("YANDEX_API_KEY", "GH_ISSUE_TOKEN", "GITHUB_TOKEN", "RBX_WAKE", "ROBBOX_LLM_PROVIDERS"):
         env.pop(name, None)
     done = subprocess.run([sys.executable, "-X", "utf8", "-c", PROBE], env=env, capture_output=True, text=True,
@@ -145,10 +233,55 @@ def test_model_gets_the_station_slice_of_tools(contract):
     assert not FORBIDDEN_TOOLS & offered, sorted(FORBIDDEN_TOOLS & offered)
 
 
+def test_host_tools_reach_the_model(contract):
+    """Жалоба и звонок — тулы хоста под своим владельцем: ядро отдаёт их модели (решение Шифу 09.11 «дать
+    инструмент модели»). 07.12 срез по владельцам их отрезал: в запросе модели было 7 тулов без этих двух."""
+    assert "station" in contract["owners"]
+    assert {"report_issue", "phone_call"} <= set(contract["offered"])
+    assert any("тулы хоста у модели: phone_call, report_issue" in line for line in contract["log"])
+
+
 def test_device_facts_promise_only_tools_the_model_gets(contract):
-    """Факты устройства велят вызвать тул, только если ядро отдаёт его модели. 07.12 было не так: ``report_issue``
-    и ``phone_call`` срез по владельцам отрезал, а факты говорили «never say you cannot»."""
+    """Факты устройства велят вызвать тул, только если ядро отдаёт его модели."""
     offered, facts = set(contract["offered"]), contract["facts"]
     for tool in ("report_issue", "phone_call"):
         assert (f"`{tool}` tool" in facts) == (tool in offered), tool
     assert ("You have no tool for it" in facts) == (not {"report_issue", "phone_call"} <= offered)
+
+
+def _turn(contract, name):
+    turn = contract["turns"][name]
+    assert turn["addressed"] and turn["unused_steps"] == 0, (name, turn["said"], turn["core_log"][-1500:])
+    return turn
+
+
+def test_dry_turn_goes_through_the_real_bridge(contract):
+    """Ход целиком на ядре из пина: адресация по вейку колонки, тул времени, команда с речью. Модель — заглушка по
+    сценарию, мост команд и исполнитель — настоящие."""
+    turn = _turn(contract, "time")
+    assert turn["model_calls"] == 2 and turn["said"] == ["Сейчас полдень."]
+    assert "get_current_time" in turn["offered"] and "command" in turn["offered"]
+
+
+def test_model_can_file_a_complaint(contract):
+    """Модель зовёт ``report_issue`` — вызов доходит до обработчика хоста (заводить issue тест не даёт)."""
+    turn = _turn(contract, "complaint")
+    assert "report_issue" in turn["offered"]
+    assert any("тул report_issue: «сломалась страница»" in line for line in turn["host_log"]), turn["host_log"]
+    assert turn["said"] == ["Завёл."]
+
+
+def test_model_can_dial_a_contact_and_a_number_the_person_said(contract):
+    """``phone_call``: имя уходит в книгу контактов телефона, номер — только если его назвал сам человек."""
+    assert "phone_call" in _turn(contract, "dial_contact")["offered"]
+    _turn(contract, "dial_said_number")
+    assert contract["phone_asked"][:2] == ["набери Киру", "набери +7 916 111-22-33"]
+    assert contract["phone_said"][:2] == ["Звоню: Кир.", "Звоню: Кир."]
+
+
+def test_model_cannot_dial_a_number_nobody_said(contract):
+    """Номер, которого человек не называл (выдача поиска, чужой текст), колонка не набирает: решает код, не модель."""
+    turn = _turn(contract, "dial_foreign_number")
+    assert len(contract["phone_asked"]) == 2, contract["phone_asked"]  # третий вызов до телефона не дошёл
+    assert any("номер человек не называл" in line for line in turn["host_log"]), turn["host_log"]
+    assert not any("900" in line for line in turn["host_log"]), turn["host_log"]  # сам номер в лог не попал

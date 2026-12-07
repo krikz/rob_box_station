@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import audioop  # в 3.12 ещё есть (удалён в 3.13); numpy на колонке нет
+import collections
 import io
 import json
 import os
@@ -605,6 +606,22 @@ def install_llm_hedge(hedge_s: float = HEDGE_S) -> None:
 #: Живое состояние колонки для инструментов статуса (кнопки и хост его обновляют).
 STATION_STATE = {"volume": int(VOLUME), "mic_muted": False, "started": time.time()}
 
+#: Последние реплики человека, ушедшие модели (время, текст): по ним тул звонка сверяет номер — ``number_was_said``.
+#: Только в памяти процесса: двадцать реплик, не старше ``HEARD_KEEP_S``.
+HEARD: "collections.deque" = collections.deque(maxlen=20)
+HEARD_KEEP_S = 600.0
+
+
+def remember_heard(text: str) -> None:
+    """Запомнить реплику человека перед ходом модели."""
+    HEARD.append((time.monotonic(), text))
+
+
+def recently_heard(keep_s: float = HEARD_KEEP_S) -> list:
+    """Реплики человека за последние ``keep_s`` секунд, от старых к новым."""
+    edge = time.monotonic() - keep_s
+    return [text for at, text in HEARD if at >= edge]
+
 
 #: Живые примеры для модели ключевых слов (``training/kws``): ``pos`` / ``neg`` / ``miss`` — ``station_kws``.
 #: Каталог на ``/data`` (``/tmp`` — в ОЗУ).
@@ -970,6 +987,65 @@ REPORT_TOOL_PARAMETERS = {
 }
 
 
+#: Владелец тулов, которые даёт сам хост колонки (жалоба, звонок): порта с таким именем в таблице ядра нет.
+HOST_OWNER = "station"
+
+
+def adopt_host_tools(tools, owner: str = HOST_OWNER) -> bool:
+    """Дать тулам хоста владельца в таблицах ядра: без владельца срез тулов (ADR-0167 Ш1в) не отдаёт их модели.
+
+    07.12 на живой колонке модель получала 7 тулов без ``report_issue`` и ``phone_call``, хотя хост дописал их в
+    каталог: ядро отдаёт модели только тулы владельцев профиля (``agents.tools_for`` → ``owners.owned_tools``), а у
+    дописанных владельца не было. Решение Шифу 09.11 «дать инструмент модели» перестало исполняться.
+
+    Таблицы ядра неизменяемые, поэтому — как и каталог в :func:`register_tool` — подменяются целиком: порт ``owner``
+    в ``owners.TOOL_OWNERS`` / ``OWNERS`` / ``_OWNER_OF``, копия ``OWNERS`` в ``profile`` (он сверяет ``owners``
+    профиля со своим списком) и сброс кэша ``_owned``. Удалось — ``True``, и владельца можно писать в профиль.
+    Ядро другое и подмена не легла — таблицы возвращаются как были и ``False``: хост живёт как до правки, тулов у
+    модели нет, факты устройства говорят «это делает код, скажи человеку слова». На настоящем ядре это проверяет
+    ``tests/test_core_contract.py``.
+    TODO: место этому — ядро: способ объявить тул продукта с владельцем (ADR-0167 §2.4).
+    """
+    from types import MappingProxyType  # noqa: PLC0415
+
+    ow, swapped = None, []
+    try:
+        from rob_box_dialog import owners as ow  # noqa: PLC0415
+        from rob_box_dialog import profile as pf  # noqa: PLC0415
+
+        table = dict(ow.TOOL_OWNERS)
+        table[owner] = tuple(dict.fromkeys(tuple(table.get(owner, ())) + tuple(tools)))
+        owner_of = {tool: port for port, owned in table.items() for tool in owned}
+        for module, name, value in ((ow, "TOOL_OWNERS", MappingProxyType(table)), (ow, "OWNERS", tuple(table)),
+                                    (ow, "_OWNER_OF", MappingProxyType(owner_of)), (pf, "OWNERS", tuple(table))):
+            swapped.append((module, name, getattr(module, name)))  # нет такого имени — ядро другое, см. except
+            setattr(module, name, value)
+        ow._owned.cache_clear()  # noqa: SLF001
+        if not set(tools) <= set(ow.owned_tools((owner,))) or any(ow.owner_of(tool) != owner for tool in tools):
+            raise RuntimeError("таблицы ядра подмену не приняли")
+        return True
+    except Exception as exc:  # noqa: BLE001 — без тулов модели колонка работает, без старта — нет
+        for module, name, value in reversed(swapped):
+            setattr(module, name, value)
+        forget = getattr(getattr(ow, "_owned", None), "cache_clear", None)
+        if forget:
+            forget()  # срез не должен запомнить порт, которого уже нет
+        log(f"🧰 владелец «{owner}» тулам хоста не дан ({type(exc).__name__}: {exc}) — модель их не увидит")
+        return False
+
+
+def number_was_said(number: str, heard) -> bool:
+    """Номер, который модель просит набрать, человек называл сам: ``heard`` — его реплики (или одна строкой).
+
+    Сверка по цифрам, от длинных номеров — последние десять, чтобы «8 916…» и «+7 916…» совпали. Решает код
+    (ADR-0148): номер из выдачи поиска или из чужого текста колонка набирать не должна. Номер, который распознавание
+    отдало словами («восемь девятьсот…»), не сверить — отказ: кодовая команда «набери …» такой тоже не набирает."""
+    digits = "".join(ch for ch in number if ch.isdigit())
+    tail = digits[-10:] if len(digits) >= 10 else digits
+    said = [heard] if isinstance(heard, str) else list(heard)
+    return bool(tail) and any(tail in "".join(ch for ch in phrase if ch.isdigit()) for phrase in said)
+
+
 def register_tool(name: str, description: str, parameters: dict) -> bool:
     """Дописать тул модели в каталог ядра при старте (каталог неизменяемый — ``MappingProxyType``): запись,
     класс ``query`` и «виден всегда». Повторный вызов — ничего не делает."""
@@ -1014,11 +1090,22 @@ def install_phone_tool(stand, hfp, live: "LiveOut") -> None:
         action = str(args.get("action") or "")
         who = str(args.get("who") or "").strip()
         if hfp is None:
-            return False, {"status": "rejected", "reason": "unavailable", "detail": "звонки выключены (RBX_HFP=0)"}
+            return False, {"status": "rejected", "reason": "unavailable",
+                           "detail": "связь с телефоном не поднята (звонки выключены RBX_HFP=0 или хост без микрофона)"}
         phrase = {"dial": f"набери {who}", "answer": "прими", "hangup": "сбрось"}.get(action, "")
         if not phrase or (action == "dial" and not who):
             return False, {"status": "rejected", "reason": "bad_args", "detail": "кому звонить?"}
-        log(f"📞 тул {PHONE_TOOL}: {action} «{who}»")
+        # Имя идёт в книгу контактов телефона — набрать можно только того, кто там есть. Голый номер модель могла
+        # взять откуда угодно (выдача поиска, чужой текст), поэтому он должен был прозвучать от человека.
+        import station_hfp  # noqa: PLC0415
+
+        number = station_hfp.number_to_dial(phrase) if action == "dial" else ""
+        if number and not number_was_said(number, recently_heard()):
+            log(f"📞 тул {PHONE_TOOL}: номер человек не называл — не набираю")
+            return False, {"status": "rejected", "reason": "number_not_said",
+                           "detail": "набрать можно номер, который человек сам назвал цифрами, или имя из контактов"}
+        # сам номер в лог не идёт: хвост лога прикладывается к жалобам
+        log(f"📞 тул {PHONE_TOOL}: {action} «{'номер' if number else who}»")
 
         async def run() -> None:
             reply = await hfp.handle(phrase)
@@ -1098,20 +1185,31 @@ def make_stand(args: argparse.Namespace):
 
     install_llm_hedge()
     prompts = station_prompts(setup)
+    # Тулы хоста — в каталог ядра и под своего владельца: до профиля (он называет владельца) и до сборки стенда
+    # (срез тулов не должен успеть закэшироваться без них).
+    host_tools = [REPORT_TOOL] if register_report_tool() else []
+    if os.environ.get("RBX_HFP", "1").strip().lower() not in ("0", "off", "false", "no"):
+        if register_tool(PHONE_TOOL, PHONE_TOOL_DESCRIPTION, PHONE_TOOL_PARAMETERS):
+            host_tools.append(PHONE_TOOL)
+    owners = tuple(setup.PROFILE_OWNERS) + ((HOST_OWNER,) if host_tools and adopt_host_tools(host_tools) else ())
     # Профиль продукта колонки (формат ядра 4): его читает сухой стенд (robot_prompt/robot_owners ядра v0.7.2).
-    profile = prompts.write_profile(CORE / "docker" / "sound" / "config", WAKE_WORDS)
     from rob_box_dialog.profile import load_profile  # noqa: PLC0415
-    load_profile(profile)  # битый профиль — честная ошибка на старте, а не молча безымянная колонка
+    profile_dir = CORE / "docker" / "sound" / "config"
+    try:
+        load_profile(prompts.write_profile(profile_dir, WAKE_WORDS, owners))
+    except ValueError as exc:  # ProfileError ядра
+        if HOST_OWNER not in owners:
+            raise  # битый профиль — честная ошибка на старте, а не молча безымянная колонка
+        log(f"🧰 профиль с владельцем «{HOST_OWNER}» ядро не приняло ({exc}) — пишу без него, тулов хоста у модели нет")
+        owners = tuple(setup.PROFILE_OWNERS)
+        load_profile(prompts.write_profile(profile_dir, WAKE_WORDS, owners))
     if (BASE / "prompts" / "master_prompt_compact.txt").exists():
         log("⚠ prompts/master_prompt_compact.txt ядром не читается — перенеси персону в persona.txt (страница)")
     log(f"промпт: персона {'своя' if prompts.is_own() else 'заводская колонки'}"
         f"{', дополнение ' + str(len(prompts.extra().strip())) + ' знаков' if prompts.extra().strip() else ''}")
     t0 = time.time()
-    register_report_tool()  # до сборки стенда: срез тулов не должен успеть закэшироваться без него
-    if os.environ.get("RBX_HFP", "1").strip().lower() not in ("0", "off", "false", "no"):
-        register_tool(PHONE_TOOL, PHONE_TOOL_DESCRIPTION, PHONE_TOOL_PARAMETERS)
     # что из тулов хоста модель реально увидит: по этому факты устройства и говорят «вызови тул» или «скажи слова»
-    offered = offered_tools(setup.PROFILE_OWNERS)
+    offered = offered_tools(owners)
     own = sorted({REPORT_TOOL, PHONE_TOOL} & offered)
     log(f"🧰 тулы хоста у модели: {', '.join(own) if own else 'нет — жалобу и звонок делает код по словам'}")
     # Как chat.build_stand, но с нашей правкой системного промпта (дополнение + факты устройства): у консоли шов
@@ -1134,6 +1232,8 @@ def make_stand(args: argparse.Namespace):
     stand.rbx_reporter = station_report.Reporter(BASE, lambda: os.environ.get("GH_ISSUE_TOKEN", ""), log,
                                                  format_with=station_report.deepseek_formatter(log))
     install_report_tool(stand, stand.rbx_reporter)
+    if PHONE_TOOL in host_tools:
+        install_phone_tool(stand, None, None)  # у показанного модели тула всегда есть обработчик; телефон даёт serve
     log(f"ядро готово за {time.time() - t0:.1f} с (вейк: {', '.join(WAKE_WORDS)})")
     return chat, stand
 
@@ -1145,6 +1245,7 @@ async def one_turn(voice: Voice, args: argparse.Namespace) -> None:
     try:
         t1 = time.time()
         live.begin(t1)
+        remember_heard(args.turn)
         result = await stand.hear(args.turn, chat.CONSOLE_VOICE, source=chat.SOURCE_VOICE)
         log(f"ход {time.time() - t1:.2f} с, адресовано={result.addressed} ({result.reason}): {result.said}")
         await live.drain()
@@ -1401,6 +1502,7 @@ async def fifo_phrase(fd, buttons, live, updater, reporter, bt, mic, hfp, stand,
     log(f"🎤 fifo: «{text}»")
     if await safe_code_command(text, live, updater, reporter, bt, mic, hfp):
         return True
+    remember_heard(text)
     try:
         result = await asyncio.wait_for(stand.hear(text, chat.CONSOLE_VOICE, source=chat.SOURCE_VOICE),
                                         TURN_TIMEOUT_S)
@@ -1577,6 +1679,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 mic.flush()
                 continue
             log(f"🧠 окно до хода: записей {len(stand.engine.log.window())}, токенов {stand.engine.log.tokens()}")
+            remember_heard(text)  # реплика человека — тулу звонка для сверки номера
             try:
                 result = await asyncio.wait_for(stand.hear(text, chat.CONSOLE_VOICE, source=chat.SOURCE_VOICE),
                                                 TURN_TIMEOUT_S)

@@ -77,6 +77,15 @@ def call_command(text: str, active: bool = False) -> Tuple[str, str]:
     return "", ""
 
 
+def number_to_dial(text: str) -> str:
+    """Номер, который фраза звонка велит набрать напрямую, мимо книги контактов; ``""`` — в ней имя или это не набор.
+
+    Тот же разбор, что в :meth:`Hfp.handle` (``call_command`` и правило номера), поэтому «номер 8 900…» и
+    «мне +7 900…» здесь тоже номера. По ответу хост решает, пускать ли номер, который просит набрать модель."""
+    action, who = call_command(text)
+    return who if action == "dial" and _NUMBER_RE.match(who) else ""
+
+
 def _stem(word: str) -> str:
     """«Киру», «Кира», «Киром» → «кир»: падеж русского имени срезается грубо (окончание 1–3 буквы)."""
     w = word.lower().replace("ё", "е")
