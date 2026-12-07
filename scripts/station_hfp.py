@@ -51,14 +51,22 @@ _ANSWER_RE = re.compile(r"(?i)\b(?:прими|ответь|возьми\s+тру
 _HANGUP_RE = re.compile(r"(?i)\b(?:сбрось|положи\s+трубку|отбой|заверши\s+звонок|повесь\s+трубку|отклони|сбросить)\b")
 _REDIAL_RE = re.compile(r"(?i)\b(?:перезвони|повтори\s+(?:звонок|номер))\b")
 _NUMBER_RE = re.compile(r"^[+\d][\d\s\-()]{4,}$")
+#: Слова, по которым «прими» и «сбрось» — про звонок, а не про разговор («ответь на звонок», «сбрось вызов»).
+_CALL_NOUN_RE = re.compile(r"(?i)\b(?:трубк\w*|звон\w*|вызов\w*)")
 
 
-def call_command(text: str) -> Tuple[str, str]:
-    """Фраза после вейка → (``dial``/``answer``/``hangup``/``redial``/``""``, кому)."""
+def call_command(text: str, active: bool = False) -> Tuple[str, str]:
+    """Фраза после вейка → (``dial``/``answer``/``hangup``/``redial``/``""``, кому).
+
+    ``active`` — телефон звонит или идёт разговор: тогда «прими» и «сбрось» — про звонок в любой фразе. Без звонка
+    это команда, только когда она голая («прими», «отбой») или в ней названы трубка, звонок, вызов. Иначе обычная
+    речь уходила в звонок, а не модели: «ответь на вопрос…», «прими к сведению…», «сбрось настройки…» (07.12) —
+    колонка 8 с искала телефон и отвечала «Телефон не подключён как гарнитура»."""
     text = " ".join((text or "").split()).strip(" .,!?")
-    if _HANGUP_RE.search(text):
+    about_call = active or len(text.split()) <= 1 or bool(_CALL_NOUN_RE.search(text))
+    if about_call and _HANGUP_RE.search(text):
         return "hangup", ""
-    if _ANSWER_RE.search(text):
+    if about_call and _ANSWER_RE.search(text):
         return "answer", ""
     if _REDIAL_RE.search(text):
         return "redial", ""
@@ -523,7 +531,7 @@ class Hfp:
     async def handle(self, text: str) -> Optional[str]:
         """Команда звонка во фразе (вейк уже снят) → фраза колонке (``""`` — сделано, сказать нечего);
         не команда — ``None``."""
-        action, who = call_command(text)
+        action, who = call_command(text, active=bool(self.ringing or self.in_call))
         if not action:
             return None
         try:

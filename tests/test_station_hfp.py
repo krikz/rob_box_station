@@ -26,6 +26,34 @@ def test_call_command_forms():
     assert h.call_command("набери") == ("", "")
 
 
+def test_call_words_in_ordinary_speech_are_not_call_commands():
+    """Звонка нет: «ответь», «прими», «сбрось», «отбой» в обычной фразе — не команда звонка, фраза идёт модели."""
+    for phrase in ("ответь на вопрос, сколько будет дважды два", "прими к сведению, что завтра дождь",
+                   "ответь мне честно", "ответь мне", "сбрось настройки громкости", "отбой, я передумал"):
+        assert h.call_command(phrase) == ("", ""), phrase
+
+
+def test_bare_and_named_call_words_stay_commands():
+    """Голая команда и фраза, где названы трубка, звонок или вызов, — команда звонка и без звонка у колонки:
+    телефон может звонить, а колонка об этом не знает (Hands-Free отпущен на время разговора)."""
+    for phrase in ("прими", "ответь", "принять", "ответь на звонок", "прими вызов, пожалуйста", "подними трубку"):
+        assert h.call_command(phrase) == ("answer", ""), phrase
+    for phrase in ("сбрось", "отбой", "отклони", "сбрось звонок", "заверши звонок", "повесь трубку", "отклони вызов"):
+        assert h.call_command(phrase) == ("hangup", ""), phrase
+
+
+def test_call_words_are_commands_while_phone_rings_or_talks():
+    """Телефон звонит или идёт разговор — «прими» и «сбрось» про звонок в любой фразе."""
+    assert h.call_command("ответь, пожалуйста", active=True) == ("answer", "")
+    assert h.call_command("прими уже", active=True) == ("answer", "")
+    assert h.call_command("сбрось его, я занят", active=True) == ("hangup", "")
+
+
+def test_dial_survives_a_call_word_before_it():
+    """«Сбрось» без звонка не съедает просьбу позвонить в той же фразе."""
+    assert h.call_command("сбрось настройки и позвони маме") == ("dial", "маме")
+
+
 def test_parse_cpbr():
     assert h.parse_cpbr('+CPBR: 12,"+79161234567",145,"Кир Петров"') == ("+79161234567", "Кир Петров")
     assert h.parse_cpbr("+CPBS: \"ME\",1,2") is None
@@ -186,6 +214,23 @@ def test_handle_dials_found_contact_and_asks_on_ambiguity():
     assert asyncio.run(hfp.handle("набери маму")) == "Звоню: Мама."
     assert asyncio.run(hfp.handle("прими")) == ""
     assert asyncio.run(hfp.handle("расскажи анекдот")) is None
+
+
+def test_handle_leaves_ordinary_speech_to_the_model_until_phone_rings():
+    """Без звонка «ответь на вопрос…» телефону не уходит (``None`` — дальше решает ход); звонит — это «принять»."""
+    hfp, _ = _hfp()
+    hfp.at = _FakeAt()
+
+    async def attach():
+        return True
+
+    hfp.attach = attach
+    assert asyncio.run(hfp.handle("ответь на вопрос, сколько будет дважды два")) is None
+    assert asyncio.run(hfp.handle("сбрось настройки громкости")) is None
+    assert hfp.at.asked == []
+    hfp.ringing = "Мама"
+    assert asyncio.run(hfp.handle("ответь, пожалуйста")) == ""
+    assert hfp.at.asked == ["ATA"]
 
 
 def test_watchdog_ends_call_when_phone_lists_no_calls(monkeypatch):
