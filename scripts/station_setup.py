@@ -57,6 +57,9 @@ RING_STYLES = {"color": "разноцветное", "alice": "как у Алис
 VOICES = {"": "по умолчанию", "Russian_ReliableMan": "Надёжный мужчина", "Russian_BrightHeroine": "Яркая героиня",
           "Russian_AttractiveGuy": "Обаятельный парень", "Russian_AmbitiousWoman": "Целеустремлённая женщина",
           "English_Jovialman": "Весельчак"}  # голос Саши у робота: каталог MiniMax английский, русский читает
+#: Вейк-слово — буквы, цифры, дефис и пробел. Скобка или кавычка (опечатка в поле) — слово, которого STT никогда не
+#: выдаст; до 07.12 оно ещё и ломало профиль ядра на следующем старте.
+_WAKE_WORD_RE = re.compile(r"[\w\- ]+")
 
 
 # ---------------------------------------------------------------- Improv: пакеты
@@ -188,6 +191,9 @@ def check_settings(form: Dict[str, str]) -> Dict[str, str]:
     wake = [w.strip().lower() for w in form.get("wake", "").split(",") if w.strip()]
     if not wake or any(len(w) < 3 or len(w) > 20 for w in wake):
         raise ValueError("вейк: слова через запятую, каждое 3–20 букв")
+    odd = [w for w in wake if not _WAKE_WORD_RE.fullmatch(w)]
+    if odd:
+        raise ValueError(f"вейк: в слове «{odd[0]}» лишние знаки — только буквы, цифры, дефис и пробел")
     out["RBX_WAKE"] = ",".join(wake)
     for key, name, lo, hi in (("volume", "RBX_VOLUME", 60, 255), ("led", "RBX_LED", 0, 255)):
         value = form.get(key, "").strip()
@@ -213,9 +219,23 @@ def read_env(path: Path) -> Dict[str, str]:
     return dict(line.split("=", 1) for line in lines if "=" in line and not line.lstrip().startswith("#"))
 
 
+def check_keys(form: Dict[str, str]) -> Dict[str, str]:
+    """Ключи из формы, которые надо записать: только имена из ``KEY_NAMES`` и непустые значения.
+
+    Перенос строки или другой управляющий знак в значении — ``ValueError``. Значение пишется в ``.env`` одной
+    строкой, и до 07.12 запрос с ``%0A`` внутри ключа дописывал туда вторую, чужую переменную — её потом читал хост.
+    """
+    changes = {k: v.strip() for k, v in form.items() if k in KEY_NAMES and v.strip()}
+    for name, value in changes.items():
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise ValueError(f"{name}: в значении перенос строки или управляющий знак")
+    return changes
+
+
 def update_env(path: Path, changes: Dict[str, str]) -> List[str]:
-    """Заменить или дописать ключи в ``.env`` (права 0600 сохраняются); пустое значение — ключ не трогать."""
-    changes = {k: v.strip() for k, v in changes.items() if k in KEY_NAMES and v.strip()}
+    """Заменить или дописать ключи в ``.env`` (права 0600 сохраняются); пустое значение — ключ не трогать.
+    Значение с переносом строки — ``ValueError`` (:func:`check_keys`), файл не меняется."""
+    changes = check_keys(changes)
     if not changes:
         return []
     lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
@@ -258,6 +278,13 @@ DEFAULT_OPERATOR_PERSONA = """You are the operator agent of this speaker.
 #: ``install_station_tools``). Движение, лицо и камера у колонки нет — их портов нет в срезе, модель этих тулов не
 #: видит вовсе (ADR-0160 §8 К3; честнее отказа вызовом — 07.11 колонка отвечала «никого в кадре», ADR-0167 §2.4).
 PROFILE_OWNERS = ("speech", "memory", "clock", "web", "battery")
+
+
+def yaml_word(word: str) -> str:
+    """Слово для списка YAML. Кириллица идёт как есть — файл получается прежним байт в байт. Всё остальное —
+    строкой в кавычках: без них ``yes`` YAML читает как истину, ``123`` — как число, а ``[друг`` и ``'эй`` не
+    разбираются вовсе, и хост с таким профилем не стартует (07.12, ``ProfileError`` ядра v0.7.13)."""
+    return word if re.fullmatch(r"[а-яё]+", word) else json.dumps(word, ensure_ascii=False)
 
 
 class Prompts:
@@ -312,7 +339,7 @@ class Prompts:
         (profile_dir / "persona.txt").write_text(persona + "\n", encoding="utf-8")
         (profile_dir / "operator_persona.txt").write_text(DEFAULT_OPERATOR_PERSONA, encoding="utf-8")
         (profile_dir / "wake_words.yaml").write_text(
-            "personality:\n" + "".join(f"  - {w}\n" for w in wake) + "operator: []\n", encoding="utf-8")
+            "personality:\n" + "".join(f"  - {yaml_word(w)}\n" for w in wake) + "operator: []\n", encoding="utf-8")
         (profile_dir / "assistant.yaml").write_text(
             "format: 4\n"
             "name: Игорёк\n"
@@ -636,9 +663,24 @@ onchange="this.form.submit()">полный лог (после маскировк
 # ---------------------------------------------------------------- HTTP
 
 
+def foreign_origin(headers: Optional[Dict[str, str]]) -> bool:
+    """Запрос пришёл со страницы ДРУГОГО сайта: браузер ставит ``Origin``, и он не совпал с ``Host`` колонки.
+
+    Без ``Origin`` (не браузер, или своя страница в браузере, который его не шлёт) — не чужой: дальше решают окно
+    кнопки и пауза. Так отсекается страница в браузере человека из той же сети, которая молча шлёт ``POST`` колонке.
+    """
+    origin = (headers or {}).get("origin", "").strip()
+    if not origin:
+        return False
+    host = (headers or {}).get("host", "").strip().lower()
+    return origin == "null" or not host or urllib.parse.urlsplit(origin).netloc.lower() != host
+
+
 class SettingsServer:
     """Страница настроек: ``GET /`` — формы; ``POST /save`` (основное), ``/prompt`` (промпт), ``/wifi`` (сеть).
-    Любая запись — только в окно после нажатия любой кнопки колонки (``Auth``)."""
+    Запись настроек — только в окно после нажатия любой кнопки колонки (``Auth``). «Завести баг» (``/bug``,
+    ``/bug/hold``, issue #30) кнопки не требует, но ничего не публикует чаще паузы жалоб (``station_report.GAP_S``).
+    Любой ``POST`` с чужой страницы (:func:`foreign_origin`) — отказ."""
 
     BODY_MAX = 262144  # промпт кириллицей в urlencoded раздувается ×6
 
@@ -656,6 +698,7 @@ class SettingsServer:
         self.base = base or Path(os.environ.get("RBX_BASE", "/data/opt/rbx"))
         self.log_path = log_path or LOG_PATH
         self.token = token or self._issue_token
+        self._bug_at = 0.0  # когда со страницы последний раз завели баг — для паузы
 
     def _issue_token(self) -> str:
         """Токен для issue: окружение, иначе ``.env`` (права 600). На страницу и в репозиторий не попадает."""
@@ -676,7 +719,7 @@ class SettingsServer:
             size = int(headers.get("content-length", "0") or 0)
             if 0 < size <= self.BODY_MAX:
                 body = await asyncio.wait_for(reader.readexactly(size), 20)
-            status, page = await self._handle(method, target, body)
+            status, page = await self._handle(method, target, body, headers)
         except (asyncio.TimeoutError, asyncio.IncompleteReadError, ValueError, asyncio.LimitOverrunError):
             status, page = "400 Bad Request", "bad request"
         data = page.encode("utf-8")
@@ -700,16 +743,20 @@ class SettingsServer:
         settings = {**current, **load_settings(self.settings_path)}
         return render_page(settings, read_env(self.env_path), note, self.prompts, await self._wifi_info())
 
-    async def _handle(self, method: str, target: str, body: bytes) -> Tuple[str, str]:
+    async def _handle(self, method: str, target: str, body: bytes,
+                      headers: Optional[Dict[str, str]] = None) -> Tuple[str, str]:
+        if method == "POST" and foreign_origin(headers):
+            self.log(f"⚙ POST {target.split('?')[0]} с чужой страницы ({(headers or {}).get('origin', '')}) — отказ")
+            return "403 Forbidden", "Запрос с чужой страницы отклонён."
         if method == "GET" and target.split("?")[0] == "/":
             return "200 OK", await self._page()
         if method == "GET" and target.split("?")[0] == "/log":
             query = urllib.parse.parse_qs(target.partition("?")[2])
             return "200 OK", render_log(self.log_path, query.get("all") == ["1"])
         if target.split("?")[0] == "/bug":
-            return self._bug(method, target, body)
+            return await self._bug(method, target, body)
         if target.split("?")[0] == "/bug/hold":
-            return self._bug_hold(method)
+            return await self._bug_hold(method)
         if method != "POST" or target not in ("/save", "/prompt", "/wifi"):
             return "404 Not Found", "not found"
         form = {k: v[0] for k, v in urllib.parse.parse_qs(body.decode("utf-8"), keep_blank_values=True).items()}
@@ -721,12 +768,21 @@ class SettingsServer:
             return "400 Bad Request", await self._page(f"Не сохранено: {exc}")
         return "200 OK", await self._page(note)
 
-    def _bug(self, method: str, target: str, raw: bytes) -> Tuple[str, str]:
-        """``GET /bug`` — предпросмотр (ничего не публикует); ``POST /bug`` — создать issue и показать итог."""
+    def _bug_pause(self) -> str:
+        """Фраза отказа, если со страницы только что завели баг: пауза та же, что между голосовыми жалобами.
+        Без неё любой в сети заводил issue в публичном репозитории токеном колонки сколько угодно раз подряд."""
+        import station_report  # noqa: PLC0415
+
+        left = station_report.GAP_S - (time.time() - self._bug_at)
+        return f"Только что завёл баг, подожди {int(left) + 1} с." if left > 0 else ""
+
+    async def _bug(self, method: str, target: str, raw: bytes) -> Tuple[str, str]:
+        """``GET /bug`` — предпросмотр (ничего не публикует); ``POST /bug`` — создать issue и показать итог.
+        Лог и сеть — в потоке: GitHub отвечает секунды, а цикл событий держит кольцо, очередь речи и кнопки."""
         if method == "GET":
             query = urllib.parse.parse_qs(target.partition("?")[2])
             everything = query.get("all") == ["1"]
-            title, body = bug_draft(self.log_path, self.base, everything)
+            title, body = await asyncio.to_thread(bug_draft, self.log_path, self.base, everything)
             return "200 OK", render_bug(title, body, everything)
         if method != "POST":
             return "404 Not Found", "not found"
@@ -735,23 +791,39 @@ class SettingsServer:
         everything = form.get("all") == "1"
         if not title or not body.strip():
             return "400 Bad Request", render_bug(title, body, everything, "Не заведено: пустой заголовок или текст.")
-        note, url = file_bug(self.token(), title, body)
+        pause = self._bug_pause()
+        if pause:
+            return "429 Too Many Requests", render_bug(title, body, everything, f"Не заведено: {pause}")
+        note, url = await asyncio.to_thread(file_bug, self.token(), title, body)
+        if note.startswith("Завёл"):
+            self._bug_at = time.time()
         self.log(f"📮 {note}" + (f" {url}" if url else ""))
         return "200 OK", render_bug(title, body, everything, note, url)
 
-    def _bug_hold(self, method: str) -> Tuple[str, str]:
+    async def _bug_hold(self, method: str) -> Tuple[str, str]:
         """Удержание ссылки «Завести баг»: тот же ``file_bug``, хвост лога на этот момент. Короткого пути нет —
         страница шлёт POST только когда полоска дошла до порога."""
         if method != "POST":
             return "404 Not Found", "not found"
-        note, url = file_bug_from_hold(self.log_path, self.base, self.token())
+        pause = self._bug_pause()
+        if pause:
+            return "429 Too Many Requests", f"Не заведено: {pause}"
+        note, url = await asyncio.to_thread(file_bug_from_hold, self.log_path, self.base, self.token())
+        if note.startswith("Завёл"):
+            self._bug_at = time.time()
         self.log(f"📮 удержание: {note}" + (f" {url}" if url else ""))
         text = note + (f" {url}" if url else "")
         return ("200 OK" if note.startswith("Завёл") else "502 Bad Gateway"), text
 
     def _save(self, form: Dict[str, str]) -> str:
         new = check_settings(form)
-        self.settings_path.write_text(json.dumps(new, ensure_ascii=False, indent=1), encoding="utf-8")
+        check_keys(form)  # до записи: негодный ключ не должен оставить настройки сохранёнными наполовину
+        # Дополняем файл, а не заменяем: в нём живут и настройки, которых нет в форме (RBX_KWS_DECIDE,
+        # RBX_WINDOW_TOKENS, ROBBOX_LLM_PROVIDERS…), — до 07.12 «Сохранить» их молча стирало.
+        merged = {**load_settings(self.settings_path), **new}
+        tmp = self.settings_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(merged, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, self.settings_path)
         keys = update_env(self.env_path, form)
         self.log(f"⚙ настройки сохранены со страницы; ключи: {', '.join(keys) or 'без изменений'}")
         self.on_saved(new, keys)
