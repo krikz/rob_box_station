@@ -108,11 +108,13 @@ async def turn(text, steps):
     script[:] = steps
     del asked[:]
     before = len(lines)
+    del stand.tools.calls[:]  # журнал исполненных тулов стенда — с чистого листа, чтобы видеть только этот ход
     sh.remember_heard(text)  # как цикл serve перед ходом
     result = await stand.hear(text, chat.CONSOLE_VOICE, source=chat.SOURCE_VOICE)
     await asyncio.sleep(0.05)  # фоновая задача звонка
     return {"addressed": bool(result.addressed), "said": list(result.said or ()), "model_calls": len(asked),
             "offered": sorted(set(asked[0])) if asked else [], "unused_steps": len(script),
+            "executed": [name for name, _args in stand.tools.calls],  # кто бы ни позвал: модель или код ядра
             "host_log": lines[before:], "core_log": result.log}
 
 
@@ -133,6 +135,11 @@ async def turns():
     out["dial_foreign_number"] = await turn("Игорёк, найди в интернете телефон доставки пиццы", [
         ToolCall("c1", sh.PHONE_TOOL, {"action": "dial", "who": "+7 900 123-45-67"}),
         ToolCall("c2", "command", {"speech": "Не могу набрать этот номер."})])
+    # Обычные вопросы, в которых есть слово-название звука («принтер») и просьба показать: модель отвечает словами.
+    out["sound_word"] = await turn("Игорёк, как подключить принтер к ноутбуку?", [
+        ToolCall("c1", "command", {"speech": "Поставь драйвер."})])
+    out["show_word"] = await turn("Игорёк, расскажи анекдот и покажи анимацию", [
+        ToolCall("c1", "command", {"speech": "Колобок повесился."})])
     return out
 
 
@@ -157,6 +164,7 @@ report = {
         and callable(getattr(stand.engine.log, "tokens", None)),
         "session.snapshot.voice.applied": hasattr(stand.session.snapshot.voice, "applied"),
         "stand.hear": callable(getattr(stand, "hear", None)),
+        "stand.tools.calls": isinstance(getattr(stand.tools, "calls", None), list),
         "chat.CONSOLE_VOICE/SOURCE_VOICE": hasattr(chat, "CONSOLE_VOICE") and hasattr(chat, "SOURCE_VOICE"),
         "wake": list(stand.wake) == list(sh.WAKE_WORDS),
     },
@@ -277,6 +285,22 @@ def test_model_can_dial_a_contact_and_a_number_the_person_said(contract):
     _turn(contract, "dial_said_number")
     assert contract["phone_asked"][:2] == ["набери Киру", "набери +7 916 111-22-33"]
     assert contract["phone_said"][:2] == ["Звоню: Кир.", "Звоню: Кир."]
+
+
+def test_core_code_runs_only_tools_the_station_owns(contract):
+    """Код ядра не исполняет тулы владельцев, которых у колонки нет (ADR-0167 §2.4), — как и модель их не видит.
+
+    С ядра v0.7.22 код подкладывает в команду модели ``play_sound`` по слову-названию звука в реплике человека
+    (``siren_ask``: «принтер», «лифт», «сигнал», «звонок», «капли»…), с v0.7.30 — ``play_animation`` по «покажи»
+    (``speech_show``), и на владельцев профиля не смотрит. Колонка перед ответом на вопрос про принтер говорила бы
+    «Звук robot_work_1 не сыграл.», на «расскажи анекдот и покажи анимацию» — «Не вышло.». Пока это не поправлено
+    в ядре, пин выше v0.7.21 поднимать нельзя: этот тест на таком ядре красный."""
+    slice_ = set(contract["offered"])
+    for name, turn in contract["turns"].items():
+        foreign = [tool for tool in turn["executed"] if tool not in slice_]
+        assert not foreign, f"ход «{name}»: ядро исполнило тулы вне среза колонки {foreign}, сказано {turn['said']}"
+    assert _turn(contract, "sound_word")["said"] == ["Поставь драйвер."]
+    assert _turn(contract, "show_word")["said"] == ["Колобок повесился."]
 
 
 def test_model_cannot_dial_a_number_nobody_said(contract):
