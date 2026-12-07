@@ -32,3 +32,42 @@ jobs:
         run: |
           python -m pip install --quiet "pytest>=8,<10"
           python -m pytest tests -q
+
+  core-contract:
+    # Хост колонки на ядре диалога из пина scripts/core_ref.txt: бандл собирает тот же tools/build_core.py, что и
+    # релиз, стенд строит настоящий station_host.make_stand, дальше сверяются швы и срез тулов
+    # (tests/test_core_contract.py). Библиотеки — тех же версий, что в рунтайме колонки (tools/runtime.lock).
+    # Ключи провайдеров — заглушки: стенд собирается без сети, ходов нет.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Тег ядра
+        id: core
+        run: echo "ref=$(head -1 scripts/core_ref.txt | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          repository: krikz/rob_box_dialog_core
+          ref: ${{ steps.core.outputs.ref }}
+          path: core-src
+          fetch-depth: 1
+          lfs: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Библиотеки рунтайма колонки
+        run: |
+          grep -v '^#' tools/runtime.lock | awk '$1 != "python" {print $1}' > runtime-requirements.txt
+          cat runtime-requirements.txt
+          python -m pip install --quiet --no-deps -r runtime-requirements.txt
+          python -m pip install --quiet "pytest>=8,<10"
+
+      - name: Контракт с ядром
+        env:
+          RBX_CORE_REPO: ${{ github.workspace }}/core-src
+          RBX_CONTRACT_REQUIRED: "1"
+        run: python -m pytest tests/test_core_contract.py -q -rs

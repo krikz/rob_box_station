@@ -751,12 +751,56 @@ def wifi_now() -> dict:
     return {"ssid": status.get("ssid", ""), "ip": status.get("ip_address", "")}
 
 
-def device_facts() -> str:
+#: Агент ядра, которым говорит колонка: «Личность» (голос в динамик), а не оператор и не чат.
+STATION_AGENT = "personality"
+
+
+def offered_tools(owners) -> frozenset:
+    """Тулы, которые ядро отдаст модели колонки при владельцах её профиля (``agents.tools_for``).
+
+    Нужны фактам устройства. 07.12 в запросе модели на живой колонке было 7 тулов без ``report_issue`` и
+    ``phone_call``: срез по владельцам (ADR-0167 Ш1в) отрезает тулы, которые хост дописал в каталог, — у них нет
+    владельца. Факты при этом велели ими пользоваться («never say you cannot»). Узнать срез не вышло (другое ядро,
+    другие имена) — пусто: обещать тул, которого у модели нет, хуже, чем промолчать о том, который есть.
+    """
+    try:
+        from rob_box_dialog import agents  # noqa: PLC0415
+
+        return frozenset(agents.tools_for(agents.agent_spec(STATION_AGENT), tuple(owners)))
+    except Exception as exc:  # noqa: BLE001 — справка для промпта не должна ронять старт хоста
+        log(f"🧰 срез тулов у ядра не узнать ({type(exc).__name__}: {exc}) — в фактах устройства тулов хоста нет")
+        return frozenset()
+
+
+def device_facts(offered=()) -> str:
     """Факты устройства в промпт (ADR-0148: факт строит код, модель произносит). 07.11 модель на «какой у тебя адрес»
-    отвечала «не знаю», не вызывая ``get_robot_status``. Адрес меняется со сменой Wi-Fi — тогда хост перезапускается."""
+    отвечала «не знаю», не вызывая ``get_robot_status``. Адрес меняется со сменой Wi-Fi — тогда хост перезапускается.
+
+    ``offered`` — тулы, которые модель на самом деле получит (:func:`offered_tools`). Про жалобу и звонок факты
+    говорят «вызови тул», только если тул ей виден; иначе — честно: это делает код по таким-то словам, скажи их
+    человеку и не говори, что сделал сам."""
     net = wifi_now()
     port = os.environ.get("RBX_HTTP_PORT", "8080")
     page = f"http://{net['ip']}:{port}/" if net["ip"] else "нет (нет сети)"
+    if REPORT_TOOL in offered:
+        report = ("- Complaints and bug reports for your developers: you CAN file them yourself with the "
+                  "`report_issue` tool (a GitHub issue with your log). Use it when the person asks to complain, "
+                  "report a bug or pass something to the developers — never say you cannot. Never use it on your "
+                  "own initiative.\n")
+    else:
+        report = ("- Complaints and bug reports for your developers: your code (not you) files a GitHub issue with "
+                  "your log when the person says «Игорёк, пожалуйся, что …», «Игорёк, заведи баг, …» or «Игорёк, "
+                  "передай разработчикам, что …». You have no tool for it: if asked, tell the person these exact "
+                  "words, and never say that you filed, saved or passed a complaint yourself.\n")
+    if PHONE_TOOL in offered:
+        phone = ("- Phone calls go through the person's phone by Bluetooth: use the `phone_call` tool (dial / answer "
+                 "/ hangup). Never say «звоню» or «набираю» without calling it — 09.11 you said «Звоню Киру» and "
+                 "nothing was dialled. The code announces who it dials; you add nothing after the tool.\n")
+    else:
+        phone = ("- Phone calls go through the person's phone by Bluetooth, and your code (not you) makes them: "
+                 "«Игорёк, позвони маме», «Игорёк, набери <номер>», «Игорёк, прими», «Игорёк, сбрось». You have no "
+                 "tool for it: if asked to call, tell the person these exact words, and never say «звоню» or "
+                 "«набираю» — 09.11 you said «Звоню Киру» and nothing was dialled.\n")
     return (f"- Wi-Fi network: {net['ssid'] or 'none'}; IP address: {net['ip'] or 'none'}.\n"
             f"- Settings page (keys, prompt, Wi-Fi, voice): {page}. Saving needs the Alice button press first.\n"
             "- Say an IP address by its number groups, as people read it aloud (10.1.1.13 → «десять, один, один, "
@@ -764,13 +808,7 @@ def device_facts() -> str:
             "- Your code (not you) handles these phrases; if asked, tell the person the exact words: «Игорёк, проверь "
             "обновление» (tells what is new), «Игорёк, обновись» (installs it), «Игорёк, включи блютуз» (music from a "
             "phone).\n"
-            "- Complaints and bug reports for your developers: you CAN file them yourself with the `report_issue` tool "
-            "(a GitHub issue with your log). Use it when the person asks to complain, report a bug or pass something "
-            "to the developers — never say you cannot. Never use it on your own initiative.\n"
-            "- Phone calls go through the person's phone by Bluetooth: use the `phone_call` tool (dial / answer / "
-            "hangup). Never say «звоню» or «набираю» without calling it — 09.11 you said «Звоню Киру» and nothing "
-            "was dialled. The code announces who it dials; you add nothing after the tool.\n"
-            + JOKE_RULES)
+            + report + phone + JOKE_RULES)
 
 
 #: Анекдоты (Шифу 09.11: «Игорёк рассказывает не смешные анекдоты»). Живут в коде, а не в промпте колонки: промпт
@@ -1072,6 +1110,10 @@ def make_stand(args: argparse.Namespace):
     register_report_tool()  # до сборки стенда: срез тулов не должен успеть закэшироваться без него
     if os.environ.get("RBX_HFP", "1").strip().lower() not in ("0", "off", "false", "no"):
         register_tool(PHONE_TOOL, PHONE_TOOL_DESCRIPTION, PHONE_TOOL_PARAMETERS)
+    # что из тулов хоста модель реально увидит: по этому факты устройства и говорят «вызови тул» или «скажи слова»
+    offered = offered_tools(setup.PROFILE_OWNERS)
+    own = sorted({REPORT_TOOL, PHONE_TOOL} & offered)
+    log(f"🧰 тулы хоста у модели: {', '.join(own) if own else 'нет — жалобу и звонок делает код по словам'}")
     # Как chat.build_stand, но с нашей правкой системного промпта (дополнение + факты устройства): у консоли шов
     # system_patch, PROMPT_DIR в ядре v0.7.2 выпилен.
     providers = llm_chain()
@@ -1079,7 +1121,7 @@ def make_stand(args: argparse.Namespace):
     try:
         stand = chat.dm.build_real_stand(providers, Path(args.workdir), None, variant="A", memory_path=memory,
                                          clock=dry_stand.LiveClock(),
-                                         system_patch=prompts.system_patch(device_facts()), role_voices=True)
+                                         system_patch=prompts.system_patch(device_facts(offered)), role_voices=True)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     except RuntimeError as exc:
