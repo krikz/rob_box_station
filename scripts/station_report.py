@@ -6,6 +6,10 @@
 Не прошло — уходит шаблон кодом, жалоба не теряется. Значения ключей маскируются (:func:`mask_secrets`),
 содержимое ``.env`` в тело не попадает.
 
+Репозиторий публичный, поэтому из строк лога вырезается и распознанная речь (:func:`keep_speech`): то, что колонка
+услышала в комнате, в issue не публикуется — то же правило, что у кнопки «Завести баг» (#30). Сама жалоба — слова,
+которые человек попросил передать, — приводится дословно.
+
 Токен отдельный от обновлений: ``GH_ISSUE_TOKEN`` с правом ``Issues: Read and write`` только на ``REPO``.
 ``GITHUB_TOKEN`` (обновления, [station_update](station_update.py)) колонке не нужен вовсе.
 """
@@ -80,6 +84,15 @@ def mask_secrets(text: str) -> str:
     for pattern in _SECRET_PATTERNS:
         text = pattern.sub(lambda m: f"{m.group(1)}={MASK}" if m.groups() else MASK, text)
     return text
+
+
+def keep_speech() -> bool:
+    """Оставлять ли распознанную речь в строках лога, которые уходят в issue. По умолчанию — нет.
+
+    До 07.12 голосовая жалоба публиковала хвост лога как есть: строки ``🎤 … «фраза»`` — всё, что колонка услышала
+    в комнате до жалобы, в том числе не ей сказанное. ``RBX_REPORT_SPEECH=1`` возвращает прежнее поведение — для
+    закрытого репозитория (``RBX_REPORT_REPO``) или разбора распознавания; читается при каждой жалобе."""
+    return os.environ.get("RBX_REPORT_SPEECH", "0").strip().lower() in ("1", "on", "true", "yes")
 
 
 def report_command(text: str) -> Tuple[str, str]:
@@ -207,7 +220,8 @@ class Reporter:
         }
 
     def log_lines(self) -> List[str]:
-        """Значимые строки обоих файлов лога (старый прогон, потом текущий), секреты замаскированы."""
+        """Значимые строки обоих файлов лога (старый прогон, потом текущий); секреты замаскированы, распознанная
+        речь вырезана (:func:`keep_speech`)."""
         lines: List[str] = []
         for path in self.log_paths:
             try:
@@ -215,6 +229,10 @@ class Reporter:
             except OSError:
                 continue
         marked = [mask_secrets(line.rstrip()) for line in lines if any(k in line for k in MARKERS)]
+        if not keep_speech():
+            import station_setup  # noqa: PLC0415  (маска реплик — одна на жалобы и страницу)
+
+            marked = [station_setup.mask_speech(line) for line in marked]
         return marked[-MAX_LINES:]
 
     def excerpt(self) -> str:
