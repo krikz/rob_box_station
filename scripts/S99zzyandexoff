@@ -11,7 +11,8 @@ off() {
     killall maind 2>/dev/null
     sleep 5
   done
-  echo "$(date) yandex off: $(ps | grep -cE 'quasar_launcher2|maind --' ) left" >> "$LOG"
+  # grep -v grep: без него в счёт попадал сам grep, и лог при каждой загрузке писал «1 left» при заглушённой Алисе
+  echo "$(date) yandex off: $(ps | grep -v grep | grep -cE 'quasar_launcher2|maind --' ) left" >> "$LOG"
 }
 case "$1" in
   start) [ -f "$MARK" ] && ( sleep 20; off ) </dev/null >/dev/null 2>&1 & ;;

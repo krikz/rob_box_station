@@ -7,9 +7,12 @@
 
 import asyncio
 import hashlib
+import os
 import sys
 import types
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_host as sh  # noqa: E402
@@ -749,3 +752,43 @@ def test_safe_code_command_passes_the_answer_through(monkeypatch):
     monkeypatch.setattr(sh, "code_command", not_a_command)
 
     assert asyncio.run(sh.safe_code_command("игорёк, который час", None, None, None, None, None)) is False
+
+
+# ---------------------------------------------------------------- лог в /tmp не растёт без предела (ревью 07.12)
+
+
+def _log_fd(path, flags):
+    pytest.importorskip("fcntl", reason="лог колонки — Linux")
+    return os.open(path, os.O_WRONLY | os.O_CREAT | flags, 0o600)
+
+
+def test_trim_log_moves_the_past_aside_and_keeps_appending(tmp_path):
+    """Лог перерос предел: прошлое — в ``.1``, файл с нуля, следующая строка ложится в начало (без дыры)."""
+    log = tmp_path / "station.log"
+    fd = _log_fd(log, os.O_APPEND)
+    try:
+        os.write(fd, b"x" * 2000)
+        assert sh.trim_log(log, 1000, fd) is True
+        assert (tmp_path / "station.log.1").read_bytes() == b"x" * 2000 and log.stat().st_size == 0
+        os.write(fd, b"next line\n")
+        assert log.read_bytes() == b"next line\n"
+        assert sh.trim_log(log, 1000, fd) is False  # под пределом — не трогаем
+    finally:
+        os.close(fd)
+
+
+def test_trim_log_leaves_alone_a_log_it_cannot_safely_cut(tmp_path):
+    """Не на дозапись (запуск руками через ``>``) или stdout — другой файл: обрезка оставила бы дыру или чужой лог."""
+    log, other = tmp_path / "station.log", tmp_path / "other.log"
+    plain = _log_fd(log, 0)
+    elsewhere = _log_fd(other, os.O_APPEND)
+    try:
+        os.write(plain, b"x" * 2000)
+        os.write(elsewhere, b"y" * 2000)
+        assert sh.trim_log(log, 1000, plain) is False
+        assert sh.trim_log(log, 1000, elsewhere) is False
+        assert log.stat().st_size == 2000 and other.stat().st_size == 2000
+        assert not (tmp_path / "station.log.1").exists()
+    finally:
+        os.close(plain)
+        os.close(elsewhere)

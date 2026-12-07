@@ -10,21 +10,29 @@ LOG=/tmp/station.log
 PIDF=/tmp/rbx_host_loop.pid
 # Хост ждёт глушения Алисы: S99zzyandexoff спит 20 с и 30 с добивает quasar_launcher2/maind.
 DELAY=${DELAY:-60}
+# Хост, проживший столько секунд, — здоров: счёт падений подряд начинается заново.
+STABLE_S=${STABLE_S:-600}
 
 loop() {
   echo $$ > "$PIDF"
   sleep "$DELAY"
-  n=0
+  n=0  # номер старта — для лога
+  f=0  # падений подряд — для паузы
   while [ -f "$MARK" ] && [ "$(cat "$PIDF" 2>/dev/null)" = "$$" ]; do
     n=$((n + 1))
     [ -f "$LOG" ] && mv -f "$LOG" "$LOG.1"
     echo "$(date) rbxhost: старт #$n" > "$LOG"
+    t0=$(date +%s)
     cd "$DIR" && TZ=CET-1 "$PY" -X utf8 -u station_host.py --db "$DIR/station_memory.db" >> "$LOG" 2>&1 < /dev/null
     rc=$?
     echo "$(date) rbxhost: выход rc=$rc" >> "$LOG"
     killall arecord aplay 2>/dev/null
     # Частые падения подряд (нет сети, битые ключи) — не молотить облако: пауза растёт до 5 мин.
-    s=$((n * 10)); [ "$s" -gt 300 ] && s=300
+    # Растёт она только на падениях ПОДРЯД: раньше считались все старты с загрузки, и тридцатое падение за месяц
+    # здоровой работы ждало те же 5 минут, что и тридцатое подряд.
+    [ $(( $(date +%s) - t0 )) -ge "$STABLE_S" ] && f=0
+    f=$((f + 1))
+    s=$((f * 10)); [ "$s" -gt 300 ] && s=300
     sleep "$s"
   done
   # pid-файл — только свой: при restart старый цикл, уходя, стирал файл нового, и тот не поднимал хост после падения

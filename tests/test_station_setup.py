@@ -575,3 +575,39 @@ def test_failed_bug_does_not_start_the_pause(tmp_path, monkeypatch):
 
     assert asyncio.run(server._handle("POST", "/bug/hold", b""))[0] == "502 Bad Gateway"
     assert asyncio.run(server._handle("POST", "/bug/hold", b""))[0] == "200 OK"
+
+
+def test_factory_persona_file_is_not_own(tmp_path):
+    """``install.sh`` кладёт заводскую персону файлом. Файл с заводским текстом — не «своя»: иначе лог и страница
+    пишут «персона своя (правлена здесь)» на колонке, где её никто не трогал."""
+    prompts = ss.Prompts(tmp_path)
+    assert prompts.is_own() is False  # файла нет
+    (tmp_path / ss.Prompts.PERSONA).write_text(ss.DEFAULT_PERSONA + "\n", encoding="utf-8")
+    assert prompts.is_own() is False and "заводская колонки" in ss.render_page({}, {}, prompts=prompts)
+    (tmp_path / ss.Prompts.PERSONA).write_text("You are Вася.\n\n- Говори коротко.\n", encoding="utf-8")
+    assert prompts.is_own() is True and "своя (правлена здесь)" in ss.render_page({}, {}, prompts=prompts)
+
+
+def test_repo_persona_file_is_the_factory_one():
+    """Файл, который ставит ``install.sh``, и заводская персона в коде — один текст; разойдутся — нетронутая колонка
+    снова станет «своей»."""
+    shipped = (Path(__file__).resolve().parents[1] / "prompts" / "persona.txt").read_text(encoding="utf-8")
+    assert shipped.strip() == ss.DEFAULT_PERSONA.strip()
+
+
+def test_log_page_is_rendered_off_the_event_loop(tmp_path, monkeypatch):
+    """Страница лога читает оба файла целиком и обновляется каждые 10 с — в потоке, а не в цикле событий."""
+    import asyncio
+    import threading
+
+    seen = []
+
+    def render(path, everything=False):
+        seen.append(threading.current_thread())
+        return "ok"
+
+    monkeypatch.setattr(ss, "render_log", render)
+    server = _server(tmp_path)
+
+    assert asyncio.run(server._handle("GET", "/log?all=1", b"")) == ("200 OK", "ok")
+    assert seen and seen[0] is not threading.main_thread()
