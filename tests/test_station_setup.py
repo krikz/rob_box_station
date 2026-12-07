@@ -418,3 +418,160 @@ def test_log_page_hold_does_not_fire_before_threshold():
     assert 'fetch("/bug/hold"' in page
     assert f"var hold={ss.BUG_HOLD_S:.0f}*1000" in page
     assert "if(k>=1 && !fired)" in page  # до порога (k<1) запрос не уходит
+
+
+# ---------------------------------------------------------------- защита страницы (ревью 07.12)
+
+
+@pytest.mark.parametrize("word", ["[друг", "'эй", '"эй"', "эй: ты", "#бро", "эй!"])
+def test_check_settings_rejects_wake_with_punctuation(word):
+    """Скобка, кавычка, двоеточие в вейке — опечатка: такого слова STT не выдаст. Отказ словами, а не «сохранено»."""
+    with pytest.raises(ValueError, match="лишние знаки"):
+        ss.check_settings({"wake": f"игорёк, {word}", "volume": "230", "led": "60", "voice": ""})
+
+
+def test_wake_words_yaml_quotes_everything_but_plain_cyrillic(tmp_path):
+    """Кириллица — как раньше, байт в байт; остальное — в кавычках. До правки ``[друг`` и ``'эй`` из ``RBX_WAKE``
+    давали профиль, который ядро не читает (``ProfileError`` — хост не стартует), а ``yes`` и ``123`` меняли тип."""
+    words = ["игорёк", "yes", "123", "[друг", "'эй", "igor", "эй ты"]
+    ss.Prompts(tmp_path / "own").write_profile(tmp_path / "prof", words)
+
+    text = (tmp_path / "prof" / "wake_words.yaml").read_text(encoding="utf-8")
+
+    assert text == ('personality:\n  - игорёк\n  - "yes"\n  - "123"\n  - "[друг"\n  - "\'эй"\n  - "igor"\n'
+                    '  - "эй ты"\noperator: []\n')
+
+
+def test_wake_words_yaml_reads_back_as_the_same_strings(tmp_path):
+    yaml = pytest.importorskip("yaml")  # в CI PyYAML не ставится — там текст файла сверяет тест выше
+    words = ["игорёк", "yes", "no", "null", "123", "[друг", "'эй", 'ко"вычка', "эй: ты", "#бро", "igor"]
+    ss.Prompts(tmp_path / "own").write_profile(tmp_path / "prof", words)
+
+    loaded = yaml.safe_load((tmp_path / "prof" / "wake_words.yaml").read_text(encoding="utf-8"))
+
+    assert loaded == {"personality": words, "operator": []}
+
+
+def test_update_env_refuses_line_break_in_key(tmp_path):
+    """Значение ключа — одна строка ``.env``: перенос внутри вписывал вторую, чужую переменную."""
+    env = tmp_path / ".env"
+    env.write_text("DEEPSEEK_API_KEY=old\n", encoding="utf-8")
+
+    for value in ("sk-new\nHTTPS_PROXY=http://10.1.1.99:8080", "sk-new\rX=1", "sk\x00new"):
+        with pytest.raises(ValueError, match="перенос строки"):
+            ss.update_env(env, {"DEEPSEEK_API_KEY": value})
+
+    assert env.read_text(encoding="utf-8") == "DEEPSEEK_API_KEY=old\n"
+    assert ss.update_env(env, {"DEEPSEEK_API_KEY": "  sk-new  "}) == ["DEEPSEEK_API_KEY"]  # пробелы по краям — не беда
+    assert ss.read_env(env) == {"DEEPSEEK_API_KEY": "sk-new"}
+
+
+_FORM = {"wake": "игорёк", "volume": "200", "led": "60", "voice": "", "ring": "color"}
+
+
+def _server(tmp_path, saved=None, token="tok"):
+    return ss.SettingsServer(tmp_path / "settings.json", tmp_path / ".env", ss.Auth(),
+                             lambda new, keys: (saved if saved is not None else []).append((new, keys)),
+                             lambda *a: None, base=tmp_path, log_path=_bug_log(tmp_path), token=lambda: token)
+
+
+def test_save_keeps_settings_that_are_not_in_the_form(tmp_path):
+    """«Сохранить» дополняет ``settings.json``: настройки, которых нет в форме, остаются (раньше стирались)."""
+    import json
+
+    saved = []
+    server = _server(tmp_path, saved)
+    server.settings_path.write_text(json.dumps({"RBX_WAKE": "старый", "RBX_KWS_DECIDE": "1",
+                                                "ROBBOX_LLM_PROVIDERS": "deepseek"}), encoding="utf-8")
+
+    assert server._save(dict(_FORM)) == "Сохранено."
+
+    data = json.loads(server.settings_path.read_text(encoding="utf-8"))
+    assert data["RBX_KWS_DECIDE"] == "1" and data["ROBBOX_LLM_PROVIDERS"] == "deepseek"
+    assert data["RBX_WAKE"] == "игорёк" and data["RBX_VOLUME"] == "200"
+    assert saved == [(ss.check_settings(_FORM), [])]  # хосту уходят только поля формы, как раньше
+
+
+def test_save_with_bad_key_changes_nothing(tmp_path):
+    """Негодный ключ отклоняется ДО записи: ни настройки, ни ``.env`` не сохраняются наполовину."""
+    saved = []
+    server = _server(tmp_path, saved)
+    server.settings_path.write_text('{"RBX_WAKE": "старый"}', encoding="utf-8")
+    server.env_path.write_text("DEEPSEEK_API_KEY=old\n", encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        server._save({**_FORM, "DEEPSEEK_API_KEY": "sk-new\nRBX_UPDATE_REPO=evil/repo"})
+
+    assert server.settings_path.read_text(encoding="utf-8") == '{"RBX_WAKE": "старый"}'
+    assert server.env_path.read_text(encoding="utf-8") == "DEEPSEEK_API_KEY=old\n" and saved == []
+
+
+@pytest.mark.parametrize("headers, foreign", [
+    (None, False),
+    ({}, False),
+    ({"host": "10.1.1.13:8080"}, False),  # не браузер или браузер без Origin — решают окно кнопки и пауза
+    ({"host": "10.1.1.13:8080", "origin": "http://10.1.1.13:8080"}, False),
+    ({"host": "Igorek.local:8080", "origin": "http://igorek.local:8080"}, False),
+    ({"host": "10.1.1.13:8080", "origin": "http://evil.example"}, True),
+    ({"host": "10.1.1.13:8080", "origin": "http://10.1.1.13"}, True),  # другой порт — другой сайт
+    ({"host": "10.1.1.13:8080", "origin": "null"}, True),
+    ({"origin": "http://10.1.1.13:8080"}, True),
+])
+def test_foreign_origin(headers, foreign):
+    assert ss.foreign_origin(headers) is foreign
+
+
+def test_post_from_foreign_page_is_refused(tmp_path, monkeypatch):
+    """Страница другого сайта в браузере человека из той же сети не заводит баг и не меняет настройки."""
+    import asyncio
+
+    posts = []
+    monkeypatch.setattr("station_report._post", lambda *a, **k: posts.append(a) or (201, {"number": 7}))
+    server = _server(tmp_path)
+    server.auth.grant()  # даже в открытое окно кнопки
+    foreign = {"host": "10.1.1.13:8080", "origin": "http://evil.example"}
+
+    for target, body in (("/bug/hold", b""), ("/bug", "title=x&body=y".encode()), ("/save", b"wake=x"),
+                         ("/prompt", b"persona=x"), ("/wifi", b"ssid=x")):
+        status, _page = asyncio.run(server._handle("POST", target, body, foreign))
+        assert status == "403 Forbidden", target
+    assert posts == [] and not server.settings_path.exists()
+
+    own = {"host": "10.1.1.13:8080", "origin": "http://10.1.1.13:8080"}
+    status, text = asyncio.run(server._handle("POST", "/bug/hold", b"", own))
+    assert status == "200 OK" and "issue номер 7" in text and len(posts) == 1
+
+
+def test_bug_from_page_is_not_filed_more_often_than_the_pause(tmp_path, monkeypatch):
+    """Со страницы баг заводится без кнопки колонки (issue #30), но не чаще паузы жалоб — иначе любой в сети
+    заводил бы issue в публичном репозитории подряд."""
+    import asyncio
+
+    posts = []
+    monkeypatch.setattr("station_report._post", lambda *a, **k: posts.append(a) or (201, {"number": len(posts)}))
+    monkeypatch.setattr(ss, "station_version", lambda repo=None: "station-test")
+    server = _server(tmp_path)
+
+    first = asyncio.run(server._handle("POST", "/bug/hold", b""))
+    second = asyncio.run(server._handle("POST", "/bug/hold", b""))
+    third = asyncio.run(server._handle("POST", "/bug", "title=Колонка:+тест&body=текст".encode()))
+
+    assert first[0] == "200 OK" and len(posts) == 1
+    assert second[0] == "429 Too Many Requests" and "подожди" in second[1]
+    assert third[0] == "429 Too Many Requests" and "подожди" in third[1]
+    assert len(posts) == 1
+
+    server._bug_at -= 3600  # пауза прошла
+    assert asyncio.run(server._handle("POST", "/bug/hold", b""))[0] == "200 OK" and len(posts) == 2
+
+
+def test_failed_bug_does_not_start_the_pause(tmp_path, monkeypatch):
+    """GitHub отказал — ничего не опубликовано, человек может сразу повторить."""
+    import asyncio
+
+    answers = [(502, {}), (201, {"number": 9})]
+    monkeypatch.setattr("station_report._post", lambda *a, **k: answers.pop(0))
+    server = _server(tmp_path)
+
+    assert asyncio.run(server._handle("POST", "/bug/hold", b""))[0] == "502 Bad Gateway"
+    assert asyncio.run(server._handle("POST", "/bug/hold", b""))[0] == "200 OK"
