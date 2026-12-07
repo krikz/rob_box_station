@@ -267,3 +267,67 @@ def test_latest_same_version_does_not_offer_install(tmp_path, monkeypatch):
     assert tag is None
     assert phrase == "Обновлений нет, у меня версия v0.2.5."
     assert su.newer_than(tag or "", "v0.2.5") is False
+
+
+# ---------------------------------------------------------------- сбой посреди установки (ревью 07.12)
+
+
+def test_install_restores_everything_when_archive_breaks_midway(tmp_path, monkeypatch):
+    """Архив сломался на третьем файле: первый возвращён из prev/, второй (новый) убран, VERSION прежняя.
+    Раньше исключение уходило наружу, и на диске оставалась смесь двух версий без сторожа отката."""
+    (tmp_path / "station_host.py").write_text("old host", encoding="utf-8")
+    (tmp_path / "station_stt.py").write_text("old stt", encoding="utf-8")
+    (tmp_path / "VERSION").write_text("v0.2.4\n", encoding="utf-8")
+    logs = []
+    up = _updater(tmp_path, monkeypatch, _tarball({"scripts/station_host.py": b"new host",
+                                                   "scripts/station_new.py": b"new module",
+                                                   "scripts/station_stt.py": b"new stt"}))
+    up.log = logs.append
+    real = tarfile.TarFile.extractfile
+
+    def broken(self, member):
+        if member.name.endswith("station_stt.py"):
+            raise tarfile.ReadError("unexpected end of data")
+        return real(self, member)
+
+    monkeypatch.setattr(tarfile.TarFile, "extractfile", broken)
+
+    phrase = up.install("v0.2.5")
+
+    assert phrase.startswith("Не смог поставить обновление") and not su.should_restart(phrase)
+    assert su.install_phrase(phrase) == phrase  # человеку говорится отказ, а не «обновляюсь»
+    assert (tmp_path / "station_host.py").read_text(encoding="utf-8") == "old host"
+    assert (tmp_path / "station_stt.py").read_text(encoding="utf-8") == "old stt"
+    assert not (tmp_path / "station_new.py").exists()
+    assert up.current() == "v0.2.4"
+    assert any("прежние файлы возвращены" in line for line in logs)
+
+
+def test_install_restores_file_whose_write_was_cut_short(tmp_path, monkeypatch):
+    """Запись оборвалась на полфайле (место кончилось): файл возвращается целиком, а не остаётся огрызком."""
+    (tmp_path / "station_host.py").write_text("old host", encoding="utf-8")
+    (tmp_path / "VERSION").write_text("v0.2.4\n", encoding="utf-8")
+    up = _updater(tmp_path, monkeypatch, _tarball({"scripts/station_host.py": b"new host, much longer"}))
+    real = Path.write_bytes
+
+    def cut(self, data):
+        if self.name == "station_host.py" and self.parent == tmp_path:
+            real(self, data[:3])
+            raise OSError(28, "No space left on device")
+        return real(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", cut)
+
+    assert up.install("v0.2.5").startswith("Не смог поставить обновление")
+    assert (tmp_path / "station_host.py").read_text(encoding="utf-8") == "old host"
+    assert up.current() == "v0.2.4"
+
+
+def test_install_refuses_corrupt_archive_without_touching_files(tmp_path, monkeypatch):
+    """Скачалось не то (обрезанный или чужой ответ): ничего не тронуто, фраза — отказ."""
+    (tmp_path / "station_host.py").write_text("old host", encoding="utf-8")
+    (tmp_path / "VERSION").write_text("v0.2.4\n", encoding="utf-8")
+    up = _updater(tmp_path, monkeypatch, b"<html>502 Bad Gateway</html>" * 50)
+
+    assert up.install("v0.2.5").startswith("Не смог поставить обновление")
+    assert (tmp_path / "station_host.py").read_text(encoding="utf-8") == "old host" and up.current() == "v0.2.4"

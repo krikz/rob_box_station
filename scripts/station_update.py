@@ -203,7 +203,11 @@ class Updater:
             return ""
 
     def install(self, tag: str) -> str:
-        """Скачать тег, отложить старое в ``prev/``, поставить новое, взвести сторожа отката."""
+        """Скачать тег, отложить старое в ``prev/``, поставить новое. Сторожа отката взводит хост при перезапуске.
+
+        Файлы пишутся по одному поверх старых. Сбой посреди (битый архив, запись не прошла) — всё, что успели
+        тронуть, возвращается (:meth:`_undo`), ``VERSION`` прежняя, фраза — отказ: до 07.12 исключение уходило
+        наружу, хост падал со смесью версий на диске, а сторож отката не взводился вовсе."""
         try:
             raw = _get(f"https://api.github.com/repos/{REPO}/tarball/{tag}", self.token(), "application/vnd.github.tar")
         except Exception as exc:  # noqa: BLE001 — сеть не роняет хост (07.11: тайм-аут codeload уронил хост)
@@ -217,25 +221,47 @@ class Updater:
         prev = self.base / "prev"
         shutil.rmtree(prev, ignore_errors=True)
         prev.mkdir()
-        placed = []
-        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:*") as tar:
-            for m in tar.getmembers():
-                rel = m.name.split("/", 1)[1] if "/" in m.name else ""
-                if not m.isfile() or not rel.startswith(UPDATED) or ".." in rel:
-                    continue
-                dest = self.base / (rel[len("scripts/"):] if rel.startswith("scripts/") else rel)
-                if dest.exists():
-                    (prev / dest.relative_to(self.base)).parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(dest, prev / dest.relative_to(self.base))
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(tar.extractfile(m).read())
-                placed.append(str(dest.relative_to(self.base)))
-        if (self.base / "VERSION").exists():
-            shutil.copy2(self.base / "VERSION", prev / "VERSION")
-        (self.base / "VERSION").write_text(tag + "\n", encoding="utf-8")
+        touched: list = []  # (файл, был ли он до установки) — в порядке записи, для отката
+        try:
+            with tarfile.open(fileobj=io.BytesIO(raw), mode="r:*") as tar:
+                for m in tar.getmembers():
+                    rel = m.name.split("/", 1)[1] if "/" in m.name else ""
+                    if not m.isfile() or not rel.startswith(UPDATED) or ".." in rel:
+                        continue
+                    dest = self.base / (rel[len("scripts/"):] if rel.startswith("scripts/") else rel)
+                    self._replace(prev, dest, tar.extractfile(m).read(), touched)
+            count = len(touched)
+            self._replace(prev, self.base / "VERSION", (tag + "\n").encode("utf-8"), touched)
+        except Exception as exc:  # noqa: BLE001 — колонка должна остаться на прежней версии, а не на смеси двух
+            self._undo(prev, touched)
+            self.log(f"⬆ {tag} не поставлена: {type(exc).__name__}: {exc} — прежние файлы возвращены")
+            return "Не смог поставить обновление: архив не распаковался. Осталась прежняя версия."
         OK_MARK.unlink(missing_ok=True)
-        self.log(f"⬆ поставлена {tag}: {len(placed)} файлов, старое — в prev/")
+        self.log(f"⬆ поставлена {tag}: {count} файлов, старое — в prev/")
         return f"Обновляюсь до {tag}, через минуту вернусь."
+
+    def _replace(self, prev: Path, dest: Path, data: bytes, touched: list) -> None:
+        """Записать файл установки: прежний — в ``prev/`` (его же берёт сторож отката), запись — в ``touched``
+        ДО записи на диск: оборванная запись тоже должна откатиться."""
+        existed = dest.exists()
+        if existed:
+            backup = prev / dest.relative_to(self.base)
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(dest, backup)
+        touched.append((dest, existed))
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+
+    def _undo(self, prev: Path, touched: list) -> None:
+        """Вернуть всё, что установка успела тронуть: прежние файлы — из ``prev/``, новые — убрать."""
+        for dest, existed in reversed(touched):
+            try:
+                if existed:
+                    shutil.copy2(prev / dest.relative_to(self.base), dest)
+                else:
+                    dest.unlink(missing_ok=True)
+            except OSError as exc:
+                self.log(f"⬆ откат: {dest.name} не вернулся: {exc}")
 
     def arm_watchdog(self) -> None:
         """Взвести сторожа отката. Зовёт хост в момент перезапуска, а не распаковка.
