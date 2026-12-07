@@ -7,6 +7,7 @@
 
 import hashlib
 import io
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -176,6 +177,7 @@ def apply_rollback(base: Path) -> None:
     subprocess.run(["sh", "-c", copy], check=True)
 
 
+@pytest.mark.skipif(shutil.which("sh") is None, reason="шаг сторожа — sh и cp (на Windows без Git Bash в PATH их нет)")
 def test_failed_start_rolls_back_and_answers(tmp_path, monkeypatch):
     """Неудачный старт: сторож v0.2.4 возвращает prev/, старый хост снова на месте, память цела."""
     installed_v024(tmp_path)
