@@ -321,6 +321,35 @@ def aplay_cmd(rate: int = TTS_RATE) -> list[str]:
     return ["aplay", "-q", "-D", "default", "-f", "S16_LE", "-r", str(rate), "-c", "1", "-t", "raw"]
 
 
+#: Когда звучал свой щелчок («услышал», отклик кнопки): начало и конец по ``time.time()``.
+_CLICK = [0.0, 0.0]
+
+
+def play_click() -> None:
+    """Проиграть щелчок и запомнить, когда он звучал: микрофон его слышит (:func:`own_click`)."""
+    with open(HEARD_PCM, "rb") as pcm:
+        subprocess.Popen(aplay_cmd(TTS_RATE), stdin=pcm)
+    now = time.time()
+    _CLICK[:] = [now, now + os.path.getsize(HEARD_PCM) / 2 / TTS_RATE]
+
+
+def own_click(started: float, seconds: float, clicked=None) -> bool:
+    """Фраза с микрофона — это свой щелчок и тишина после него, а не человек.
+
+    07.12 на ``10.1.1.13``: после голого «Игорёк» колонка щёлкает «услышал», а отвечать ей нечем — микрофон открыт.
+    Щелчок попадал в него отдельной фразой в 1,1 с (четыре раза из четырёх), уходил в распознавание и возвращался
+    пустым: лишний запрос к облаку, секунда-две до следующей фразы человека и лишняя «попытка» в счёте
+    «вейк с N-й попытки». В обычном ходе этого нет: пока колонка говорит, микрофон заглушён, после — очищен.
+
+    Свой щелчок — фраза, которая началась, пока он звучал (полсекунды в обе стороны: запуск ``aplay`` и кадры до
+    порога), и в которой нет ничего, кроме него и тишины конца фразы. Заговорил человек — фраза длиннее, и она идёт
+    в распознавание целиком, вместе со щелчком, как раньше: звук не выбрасывается."""
+    begin, end = _CLICK if clicked is None else clicked
+    if not end:
+        return False
+    return begin - 0.5 <= started <= end + 0.5 and seconds <= (end - begin) + END_SILENCE_S + 0.45
+
+
 def play(pcm: bytes, rate: int = TTS_RATE) -> None:
     subprocess.run(aplay_cmd(rate), input=pcm, check=False)
 
@@ -373,7 +402,9 @@ class Voice:
         self.stt = station_stt.SttChain.from_env()
         if not self.stt.providers:
             raise SystemExit("нет ключа STT (MINIMAX_API_KEY или YANDEX_API_KEY)")
-        log(f"STT: {' → '.join(self.stt.names())}, хедж {self.stt.hedge_s:.1f} с")
+        log(f"STT: {' → '.join(self.stt.names())}, хедж {self.stt.hedge_s:.1f} с"
+            + (f", тихую фразу усиливаю до ×{self.stt.gain_max:g}" if self.stt.gain_max > 1 else "")
+            + (f", фразу до {self.stt.short_s:g} с — запасному сразу" if self.stt.short_s > 0 else ""))
         self.limited = False
         self.proc: subprocess.Popen | None = None  # текущий aplay речи и клипа — его глушит кнопка
         self.cut = False
@@ -1645,6 +1676,9 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 continue  # фраза из fifo ушла в ту же ветку, что heard.text после STT (#5027)
             pcm = await asyncio.to_thread(vad.utterance, mic)
             t1 = time.time()
+            if own_click(t1 - len(pcm) / 2 / RATE, len(pcm) / 2 / RATE):
+                log(f"🔔 в микрофоне свой щелчок ({len(pcm) / 2 / RATE:.1f} с) — не фраза, в облако не идёт")
+                continue
             live.begin(t1)
             stt_task = asyncio.ensure_future(asyncio.to_thread(voice.hear, pcm))
             label, prob = await asyncio.to_thread(kws_score, pcm)  # 0,4 с — раньше облака
@@ -1802,8 +1836,7 @@ class LiveOut:
 
     def earcon(self) -> None:
         try:
-            with open(HEARD_PCM, "rb") as pcm:
-                subprocess.Popen(aplay_cmd(TTS_RATE), stdin=pcm)
+            play_click()
             log(f"🔔 услышал, от конца фразы {time.time() - self._t1:.2f} с")
         except OSError as exc:
             log(f"earcon не сыграл: {exc}")
@@ -2131,8 +2164,7 @@ class Keys:
 
 def click() -> None:
     """Короткий щелчок (тот же звук, что «услышал») — отклик кнопки."""
-    with open(HEARD_PCM, "rb") as pcm:
-        subprocess.Popen(aplay_cmd(TTS_RATE), stdin=pcm)
+    play_click()
 
 
 class Buttons:

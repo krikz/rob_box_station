@@ -310,3 +310,80 @@ def test_from_env_turns_the_short_rule_on(monkeypatch):
     monkeypatch.setenv("RBX_STT_SHORT_PER_HOUR", "5")
     off = st.SttChain.from_env(providers)
     assert (off.short_s, off.short_per_hour) == (0.0, 5)
+
+
+# -- тихая фраза усиливается перед облаком (07.12: на тихий звук MiniMax отвечает пусто) ---------------------------
+
+
+def _voice(peak: int, seconds: float = 0.5) -> bytes:
+    """PCM s16le: меандр с заданным пиком — «речь» нужной громкости."""
+    import array
+
+    half = [peak] * 40 + [-peak] * 40
+    samples = array.array("h", (half * (int(seconds * st.RATE) // len(half) + 1))[:int(seconds * st.RATE)])
+    return samples.tobytes()
+
+
+def _peak(pcm: bytes) -> int:
+    import array
+
+    samples = array.array("h", pcm)
+    return max(max(samples), -min(samples))
+
+
+def test_loud_brings_a_quiet_phrase_to_full_scale():
+    """Пик настоящих обращений с колонки — 850–1550 из 32767; облаку уходит звук с пиком у полной шкалы."""
+    quiet = _voice(1200)
+    amplified = st.loud(quiet)
+
+    assert len(amplified) == len(quiet)
+    assert 28500 <= _peak(amplified) <= st.GAIN_PEAK
+    assert st.seconds_of(amplified) == st.seconds_of(quiet)  # короткая фраза остаётся короткой
+
+
+def test_loud_has_a_ceiling_and_leaves_loud_and_silent_audio_alone():
+    assert _peak(st.loud(_voice(100))) == 100 * st.GAIN_MAX  # шёпот шума: не больше чем в GAIN_MAX раз
+    already = _voice(26000)
+    assert st.loud(already) is already  # и так громко
+    assert st.loud(PCM) is PCM  # тишина
+    assert st.loud(b"") == b""
+    quiet = _voice(1200)
+    assert st.loud(quiet, top=1) is quiet and st.loud(quiet, top=0) is quiet  # выключено
+
+
+def test_loud_keeps_the_wav_header_and_an_odd_tail():
+    header = b"RIFF" + b"\x01" * 40
+    amplified = st.loud(header + _voice(1200) + b"\x7f")
+
+    assert amplified[:44] == header
+    assert 28500 <= _peak(amplified[44:]) <= st.GAIN_PEAK
+
+
+def test_chain_sends_the_amplified_phrase_to_every_provider():
+    """Усиленный звук получают и цепочка, и гонщик хоста (``hear_one``); выключатель — ``gain_max``."""
+    got = {}
+
+    class _Ear:
+        def __init__(self, name):
+            self.name = name
+
+        def recognize(self, pcm):
+            got.setdefault(self.name, []).append(_peak(pcm))
+            return "игорёк"
+
+    quiet = _voice(1200, seconds=1.3)
+    chain = st.SttChain([_Ear("minimax"), _Ear("yandex")], hedge_s=5)
+    assert chain.hear(quiet).text == "игорёк" and chain.hear_one("yandex", quiet).text == "игорёк"
+    assert got["minimax"][0] >= 28500 and got["yandex"][0] >= 28500
+
+    off = st.SttChain([_Ear("minimax")], hedge_s=5, gain_max=0)
+    off.hear(quiet)
+    assert got["minimax"][-1] == 1200
+
+
+def test_from_env_reads_the_gain_ceiling(monkeypatch):
+    providers = {"minimax": _Fake("minimax", [""]), "yandex": _Fake("yandex", [""])}
+    monkeypatch.delenv("RBX_STT_GAIN_MAX", raising=False)
+    assert st.SttChain.from_env(providers).gain_max == st.GAIN_MAX == 60.0
+    monkeypatch.setenv("RBX_STT_GAIN_MAX", "0")
+    assert st.SttChain.from_env(providers).gain_max == 0

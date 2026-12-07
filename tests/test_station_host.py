@@ -401,6 +401,36 @@ def test_report_tool_handler_files_issue(monkeypatch):
     assert calls == [("нет логов на странице", "логи", "", False)]
 
 
+def test_own_click_is_not_a_phrase():
+    """07.12 на колонке: после голого «Игорёк» щелчок «услышал» попадал в открытый микрофон фразой в 1,1 с и уходил
+    в распознавание. Свой щелчок — фраза, начавшаяся при нём, в которой больше ничего нет."""
+    clicked = (100.0, 100.232)  # щелчок: 0,232 с
+
+    assert sh.own_click(99.9, 1.1, clicked) is True  # кадры до порога, щелчок, тишина конца фразы
+    assert sh.own_click(100.3, 1.3, clicked) is True  # aplay запустился не сразу
+    assert sh.own_click(99.9, 1.9, clicked) is False  # человек заговорил сразу после щелчка — фраза целиком в облако
+    assert sh.own_click(103.0, 1.1, clicked) is False  # короткая фраза через три секунды — не щелчок
+    assert sh.own_click(98.0, 1.1, clicked) is False  # началась задолго до щелчка
+    assert sh.own_click(99.9, 1.1, (0.0, 0.0)) is False  # щелчка ещё не было
+
+
+def test_play_click_remembers_when_it_sounded(monkeypatch, tmp_path):
+    clip = tmp_path / "heard.raw"
+    clip.write_bytes(b"\x00" * 11146)  # столько весит щелчок колонки: 0,232 с при 24 кГц
+    spawned = []
+    monkeypatch.setattr(sh, "HEARD_PCM", clip)
+    monkeypatch.setattr(sh.subprocess, "Popen", lambda cmd, stdin=None: spawned.append(cmd))
+    monkeypatch.setattr(sh, "_CLICK", [0.0, 0.0])
+
+    before = sh.time.time()
+    sh.click()  # отклик кнопки — тот же щелчок, что «услышал»
+
+    begin, end = sh._CLICK
+    assert spawned and spawned[0][0] == "aplay"
+    assert before <= begin <= sh.time.time() and abs((end - begin) - 0.232) < 0.001
+    assert sh.own_click(begin - 0.1, 1.1) is True and sh.own_click(begin + 5, 1.1) is False
+
+
 def test_first_heard_prefers_words_over_an_earlier_empty_answer():
     """07.12: пустой ответ MiniMax на голое «Игорёк» приходил раньше Яндекса — и слова Яндекса выбрасывались."""
     import station_stt as st
