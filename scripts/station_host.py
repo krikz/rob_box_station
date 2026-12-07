@@ -83,6 +83,9 @@ VOL_MIN, VOL_MAX, VOL_STEP = 60, 255, 25
 #: Кнопка Алисы без речи: следующая фраза в это окно адресована колонке без вейка.
 ARM_S = 8.0
 LED_BRIGHT = int(os.environ.get("RBX_LED", "255"))  # из 255; 255 — яркость анимаций Алисы
+#: Свой ``arecord`` умер сам — открыть заново через столько секунд × номер попытки, но не реже раза в
+#: ``MIC_RETRY_MAX_S`` секунд.
+MIC_RETRY_S, MIC_RETRY_MAX_S = 1.0, 30.0
 
 
 def log(msg: str) -> None:
@@ -104,11 +107,18 @@ class Mic:
     ``arecord`` не переполняется (overrun). ``muted`` — кадры выбрасываются (полудуплекс).
 
     ``released`` — микрофон отпущен (#5027): свой ``arecord`` получает SIGTERM и fd устройства закрыт, кадры не
-    читаются. Включается только явным ``RBX_MIC_FIFO`` (по умолчанию выключено — живой хост не меняется)."""
+    читаются. Включается только явным ``RBX_MIC_FIFO`` (по умолчанию выключено — живой хост не меняется).
+
+    Поток качалки переживает конец ``arecord``. Умер сам (драйвер, чужой ``killall``, занятое устройство на старте) —
+    открывается заново (:meth:`_revive`); отпущен нарочно — качалка ждёт возврата. До 07.12 исключение чтения
+    убивало поток молча: процесс хоста жил, init-цикл его не перезапускал, колонка была глуха до ручного рестарта
+    (и после ``released`` → обратно — тоже, issue #41)."""
 
     def __init__(self) -> None:
         # plughw:0,1 — PDM-микрофоны; ALSA сама отдаёт 16 кГц моно (канал 0). Резать 6 каналов и ресемплить на Питоне
         # нельзя: на A53 поток микрофона под GIL растягивал ход консоли с 3,6 до 22 с (замер 07.11).
+        self._lock = threading.Lock()  # жизнь arecord: открыть заново, отпустить, закрыть — по одному
+        self._closed = False  # хост уходит (перезапуск, выход): качалка завершается, arecord больше не поднимаем
         self.proc = self._open()
         self.state = None
         self._muted, self.muted_since = False, 0.0
@@ -117,7 +127,8 @@ class Mic:
         self.tap = None
         self._released = False  # микрофон отпущен: arecord остановлен, fd устройства закрыт (#5027)
         self.q: "queue.Queue[bytes]" = queue.Queue(maxsize=int(30 / FRAME_S))  # 30 с запаса
-        threading.Thread(target=self._pump, daemon=True).start()
+        self._thread = threading.Thread(target=self._pump, daemon=True)
+        self._thread.start()
 
     def _open(self) -> "subprocess.Popen":
         """Свой ``arecord`` на ``MIC_DEVICE``. Тот же вызов, что раньше был прямо в ``__init__``."""
@@ -136,20 +147,34 @@ class Mic:
         self._muted = bool(value)
 
     def _read(self) -> bytes:
+        proc = self.proc  # своя ссылка: пока читаем, поле могут обнулить (отпустили) или сменить (открыли заново)
+        if proc is None:
+            raise RuntimeError("arecord не запущен")
         raw = b""
         while len(raw) < FRAME_IN:
-            chunk = self.proc.stdout.read(FRAME_IN - len(raw))
+            chunk = proc.stdout.read(FRAME_IN - len(raw))
             if not chunk:
-                raise RuntimeError(f"arecord закрылся, код {self.proc.poll()}")
+                raise RuntimeError(f"arecord закрылся, код {proc.poll()}")
             raw += chunk
         return raw
 
     def _pump(self) -> None:
-        while True:
+        failures = 0
+        while not self._closed:
             if self._released:  # микрофон отпущен: своего arecord нет, читать нечего (#5027)
                 time.sleep(FRAME_S)
                 continue
-            fr = self._read()
+            try:
+                fr = self._read()
+            except (RuntimeError, ValueError, OSError) as exc:  # конец трубы, закрытый файл, сбой чтения
+                if self._closed or self._released:
+                    continue  # отпустили или уходим — чтение оборвали мы сами, это не сбой
+                failures += 1
+                self._revive(exc, failures)
+                continue
+            if failures:
+                log(f"🎤 микрофон снова читается (попыток открыть: {failures})")
+                failures = 0
             tap = self.tap
             if tap is not None:
                 tap(fr)
@@ -164,6 +189,38 @@ class Mic:
                 except queue.Empty:
                     pass
                 self.q.put_nowait(fr)
+
+    def _revive(self, exc: BaseException, failures: int) -> None:
+        """Свой ``arecord`` умер сам — открыть заново после паузы (растёт до ``MIC_RETRY_MAX_S``).
+
+        Пауза — мелкими шагами: ``released`` и ``close`` замечаются сразу. Открытие — под замком и с повторной
+        проверкой флагов: иначе качалка подняла бы ``arecord`` уже после того, как микрофон отпустили или хост
+        ушёл на перезапуск (осиротевший процесс держал бы устройство)."""
+        pause = min(MIC_RETRY_MAX_S, MIC_RETRY_S * failures)
+        if failures == 1 or failures % 10 == 0:  # не строка на каждую попытку: при занятом устройстве их сотни
+            log(f"⚠ микрофон: {exc} ({type(exc).__name__}) — открываю arecord заново через {pause:.0f} с, "
+                f"попытка {failures}")
+        deadline = time.time() + pause
+        while time.time() < deadline:
+            if self._closed or self._released:
+                return
+            time.sleep(min(0.1, pause))
+        with self._lock:
+            if self._closed or self._released:
+                return
+            dead, self.proc = self.proc, None
+            if dead is not None:
+                # добить, закрыть трубу и снять запись о процессе: иначе каждый повтор оставлял бы fd и зомби
+                for step in (dead.kill, dead.stdout.close, lambda: dead.wait(timeout=1)):
+                    try:
+                        step()
+                    except (OSError, ValueError, subprocess.TimeoutExpired):
+                        pass
+            try:
+                self.proc = self._open()
+            except OSError as open_exc:  # arecord не запустился вовсе — следующая попытка через паузу
+                if failures == 1 or failures % 10 == 0:
+                    log(f"⚠ микрофон: arecord не запустился: {open_exc}")
 
     def flush(self) -> None:
         while not self.q.empty():
@@ -183,15 +240,26 @@ class Mic:
         if not mic_fifo_path():
             raise RuntimeError("отпустить микрофон можно только с явным RBX_MIC_FIFO")
         want = bool(value)
-        if want == self._released:
-            return
-        if want:
-            self._stop()
-            self._released = True
-            self.flush()
-        else:
-            self.proc = self._open()  # тот же Popen, что в __init__
-            self._released = False
+        with self._lock:
+            if want == self._released:
+                return
+            if want:
+                self._released = True  # до остановки: чтение сейчас оборвётся, и качалка должна знать, что нарочно
+                self._stop()
+                self.flush()
+            else:
+                self.proc = self._open()  # тот же Popen, что в __init__
+                self._released = False
+
+    def close(self) -> None:
+        """Хост уходит (перезапуск, выход, конец самопроверки): качалка завершается, свой ``arecord`` убит.
+        Отпущенный микрофон (``proc is None``) — тоже годится: до 07.12 ``restart_self`` падал на нём с
+        ``AttributeError``, и перезапуска после смены ключей, промпта или сети не было."""
+        with self._lock:
+            self._closed = True
+            proc, self.proc = self.proc, None
+        if proc is not None:
+            proc.kill()
 
     def _stop(self) -> None:
         """SIGTERM своего ``arecord`` и закрытие его stdout: fd устройства отпускается."""
@@ -485,7 +553,7 @@ async def selftest(voice: Voice, phrase: str) -> None:
     await asyncio.sleep(0.5)
     stop.set()
     th.join(2)
-    mic.proc.kill()
+    mic.close()
     pcm = b"".join(frames)
     log(f"синтез {synth:.2f} с; записано {len(pcm) / 2 / RATE:.1f} с, RMS {audioop.rms(pcm, 2)}")
     t0 = time.time()
@@ -1439,8 +1507,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         ring.idle()  # что бы ни случилось в цикле, кольцо не должно остаться в «думаю»/«говорю»
         if fifo is not None:
             os.close(fifo)
-        if mic.proc is not None:  # отпущенный микрофон уже закрыт своим SIGTERM (#5027)
-            mic.proc.kill()
+        mic.close()  # отпущенный микрофон (#5027) — тоже: его arecord уже снят своим SIGTERM
         stand.close()
 
 
@@ -2082,7 +2149,7 @@ def restart_self(mic: Mic, why: str = "сменились ключи", announce:
 
     ``announce`` — сказать «Перезапускаюсь» офлайн-фразой (у обновления своя фраза — там ``False``)."""
     log(f"⚙ перезапуск хоста: {why}")
-    mic.proc.kill()
+    mic.close()
     pcm = station_offline.OfflinePhrases(OFFLINE_DIR, log).pcm("restarting") if announce else None
     if pcm:
         subprocess.run(aplay_cmd(), input=pcm, check=False, timeout=15)

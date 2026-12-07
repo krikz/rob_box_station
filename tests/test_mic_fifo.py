@@ -48,6 +48,12 @@ class _Arecord:
         # В темпе, а не мгновенно: поток качалки ``Mic._pump`` — демон и живёт до конца сессии pytest. Чтение без
         # паузы превращало его в занятой цикл: два-три таких потока, и остальные тесты того же процесса вставали
         # (07.12: полный ``pytest tests`` на ПК не закончился за 3,5 мин, 135 с процессора).
+        # Остановленный процесс — как настоящий ``arecord``: закрытый stdout бросает ``ValueError`` (issue #41),
+        # умерший процесс отдаёт конец трубы.
+        if self.closed:
+            raise ValueError("read of closed file")
+        if not self.alive:
+            return b""
         time.sleep(0.005)
         return b"\x00" * n
 
@@ -68,6 +74,16 @@ def _mic(monkeypatch) -> "tuple[sh.Mic, list]":
     monkeypatch.setattr(sh.subprocess, "Popen", popen)
     mic = sh.Mic()
     return mic, spawned
+
+
+def _wait(condition, timeout: float = 3.0) -> bool:
+    """Дождаться условия от потока качалки; ``False`` — не случилось за ``timeout``."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if condition():
+            return True
+        time.sleep(0.01)
+    return False
 
 
 def test_fifo_off_by_default(monkeypatch):
@@ -94,7 +110,7 @@ def test_released_refused_without_fifo(monkeypatch):
         mic.released = True
 
     assert spawned[0].signals == [] and spawned[0].alive
-    mic.proc.kill()
+    mic.close()
 
 
 def test_release_sigterms_own_arecord_and_reopens(monkeypatch):
@@ -114,7 +130,7 @@ def test_release_sigterms_own_arecord_and_reopens(monkeypatch):
     assert mic.released is False
     assert len(spawned) == 2 and spawned[1] is mic.proc and spawned[1].alive
     assert spawned[1].cmd[0] == "arecord" and MIC_DEVICE_OK(spawned[1].cmd)
-    mic.proc.kill()
+    mic.close()
 
 
 def MIC_DEVICE_OK(cmd: list) -> bool:
@@ -130,6 +146,119 @@ def test_release_is_idempotent(monkeypatch):
     mic.released = True
 
     assert len(spawned) == 1 and spawned[0].signals == ["TERM"]
+    mic.close()
+
+
+# ---------------------------------------------------------------- качалка переживает конец arecord (issue #41)
+
+
+def test_release_and_return_keeps_listening(monkeypatch):
+    """issue #41: после «отпустить → вернуть» кадры снова идут. Раньше чтение, оборванное отпусканием, убивало
+    поток качалки, новый ``arecord`` никто не читал — колонка была глуха до перезапуска."""
+    monkeypatch.setenv("RBX_MIC_FIFO", "/tmp/rbx_mic_test_return")
+    monkeypatch.setattr(sh, "MIC_RETRY_S", 0.01)
+    mic, spawned = _mic(monkeypatch)
+    try:
+        assert _wait(lambda: mic.q.qsize() > 0), "кадры не идут с самого начала"
+
+        mic.released = True
+        time.sleep(0.1)  # качалка успела споткнуться об оборванное чтение
+        queued = mic.q.qsize()
+        time.sleep(0.1)
+        assert mic.q.qsize() == queued, "отпущенный микрофон продолжает давать кадры"
+        assert len(spawned) == 1, "отпущенный микрофон открыт заново — устройство не свободно"
+        assert mic._thread.is_alive(), "поток качалки умер на отпускании"
+
+        mic.released = False
+        mic.flush()
+        assert len(spawned) == 2
+        assert _wait(lambda: mic.q.qsize() > 0), "после возврата микрофона кадры не идут"
+    finally:
+        mic.close()
+
+
+def test_pump_reopens_arecord_that_died_by_itself(monkeypatch):
+    """Свой ``arecord`` умер сам (драйвер, чужой ``killall``) — качалка открывает его заново и говорит об этом в
+    логе. Раньше поток молча умирал: хост жил, init-цикл его не перезапускал, колонка не слышала ничего."""
+    monkeypatch.setattr(sh, "MIC_RETRY_S", 0.01)
+    logs: list = []
+    monkeypatch.setattr(sh, "log", logs.append)
+    mic, spawned = _mic(monkeypatch)
+    try:
+        assert _wait(lambda: mic.q.qsize() > 0)
+
+        spawned[0].alive = False  # умер сам: хост его не останавливал
+
+        assert _wait(lambda: len(spawned) == 2), "arecord не открыт заново"
+        mic.flush()
+        assert _wait(lambda: mic.q.qsize() > 0), "после нового arecord кадры не идут"
+        assert spawned[0].closed, "труба умершего arecord осталась открытой"
+        assert any("открываю arecord заново" in line for line in logs)
+        assert _wait(lambda: any("снова читается" in line for line in logs))
+    finally:
+        mic.close()
+
+
+def test_pump_keeps_trying_while_device_is_busy(monkeypatch):
+    """Устройство занято (``arecord`` выходит сразу) — попытки идут с растущей паузой, а не одна и глухота; лог —
+    не строка на каждую попытку. Устройство освободилось — кадры пошли."""
+    monkeypatch.setattr(sh, "MIC_RETRY_S", 0.001)
+    logs: list = []
+    monkeypatch.setattr(sh, "log", logs.append)
+    spawned: list = []
+    busy = {"left": 15}
+
+    def popen(cmd, **kw):
+        proc = _Arecord()
+        if busy["left"] > 0:  # «Device or resource busy»: процесс есть, но тут же кончается
+            busy["left"] -= 1
+            proc.alive = False
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(sh.subprocess, "Popen", popen)
+    mic = sh.Mic()
+    try:
+        assert _wait(lambda: mic.q.qsize() > 0, timeout=5), "после освобождения устройства кадры не пошли"
+        assert len(spawned) == 16
+        tries = [line for line in logs if "открываю arecord заново" in line]
+        assert 1 <= len(tries) <= 3, tries  # первая попытка и каждая десятая
+    finally:
+        mic.close()
+
+
+def test_close_stops_pump_and_arecord_for_good(monkeypatch):
+    """Хост уходит: качалка завершается и ``arecord`` больше не открывает — осиротевший процесс держал бы микрофон
+    у следующего хоста."""
+    monkeypatch.setattr(sh, "MIC_RETRY_S", 0.01)
+    mic, spawned = _mic(monkeypatch)
+    assert _wait(lambda: mic.q.qsize() > 0)
+
+    mic.close()
+    mic._thread.join(2)
+
+    assert not mic._thread.is_alive()
+    assert spawned[0].signals == ["KILL"] and mic.proc is None
+    time.sleep(0.1)
+    assert len(spawned) == 1, "после close arecord открыт заново"
+
+
+def test_restart_self_with_released_mic_does_not_crash(monkeypatch, tmp_path):
+    """Перезапуск хоста при отпущенном микрофоне: раньше ``mic.proc.kill()`` падал на ``None``, и ``execv`` не
+    случался — новые ключи, промпт и версия не подхватывались."""
+    monkeypatch.setenv("RBX_MIC_FIFO", "/tmp/rbx_mic_test_restart")
+    monkeypatch.setattr(sh, "OFFLINE_DIR", tmp_path / "offline")
+    monkeypatch.setattr(sh, "log", lambda msg: None)
+    execs: list = []
+    monkeypatch.setattr(sh.os, "execv", lambda exe, argv: execs.append(argv))
+    mic, spawned = _mic(monkeypatch)
+    mic.released = True
+
+    sh.restart_self(mic, "проверка", announce=False)
+
+    assert len(execs) == 1 and len(spawned) == 1
+    mic._thread.join(2)
+    assert not mic._thread.is_alive()
 
 
 def _fifo_with(line: str) -> "tuple[int, Path]":
