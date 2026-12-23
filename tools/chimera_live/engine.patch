@@ -1,0 +1,1868 @@
+diff --git a/crates/chimera/src/airway/network.rs b/crates/chimera/src/airway/network.rs
+index e8cc693d5aef3bd95d4e0a5647485d8bc9ec6960..1590bf2939111d193de2dac3115e7f3cbe1fc571 100644
+--- a/crates/chimera/src/airway/network.rs
++++ b/crates/chimera/src/airway/network.rs
+@@ -16,6 +16,8 @@
+ //!
+ //! Real time: `step()` and the control-rate setters allocate nothing.
+ 
++mod fast;
++
+ use crate::math::{PI, Rng, cbrt, exp, js_max, js_min, sqrt};
+ use crate::physics::{C_SOUND, MU, NU, RE_CRIT, RHO, RHO_C2, WallParams};
+ 
+@@ -341,6 +343,8 @@ pub struct AirwayNetwork {
+     pub noise_scale: f64,
+     /// last output sample (radiated pressure derivative)
+     pub out: f64,
++    /// takes the steps instead of `step()`, once asked for
++    fast: Option<Box<fast::FastPath>>,
+ }
+ 
+ impl AirwayNetwork {
+@@ -434,6 +438,7 @@ impl AirwayNetwork {
+             viscous_omega: 2.0 * PI * 700.0,
+             noise_scale: 1.0,
+             out: 0.0,
++            fast: None,
+         }
+     }
+ 
+@@ -686,6 +691,7 @@ impl AirwayNetwork {
+ 
+     /// Jump the geometry to the current targets immediately (initialisation; no dV/dt transient).
+     pub fn snap_to_targets(&mut self) {
++        self.leave_fast();
+         for k in 0..self.n_nodes {
+             self.area[k] = self.area_target[k];
+             self.amin[k] = self.amin_target[k];
+@@ -706,6 +712,7 @@ impl AirwayNetwork {
+ 
+     /// Prepare per-sample linear ramps toward the targets over `samples` internal samples.
+     pub fn begin_block(&mut self, samples: usize) {
++        self.leave_fast();
+         let inv = 1.0 / js_max(1.0, samples as f64);
+         let mut max_p = 0.0;
+         for k in 0..self.n_nodes {
+@@ -735,6 +742,31 @@ impl AirwayNetwork {
+             }
+         }
+         self.flush_tiny();
++        if let Some(mut fast) = self.fast.take() {
++            fast.begin(self, samples);
++            self.fast = Some(fast);
++        }
++    }
++
++    /// Take the steps in single precision from now on, the geometry worked out once in `stretch`
++    /// samples: several times cheaper, and by ear the same (see `fast`). The `driven` ports are the
++    /// ones whose area is set every sample. For the default model, without `ext_flow`. The state is
++    /// whole between blocks; inside one only the ports' flows and the pressures at the ends of the
++    /// driven ones are current.
++    pub fn use_fast(&mut self, driven: &[usize], stretch: usize) {
++        self.leave_fast();
++        self.fast = Some(Box::new(fast::FastPath::new(self, driven, stretch)));
++    }
++
++    pub fn is_fast(&self) -> bool {
++        self.fast.is_some()
++    }
++
++    fn leave_fast(&mut self) {
++        if let Some(mut fast) = self.fast.take() {
++            fast.leave(self);
++            self.fast = Some(fast);
++        }
+     }
+ 
+     /// How many of the states `flush_tiny` looks after are denormal (for tests: none should be).
+@@ -825,6 +857,11 @@ impl AirwayNetwork {
+ 
+     /// Advance one internal sample. Returns radiated pressure (arbitrary units ∝ dU_rad/dt).
+     pub fn step(&mut self) -> f64 {
++        if let Some(mut fast) = self.fast.take() {
++            let out = fast.step(self);
++            self.fast = Some(fast);
++            return out;
++        }
+         let n = self.n_nodes;
+         let nb = self.n_branches;
+         let t = self.t;
+@@ -1264,6 +1301,7 @@ impl AirwayNetwork {
+ 
+     /// Reset all acoustic state.
+     pub fn reset(&mut self) {
++        self.leave_fast();
+         self.p.fill(0.0);
+         self.u.fill(0.0);
+         self.mom.fill(0.0);
+diff --git a/crates/chimera/src/airway/network/fast.rs b/crates/chimera/src/airway/network/fast.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..99d99f0a554ec4d40ab45807f165777fdc933f26
+--- /dev/null
++++ b/crates/chimera/src/airway/network/fast.rs
+@@ -0,0 +1,1044 @@
++//! The same airway in single precision, eight sections at a time, for machines `step()` is too
++//! heavy for: a Cortex-A53 at 1.2 GHz needs 2.5 s of a core for a second of voice there.
++//!
++//! The scheme and the physics are those of the parent module, laid out differently:
++//!  * consecutive nodes lie in consecutive lanes, so a tube's branches and nodes go through the
++//!    same few vector instructions; every other branch (ports, side cavities) is a `Duct`, on its own;
++//!  * what follows from the geometry (inertance, losses, compliance, wall area) is worked out once
++//!    a stretch of samples and moves in a straight line in between;
++//!  * a driven port, whose area the caller sets every sample (the glottis), is worked out every sample;
++//!  * the radiators stay in double precision: the output is a difference of their flows.
++//!
++//! With a stretch of 1 it is the parent's arithmetic but for the rounding. The parent's state is
++//! read when a block begins and written back when it ends; in between only the flows of the ducts
++//! and the pressures on both sides of the driven ports are current there.
++
++mod wide;
++
++use super::{AirwayNetwork, KIND_SERIES};
++use crate::math::{PI, js_max, js_min, pow, sqrt};
++use crate::physics::{C_SOUND, MU, NU, RE_CRIT, RHO, RHO_C2};
++use wide::{Eight, V, W};
++
++/// A resistance nothing gets through: its square is infinite, so the flow comes out as exactly 0.
++const SHUT: f32 = 1e30;
++/// A state below this is nothing: read as 0 it cannot shrink to a number too small to be held at
++/// full precision before the block is over.
++const TINY: f64 = 1e-18;
++/// Samples of a block nobody began: the geometry stands still in it.
++const HOLD: usize = 256;
++
++fn single(x: f64) -> f32 {
++    if x.abs() < TINY { 0.0 } else { x as f32 }
++}
++
++/// Lanes `i..i + W` as a register, and back.
++#[inline(always)]
++fn at(values: &[f32], i: usize) -> V {
++    V::load(values[i..i + W].try_into().unwrap())
++}
++#[inline(always)]
++fn put(values: &mut [f32], i: usize, x: V) {
++    x.store((&mut values[i..i + W]).try_into().unwrap());
++}
++
++/// What moves in a straight line across a stretch: `at + s·by` at its sample s = 1, 2, …
++#[derive(Clone, Copy, Debug, Default)]
++struct Ramp {
++    at: Eight,
++    by: Eight,
++}
++
++impl Ramp {
++    #[inline(always)]
++    fn now<const MOVING: bool>(&self, s: V) -> V {
++        if MOVING { self.by.load().mul_add(s, self.at.load()) } else { self.at.load() }
++    }
++    #[inline(always)]
++    fn set(&mut self, at: V, by: V) {
++        self.at = at.eight();
++        self.by = by.eight();
++    }
++    /// One of its lanes.
++    #[inline(always)]
++    fn lane(&self, l: usize, s: f32) -> f32 {
++        self.at.0[l] + s * self.by.0[l]
++    }
++}
++
++#[derive(Clone, Copy, Debug, Default)]
++struct Line {
++    at: f32,
++    by: f32,
++}
++
++impl Line {
++    #[inline(always)]
++    fn now(&self, s: f32) -> f32 {
++        self.at + s * self.by
++    }
++}
++
++#[derive(Clone, Copy, Debug, Default)]
++struct Line64 {
++    at: f64,
++    by: f64,
++}
++
++impl Line64 {
++    #[inline(always)]
++    fn now(&self, s: f64) -> f64 {
++        self.at + s * self.by
++    }
++    /// From the end of the last stretch to `to`, `n` samples ahead.
++    fn aim(&mut self, end: &mut f64, to: f64, n: f64) {
++        *self = Line64 { at: *end, by: (to - *end) / n };
++        *end = to;
++    }
++}
++
++/// The network's settings as the lanes use them, read at the start of a block.
++#[derive(Clone, Copy, Debug, Default)]
++struct Settings {
++    t: f64,
++    closed: f32,
++    min_area: f32,
++    squeeze: f32,
++    /// ½ρ/T, ½·viscous, 2ρ
++    inertance: f32,
++    viscous: f32,
++    kinetic: f32,
++    noise: f64,
++    /// one pole of the volume source over one sample
++    pole: f64,
++}
++
++/// What the geometry comes to, lane by lane, at the end of the stretch.
++#[derive(Clone, Debug)]
++struct Shape {
++    // where the block starts and how much a sample moves it
++    area: Vec<f32>,
++    area_by: Vec<f32>,
++    amin: Vec<f32>,
++    amin_by: Vec<f32>,
++    dx: Vec<f32>,
++    dx_by: Vec<f32>,
++    /// the narrower of the two areas
++    narrow: Vec<f32>,
++    inv_area: Vec<f32>,
++    inv_narrow: Vec<f32>,
++    half_l: Vec<f32>,
++    half_r: Vec<f32>,
++    vol: Vec<f32>,
++    wall: Vec<f32>,
++    give: Vec<f32>,
++    /// 1 where a node is sealed: at the end of the stretch, and all along it
++    sealed: Vec<f32>,
++    shut: Vec<f32>,
++    /// air the walls displaced over the stretch; per second, once the nearly closed gave theirs to
++    /// the neighbours; the two poles that follow it
++    displaced: Vec<f32>,
++    shared: Vec<f32>,
++    pole1: Vec<f32>,
++    pole2: Vec<f32>,
++    // constant: perimeter factor (·viscous factor, ·has a wall), ρc²T (0 where the pressure isn't the
++    // lanes' to set: boundaries and radiators)
++    skin: Vec<f32>,
++    perimeter: Vec<f32>,
++    stiffness: Vec<f32>,
++}
++
++impl Shape {
++    fn new(lanes: usize) -> Self {
++        let zeros = || vec![0.0f32; lanes + W];
++        let ones = || vec![1.0f32; lanes + W];
++        Shape {
++            area: ones(),
++            area_by: zeros(),
++            amin: ones(),
++            amin_by: zeros(),
++            dx: ones(),
++            dx_by: zeros(),
++            narrow: ones(),
++            inv_area: zeros(),
++            inv_narrow: zeros(),
++            half_l: zeros(),
++            half_r: zeros(),
++            vol: zeros(),
++            wall: zeros(),
++            give: zeros(),
++            sealed: zeros(),
++            shut: zeros(),
++            displaced: zeros(),
++            shared: zeros(),
++            pole1: zeros(),
++            pole2: zeros(),
++            skin: zeros(),
++            perimeter: zeros(),
++            stiffness: zeros(),
++        }
++    }
++
++    /// Lanes `i..i + W`, `samples` into the block.
++    fn work_out(&mut self, set: &Settings, i: usize, samples: V) {
++        let (closed, min_area, min_root) = (V::splat(set.closed), V::splat(set.min_area), V::splat(set.min_area.sqrt()));
++        let (zero, one) = (V::splat(0.0), V::splat(1.0));
++        let area = at(&self.area_by, i).mul_add(samples, at(&self.area, i));
++        let dx = at(&self.dx_by, i).mul_add(samples, at(&self.dx, i));
++        let narrow = at(&self.amin_by, i).mul_add(samples, at(&self.amin, i)).min(area);
++        let open = area.max(closed);
++        let (inv_area, root) = (one / open, open.sqrt());
++        put(&mut self.narrow, i, narrow);
++        put(&mut self.inv_area, i, inv_area);
++        put(&mut self.inv_narrow, i, one / narrow.max(closed));
++        put(&mut self.half_l, i, dx * inv_area);
++        let half_r = at(&self.skin, i) * dx * root * inv_area * inv_area;
++        put(&mut self.half_r, i, half_r);
++        let wall = at(&self.perimeter, i) * dx * area.pick(min_area, root, min_root);
++        put(&mut self.wall, i, wall);
++        let vol = area.max(min_area) * dx;
++        let give = at(&self.stiffness, i) / vol;
++        put(&mut self.give, i, give);
++        let displaced = at(&self.vol, i) - vol;
++        put(&mut self.displaced, i, displaced);
++        put(&mut self.vol, i, vol);
++        let sealed = narrow.pick(closed, zero, one);
++        let shut = sealed.min(at(&self.sealed, i));
++        put(&mut self.shut, i, shut);
++        put(&mut self.sealed, i, sealed);
++    }
++}
++
++/// Element values of a branch: L/T, L/T + R, and 4× the kinetic loss along and against it.
++type Elements<T> = [T; 4];
++
++/// Eight branches, each from its lane to the next.
++#[derive(Clone, Debug, Default)]
++struct Branches {
++    /// L/T of the momentum carried over from the last sample
++    carried: Ramp,
++    resistance: Ramp,
++    loss_fwd: Ramp,
++    loss_bwd: Ramp,
++    /// series pressure (turbulence noise)
++    source: Eight,
++    /// element values at the end of the stretch
++    end: Elements<Eight>,
++    /// 1 where the two lanes are neighbours in a tube
++    joined: Eight,
++}
++
++impl Branches {
++    /// From the values at the end of the last stretch to those of `z`.
++    fn aim(&mut self, z: &Shape, set: &Settings, i: usize, per: f32) {
++        let zero = V::splat(0.0);
++        let l = (at(&z.half_l, i) + at(&z.half_l, i + 1)) * V::splat(set.inertance);
++        let r = (at(&z.half_r, i) + at(&z.half_r, i + 1)) * V::splat(set.viscous);
++        // the jet out of this lane's narrowest point into the next lane, and the other way; entering
++        // the narrower one costs a tenth of that
++        let along = (at(&z.inv_narrow, i) - at(&z.inv_area, i + 1)).max(zero);
++        let back = (at(&z.inv_narrow, i + 1) - at(&z.inv_area, i)).max(zero);
++        let (kinetic, tenth) = (V::splat(set.kinetic), V::splat(0.1));
++        let (along, back) = (along * along * kinetic, back * back * kinetic);
++        let to = [l, l + r, back.mul_add(tenth, along), along.mul_add(tenth, back)];
++
++        let open = self.joined.load() - at(&z.shut, i).max(at(&z.shut, i + 1));
++        let gate = |x: V, shut: f32| open.pick(V::splat(0.5), x, V::splat(shut));
++        let from = self.end.map(|end| end.load());
++        let by = [0, 1, 2, 3].map(|e: usize| (to[e] - from[e]) * V::splat(per));
++        // energy-safe momentum: the smaller of this sample's inertance and the last one's
++        self.carried.set(gate(from[0] - by[0].max(zero), 0.0), gate(by[0], 0.0));
++        self.resistance.set(gate(from[1], SHUT), gate(by[1], 0.0));
++        self.loss_fwd.set(gate(from[2], 0.0), gate(by[2], 0.0));
++        self.loss_bwd.set(gate(from[3], 0.0), gate(by[3], 0.0));
++        self.end = to.map(|x| x.eight());
++    }
++}
++
++/// Eight nodes with their walls.
++#[derive(Clone, Debug, Default)]
++struct Nodes {
++    // wall velocity: v ← keep·v + push·(p − stiffness·y)
++    keep: Eight,
++    push: Eight,
++    stiffness: Eight,
++    v: Eight,
++    y: Eight,
++    /// wall area
++    wall: Ramp,
++    wall_end: Eight,
++    /// volume velocity into the wall, and the share of it heard outside
++    flow: Eight,
++    radiated: Eight,
++    /// pressure per volume velocity: T/C
++    give: Ramp,
++    give_end: Eight,
++    /// the moving-wall volume source
++    injected: Ramp,
++}
++
++impl Nodes {
++    fn aim(&mut self, z: &Shape, i: usize, per: f32) {
++        let (per, half, zero) = (V::splat(per), V::splat(0.5), V::splat(0.0));
++        let (from, to) = (self.wall_end.load(), at(&z.wall, i));
++        self.wall.set(from, (to - from) * per);
++        self.wall_end = to.eight();
++        let (from, to, shut) = (self.give_end.load(), at(&z.give, i), at(&z.shut, i));
++        self.give.set(shut.pick(half, zero, from), shut.pick(half, zero, (to - from) * per));
++        self.give_end = to.eight();
++    }
++}
++
++#[derive(Clone, Copy, Debug)]
++struct Port {
++    driven: bool,
++    /// duct inertance, slit and tube viscous resistance, each per its power of 1/area
++    inertance: f32,
++    slit: f32,
++    tube: f32,
++    extra: f32,
++    half_sections: bool,
++    entrance: f32,
++    exit: f32,
++    // the block's ramp, and the end of the stretch
++    area: f32,
++    area_by: f32,
++    area_end: f32,
++}
++
++impl Port {
++    /// Element values at this 1/area.
++    #[inline(always)]
++    fn elements(&self, z: &Shape, set: &Settings, a: usize, b: usize, inv: f32) -> Elements<f32> {
++        let mut l = self.inertance * inv;
++        if self.half_sections {
++            l += set.inertance * (z.half_l[a] + z.half_l[b]);
++        }
++        let r = if self.slit > 0.0 { self.slit * inv * inv * inv } else { 2.0 * set.viscous * self.tube * inv * inv.sqrt() };
++        let entrance = self.entrance * inv * inv;
++        let exit = |inv_area: f32| {
++            let jet = (inv - inv_area).max(0.0);
++            self.exit * jet * jet
++        };
++        [l, l + r + self.extra, entrance + exit(z.inv_area[b]), entrance + exit(z.inv_area[a])]
++    }
++}
++
++/// A branch between two nodes that aren't neighbours in a tube.
++#[derive(Clone, Debug)]
++struct Duct {
++    branch: usize,
++    /// its lanes
++    a: usize,
++    b: usize,
++    port: Option<Port>,
++    moving: bool,
++    open: bool,
++    carried: Line,
++    resistance: Line,
++    loss_fwd: Line,
++    loss_bwd: Line,
++    end: Elements<f32>,
++    inv_area: f32,
++    source: f32,
++    u: f32,
++}
++
++impl Duct {
++    fn driven(&self) -> bool {
++        self.port.is_some_and(|port| port.driven)
++    }
++
++    /// As `Branches::aim`, `reached` samples into the block.
++    fn aim(&mut self, z: &Shape, set: &Settings, reached: f32, per: f32) {
++        let (a, b) = (self.a, self.b);
++        let to = match &mut self.port {
++            Some(port) => {
++                let area = (port.area + port.area_by * reached).max(0.0);
++                self.open = area.max(port.area_end) >= set.closed;
++                port.area_end = area;
++                self.inv_area = 1.0 / area.max(set.closed);
++                port.elements(z, set, a, b, self.inv_area)
++            }
++            None => {
++                self.open = z.shut[a] + z.shut[b] == 0.0;
++                self.inv_area = z.inv_narrow[a].max(z.inv_narrow[b]);
++                let l = set.inertance * (z.half_l[a] + z.half_l[b]);
++                let r = set.viscous * (z.half_r[a] + z.half_r[b]);
++                let along = (z.inv_narrow[a] - z.inv_area[b]).max(0.0);
++                let back = (z.inv_narrow[b] - z.inv_area[a]).max(0.0);
++                let (along, back) = (set.kinetic * along * along, set.kinetic * back * back);
++                [l, l + r, along + 0.1 * back, back + 0.1 * along]
++            }
++        };
++        let line = |e: usize| Line { at: self.end[e], by: (to[e] - self.end[e]) * per };
++        let [carried, resistance, loss_fwd, loss_bwd] = [0, 1, 2, 3].map(line);
++        self.carried = Line { at: carried.at - carried.by.max(0.0), by: carried.by };
++        (self.resistance, self.loss_fwd, self.loss_bwd) = (resistance, loss_fwd, loss_bwd);
++        self.end = to;
++    }
++
++    /// The flow this pressure drop drives.
++    #[inline(always)]
++    fn solve(&mut self, drop: f32, carried: f32, resistance: f32, loss_fwd: f32, loss_bwd: f32) {
++        let drive = drop + self.source + carried * self.u;
++        let loss = if drive >= 0.0 { loss_fwd } else { loss_bwd };
++        self.u = 2.0 * drive / (resistance + (resistance * resistance + loss * drive.abs()).sqrt());
++    }
++}
++
++/// An open end: the node and its R–L load, solved together as in the parent.
++#[derive(Clone, Debug)]
++struct Horn {
++    radiator: usize,
++    node: usize,
++    lane: usize,
++    p: f64,
++    /// flow through the load's inertance
++    ul: f64,
++    sealed: bool,
++    /// what a closing aperture leaves of `ul`, per sample
++    shrink: f64,
++    compliance: Line64,
++    inertance: Line64,
++    resistance: Line64,
++    end: [f64; 3],
++    area_end: f64,
++}
++
++impl Horn {
++    fn aim(&mut self, z: &Shape, t: f64, n: f64) {
++        let area = js_max(1.0 / z.inv_area[self.lane] as f64, 1e-4);
++        self.sealed = z.shut[self.lane] != 0.0;
++        self.shrink = if area < self.area_end { pow(area / self.area_end, 0.5 / n) } else { 1.0 };
++        self.area_end = area;
++        self.compliance.aim(&mut self.end[0], z.vol[self.lane] as f64 / (RHO_C2 * t), n);
++        self.inertance.aim(&mut self.end[1], t * 3.0 * PI * sqrt(PI * area) / (16.0 * RHO), n);
++        self.resistance.aim(&mut self.end[2], 9.0 * PI * PI * area / (256.0 * RHO * C_SOUND), n);
++    }
++
++    /// Take the node's inflow; returns the radiated flow.
++    #[inline(always)]
++    fn step(&mut self, inflow: f64, s: f64) -> f64 {
++        if self.sealed {
++            self.p *= 0.98;
++            self.ul *= 0.995;
++            return self.ul;
++        }
++        let (c, h, g) = (self.compliance.now(s), self.inertance.now(s), self.resistance.now(s));
++        let load = 0.5 * h + g;
++        let ul0 = self.ul * self.shrink;
++        let p = (self.p * (c - load) + inflow - ul0) / (c + load);
++        let both = self.p + p;
++        self.p = p;
++        self.ul = ul0 + h * both;
++        0.5 * (ul0 + self.ul) + g * both
++    }
++}
++
++/// Where a branch of the network went.
++#[derive(Clone, Copy, Debug)]
++enum Place {
++    Lane(usize),
++    Duct(usize),
++}
++
++#[derive(Clone, Debug)]
++pub(super) struct FastPath {
++    stretch: usize,
++    /// a node's lane is its index plus this
++    shift: usize,
++    groups: usize,
++    places: Vec<Place>,
++    ducts: Vec<Duct>,
++    horns: Vec<Horn>,
++    /// lanes with a compliance floor
++    forks: Vec<usize>,
++    /// nodes whose pressure the caller sets, and those whose pressure it reads every sample
++    boundaries: Vec<usize>,
++    mirrored: Vec<usize>,
++    set: Settings,
++
++    /// the lanes hold the state, not the network
++    running: bool,
++    // samples: of the block, of it up to the end of the stretch, of the stretch, left in it, into it
++    block: usize,
++    reached: usize,
++    length: usize,
++    left: usize,
++    s: f32,
++    /// lane groups `moving.0..moving.1` have a geometry that moves in this block
++    moving: (usize, usize),
++    /// sealed interior lanes of this stretch
++    resting: Vec<usize>,
++
++    p: Vec<f32>,
++    /// `u[i + 1]` flows from lane i to lane i + 1
++    u: Vec<f32>,
++    branches: Vec<Branches>,
++    nodes: Vec<Nodes>,
++    shape: Shape,
++}
++
++impl FastPath {
++    pub(super) fn new(net: &AirwayNetwork, driven: &[usize], stretch: usize) -> Self {
++        assert!(net.finalized, "finalize the network first");
++        assert!(net.energy_safe && net.enable_volume_source && net.enable_junction_floor && !net.symmetric_kinetic, "the lanes know the default model only");
++        // a tube driven at its end starts on a group: the still tube before it is out of its way
++        let shift = driven.first().map_or(0, |&j| (W - net.b_b[j] % W) % W);
++        let lanes = (net.n_nodes + shift).next_multiple_of(W);
++        let groups = lanes / W;
++        let mut branches = vec![Branches::default(); groups];
++        let mut nodes = vec![Nodes::default(); groups];
++        let mut shape = Shape::new(lanes);
++        for k in 0..net.n_nodes {
++            let i = k + shift;
++            shape.skin[i] = (net.wall_perim[k] * net.visc_f[k]) as f32;
++            if !net.fixed[k] && net.rad_of[k] < 0 {
++                shape.stiffness[i] = (RHO_C2 * net.t) as f32;
++            }
++            if net.has_wall[k] {
++                shape.perimeter[i] = net.wall_perim[k] as f32;
++                let (node, l) = (&mut nodes[i / W], i % W);
++                let (mass, half_r) = (net.wall_m[k] * net.inv_t, 0.5 * net.wall_r[k]);
++                node.keep.0[l] = ((mass - half_r) / (mass + half_r)) as f32;
++                node.push.0[l] = (1.0 / (mass + half_r)) as f32;
++                node.stiffness.0[l] = net.wall_k[k] as f32;
++                node.radiated.0[l] = net.wall_rad[k] as f32;
++            }
++        }
++        let mut places = Vec::with_capacity(net.n_branches);
++        let mut ducts = Vec::new();
++        let mut mirrored = Vec::new();
++        for j in 0..net.n_branches {
++            let (a, b) = (net.b_a[j], net.b_b[j]);
++            let series = net.b_kind[j] == KIND_SERIES;
++            if series && b == a + 1 {
++                branches[(a + shift) / W].joined.0[(a + shift) % W] = 1.0;
++                places.push(Place::Lane(a + shift));
++                continue;
++            }
++            assert!(net.rad_of[a] < 0 && net.rad_of[b] < 0, "a side branch at an open end");
++            places.push(Place::Duct(ducts.len()));
++            let is_driven = driven.contains(&j);
++            if is_driven {
++                assert!(!series && !net.is_junction[a] && !net.is_junction[b], "a driven branch is a port between tube ends");
++                mirrored.extend([a, b]);
++            }
++            let len = net.port_len[j];
++            let port = Port {
++                driven: is_driven,
++                inertance: (RHO * len * net.inv_t) as f32,
++                slit: (12.0 * MU * len * net.port_slit[j] * net.port_slit[j]) as f32,
++                tube: (2.0 * sqrt(PI) * len) as f32,
++                extra: net.port_extra_r[j] as f32,
++                half_sections: net.port_half[j],
++                entrance: (2.0 * RHO * net.port_kin[j]) as f32,
++                exit: (2.0 * RHO * net.port_kex[j]) as f32,
++                area: 0.0,
++                area_by: 0.0,
++                area_end: 0.0,
++            };
++            ducts.push(Duct {
++                branch: j,
++                a: a + shift,
++                b: b + shift,
++                port: (!series).then_some(port),
++                moving: false,
++                open: false,
++                carried: Line::default(),
++                resistance: Line::default(),
++                loss_fwd: Line::default(),
++                loss_bwd: Line::default(),
++                end: [0.0; 4],
++                inv_area: 0.0,
++                source: 0.0,
++                u: 0.0,
++            });
++        }
++        let horn = |(radiator, &node): (usize, &usize)| Horn {
++            radiator,
++            node,
++            lane: node + shift,
++            p: 0.0,
++            ul: 0.0,
++            sealed: false,
++            shrink: 1.0,
++            compliance: Line64::default(),
++            inertance: Line64::default(),
++            resistance: Line64::default(),
++            end: [0.0; 3],
++            area_end: 0.0,
++        };
++        FastPath {
++            stretch: stretch.max(1),
++            shift,
++            groups,
++            places,
++            ducts,
++            horns: net.rad_nodes.iter().enumerate().map(horn).collect(),
++            forks: (0..net.n_nodes).filter(|&k| net.is_junction[k] && net.rad_of[k] < 0 && !net.fixed[k]).map(|k| k + shift).collect(),
++            boundaries: (0..net.n_nodes).filter(|&k| net.fixed[k]).collect(),
++            mirrored,
++            set: Settings::default(),
++            running: false,
++            block: 0,
++            reached: 0,
++            length: 0,
++            left: 0,
++            s: 0.0,
++            moving: (0, 0),
++            resting: Vec::with_capacity(lanes),
++            p: vec![0.0; lanes + W],
++            u: vec![0.0; lanes + W + 1],
++            branches,
++            nodes,
++            shape,
++        }
++    }
++
++    // ---------------------------------------------------------------- blocks
++
++    /// Take the state over for `samples` samples; the network's ramps are already set.
++    pub(super) fn begin(&mut self, net: &AirwayNetwork, samples: usize) {
++        self.set = Settings {
++            t: net.t,
++            closed: net.closed_area as f32,
++            min_area: net.min_node_area as f32,
++            squeeze: net.squeeze_area as f32,
++            inertance: (0.5 * RHO * net.inv_t) as f32,
++            viscous: (0.5 * sqrt((RHO * MU * net.viscous_omega) / 2.0) * net.viscous_scale) as f32,
++            kinetic: (2.0 * RHO) as f32,
++            noise: net.noise_scale * sqrt(96000.0 / net.fs),
++            pole: net.vol_lp_coef,
++        };
++        self.running = true;
++        self.block = samples.max(1);
++        (self.reached, self.length, self.left) = (0, 0, 0);
++        let (mut first, mut last) = (usize::MAX, 0);
++        let z = &mut self.shape;
++        for k in 0..net.n_nodes {
++            let i = k + self.shift;
++            self.p[i] = single(net.p[k]);
++            z.area[i] = net.area[k] as f32;
++            z.area_by[i] = net.area_step[k] as f32;
++            z.amin[i] = net.amin[k] as f32;
++            z.amin_by[i] = net.amin_step[k] as f32;
++            z.dx[i] = net.dx[k] as f32;
++            z.dx_by[i] = net.dx_step[k] as f32;
++            z.pole1[i] = single(net.vol_src1[k]);
++            z.pole2[i] = single(net.vol_src2[k]);
++            let (node, l) = (&mut self.nodes[i / W], i % W);
++            node.v.0[l] = single(net.wall_v[k]);
++            node.y.0[l] = single(net.wall_y[k]);
++            if net.area_step[k] != 0.0 || net.amin_step[k] != 0.0 || net.dx_step[k] != 0.0 {
++                // the branch from the node before moves too
++                let joined = i > 0 && self.branches[(i - 1) / W].joined.0[(i - 1) % W] != 0.0;
++                first = first.min(if joined { i - 1 } else { i });
++                last = i + 1;
++            }
++        }
++        self.moving = if last > 0 { (first / W, last.div_ceil(W)) } else { (0, 0) };
++        let moves = |lane: usize| (self.moving.0..self.moving.1).contains(&(lane / W));
++        for (j, place) in self.places.iter().enumerate() {
++            match *place {
++                Place::Lane(i) => {
++                    self.u[i + 1] = single(net.u[j]);
++                    self.branches[i / W].source.0[i % W] = 0.0;
++                }
++                Place::Duct(d) => {
++                    let duct = &mut self.ducts[d];
++                    duct.u = single(net.u[j]);
++                    duct.source = 0.0;
++                    duct.moving = moves(duct.a) || moves(duct.b);
++                    if let Some(port) = &mut duct.port {
++                        port.area = net.port_area[j] as f32;
++                        port.area_by = net.port_area_step[j] as f32;
++                        port.area_end = port.area;
++                        duct.moving |= port.area_by != 0.0;
++                        if port.driven {
++                            duct.end[0] = (net.l_prev[j] * net.inv_t) as f32;
++                            duct.inv_area = if port.area < self.set.closed { 0.0 } else { 1.0 / port.area };
++                        }
++                    }
++                }
++            }
++        }
++        for horn in &mut self.horns {
++            horn.p = net.p[horn.node];
++            horn.ul = net.rad_ul[horn.radiator];
++        }
++        // everything where it stands; the second time round nothing moves, so every ramp is level
++        self.shape_up(0, self.groups);
++        self.aim(1, true);
++        self.aim(1, true);
++        for (g, node) in self.nodes.iter_mut().enumerate() {
++            node.injected.set(at(&self.shape.pole2, g * W), V::splat(0.0));
++        }
++    }
++
++    /// Give the state back to the network, wherever in the block.
++    pub(super) fn leave(&mut self, net: &mut AirwayNetwork) {
++        if !self.running {
++            return;
++        }
++        self.running = false;
++        let run = (self.reached - self.left) as f64;
++        let left = self.left as f32;
++        let z = &self.shape;
++        for k in 0..net.n_nodes {
++            let i = k + self.shift;
++            if !net.fixed[k] {
++                net.p[k] = self.p[i] as f64;
++            }
++            net.area[k] = js_max(0.0, net.area[k] + net.area_step[k] * run);
++            net.amin[k] = js_min(net.area[k], js_max(0.0, net.amin[k] + net.amin_step[k] * run));
++            net.dx[k] += net.dx_step[k] * run;
++            net.vol[k] = js_max(net.area[k], net.min_node_area) * net.dx[k];
++            net.inv_a[k] = 1.0 / js_max(net.area[k], 1e-6);
++            net.vol_src1[k] = z.pole1[i] as f64;
++            net.vol_src2[k] = z.pole2[i] as f64;
++            let (node, l) = (&self.nodes[i / W], i % W);
++            net.wall_v[k] = node.v.0[l] as f64;
++            net.wall_y[k] = node.y.0[l] as f64;
++            net.wall_u[k] = node.flow.0[l] as f64;
++        }
++        for (j, place) in self.places.iter().enumerate() {
++            let (u, l) = match *place {
++                Place::Lane(i) => {
++                    let branches = &self.branches[i / W];
++                    net.branch_area[j] = z.narrow[i].min(z.narrow[i + 1]) as f64;
++                    (self.u[i + 1], branches.end[0].0[i % W] - branches.carried.by.0[i % W] * left)
++                }
++                Place::Duct(d) => {
++                    let duct = &self.ducts[d];
++                    net.branch_area[j] = match &duct.port {
++                        Some(port) => {
++                            if !port.driven {
++                                net.port_area[j] = js_max(0.0, net.port_area[j] + net.port_area_step[j] * run);
++                            }
++                            net.port_area[j]
++                        }
++                        None => z.narrow[duct.a].min(z.narrow[duct.b]) as f64,
++                    };
++                    (duct.u, duct.end[0] - duct.carried.by * left)
++                }
++            };
++            net.u[j] = u as f64;
++            net.l_prev[j] = l as f64 * net.t;
++            net.mom[j] = net.l_prev[j] * net.u[j];
++        }
++        for horn in &self.horns {
++            net.p[horn.node] = horn.p;
++            net.rad_ul[horn.radiator] = horn.ul;
++            net.rad_l_prev[horn.radiator] = (8.0 * RHO) / (3.0 * PI * sqrt(PI * js_max(net.area[horn.node], 1e-4)));
++        }
++    }
++
++    // ---------------------------------------------------------------- stretches
++
++    /// Go over to the next stretch of the block.
++    fn next_stretch(&mut self, net: &AirwayNetwork) {
++        let n = self.stretch.min(self.block - self.reached);
++        self.reached += n;
++        (self.length, self.left, self.s) = (n, n, 0.0);
++        self.shape_up(self.moving.0, self.moving.1);
++        self.aim(n, false);
++        self.displace(net, n);
++    }
++
++    /// The geometry of lane groups `first..last` where the stretch ends.
++    fn shape_up(&mut self, first: usize, last: usize) {
++        let samples = V::splat(self.reached as f32);
++        for g in first..last {
++            self.shape.work_out(&self.set, g * W, samples);
++        }
++    }
++
++    /// Ramps across the next `n` samples, from where the last stretch ended to where the shape now
++    /// is: of what moves, or of everything while it stands still.
++    fn aim(&mut self, n: usize, still: bool) {
++        let per = 1.0 / n as f32;
++        let (first, last) = if still { (0, self.groups) } else { self.moving };
++        let moves = |lane: usize| (first..last).contains(&(lane / W));
++        if still {
++            self.shape.shut.copy_from_slice(&self.shape.sealed);
++        }
++        let (z, set) = (&self.shape, &self.set);
++        for (g, branches) in self.branches[..last].iter_mut().enumerate().skip(first) {
++            branches.aim(z, set, g * W, per);
++        }
++        for duct in &mut self.ducts {
++            if (still || duct.moving) && !duct.driven() {
++                duct.aim(z, set, self.reached as f32, per);
++            }
++        }
++        self.floor_forks();
++        let (z, set) = (&self.shape, &self.set);
++        for (g, node) in self.nodes[..last].iter_mut().enumerate().skip(first) {
++            node.aim(z, g * W, per);
++        }
++        for horn in &mut self.horns {
++            if moves(horn.lane) {
++                horn.aim(z, set.t, n as f64);
++            }
++        }
++        if first < last {
++            self.resting.clear();
++            let sealed = |i: &usize| z.shut[*i] != 0.0 && z.stiffness[*i] != 0.0;
++            self.resting.extend((0..self.groups * W).filter(sealed));
++        }
++    }
++
++    /// Junction stability, as in the parent: the breathing mode ω² ≈ ΣL⁻¹/C keeps T²ω² ≤ 2.4.
++    fn floor_forks(&mut self) {
++        for &lane in &self.forks {
++            let mut sum = 0.0;
++            for i in [lane.wrapping_sub(1), lane] {
++                if let Some(branches) = self.branches.get(i / W) {
++                    if branches.resistance.at.0[i % W] < SHUT {
++                        sum += 1.0 / branches.end[0].0[i % W];
++                    }
++                }
++            }
++            for duct in &self.ducts {
++                if duct.open && (duct.a == lane || duct.b == lane) {
++                    sum += 1.0 / duct.end[0];
++                }
++            }
++            let z = &mut self.shape;
++            let mut give = z.stiffness[lane] / z.vol[lane];
++            if sum > 0.0 {
++                give = give.min(2.4 / sum);
++            }
++            z.give[lane] = give;
++            self.nodes[lane / W].give.at.0[lane % W] = if z.shut[lane] != 0.0 { 0.0 } else { give };
++        }
++    }
++
++    /// The air the walls displace, as a source of flow that two poles smooth. A nearly closed node
++    /// can't hold its own: it goes to the open neighbours.
++    fn displace(&mut self, net: &AirwayNetwork, n: usize) {
++        let z = &mut self.shape;
++        let squeeze = self.set.squeeze;
++        let per = (net.fs / n as f64) as f32;
++        z.shared.fill(0.0);
++        for i in self.moving.0 * W..self.moving.1 * W {
++            let raw = z.displaced[i] * per;
++            if raw == 0.0 {
++                continue;
++            }
++            if z.narrow[i] >= squeeze {
++                z.shared[i] += raw;
++                continue;
++            }
++            let x = z.narrow[i].max(0.0) / squeeze;
++            let keep = x * x * (3.0 - 2.0 * x);
++            z.shared[i] += raw * keep;
++            let k = i - self.shift;
++            let neighbours = &net.nbr_list[net.nbr_start[k]..net.nbr_start[k + 1]];
++            let open = |m: usize| z.narrow[m + self.shift] >= squeeze || net.amin_target[m] >= net.squeeze_area;
++            let count = neighbours.iter().filter(|&&m| open(m)).count();
++            if count > 0 {
++                // else: a sealed pocket, its air leaves sideways
++                let share = raw * (1.0 - keep) / count as f32;
++                for &m in neighbours {
++                    if open(m) {
++                        z.shared[m + self.shift] += share;
++                    }
++                }
++            }
++        }
++        let follow = V::splat((1.0 - pow(1.0 - self.set.pole, n as f64)) as f32);
++        let per = V::splat(1.0 / n as f32);
++        for (g, node) in self.nodes.iter_mut().enumerate() {
++            let i = g * W;
++            let (was1, was2) = (at(&z.pole1, i), at(&z.pole2, i));
++            let now1 = (at(&z.shared, i) - was1).mul_add(follow, was1);
++            let now2 = (now1 - was2).mul_add(follow, was2);
++            node.injected.set(was2, (now2 - was2) * per);
++            put(&mut z.pole1, i, now1);
++            put(&mut z.pole2, i, now2);
++        }
++    }
++
++    /// Sealed nodes have no air of their own: they follow the open neighbours, a fiftieth a sample.
++    fn rest(&mut self, net: &AirwayNetwork) {
++        if self.resting.is_empty() {
++            return;
++        }
++        let share = 1.0 - 0.98f32.powi(self.length as i32);
++        for &i in &self.resting {
++            let k = i - self.shift;
++            let (mut sum, mut count) = (0.0, 0);
++            for &m in &net.nbr_list[net.nbr_start[k]..net.nbr_start[k + 1]] {
++                if self.shape.shut[m + self.shift] == 0.0 {
++                    sum += self.p[m + self.shift];
++                    count += 1;
++                }
++            }
++            if count > 0 {
++                self.p[i] += share * (sum / count as f32 - self.p[i]);
++            }
++        }
++    }
++
++    // ---------------------------------------------------------------- samples
++
++    /// One sample; returns the derivative of the radiated flow.
++    pub(super) fn step(&mut self, net: &mut AirwayNetwork) -> f64 {
++        if !self.running {
++            for steps in [&mut net.area_step, &mut net.amin_step, &mut net.dx_step, &mut net.port_area_step] {
++                steps.fill(0.0);
++            }
++            self.begin(net, HOLD);
++        }
++        if !net.noise.is_empty() {
++            self.hiss(net);
++        }
++        if self.left == 0 {
++            self.next_stretch(net);
++        }
++        self.left -= 1;
++        self.s += 1.0;
++        for &k in &self.boundaries {
++            self.p[k + self.shift] = net.p[k] as f32;
++        }
++
++        self.duct_flows(net);
++        let (first, last) = self.moving;
++        self.flows::<false>(0, first);
++        self.flows::<true>(first, last);
++        self.flows::<false>(last, self.groups);
++        let walls = self.pressures::<false>(0, first) + self.pressures::<true>(first, last) + self.pressures::<false>(last, self.groups);
++
++        let s = self.s;
++        let mut total = walls as f64;
++        for horn in &mut self.horns {
++            let (node, l) = (&self.nodes[horn.lane / W], horn.lane % W);
++            let inflow = self.u[horn.lane] as f64 - self.u[horn.lane + 1] as f64 - node.flow.0[l] as f64 + node.injected.lane(l, s) as f64;
++            let radiated = horn.step(inflow, s as f64);
++            self.p[horn.lane] = horn.p as f32;
++            net.rad_u[horn.radiator] = radiated;
++            total += radiated;
++        }
++        for duct in &self.ducts {
++            let give = |lane: usize| self.nodes[lane / W].give.lane(lane % W, s);
++            self.p[duct.a] -= give(duct.a) * duct.u;
++            self.p[duct.b] += give(duct.b) * duct.u;
++            net.u[duct.branch] = duct.u as f64;
++        }
++
++        if self.left == 0 {
++            self.rest(net);
++        }
++        for &k in &self.mirrored {
++            net.p[k] = self.p[k + self.shift] as f64;
++        }
++        let out = (total - net.rad_prev_total) * net.inv_t;
++        net.rad_prev_total = total;
++        net.out = out;
++        if self.left == 0 && self.reached == self.block {
++            self.leave(net);
++        }
++        out
++    }
++
++    fn source(&mut self, branch: usize) -> &mut f32 {
++        match self.places[branch] {
++            Place::Lane(i) => &mut self.branches[i / W].source.0[i % W],
++            Place::Duct(d) => &mut self.ducts[d].source,
++        }
++    }
++
++    /// Turbulence: noise as strong as the last sample's flow through each constriction makes it.
++    fn hiss(&mut self, net: &mut AirwayNetwork) {
++        const CRITICAL: f64 = RE_CRIT * RE_CRIT;
++        const SATURATED: f64 = 12000.0 * 12000.0 - CRITICAL;
++        for s in &net.noise {
++            *self.source(s.fwd) = 0.0;
++            *self.source(s.bwd) = 0.0;
++        }
++        for s in &mut net.noise {
++            let (u, inv_area) = match self.places[s.src] {
++                Place::Lane(i) => (self.u[i + 1], self.shape.inv_narrow[i].max(self.shape.inv_narrow[i + 1])),
++                Place::Duct(d) => (self.ducts[d].u, self.ducts[d].inv_area),
++            };
++            let (u, inv_area) = (u as f64, inv_area as f64);
++            // the square of the Reynolds number, over the critical one's
++            let over = u * u * inv_area * 4.0 / (NU * NU * PI) - CRITICAL;
++            s.level = if over > 0.0 { s.gain * self.set.noise * over / (1.0 + over / SATURATED) } else { 0.0 };
++            let white = net.rng.bipolar() * 1.732;
++            s.hp += (1.0 - s.hp_coef) * (white - s.hp);
++            s.lp1 += s.lp_coef * (white - s.hp - s.lp1);
++            s.lp2 += s.lp_coef * (s.lp1 - s.lp2);
++            if s.level > 0.0 {
++                let push = (s.level * s.lp2) as f32;
++                if u >= 0.0 {
++                    *self.source(s.fwd) += push;
++                } else {
++                    *self.source(s.bwd) -= push;
++                }
++            }
++        }
++    }
++
++    fn duct_flows(&mut self, net: &AirwayNetwork) {
++        let (z, set, s) = (&self.shape, &self.set, self.s);
++        for duct in &mut self.ducts {
++            let drop = self.p[duct.a] - self.p[duct.b];
++            match duct.port {
++                Some(port) if port.driven => {
++                    let area = net.port_area[duct.branch] as f32;
++                    if area < set.closed {
++                        (duct.u, duct.inv_area) = (0.0, 0.0);
++                        continue;
++                    }
++                    duct.inv_area = 1.0 / area;
++                    let [l, r, loss_fwd, loss_bwd] = port.elements(z, set, duct.a, duct.b, duct.inv_area);
++                    let carried = l.min(duct.end[0]);
++                    duct.end[0] = l;
++                    duct.solve(drop, carried, r, loss_fwd, loss_bwd);
++                }
++                _ if duct.open => duct.solve(drop, duct.carried.now(s), duct.resistance.now(s), duct.loss_fwd.now(s), duct.loss_bwd.now(s)),
++                _ => duct.u = 0.0,
++            }
++        }
++    }
++
++    /// Flows of lane groups `first..last` from the pressures.
++    #[inline(always)]
++    fn flows<const MOVING: bool>(&mut self, first: usize, last: usize) {
++        let (s, zero, two) = (V::splat(self.s), V::splat(0.0), V::splat(2.0));
++        for (g, b) in self.branches[..last].iter().enumerate().skip(first) {
++            let i = g * W;
++            let drop = at(&self.p, i) - at(&self.p, i + 1) + b.source.load();
++            let drive = b.carried.now::<MOVING>(s).mul_add(at(&self.u, i + 1), drop);
++            let r = b.resistance.now::<MOVING>(s);
++            let loss = drive.pick(zero, b.loss_fwd.now::<MOVING>(s), b.loss_bwd.now::<MOVING>(s));
++            let root = loss.mul_add(drive.abs(), r * r).sqrt();
++            put(&mut self.u, i + 1, two * drive / (r + root));
++        }
++    }
++
++    /// Walls and pressures of lane groups `first..last` from the flows; returns the flow heard
++    /// through the walls.
++    #[inline(always)]
++    fn pressures<const MOVING: bool>(&mut self, first: usize, last: usize) -> f32 {
++        let (s, t) = (V::splat(self.s), V::splat(self.set.t as f32));
++        let mut radiated = V::splat(0.0);
++        for (g, node) in self.nodes[..last].iter_mut().enumerate().skip(first) {
++            let i = g * W;
++            let (p, y) = (at(&self.p, i), node.y.load());
++            let v = node.keep.load().mul_add(node.v.load(), node.push.load() * (p - node.stiffness.load() * y));
++            let flow = node.wall.now::<MOVING>(s) * v;
++            let inflow = at(&self.u, i) - at(&self.u, i + 1) - flow + node.injected.now::<true>(s);
++            put(&mut self.p, i, node.give.now::<MOVING>(s).mul_add(inflow, p));
++            radiated = flow.mul_add(node.radiated.load(), radiated);
++            node.v = v.eight();
++            node.y = v.mul_add(t, y).eight();
++            node.flow = flow.eight();
++        }
++        radiated.sum()
++    }
++}
+diff --git a/crates/chimera/src/airway/network/fast/wide.rs b/crates/chimera/src/airway/network/fast/wide.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7dfe5d75fab82771b4b6122b0ca4a013f06a45fb
+--- /dev/null
++++ b/crates/chimera/src/airway/network/fast/wide.rs
+@@ -0,0 +1,177 @@
++//! Eight single-precision numbers at a time: a pair of NEON registers on AArch64, elsewhere plain
++//! arrays for the compiler to make what it can of.
++
++pub(super) const W: usize = 8;
++
++/// Eight numbers in memory.
++#[derive(Clone, Copy, Debug, Default)]
++#[repr(C, align(32))]
++pub(super) struct Eight(pub(super) [f32; W]);
++
++impl Eight {
++    #[inline(always)]
++    pub(super) fn load(&self) -> V {
++        V::load(&self.0)
++    }
++}
++
++pub(super) use lanes::V;
++
++#[cfg(target_arch = "aarch64")]
++mod lanes {
++    use super::{Eight, W};
++    use core::arch::aarch64::*;
++    use core::ops::{Add, Div, Mul, Sub};
++
++    /// Eight numbers in registers.
++    #[derive(Clone, Copy)]
++    pub(in super::super) struct V(float32x4_t, float32x4_t);
++
++    // SAFETY, throughout: NEON is part of the AArch64 baseline, and the pointers are into arrays of eight.
++    impl V {
++        #[inline(always)]
++        pub(in super::super) fn splat(x: f32) -> V {
++            let four = unsafe { vdupq_n_f32(x) };
++            V(four, four)
++        }
++        #[inline(always)]
++        pub(in super::super) fn load(from: &[f32; W]) -> V {
++            unsafe { V(vld1q_f32(from.as_ptr()), vld1q_f32(from.as_ptr().add(4))) }
++        }
++        #[inline(always)]
++        pub(in super::super) fn store(self, to: &mut [f32; W]) {
++            unsafe {
++                vst1q_f32(to.as_mut_ptr(), self.0);
++                vst1q_f32(to.as_mut_ptr().add(4), self.1);
++            }
++        }
++        #[inline(always)]
++        pub(in super::super) fn eight(self) -> Eight {
++            let mut out = Eight([0.0; W]);
++            self.store(&mut out.0);
++            out
++        }
++        /// `self · m + a`
++        #[inline(always)]
++        pub(in super::super) fn mul_add(self, m: V, a: V) -> V {
++            unsafe { V(vfmaq_f32(a.0, self.0, m.0), vfmaq_f32(a.1, self.1, m.1)) }
++        }
++        #[inline(always)]
++        pub(in super::super) fn sqrt(self) -> V {
++            unsafe { V(vsqrtq_f32(self.0), vsqrtq_f32(self.1)) }
++        }
++        #[inline(always)]
++        pub(in super::super) fn abs(self) -> V {
++            unsafe { V(vabsq_f32(self.0), vabsq_f32(self.1)) }
++        }
++        #[inline(always)]
++        pub(in super::super) fn max(self, o: V) -> V {
++            unsafe { V(vmaxq_f32(self.0, o.0), vmaxq_f32(self.1, o.1)) }
++        }
++        #[inline(always)]
++        pub(in super::super) fn min(self, o: V) -> V {
++            unsafe { V(vminq_f32(self.0, o.0), vminq_f32(self.1, o.1)) }
++        }
++        /// `yes` where this is at least `from`, `no` elsewhere.
++        #[inline(always)]
++        pub(in super::super) fn pick(self, from: V, yes: V, no: V) -> V {
++            unsafe { V(vbslq_f32(vcgeq_f32(self.0, from.0), yes.0, no.0), vbslq_f32(vcgeq_f32(self.1, from.1), yes.1, no.1)) }
++        }
++        #[inline(always)]
++        pub(in super::super) fn sum(self) -> f32 {
++            unsafe { vaddvq_f32(vaddq_f32(self.0, self.1)) }
++        }
++    }
++
++    macro_rules! operator {
++        ($trait:ident, $method:ident, $intrinsic:ident) => {
++            impl $trait for V {
++                type Output = V;
++                #[inline(always)]
++                fn $method(self, o: V) -> V {
++                    unsafe { V($intrinsic(self.0, o.0), $intrinsic(self.1, o.1)) }
++                }
++            }
++        };
++    }
++    operator!(Add, add, vaddq_f32);
++    operator!(Sub, sub, vsubq_f32);
++    operator!(Mul, mul, vmulq_f32);
++    operator!(Div, div, vdivq_f32);
++}
++
++#[cfg(not(target_arch = "aarch64"))]
++mod lanes {
++    use super::{Eight, W};
++    use core::array::from_fn;
++    use core::ops::{Add, Div, Mul, Sub};
++
++    /// Eight numbers in registers.
++    #[derive(Clone, Copy)]
++    pub(in super::super) struct V([f32; W]);
++
++    impl V {
++        #[inline(always)]
++        pub(in super::super) fn splat(x: f32) -> V {
++            V([x; W])
++        }
++        #[inline(always)]
++        pub(in super::super) fn load(from: &[f32; W]) -> V {
++            V(*from)
++        }
++        #[inline(always)]
++        pub(in super::super) fn store(self, to: &mut [f32; W]) {
++            *to = self.0;
++        }
++        #[inline(always)]
++        pub(in super::super) fn eight(self) -> Eight {
++            Eight(self.0)
++        }
++        /// `self · m + a`
++        #[inline(always)]
++        pub(in super::super) fn mul_add(self, m: V, a: V) -> V {
++            self * m + a
++        }
++        #[inline(always)]
++        pub(in super::super) fn sqrt(self) -> V {
++            V(self.0.map(f32::sqrt))
++        }
++        #[inline(always)]
++        pub(in super::super) fn abs(self) -> V {
++            V(self.0.map(f32::abs))
++        }
++        #[inline(always)]
++        pub(in super::super) fn max(self, o: V) -> V {
++            V(from_fn(|i| if self.0[i] > o.0[i] { self.0[i] } else { o.0[i] }))
++        }
++        #[inline(always)]
++        pub(in super::super) fn min(self, o: V) -> V {
++            V(from_fn(|i| if self.0[i] < o.0[i] { self.0[i] } else { o.0[i] }))
++        }
++        /// `yes` where this is at least `from`, `no` elsewhere.
++        #[inline(always)]
++        pub(in super::super) fn pick(self, from: V, yes: V, no: V) -> V {
++            V(from_fn(|i| if self.0[i] >= from.0[i] { yes.0[i] } else { no.0[i] }))
++        }
++        #[inline(always)]
++        pub(in super::super) fn sum(self) -> f32 {
++            self.0.iter().sum()
++        }
++    }
++
++    macro_rules! operator {
++        ($trait:ident, $method:ident, $op:tt) => {
++            impl $trait for V {
++                type Output = V;
++                #[inline(always)]
++                fn $method(self, o: V) -> V {
++                    V(from_fn(|i| self.0[i] $op o.0[i]))
++                }
++            }
++        };
++    }
++    operator!(Add, add, +);
++    operator!(Sub, sub, -);
++    operator!(Mul, mul, *);
++    operator!(Div, div, /);
++}
+diff --git a/crates/chimera/src/anatomy/geom.rs b/crates/chimera/src/anatomy/geom.rs
+index 9904db94d9bc20f6de5ec0275b3af4063d48a21c..ae4aa609248e246e079d4a874ed843d7fb892b94 100644
+--- a/crates/chimera/src/anatomy/geom.rs
++++ b/crates/chimera/src/anatomy/geom.rs
+@@ -106,36 +106,36 @@ impl Polyline {
+ #[allow(clippy::too_many_arguments)]
+ pub fn ray_polyline(ox: f64, oy: f64, dx: f64, dy: f64, pl: &Polyline, t_min: f64, t_max: f64, out: &mut [f64]) -> usize {
+     let mut n = 0;
+-    let (xs, ys) = (&pl.xs, &pl.ys);
+-    for i in 0..xs.len().saturating_sub(1) {
+-        let t = crossing_t(ox, oy, dx, dy, xs[i], ys[i], xs[i + 1], ys[i + 1]);
++    crossings(ox, oy, dx, dy, pl, |t, _, _| {
+         if t >= t_min && t <= t_max && n < out.len() {
+             out[n] = t;
+             n += 1;
+         }
+-    }
++    });
+     n
+ }
+ 
+-/// Where segment A→B crosses the line through o along d (as t along d), or NaN. A segment
+-/// crosses only if its ends lie on different sides of the line, a point on the line counting as
+-/// the positive side: a polyline passing through a vertex then crosses once, and one that only
+-/// touches the line at a vertex crosses twice at the same t or not at all.
+-#[allow(clippy::too_many_arguments)]
+-#[inline]
+-fn crossing_t(ox: f64, oy: f64, dx: f64, dy: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+-    let sa = dx * (ay - oy) - dy * (ax - ox) >= 0.0;
+-    let sb = dx * (by - oy) - dy * (bx - ox) >= 0.0;
+-    if sa == sb {
+-        return f64::NAN;
+-    }
+-    let ex = bx - ax;
+-    let ey = by - ay;
+-    let den = dx * ey - dy * ex;
+-    if den.abs() < 1e-15 {
+-        return f64::NAN;
++/// Where the polyline crosses the line through o along d: t along d and the segment's extent, one
++/// crossing at a time. A segment crosses only if its ends lie on different sides of the line, a
++/// point on the line counting as the positive side: a polyline passing through a vertex then crosses
++/// once, and one that only touches the line at a vertex crosses twice at the same t or not at all.
++#[inline(always)]
++fn crossings(ox: f64, oy: f64, dx: f64, dy: f64, pl: &Polyline, mut found: impl FnMut(f64, f64, f64)) {
++    let side = |x: f64, y: f64| dx * (y - oy) - dy * (x - ox) >= 0.0;
++    let mut points = pl.xs.iter().copied().zip(pl.ys.iter().copied());
++    let Some((mut ax, mut ay)) = points.next() else { return };
++    let mut before = side(ax, ay);
++    for (bx, by) in points {
++        let after = side(bx, by);
++        if after != before {
++            let (ex, ey) = (bx - ax, by - ay);
++            let den = dx * ey - dy * ex;
++            if den.abs() >= 1e-15 {
++                found(((ax - ox) * ey - (ay - oy) * ex) / den, ex, ey);
++            }
++        }
++        (ax, ay, before) = (bx, by, after);
+     }
+-    ((ax - ox) * ey - (ay - oy) * ex) / den
+ }
+ 
+ /// Like `ray_polyline`, also telling for each crossing whether the ray leaves the tissue (the
+@@ -143,16 +143,14 @@ fn crossing_t(ox: f64, oy: f64, dx: f64, dy: f64, ax: f64, ay: f64, bx: f64, by:
+ #[allow(clippy::too_many_arguments)]
+ pub fn ray_crossings(ox: f64, oy: f64, dx: f64, dy: f64, pl: &Polyline, t_min: f64, t_max: f64, out_t: &mut [f64], exit: &mut [bool]) -> usize {
+     let mut n = 0;
+-    let (xs, ys) = (&pl.xs, &pl.ys);
+-    for i in 0..xs.len().saturating_sub(1) {
+-        let t = crossing_t(ox, oy, dx, dy, xs[i], ys[i], xs[i + 1], ys[i + 1]);
++    crossings(ox, oy, dx, dy, pl, |t, ex, ey| {
+         if t >= t_min && t <= t_max && n < out_t.len() {
+             out_t[n] = t;
+             // leaving the tissue (on the polyline's right) for the air: the ray turns left across it
+-            exit[n] = dx * (ys[i + 1] - ys[i]) - dy * (xs[i + 1] - xs[i]) < 0.0;
++            exit[n] = dx * ey - dy * ex < 0.0;
+             n += 1;
+         }
+-    }
++    });
+     n
+ }
+ 
+@@ -223,3 +221,54 @@ pub fn tangent_angle(c: Vec2, r: f64, p: Vec2, upper: bool) -> Option<f64> {
+     let off = acos(r / d);
+     Some(if upper { base + off } else { base - off })
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// Where segment i crosses the line through o along d, its ends tried one segment at a time.
++    fn crossing(o: Vec2, d: Vec2, pl: &Polyline, i: usize) -> Option<f64> {
++        let (a, b) = (pl.point(i), pl.point(i + 1));
++        let positive = |p: Vec2| d.x * (p.y - o.y) - d.y * (p.x - o.x) >= 0.0;
++        let e = sub(b, a);
++        let den = d.x * e.y - d.y * e.x;
++        (positive(a) != positive(b) && den.abs() >= 1e-15).then(|| ((a.x - o.x) * e.y - (a.y - o.y) * e.x) / den)
++    }
++
++    #[test]
++    fn rays_cross_a_line_where_its_segments_do() {
++        let mut out = [0.0; 32];
++        let mut turned = [0.0; 32];
++        let mut exit = [false; 32];
++        let mut met = 0;
++        for shape in 0..60 {
++            let phase = f64::from(shape) * 0.37;
++            let mut pl = Polyline::default();
++            for k in 0..50 {
++                let ang = f64::from(k) * 0.13;
++                pl.push(polar(v(0.2, -0.4), 2.0 + 0.7 * sin(ang * 3.0 + phase), ang));
++            }
++            for turn in 0..90 {
++                let d = polar(v(0.0, 0.0), 1.0, f64::from(turn) * 0.07);
++                // from the open, from a corner of the line, and along a segment of it
++                for o in [v(0.1, 0.3), pl.point(turn as usize % 49), lerp_v(pl.point(7), pl.point(8), 0.5)] {
++                    let plain: Vec<(f64, bool)> = (0..pl.len() - 1)
++                        .filter_map(|i| {
++                            let e = sub(pl.point(i + 1), pl.point(i));
++                            crossing(o, d, &pl, i).map(|t| (t, d.x * e.y - d.y * e.x < 0.0))
++                        })
++                        .filter(|(t, _)| (-0.5..=2.4).contains(t))
++                        .collect();
++                    let n = ray_polyline(o.x, o.y, d.x, d.y, &pl, -0.5, 2.4, &mut out);
++                    assert_eq!(n, ray_crossings(o.x, o.y, d.x, d.y, &pl, -0.5, 2.4, &mut turned, &mut exit));
++                    assert_eq!(n, plain.len());
++                    met += n;
++                    for (k, (t, leaves)) in plain.iter().enumerate() {
++                        assert_eq!((out[k].to_bits(), turned[k].to_bits(), exit[k]), (t.to_bits(), t.to_bits(), *leaves));
++                    }
++                }
++            }
++        }
++        assert!(met > 10_000, "{met} crossings are too few to tell");
++    }
++}
+diff --git a/crates/chimera/src/anatomy/human.rs b/crates/chimera/src/anatomy/human.rs
+index 0ce85a575abcb6a023103de91f2c6a9b8a88b903..15bc1cd0336c2a0eabb0be1edc7812ac4f55856c 100644
+--- a/crates/chimera/src/anatomy/human.rs
++++ b/crates/chimera/src/anatomy/human.rs
+@@ -1412,28 +1412,41 @@ struct Projection {
+ }
+ 
+ /// Project a point onto a polyline: arc position, distance, and the side (cross<0 = airway side).
++///
++/// Asked some 90 times a control step about 40 segments each: a division is made only where the foot
++/// lies inside the segment, and the distance itself worked out only where its square could be the
++/// smallest yet. What comes out is what the plain search gives, bit for bit.
+ fn project_on(pl: &Polyline, cum: &[f64], px: f64, py: f64) -> Projection {
+     let mut best = f64::INFINITY;
++    // a segment whose squared distance is above this is farther than the best (the margin is for
++    // the rounding in both)
++    let mut reach = f64::INFINITY;
+     let (mut bs, mut bx, mut by, mut sign, mut bseg) = (0.0, 0.0, 0.0, 1.0, 0usize);
+-    for i in 0..pl.xs.len().saturating_sub(1) {
+-        let (ax, ay) = (pl.xs[i], pl.ys[i]);
+-        let (ex, ey) = (pl.xs[i + 1] - ax, pl.ys[i + 1] - ay);
++    for (i, (xs, ys)) in pl.xs.windows(2).zip(pl.ys.windows(2)).enumerate() {
++        let (ax, ay) = (xs[0], ys[0]);
++        let (ex, ey) = (xs[1] - ax, ys[1] - ay);
+         let l2 = ex * ex + ey * ey;
+         if l2 < 1e-12 {
+             continue;
+         }
+-        let mut t = ((px - ax) * ex + (py - ay) * ey) / l2;
+-        t = if t < 0.0 {
++        let along = (px - ax) * ex + (py - ay) * ey;
++        let t = if along <= 0.0 {
+             0.0
+-        } else if t > 1.0 {
++        } else if along >= l2 {
+             1.0
+         } else {
+-            t
++            along / l2
+         };
+         let (qx, qy) = (ax + ex * t, ay + ey * t);
+-        let d = hypot(px - qx, py - qy);
++        let (dx, dy) = (px - qx, py - qy);
++        let d2 = dx * dx + dy * dy;
++        if d2 > reach {
++            continue;
++        }
++        let d = hypot(dx, dy);
+         if d < best {
+             best = d;
++            reach = d2 * (1.0 + 1e-9);
+             bs = cum[i] + t * sqrt(l2);
+             bx = qx;
+             by = qy;
+@@ -1457,31 +1470,36 @@ fn point_along(pl: &Polyline, cum: &[f64], s: f64) -> Vec2 {
+ }
+ 
+ /// Distance from a point to a closed polygon's boundary (its last point repeats its first),
+-/// negative inside (even-odd rule), in one pass over the edges.
++/// negative inside (even-odd rule), in one pass over the edges. As in `project_on`, an edge the
++/// point is level with is divided out only if its line passes near enough to matter.
+ fn signed_gap(pl: &Polyline, px: f64, py: f64) -> f64 {
+     let mut best = f64::INFINITY;
+     let mut inside = false;
+-    let (xs, ys) = (&pl.xs, &pl.ys);
+-    for i in 0..xs.len().saturating_sub(1) {
+-        let (ax, ay, bx, by) = (xs[i], ys[i], xs[i + 1], ys[i + 1]);
++    for (xs, ys) in pl.xs.windows(2).zip(pl.ys.windows(2)) {
++        let (ax, ay, bx, by) = (xs[0], ys[0], xs[1], ys[1]);
+         let (ex, ey) = (bx - ax, by - ay);
++        let (rx, ry) = (px - ax, py - ay);
++        if (ay > py) != (by > py) && px < ax + (ry * ex) / ey {
++            inside = !inside;
++        }
+         let l2 = ex * ex + ey * ey;
+-        let mut t = if l2 > 1e-12 { ((px - ax) * ex + (py - ay) * ey) / l2 } else { 0.0 };
+-        t = if t < 0.0 {
++        let along = rx * ex + ry * ey;
++        let t = if along <= 0.0 || l2 <= 1e-12 {
+             0.0
+-        } else if t > 1.0 {
++        } else if along >= l2 {
+             1.0
+         } else {
+-            t
++            let cross = rx * ey - ry * ex;
++            if cross * cross > (best * (1.0 + 1e-9) + 1e-18) * l2 {
++                continue;
++            }
++            along / l2
+         };
+-        let (dx, dy) = (px - ax - ex * t, py - ay - ey * t);
++        let (dx, dy) = (rx - ex * t, ry - ey * t);
+         let d2 = dx * dx + dy * dy;
+         if d2 < best {
+             best = d2;
+         }
+-        if (ay > py) != (by > py) && px < ax + ((py - ay) * ex) / ey {
+-            inside = !inside;
+-        }
+     }
+     let d = sqrt(best);
+     if inside { -d } else { d }
+@@ -1521,3 +1539,112 @@ pub fn clamp_to_wall(points: &[Vec2], wall: &[Vec2]) -> Vec<Vec2> {
+         })
+         .collect()
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// A repeatable die: the searches are compared on lines nobody picked by hand.
++    struct Dice(u64);
++
++    impl Dice {
++        fn roll(&mut self, lo: f64, hi: f64) -> f64 {
++            self.0 ^= self.0 << 13;
++            self.0 ^= self.0 >> 7;
++            self.0 ^= self.0 << 17;
++            lo + (hi - lo) * (self.0 >> 11) as f64 / (1u64 << 53) as f64
++        }
++    }
++
++    /// `project_on` with every distance worked out.
++    fn project_plainly(pl: &Polyline, cum: &[f64], px: f64, py: f64) -> Projection {
++        let mut found = Projection { s: 0.0, dist: f64::INFINITY, signed: f64::INFINITY, x: 0.0, y: 0.0, seg: 0 };
++        for i in 0..pl.len() - 1 {
++            let (a, b) = (pl.point(i), pl.point(i + 1));
++            let (ex, ey) = (b.x - a.x, b.y - a.y);
++            let l2 = ex * ex + ey * ey;
++            if l2 < 1e-12 {
++                continue;
++            }
++            let t = clamp(((px - a.x) * ex + (py - a.y) * ey) / l2, 0.0, 1.0);
++            let q = v(a.x + ex * t, a.y + ey * t);
++            let d = hypot(px - q.x, py - q.y);
++            if d < found.dist {
++                let sign = if ex * (py - a.y) - ey * (px - a.x) < 0.0 { 1.0 } else { -1.0 };
++                found = Projection { s: cum[i] + t * sqrt(l2), dist: d, signed: sign * d, x: q.x, y: q.y, seg: i };
++            }
++        }
++        found
++    }
++
++    /// `signed_gap` with every distance worked out.
++    fn gap_plainly(pl: &Polyline, px: f64, py: f64) -> f64 {
++        let mut best = f64::INFINITY;
++        let mut inside = false;
++        for i in 0..pl.len() - 1 {
++            let (a, b) = (pl.point(i), pl.point(i + 1));
++            let (ex, ey) = (b.x - a.x, b.y - a.y);
++            let l2 = ex * ex + ey * ey;
++            let t = if l2 > 1e-12 { clamp(((px - a.x) * ex + (py - a.y) * ey) / l2, 0.0, 1.0) } else { 0.0 };
++            let (dx, dy) = (px - a.x - ex * t, py - a.y - ey * t);
++            best = best.min(dx * dx + dy * dy);
++            if (a.y > py) != (b.y > py) && px < a.x + ((py - a.y) * ex) / ey {
++                inside = !inside;
++            }
++        }
++        if inside { -sqrt(best) } else { sqrt(best) }
++    }
++
++    /// A line that wanders the way a wall does (a doubled point now and then), and its arc lengths.
++    fn wall(dice: &mut Dice, points: usize) -> (Polyline, Vec<f64>) {
++        let mut pl = Polyline::with_capacity(points + 1);
++        let mut cum = vec![0.0];
++        let (mut at, mut heading) = (v(dice.roll(-3.0, 3.0), dice.roll(-3.0, 3.0)), dice.roll(0.0, 2.0 * PI));
++        pl.push(at);
++        for _ in 1..points {
++            heading += dice.roll(-0.7, 0.7);
++            let step = if dice.roll(0.0, 1.0) < 0.05 { 0.0 } else { dice.roll(0.02, 0.6) };
++            at = polar(at, step, heading);
++            cum.push(cum[cum.len() - 1] + step);
++            pl.push(at);
++        }
++        (pl, cum)
++    }
++
++    /// Points far from the wall, near it, and exactly on it (at a corner, and along a segment).
++    fn places(dice: &mut Dice, pl: &Polyline) -> [Vec2; 4] {
++        let i = dice.roll(0.0, (pl.len() - 1) as f64) as usize;
++        let on = lerp_v(pl.point(i), pl.point(i + 1), dice.roll(0.0, 1.0));
++        let near = v(on.x + dice.roll(-0.1, 0.1), on.y + dice.roll(-0.1, 0.1));
++        [v(dice.roll(-8.0, 8.0), dice.roll(-8.0, 8.0)), near, pl.point(i), on]
++    }
++
++    #[test]
++    fn projection_is_the_plain_search_bit_for_bit() {
++        let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
++        for _ in 0..4000 {
++            let (pl, cum) = wall(&mut dice, 44);
++            for p in places(&mut dice, &pl) {
++                let (quick, plain) = (project_on(&pl, &cum, p.x, p.y), project_plainly(&pl, &cum, p.x, p.y));
++                assert_eq!(quick.seg, plain.seg);
++                for (q, w) in [(quick.s, plain.s), (quick.dist, plain.dist), (quick.signed, plain.signed), (quick.x, plain.x), (quick.y, plain.y)] {
++                    assert_eq!(q.to_bits(), w.to_bits(), "{q} against {w}");
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn signed_gap_is_the_plain_search_bit_for_bit() {
++        let mut dice = Dice(0x2545_f491_4f6c_dd1d);
++        for _ in 0..4000 {
++            let (mut pl, _) = wall(&mut dice, 54);
++            let first = pl.point(0);
++            pl.push(first);
++            for p in places(&mut dice, &pl) {
++                let (quick, plain) = (signed_gap(&pl, p.x, p.y), gap_plainly(&pl, p.x, p.y));
++                assert_eq!(quick.to_bits(), plain.to_bits(), "{quick} against {plain}");
++            }
++        }
++    }
++}
+diff --git a/crates/chimera/src/voice/human_voice.rs b/crates/chimera/src/voice/human_voice.rs
+index a2b5a00381123c1e8630b4e6c24ca21a41f269c0..61d06ca8859075afc3f42dd3593f8a3e9034f8df 100644
+--- a/crates/chimera/src/voice/human_voice.rs
++++ b/crates/chimera/src/voice/human_voice.rs
+@@ -343,6 +343,13 @@ impl HumanVoice {
+         Self::new(fs_out, BODY_MALE, oversample_for(fs_out))
+     }
+ 
++    /// Simulate the airway in single precision from now on, its geometry worked out once in `stretch`
++    /// internal samples (see `AirwayNetwork::use_fast`): for machines the full arithmetic is too
++    /// heavy for. The pressure picture in the telemetry stays empty.
++    pub fn use_fast(&mut self, stretch: usize) {
++        self.airway.net.use_fast(&[self.airway.glottis_port], stretch);
++    }
++
+     pub fn set_articulation(&mut self, values: &ArticPatch, tip_free: Option<bool>) {
+         if let Some(t) = tip_free {
+             self.artic.tip_free = t;
+@@ -427,6 +434,7 @@ impl HumanVoice {
+         let n_or = self.airway.n_or;
+         let ph_first = self.airway.pharynx.first_node();
+         let or_first = self.airway.oral.first_node();
++        let pictured = !self.airway.net.is_fast();
+         for o in out.iter_mut() {
+             for _ in 0..m {
+                 if self.ctrl_counter <= 0 {
+@@ -485,7 +493,7 @@ impl HumanVoice {
+                 }
+                 // decimated RMS accumulation for the pressure visualisation
+                 self.sub = self.sub.wrapping_add(1);
+-                if self.sub & 3 == 0 {
++                if pictured && self.sub & 3 == 0 {
+                     let p = &self.airway.net.p;
+                     for k in 0..n_ph {
+                         let v = p[ph_first + k];
+diff --git a/crates/chimera/tests/fast_voice.rs b/crates/chimera/tests/fast_voice.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b1db51f9f30ce92470e2d69e1cd555e44da40cfe
+--- /dev/null
++++ b/crates/chimera/tests/fast_voice.rs
+@@ -0,0 +1,142 @@
++//! The single-precision airway against the full one: the golden voice scenarios rendered both ways,
++//! at their own rates and at 16 kHz, where the machines it is for are likely to play.
++
++use chimera::anatomy::human::{ArticPatch, BodyName};
++use chimera::control::score::Gesture;
++use chimera::voice::human_voice::{HumanVoice, SourcePatch};
++use serde_json::Value;
++use std::f64::consts::PI;
++
++const BLOCK: usize = 128;
++
++fn num(v: &Value) -> f64 {
++    v.as_f64().unwrap()
++}
++
++/// A scenario at `fs`, in full (`stretch` None) or by the fast path.
++fn render(s: &Value, stretch: Option<usize>, fs: f64, oversample: usize) -> Vec<f32> {
++    let scale = fs / num(&s["fsOut"]);
++    let mut voice = HumanVoice::new(fs, BodyName::parse(s["body"].as_str().unwrap()).body(), oversample);
++    if let Some(stretch) = stretch {
++        voice.use_fast(stretch);
++    }
++    let sample = |at: &Value| (num(at) * scale) as usize;
++    let mut ops: Vec<&Value> = s["ops"].as_array().unwrap().iter().collect();
++    ops.sort_by_key(|op| sample(&op["at"]));
++    let mut ops = ops.into_iter().peekable();
++    let mut out = vec![0.0f32; sample(&s["samples"])];
++    let mut done = 0;
++    while done < out.len() {
++        while let Some(op) = ops.next_if(|op| sample(&op["at"]) <= done) {
++            match op["op"].as_str().unwrap() {
++                "gate" => voice.set_gate(num(&op["level"])),
++                "artic" => {
++                    let patch: ArticPatch = serde_json::from_value(op["values"].clone()).unwrap();
++                    voice.set_articulation(&patch, op["tipFree"].as_bool());
++                }
++                "source" => voice.set_source(&serde_json::from_value::<SourcePatch>(op["values"].clone()).unwrap()),
++                "schedule" => {
++                    let mut gestures: Vec<Gesture> = serde_json::from_value(op["gestures"].clone()).unwrap();
++                    for g in &mut gestures {
++                        g.t0 += voice.clock + num(&op["offset"]);
++                        g.t1 += voice.clock + num(&op["offset"]);
++                    }
++                    voice.schedule(&gestures);
++                }
++                "release" => voice.release(num(&op["tag"])),
++                "cancel" => voice.cancel_score(),
++                op => panic!("unknown op {op}"),
++            }
++        }
++        let next = ops.peek().map_or(usize::MAX, |op| sample(&op["at"]));
++        let end = out.len().min(done + BLOCK).min(next);
++        voice.render(&mut out[done..end]);
++        done = end;
++    }
++    out
++}
++
++fn db(ratio: f64) -> f64 {
++    10.0 * ratio.log10()
++}
++
++/// The signal over the difference (dB).
++fn precision(full: &[f32], fast: &[f32]) -> f64 {
++    let power = |x: &mut dyn Iterator<Item = f64>| x.map(|v| v * v).sum::<f64>();
++    let signal = power(&mut full.iter().map(|a| *a as f64));
++    db(signal / (power(&mut full.iter().zip(fast).map(|(a, b)| *a as f64 - *b as f64)) + 1e-30))
++}
++
++/// Power in third-octave bands from 100 Hz up, 20 ms or a little more at a time.
++fn bands(x: &[f32], fs: f64) -> Vec<f64> {
++    let n = ((fs * 0.02) as usize).next_power_of_two();
++    let count = (3.0 * (fs * 0.45 / 100.0).log2()) as usize;
++    let mut all = vec![];
++    for frame in x.windows(n).step_by(n / 2) {
++        let mut re: Vec<f64> = frame.iter().enumerate().map(|(k, v)| *v as f64 * (0.5 - 0.5 * (2.0 * PI * k as f64 / n as f64).cos())).collect();
++        let mut im = vec![0.0; n];
++        fft(&mut re, &mut im);
++        let mut row = vec![1e-30; count];
++        for k in 1..n / 2 {
++            let band = 3.0 * (k as f64 * fs / n as f64 / 100.0).log2();
++            if band >= 0.0 && (band as usize) < count {
++                row[band as usize] += re[k] * re[k] + im[k] * im[k];
++            }
++        }
++        all.extend(row);
++    }
++    all
++}
++
++fn fft(re: &mut [f64], im: &mut [f64]) {
++    let n = re.len();
++    for i in 0..n {
++        let j = i.reverse_bits() >> (usize::BITS - n.trailing_zeros());
++        if i < j {
++            re.swap(i, j);
++            im.swap(i, j);
++        }
++    }
++    let mut half = 1;
++    while half < n {
++        for k in 0..half {
++            let (sin, cos) = (-PI * k as f64 / half as f64).sin_cos();
++            for a in (k..n).step_by(2 * half) {
++                let b = a + half;
++                let (r, i) = (re[b] * cos - im[b] * sin, re[b] * sin + im[b] * cos);
++                (re[b], im[b]) = (re[a] - r, im[a] - i);
++                (re[a], im[a]) = (re[a] + r, im[a] + i);
++            }
++        }
++        half *= 2;
++    }
++}
++
++/// How far the bands within 45 dB of the loudest are apart: the mean and the 95th percentile (dB).
++fn apart(full: &[f64], fast: &[f64]) -> (f64, f64) {
++    let floor = full.iter().fold(0.0f64, |m, v| m.max(*v)) * 10f64.powf(-4.5);
++    let mut apart: Vec<f64> = full.iter().zip(fast).filter(|(a, b)| a.max(**b) > floor).map(|(a, b)| db(b / a).abs()).collect();
++    apart.sort_by(f64::total_cmp);
++    (apart.iter().sum::<f64>() / apart.len() as f64, apart[(apart.len() - 1) * 95 / 100])
++}
++
++#[test]
++fn the_fast_voice_is_the_same_voice() {
++    // geometry worked out every sample: single precision alone; every eighth: what small machines run
++    let limits = [(1, 35.0, 0.05, 0.1), (8, 12.0, 0.7, 3.0)];
++    let scenarios: Vec<Value> = serde_json::from_str(include_str!("golden/voice.json")).unwrap();
++    for s in &scenarios {
++        let name = s["name"].as_str().unwrap();
++        let own = (num(&s["fsOut"]), num(&s["oversample"]) as usize);
++        for (fs, oversample) in [own, (16000.0, 4)] {
++            let full = render(s, None, fs, oversample);
++            let full_bands = bands(&full, fs);
++            for (stretch, least, mean, p95) in limits {
++                let fast = render(s, Some(stretch), fs, oversample);
++                let (precision, (bands_mean, bands_p95)) = (precision(&full, &fast), apart(&full_bands, &bands(&fast, fs)));
++                println!("{name} at {fs} Hz, {stretch}: {precision:.1} dB, bands {bands_mean:.3} dB, p95 {bands_p95:.2} dB");
++                assert!(precision > least && bands_mean < mean && bands_p95 < p95, "{name} at {fs} Hz, a stretch of {stretch}");
++            }
++        }
++    }
++}

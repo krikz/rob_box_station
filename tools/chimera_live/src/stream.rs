@@ -1,9 +1,9 @@
 //! Many phrases, a few cores, one stream.
 //!
 //! Workers take phrases in the order they sound and send samples as they come. The writer adds them
-//! up and passes on whatever no unfinished phrase can still change. A small computer renders a
-//! voice slower than it sounds, so the writer holds the beginning back for as long as the rest
-//! needs to keep up: the first byte out means "start playing now".
+//! up and passes on whatever no unfinished phrase can still change. Several voices at once can
+//! take a small computer longer than they sound, so the writer holds the beginning back for as
+//! long as the rest needs to keep up: the first byte out means "start playing now".
 
 use crate::voices::{Phrase, length};
 use std::collections::VecDeque;
@@ -42,11 +42,11 @@ struct News {
 }
 
 /// When playback may start (s on the renderer's clock) so that no sample is late, if each worker
-/// goes on rendering `speed` samples a second. `got` is how much of each phrase is ready at `now`;
-/// `phrases` are in the order the workers take them.
+/// goes on rendering `speed` samples a second; before `now`, if there is time to spare. `got` is
+/// how much of each phrase is ready at `now`; `phrases` are in the order the workers take them.
 fn start_at(phrases: &[Phrase], got: &[usize], fs: f64, threads: usize, speed: f64, now: f64) -> (f64, f64) {
     let mut free = vec![now; threads.max(1)];
-    let mut start = 0f64;
+    let mut start = f64::NEG_INFINITY;
     let mut finish = now;
     for (phrase, &got) in phrases.iter().zip(got) {
         if got >= phrase.len {
@@ -219,6 +219,14 @@ mod tests {
         let (start, _) = start_at(&[quiet(0.0, 4.0)], &[half], FS, 1, FS / 1.5, 3.0);
         // 2 s left at 1.5 s each: done at 6 s
         assert!((start - 2.0).abs() < 1e-9, "{start}");
+    }
+
+    #[test]
+    fn a_fast_voice_has_time_to_spare() {
+        // half a second of work per second: 1 s of sound is ready 0.5 s after the start
+        let ready = FS as usize;
+        let (start, finish) = start_at(&[quiet(0.0, 4.0)], &[ready], FS, 1, 2.0 * FS, 0.5);
+        assert!((start + 0.5).abs() < 1e-9 && (finish - 2.0).abs() < 1e-9, "{start} {finish}");
     }
 
     #[test]

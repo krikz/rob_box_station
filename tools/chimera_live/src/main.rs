@@ -4,7 +4,8 @@
 //! chimera-live sing            < song.json   > voice.s16le
 //! chimera-live say [body]      < text        > voice.s16le
 //! ```
-//! `body` is male, female or child. Options: `--rate 16000` (samples a second), `--threads 3`.
+//! `body` is male, female or child. Options: `--rate 16000` (samples a second), `--threads 4` (as
+//! many as the machine has cores, unless said otherwise).
 //! The sound is mono, signed 16-bit little-endian; the first byte means "start playing now", and
 //! the rest arrives in time.
 //!
@@ -22,7 +23,7 @@ use std::io::{self, Read, Write};
 use std::process::ExitCode;
 use voices::{Body, Phrase, length};
 
-const USAGE: &str = "chimera-live sing | say [male|female|child]  [--rate 16000] [--threads 3]";
+const USAGE: &str = "chimera-live sing | say [male|female|child]  [--rate 16000] [--threads 4]";
 
 #[derive(Debug, PartialEq)]
 struct Order {
@@ -31,8 +32,12 @@ struct Order {
     threads: usize,
 }
 
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, usize::from)
+}
+
 fn order(args: impl IntoIterator<Item = String>) -> Result<Order, String> {
-    let mut order = Order { words: Vec::new(), rate: 16000.0, threads: 3 };
+    let mut order = Order { words: Vec::new(), rate: 16000.0, threads: cores() };
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let mut number = |from: usize, to: usize| {
@@ -99,7 +104,7 @@ mod tests {
     fn options_may_stand_anywhere() {
         let want = Order { words: vec!["say".into(), "child".into()], rate: 48000.0, threads: 2 };
         assert_eq!(ask("say --threads 2 child --rate 48000").unwrap(), want);
-        assert_eq!(ask("sing").unwrap(), Order { words: vec!["sing".into()], rate: 16000.0, threads: 3 });
+        assert_eq!(ask("sing").unwrap(), Order { words: vec!["sing".into()], rate: 16000.0, threads: cores() });
     }
 
     #[test]

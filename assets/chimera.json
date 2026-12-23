@@ -10,7 +10,7 @@
   },
   "program": {
     "file": "chimera-live",
-    "sha256": "99d1946a35911104b1d8a17c7ef0b5a1df708b8132a298aec4001727b7b2d58b",
+    "sha256": "fe71cdf2c5e7cfaae2d2493e438629c05be49768b057e4dd9904106089bc4a34",
     "license": "MIT",
     "source": "tools/chimera_live, сборка tools/chimera_live/build.sh; словарь CMUdict — LICENSE.cmudict"
   },

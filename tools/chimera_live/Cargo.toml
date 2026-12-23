@@ -6,8 +6,8 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
-# The engine: https://github.com/jamesondh/chimera-vocal-synth (MIT), pinned to the commit the robot runs
-chimera = { git = "https://github.com/jamesondh/chimera-vocal-synth", rev = "caf270abf893bdc63f6342059d4468f754edf5c6" }
+# The engine: https://github.com/jamesondh/chimera-vocal-synth (MIT) with engine.patch, brought by engine.sh
+chimera = { path = "engine/crates/chimera" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

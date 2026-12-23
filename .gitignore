@@ -5,3 +5,4 @@ __pycache__/
 training/kws/out/
 dl_runtime/
 target/
+tools/chimera_live/engine/
