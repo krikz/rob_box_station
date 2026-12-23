@@ -1,0 +1,571 @@
+"""Пение CHIMERA на колонке: песенник, заказ программе, тулы модели, очередь динамика (#5027).
+
+Программу пения тесты подменяют питоном. Настоящую проверяет ``test_program_takes_every_song``: путь к ней —
+в ``CHIMERA_LIVE``, в CI её собирает задача ``chimera-live``.
+"""
+
+import asyncio
+import hashlib
+import itertools
+import json
+import os
+import sys
+import time
+import types
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import station_host as sh  # noqa: E402
+import station_offline  # noqa: E402
+import station_song as ss  # noqa: E402
+from singing_kit import ON_LINUX, kit, put_program  # noqa: E402
+
+SONGS = ss.load_songs(ROOT)
+
+# ------------------------------------------------------------------ песенник
+
+
+def test_notes_are_read():
+    assert ss.parse_notes("C4 F#5:.5 Bb3:1.5 r:2") == ((60, 1.0), (78, 0.5), (58, 1.5), (0, 2.0))
+    for unreadable in ("H4", "C", "C4:", "c4", "r:x"):
+        with pytest.raises(ValueError):
+            ss.parse_notes(unreadable)
+
+
+@pytest.mark.parametrize("key", SONGS)
+def test_songbook_is_singable(key):
+    """Строка на фразу, длина в пределах, мелодия целиком в регистре своего голоса: вне его голос едва слышен."""
+    song = SONGS[key]
+    order = song.order()
+    reach = [abs(midi + order["transpose"] - ss.VOICES[song.voice]) for midi, _beats in order["notes"] if midi]
+    assert len(song.lines) == len(song.phrases)
+    assert song.seconds() < ss.MAX_S
+    assert max(reach) <= 9
+
+
+def test_each_name_means_one_song():
+    names = [" ".join(ss._words(name)) for song in SONGS.values() for name in song.names]
+    assert len(names) == len(set(names))
+
+
+def test_order_takes_other_words_and_voice():
+    """Свои слова и голос идут в заказ, а мелодия сдвигается к регистру этого голоса."""
+    song = SONGS["yolochka"]
+    usual, other = song.order(), song.order(["Ля-ля-ля"], "male")
+    assert usual["body"] == song.voice and usual["lines"] == list(song.lines)
+    assert other["body"] == "male" and other["lines"] == ["Ля-ля-ля"]
+    assert usual["transpose"] - other["transpose"] == ss.VOICES[song.voice] - ss.VOICES["male"]
+
+
+@pytest.mark.parametrize("text", ["", "{}", '{"a": {}}', '{"a": []}', "[1]"])
+def test_broken_songbook_is_one_error(tmp_path, text):
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "songs.json").write_text(text, encoding="utf-8")
+    if text == "{}":
+        assert ss.load_songs(tmp_path) == {}
+        return
+    with pytest.raises(ValueError, match="песенник не читается"):
+        ss.load_songs(tmp_path)
+
+
+@pytest.mark.parametrize("asked, found", [
+    ("спой ёлочку", ("yolochka", "")),
+    ("Спой нам, пожалуйста, калинку!", ("kalinka", "")),
+    ("а ну-ка спой колыбельную детским голосом", ("lullaby", "child")),
+    ("спой химерой песенку про чижика", ("chizhik", "")),
+    ("исполни Jingle Bells мужским голосом", ("jingle_bells", "male")),
+    ("спой про кота", None),  # слова придумает модель
+    ("спой", None),  # что именно — спросит или решит модель
+    ("спой ёлочку и калинку", None),
+    ("включи ёлочку", None),
+    ("ёлочку", None),
+])
+def test_song_command(asked, found):
+    assert ss.song_command(asked, SONGS) == found
+
+
+# ------------------------------------------------------------------ заказ программе
+
+
+def program(body: str) -> list:
+    """Подмена программы пения: читает заказ, дальше — как велено в ``body``."""
+    return [sys.executable, "-X", "utf8", "-c", "\n".join((
+        "import sys, time",
+        "order = sys.stdin.buffer.read().decode('utf-8')",
+        "say = lambda text: print(text, file=sys.stderr, flush=True)",
+        "sound = lambda data: (sys.stdout.buffer.write(data), sys.stdout.buffer.flush())",
+        body))]
+
+
+ENDLESS = "say('{\"seconds\": 30}')\nwhile True:\n    sound(bytes(3200))\n    time.sleep(0.01)"
+
+
+def test_render_gives_the_whole_sound_and_the_report():
+    render = ss.Render(program("say('{\"seconds\": 2.5}')\nsound(order.encode() * 50000)\nsay('посчитала')"), "ля")
+    assert render.seconds == 2.5
+    assert b"".join(iter(render.read, b"")) == "ля".encode() * 50000
+    assert render.report == "посчитала"
+
+
+def test_refusal_is_told_in_the_words_of_the_program():
+    with pytest.raises(ValueError, match="числа нужно писать словами"):
+        ss.Render(program("say('числа нужно писать словами')\nsys.exit(2)"), "7 гномов")
+    # отказалась, не дочитав заказ: труба порвалась, но причина уже сказана
+    hasty = [sys.executable, "-X", "utf8", "-c", "import sys; print('не возьмусь', file=sys.stderr); sys.exit(2)"]
+    with pytest.raises(ValueError, match="не возьмусь"):
+        ss.Render(hasty, "ля" * 1_000_000)
+
+
+def test_silent_program_is_not_waited_for(monkeypatch):
+    monkeypatch.setattr(ss, "START_S", 0.2)
+    began = time.monotonic()
+    with pytest.raises(ValueError, match="молчит"):
+        ss.Render(program("time.sleep(30)"), "")
+    assert time.monotonic() - began < 5
+    with pytest.raises(ValueError, match="молчит"):  # вышла, не сказав ни слова
+        monkeypatch.setattr(ss, "START_S", 10)
+        ss.Render(program("sys.exit(0)"), "")
+
+
+def test_stopped_render_ends_the_sound():
+    render = ss.Render(program(ENDLESS), "")
+    assert render.read()
+    render.stop()
+    assert render._proc.poll() is not None
+    assert len(b"".join(iter(render.read, b""))) < 2**20  # остаток трубы — и конец
+    render.stop()  # второй раз — ничего
+
+
+# ------------------------------------------------------------------ певец из комплекта
+
+def test_manifest_names_the_program_of_the_kit():
+    """Байты программы в комплекте — те, что в манифесте: иначе колонка петь не возьмётся."""
+    entry = json.loads((ROOT / "assets" / "chimera.json").read_text(encoding="utf-8"))["program"]
+    data = (ROOT / "assets" / "chimera" / entry["file"]).read_bytes()
+    assert hashlib.sha256(data).hexdigest() == entry["sha256"]
+    assert data[:4] == b"\x7fELF" and data[18:20] == b"\xb7\x00", "программа колонки — ELF для aarch64"
+
+
+@ON_LINUX
+def test_singer_orders_songs_and_speech(tmp_path):
+    program_file, lines = kit(tmp_path), []
+
+    def told(suffix):
+        return Path(f"{program_file}{suffix}").read_text(encoding="utf-8")
+
+    singer = ss.open_singer(tmp_path, lines.append)
+    assert singer and f"песен в песеннике: {len(SONGS)}" in lines[-1]
+    title, render = singer.sing("yolochka", ["Ля-ля"], "male")
+    assert title == "«Ёлочка»" and b"".join(iter(render.read, b"")) == b"sound"
+    assert told(".args").split() == ["sing"]
+    assert json.loads(told(".order")) == json.loads(json.dumps(SONGS["yolochka"].order(["Ля-ля"], "male")))
+    title, render = singer.say("Доброе утро")
+    assert "Доброе утро" in title and render.read() == b"sound"
+    assert told(".args").split() == ["say", "male"] and told(".order") == "Доброе утро"
+
+
+@ON_LINUX
+def test_singer_refuses_what_it_cannot_sing(tmp_path):
+    kit(tmp_path, seconds=75)
+    singer = ss.open_singer(tmp_path, print)
+    with pytest.raises(ValueError, match="выходит 75 с, а предел 60"):
+        singer.sing("yolochka")
+    with pytest.raises(ValueError, match="такой мелодии нет"):
+        singer.sing("katyusha")
+    with pytest.raises(ValueError, match="голоса 'robot' нет"):
+        singer.sing("yolochka", (), "robot")
+
+
+def _lost(program_file: Path) -> None:
+    program_file.unlink()
+
+
+def _spoiled(program_file: Path) -> None:
+    program_file.write_bytes(program_file.read_bytes() + b"#")
+
+
+def _foreign(program_file: Path) -> None:
+    """Программа цела, но на этом процессоре не запускается."""
+    put_program(program_file, b"\x7fELF" + bytes(64))
+
+
+def _crashing(program_file: Path) -> None:
+    put_program(program_file, b"#!/bin/sh\nexit 1\n")
+
+
+def _songless(program_file: Path) -> None:
+    (program_file.parents[1] / "songs.json").write_text("{", encoding="utf-8")
+
+
+@ON_LINUX
+@pytest.mark.parametrize("spoil", [_lost, _spoiled, _foreign, _crashing, _songless])
+def test_broken_kit_does_not_sing(tmp_path, spoil):
+    """Нет программы, не тот хеш, не запускается, битый песенник — певца нет, причина в логе."""
+    lines: list = []
+    spoil(kit(tmp_path))
+    assert ss.open_singer(tmp_path, lines.append) is None
+    assert len(lines) == 1 and lines[0].startswith("🎵 пения нет: ")
+
+
+@pytest.mark.skipif(not os.environ.get("CHIMERA_LIVE"), reason="нет CHIMERA_LIVE — собранной tools/chimera_live")
+@pytest.mark.parametrize("key", SONGS)
+def test_program_takes_every_song(key):
+    """Каждую строку — ровно слог на ноту, и песню целиком: настоящая программа отказывает, если слоги не сошлись."""
+    whole = SONGS[key].order()
+    tune = {name: whole[name] for name in ("bpm", "body", "transpose", "lang")}
+    lines = [{**tune, "notes": notes, "lyrics": words} for notes, words in zip(SONGS[key].phrases, SONGS[key].lines)]
+    for order in (whole, *lines):
+        render = ss.Render([os.environ["CHIMERA_LIVE"], "sing"], json.dumps(order, ensure_ascii=False))
+        render.stop()
+        assert 0 < render.seconds <= ss.MAX_S
+
+
+# ------------------------------------------------------------------ тулы модели
+
+
+class _Song(ss.Render):
+    """Заказ без программы."""
+
+    def __init__(self, seconds: float = 12.0) -> None:
+        self.seconds, self.report, self.stopped = seconds, "посчитала", False
+
+    def stop(self) -> None:
+        self.stopped = True
+
+
+class _Singer:
+    """Певец без программы: помнит заказы, на ``refusal`` — отказывает."""
+
+    songs = SONGS
+
+    def __init__(self, refusal: str = "") -> None:
+        self.refusal, self.asked, self.render = refusal, [], _Song()
+
+    def sing(self, key, lines=(), voice=""):
+        self.asked.append((key, list(lines), voice))
+        if self.refusal:
+            raise ValueError(self.refusal)
+        return f"«{SONGS[key].title}»", self.render
+
+    def say(self, text, voice=""):
+        self.asked.append((text, voice))
+        return f"Химера говорит: {text}", self.render
+
+
+class _Stage:
+    """Динамик, каким его видят тулы."""
+
+    def __init__(self) -> None:
+        self.held, self.clips = None, []
+
+    def performing(self):
+        return self.held is not None
+
+    def hold(self, title, render):
+        self.held = (title, render)
+
+    def clip(self, path):
+        self.clips.append(path)
+
+
+def _tools(singer=None, live=True):
+    stand = types.SimpleNamespace(tools=types.SimpleNamespace())
+    if live:
+        stand.rbx_live = _Stage()
+    ss.install_tools(stand, singer or _Singer(), ROOT, lambda line: None)
+    return stand
+
+
+@pytest.mark.parametrize("words, lines", [
+    (None, []),
+    (["Кот наш ходит", " ", "по дорожке"], ["Кот наш ходит", "по дорожке"]),
+    ("Кот наш ходит\n\nпо дорожке", ["Кот наш ходит", "по дорожке"]),
+])
+def test_sing_tool_starts_the_song(words, lines):
+    singer = _Singer()
+    stand = _tools(singer)
+    ok, answer = stand.tools._t_sing({"tune": "kalinka", "words": words, "voice": "male"})
+    assert ok and answer["status"] == "started" and answer["seconds"] == 12
+    assert singer.asked == [("kalinka", lines, "male")]
+    assert stand.rbx_live.held == ("«Калинка»", singer.render)
+
+
+def test_say_tool_speaks_with_the_same_throat():
+    singer = _Singer()
+    stand = _tools(singer)
+    assert stand.tools._t_chimera_say({"text": "Привет"})[0]
+    assert singer.asked == [("Привет", "")] and stand.rbx_live.held[1] is singer.render
+
+
+def test_second_song_waits_for_the_first():
+    singer = _Singer()
+    stand = _tools(singer)
+    stand.tools._t_sing({"tune": "kalinka"})
+    for tool, args in (("sing", {"tune": "birch"}), ("chimera_say", {"text": "Привет"})):
+        ok, answer = getattr(stand.tools, f"_t_{tool}")(args)
+        assert not ok and "уже пою" in answer["detail"]
+    assert len(singer.asked) == 1
+
+
+def test_model_hears_why_the_song_is_refused():
+    """Причина отказа доходит до модели словами программы: по ней она поправит слова."""
+    stand = _tools(_Singer(refusal="в строке 2 слогов 5, а нот 8"))
+    ok, answer = stand.tools._t_sing({"tune": "birch", "words": ["раз", "два"]})
+    assert not ok and answer == {"status": "rejected", "detail": "в строке 2 слогов 5, а нот 8"}
+    assert stand.rbx_live.held is None
+
+
+def test_creature_sound_plays_the_clip():
+    stand = _tools()
+    for creature, name in ss.CREATURES.items():
+        assert stand.tools._t_creature_sound({"creature": creature})[0]
+        assert stand.rbx_live.clips[-1] == ROOT / "assets" / "chimera" / name
+    ok, answer = stand.tools._t_creature_sound({"creature": "кот"})
+    assert not ok and answer["detail"] == "такого звука нет"
+
+
+def test_no_speaker_no_song():
+    """Стенд без динамика (сухой прогон): тулы отказывают, программа не запускается."""
+    singer = _Singer()
+    stand = _tools(singer, live=False)
+    for tool in ss.TOOLS:
+        assert getattr(stand.tools, f"_t_{tool}")({"tune": "birch", "text": "а", "creature": "слон"})[0] is False
+    assert singer.asked == []
+
+
+def test_tool_table_shows_the_songbook():
+    """Модель выбирает мелодию по каталогу: в нём каждая песня с числом слогов в строках."""
+    table = {name: (text, parameters) for name, text, parameters in ss.tool_table(SONGS)}
+    assert tuple(table) == ss.TOOLS
+    text, parameters = table["sing"]
+    assert parameters["properties"]["tune"]["enum"] == list(SONGS)
+    assert "yolochka — «Ёлочка»" in text and "syllables per line 8-6-8-6" in text
+    assert table["creature_sound"][1]["properties"]["creature"]["enum"] == list(ss.CREATURES)
+
+
+def test_device_facts_promise_singing_only_with_the_tool(monkeypatch):
+    monkeypatch.setattr(sh, "wifi_now", lambda: {"ssid": "dom", "ip": "10.1.1.13"})
+    assert ss.SINGING_FACTS in sh.device_facts({"sing", "chimera_say"})
+    assert "Химера" not in sh.device_facts({"search_web"})
+
+
+# ------------------------------------------------------------------ динамик
+
+
+class _Mic:
+    def __init__(self) -> None:
+        self.muted, self.muted_since, self.flushed = False, 0.0, 0
+
+    def flush(self) -> None:
+        self.flushed += 1
+
+
+def _speaker(monkeypatch, tmp_path) -> Path:
+    """Подмена ``aplay``: сыгранное — в файле, частота — в его имени."""
+    code = ("import sys\nwith open(sys.argv[1], 'wb', buffering=0) as out:\n"
+            "    while data := sys.stdin.buffer.read1(4096):\n        out.write(data)")
+    monkeypatch.setattr(sh, "aplay_cmd", lambda rate: [sys.executable, "-c", code, str(tmp_path / f"{rate}.raw")])
+    return tmp_path / f"{ss.RATE}.raw"
+
+
+def _voice() -> sh.Voice:
+    voice = object.__new__(sh.Voice)
+    voice.proc, voice.cut = None, False
+    return voice
+
+
+def test_song_sounds_to_the_last_sample(monkeypatch, tmp_path):
+    played, voice, mic, muted = _speaker(monkeypatch, tmp_path), _voice(), _Mic(), []
+    render = ss.Render(program("say('{\"seconds\": 6}')\nfor i in range(200):\n    sound(bytes([i]) * 1000)"), "")
+
+    asyncio.run(voice.play_render(render, mic, lambda: muted.append(mic.muted)))
+
+    assert played.read_bytes() == b"".join(bytes([i]) * 1000 for i in range(200))
+    assert muted == [True], "пока колонка поёт, свой голос в распознавание не идёт"
+    assert not mic.muted and mic.flushed == 1 and voice.render is None
+
+
+@pytest.mark.parametrize("sounding", [True, False])
+def test_button_breaks_the_song(monkeypatch, tmp_path, sounding):
+    """Кнопка обрывает песню сразу — и когда она звучит, и пока считается; сбоем это не считается."""
+    _speaker(monkeypatch, tmp_path)
+    voice, mic = _voice(), _Mic()
+    render = ss.Render(program(ENDLESS if sounding else "say('{\"seconds\": 30}')\ntime.sleep(30)"), "")
+
+    async def run() -> float:
+        heard = asyncio.Event()
+        task = asyncio.create_task(voice.play_render(render, mic, heard.set))
+        await (heard.wait() if sounding else asyncio.sleep(0.2))
+        began = time.monotonic()
+        voice.stop()
+        await task
+        return time.monotonic() - began
+
+    assert asyncio.run(run()) < 5
+    assert render._proc.poll() is not None and not mic.muted
+    assert (voice.proc is not None and voice.proc.poll() is not None) is sounding
+
+
+def test_program_that_broke_is_an_error_with_a_reason(monkeypatch, tmp_path):
+    _speaker(monkeypatch, tmp_path)
+    render = ss.Render(program("say('{\"seconds\": 6}')\nsay('память кончилась')\nsys.exit(1)"), "")
+    with pytest.raises(RuntimeError, match="память кончилась"):
+        asyncio.run(_voice().play_render(render))
+
+
+# ------------------------------------------------------------------ очередь динамика
+
+
+class _Ring:
+    def __init__(self) -> None:
+        self.state, self.states = "off", []
+
+    def set(self, state: str) -> None:
+        self.state = state
+        self.states.append(state)
+
+    def flash(self, state: str, seconds: float) -> None:
+        self.states.append(state)
+
+    def idle(self) -> None:
+        self.set("off")
+
+    def shown(self) -> list:
+        return [state for state, _ in itertools.groupby(self.states)]
+
+
+class _Player:
+    """Проигрыватель: помнит, что звучало; ``broken`` — программа пения падает до звука."""
+
+    proc = None
+
+    def __init__(self, broken: bool = False) -> None:
+        self.heard, self.broken, self.wait = [], broken, 0.0
+
+    async def say(self, line, mic, on_sound, voice):
+        on_sound()
+        self.heard.append(line)
+        return 0.1
+
+    async def play_render(self, render, mic, on_sound):
+        await asyncio.sleep(self.wait)
+        if self.broken:
+            raise RuntimeError("горло")
+        on_sound()
+        self.heard.append(render)
+
+    async def play_pcm(self, pcm, mic, on_sound=None):
+        self.heard.append(pcm)
+
+    def stop(self) -> None:
+        self.heard.append("стоп")
+
+
+def _on_stage(monkeypatch, tmp_path, scenario, player=None, singer=None):
+    """Прогнать ``scenario(live)`` на настоящем ``LiveOut`` с подменой проигрывателя и кольца."""
+    monkeypatch.setattr(sh, "OFFLINE_DIR", tmp_path / "offline")
+    monkeypatch.setattr(sh, "play_click", lambda: None)
+    applied = types.SimpleNamespace(applied=None)
+    stand = types.SimpleNamespace(
+        rbx_singer=singer, ports=types.SimpleNamespace(stage=lambda *args, **kw: None),
+        speech=types.SimpleNamespace(say=lambda *args, **kw: None),
+        session=types.SimpleNamespace(snapshot=types.SimpleNamespace(voice=applied)))
+    player, ring = player or _Player(), _Ring()
+
+    async def run():
+        live = sh.LiveOut(stand, player, None, ring)
+        try:
+            return await asyncio.wait_for(scenario(live), 10)
+        finally:
+            live.close()
+
+    return asyncio.run(run()), player.heard, ring.shown()
+
+
+def test_song_waits_for_the_words(monkeypatch, tmp_path):
+    """Тул заказал песню посреди хода: звучит она после реплики модели, а до конца хода — ни звука."""
+    song = _Song()
+
+    async def scenario(live):
+        live.hold("«Калинка»", song)
+        await asyncio.sleep(0.05)
+        assert live.performing() and live.busy() and live._voice.heard == []
+        live.speak("Сейчас спою")
+        await live.drain()
+        return live.performing() or live.busy()
+
+    after, heard, shown = _on_stage(monkeypatch, tmp_path, scenario)
+    assert heard == ["Сейчас спою", song] and not after
+    assert shown == ["speak", "think", "speak", "off"]  # пока песня считается, кольцо думает
+
+
+@pytest.mark.parametrize("queued", [False, True])
+def test_button_drops_the_song_before_it_sounds(monkeypatch, tmp_path, queued):
+    song, player = _Song(), _Player()
+
+    async def scenario(live):
+        live.hold("«Калинка»", song)
+        if queued:
+            live._queue_held()  # ход кончился, но проигрыватель до песни ещё не дошёл
+        live.stop()
+        await live.drain()
+        return live.performing() or live.busy()
+
+    after, heard, _shown = _on_stage(monkeypatch, tmp_path, scenario, player)
+    assert song.stopped and heard == ["стоп"] and not after
+
+
+def test_failed_song_is_not_silence(monkeypatch, tmp_path):
+    """Программа упала до первого звука — колонка говорит об этом заранее записанной фразой."""
+    (tmp_path / "offline").mkdir()
+    for number in range(len(station_offline.PHRASES["sing_fail"])):
+        name = "sing_fail" if number == 0 else f"sing_fail.{number}"
+        (tmp_path / "offline" / f"{name}.raw").write_bytes("голос сел".encode())
+
+    async def scenario(live):
+        live.hold("«Калинка»", _Song())
+        await live.drain()
+        return live.performing()
+
+    after, heard, shown = _on_stage(monkeypatch, tmp_path, scenario, _Player(broken=True))
+    assert heard == ["голос сел".encode()] and "error" in shown and not after
+
+
+# ------------------------------------------------------------------ прямая команда
+
+
+class _Bluetooth:
+    """Bluetooth ни одной из этих фраз не берёт."""
+
+    async def handle(self, phrase):
+        return None
+
+
+def _ask(monkeypatch, tmp_path, text, singer):
+    async def scenario(live):
+        return await sh.code_command(f"{sh.WAKE_WORDS[0]}, {text}", live, None, None, _Bluetooth(), None)
+
+    return _on_stage(monkeypatch, tmp_path, scenario, singer=singer)
+
+
+def test_known_song_needs_no_model(monkeypatch, tmp_path):
+    """«Спой ёлочку» код исполняет сам: фраза «сейчас спою», а за ней песня."""
+    singer = _Singer()
+    done, heard, _shown = _ask(monkeypatch, tmp_path, "спой ёлочку детским голосом", singer)
+    assert done and singer.asked == [("yolochka", [], "child")]
+    assert heard[0] in station_offline.PHRASES["sing"] and heard[1:] == [singer.render]
+
+
+def test_refused_song_is_told_aloud(monkeypatch, tmp_path):
+    done, heard, _shown = _ask(monkeypatch, tmp_path, "спой ёлочку", _Singer(refusal="программа пения молчит"))
+    assert done and len(heard) == 1 and heard[0] in station_offline.PHRASES["sing_fail"]
+
+
+@pytest.mark.parametrize("text, singer", [("спой про кота", _Singer()), ("спой ёлочку", None)])
+def test_other_songs_go_to_the_model(monkeypatch, tmp_path, text, singer):
+    """Слова про кота сочиняет модель; нет программы пения — тоже отвечает она."""
+    done, heard, _shown = _ask(monkeypatch, tmp_path, text, singer)
+    assert not done and heard == []

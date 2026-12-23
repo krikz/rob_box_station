@@ -872,7 +872,7 @@ def test_chimera_bird_plays_one_clip_and_stop_cuts_it(monkeypatch, tmp_path):
     fake_report.report_command = lambda rest: ("", "")
     monkeypatch.setitem(sys.modules, "station_report", fake_report)
 
-    voice = types.SimpleNamespace(proc=None, cut=False)
+    voice = types.SimpleNamespace(proc=None, cut=False, render=None)
     voice.play_wav = sh.Voice.play_wav.__get__(voice, type(voice))
     voice.stop = sh.Voice.stop.__get__(voice, type(voice))
     live = types.SimpleNamespace(said=[], played=[], _ring=None, _voice=voice, _mic=None, _t1=0.0)
@@ -904,8 +904,9 @@ def test_chimera_bird_plays_one_clip_and_stop_cuts_it(monkeypatch, tmp_path):
     # Штатная остановка — LiveOut.stop: чистит очередь и зовёт Voice.stop, а тот глушит текущий aplay.
     queue = asyncio.Queue()
     queue.put_nowait(("ещё", None, ""))
-    live_out = types.SimpleNamespace(_queue=queue, _voice=voice)
-    sh.LiveOut.stop(live_out)
+    live_out = object.__new__(sh.LiveOut)
+    live_out._queue, live_out._voice = queue, voice
+    live_out.stop()
     assert queue.empty()
     assert voice.proc is spawned[0] and spawned[0].signals == ["TERM"] and not spawned[0].alive
 

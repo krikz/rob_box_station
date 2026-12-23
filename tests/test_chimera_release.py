@@ -25,8 +25,11 @@ TAG = "v0.2.5"
 RELEASE_FILES = (
     "scripts/station_host.py",
     "scripts/station_chimera.py",
+    "scripts/station_song.py",
     "scripts/station_update.py",
+    "assets/songs.json",
     "assets/chimera.json",
+    "assets/chimera/chimera-live",
     "assets/heard.raw",
     "assets/chimera/bird.wav",
     "assets/chimera/seal.wav",
@@ -38,8 +41,11 @@ RELEASE_FILES = (
 LAID = {
     "scripts/station_host.py": "station_host.py",
     "scripts/station_chimera.py": "station_chimera.py",
+    "scripts/station_song.py": "station_song.py",
     "scripts/station_update.py": "station_update.py",
+    "assets/songs.json": "assets/songs.json",
     "assets/chimera.json": "assets/chimera.json",
+    "assets/chimera/chimera-live": "assets/chimera/chimera-live",
     "assets/heard.raw": "assets/heard.raw",
     "assets/chimera/bird.wav": "assets/chimera/bird.wav",
     "assets/chimera/seal.wav": "assets/chimera/seal.wav",
@@ -104,7 +110,8 @@ def test_release_files_match_profile_hashes():
 
 
 def test_update_from_v024_lays_claimed_set(tmp_path, monkeypatch):
-    """Одно обновление с v0.2.4 кладёт код хоста, профиль и каждый WAV; хеши сходятся с манифестом."""
+    """Одно обновление с v0.2.4 кладёт код хоста, профиль, каждый WAV и программу пения; хеши сходятся с
+    манифестом."""
     installed_v024(tmp_path)
     files = release_bytes()
     expected = manifest_of(files)
@@ -117,6 +124,9 @@ def test_update_from_v024_lays_claimed_set(tmp_path, monkeypatch):
         got = (tmp_path / laid).read_bytes()
         assert hashlib.sha256(got).hexdigest() == expected[src], laid
     assert sc.verify_installed(tmp_path) == []
+    program = sc.load_profile(tmp_path)["program"]
+    laid_program = (tmp_path / "assets" / "chimera" / program["file"]).read_bytes()
+    assert hashlib.sha256(laid_program).hexdigest() == program["sha256"]
     assert up.current() == TAG
     preserved(tmp_path)
     # Старый хост уехал в prev/, а настроек и памяти там нет: их обновлятор не копирует.

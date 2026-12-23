@@ -8,6 +8,12 @@
   "commands": {
     "изобрази птицу химерой": "bird.wav"
   },
+  "program": {
+    "file": "chimera-live",
+    "sha256": "99d1946a35911104b1d8a17c7ef0b5a1df708b8132a298aec4001727b7b2d58b",
+    "license": "MIT",
+    "source": "tools/chimera_live, сборка tools/chimera_live/build.sh; словарь CMUdict — LICENSE.cmudict"
+  },
   "files": {
     "bird.wav": {
       "sha256": "67f4305e002964924807a18b9e7e9d5513e43ddbc5ce8428d12f94220595a372",

@@ -1,3 +1,4 @@
 * text=auto eol=lf
 *.tar.gz binary
 *.raw binary
+assets/chimera/chimera-live binary
