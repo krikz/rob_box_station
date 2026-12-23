@@ -23,6 +23,9 @@ COMMANDS = [
     ("pause", re.compile(r"\b(пауза|поставь\s+на\s+паузу|останови\s+музыку|выключи\s+музыку)\b")),
     ("play", re.compile(r"\b(продолж\w*|сними\s+с\s+паузы|включи\s+музыку|играй)\b")),
 ]
+#: Музыка названа словом — это просьба пульту, а не разговор: без телефона отвечает код. 23.12 модель на «включи
+#: музыку» говорила «Включаю», а играть колонке нечего.
+MUSIC = re.compile(r"\bмузык")
 
 
 def match_command(text: str) -> Optional[str]:
@@ -133,7 +136,7 @@ class BtMedia:
     async def control(self, action: str) -> str:
         path = await self.player()
         if path is None:
-            return "Телефон с музыкой не подключён. Скажи «включи блютуз» и подключи телефон."
+            return "Телефон с музыкой не подключён. Скажи «Игорёк, включи блютуз» и подключи телефон."
         bus = await self._connect()
         intro = await bus.introspect("org.bluez", path)
         mp = bus.get_proxy_object("org.bluez", path, intro).get_interface("org.bluez.MediaPlayer1")
@@ -150,7 +153,9 @@ class BtMedia:
             if action == "pair":
                 return await self.pair()
             # «дальше», «назад» бывают и в разговоре: пульт — только короткой фразой и при подключённом телефоне
-            if len(text.split()) > SHORT_WORDS or await self.player() is None:
+            if len(text.split()) > SHORT_WORDS:
+                return None
+            if not MUSIC.search(text.lower()) and await self.player() is None:
                 return None
             return await self.control(action)
         except Exception as exc:  # noqa: BLE001 — сбой Bluetooth не роняет хост

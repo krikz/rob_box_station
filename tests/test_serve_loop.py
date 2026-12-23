@@ -22,6 +22,8 @@ import station_stt  # noqa: E402
 import station_update  # noqa: E402
 
 QUIET, LOUD = 20, 3000  # уровень кадра: комната и голос рядом с колонкой
+NOISE = 340  # шум, который VAD ещё берёт за фразу: медиана пика у 65 ложных «имён» на записях колонки 23.12 — 344
+CLICK = (1070, 324, 63, 598, 270, 202)  # свой щелчок «услышал», каким его пишет микрофон колонки: замер 23.12
 
 
 class _TapeOver(Exception):
@@ -51,6 +53,14 @@ class _TapeMic(sh.Mic):
         spoken = self.record(seconds, LOUD)
         self.record(1.0, QUIET)
         return spoken
+
+    def click(self) -> None:
+        """Щёлкнуть, как :func:`station_host.play_click`: звук приходит в микрофон через 0,09 с после запуска."""
+        sh._CLICK[:] = [self.now, self.now + 0.232]
+        self.record(0.09, QUIET)
+        for level in CLICK:
+            self.record(sh.FRAME_S, level)
+        self.record(1.0, QUIET)
 
     def frame(self) -> bytes:
         if self.q.empty():
@@ -97,6 +107,9 @@ class _Live:
     def say_offline(self, key: str) -> None:
         self.said.append(key)
 
+    async def trouble(self, key: str) -> None:
+        self.said.append(key)
+
     def refresh_offline(self, delay: float = 0.0) -> None:
         pass
 
@@ -131,6 +144,7 @@ class _Room:
         self.live: "_Live | None" = None
         self.recognise: list = []
         self.turn: list = []
+        self.error = ""  # чем отказало распознавание; пусто — работает
         self.phrases: list = []  # длина каждой фразы, ушедшей в распознавание, с
         self.heard: list = []  # текст каждого хода
 
@@ -138,7 +152,7 @@ class _Room:
         self.phrases.append(len(pcm) / 2 / sh.RATE)
         text, meanwhile = self.recognise.pop(0)
         meanwhile()
-        return station_stt.Heard(text, "yandex")
+        return station_stt.Heard(text, "yandex", self.error)
 
     async def take_turn(self, text: str, voice: str, source: str) -> types.SimpleNamespace:
         self.heard.append(text)
@@ -252,21 +266,59 @@ def test_own_voice_after_an_answer_is_not_heard(room):
 def test_own_click_left_in_the_queue_is_not_a_phrase(room):
     """После хода без слов очередь не чистится — и свой щелчок «услышал» остаётся в ней. Фразу из очереди колонка
     читает позже, чем она записана, поэтому щелчок узнаётся по времени записи, а не по «сейчас»."""
-    def click() -> None:
-        sh._CLICK[:] = [room.mic.now, room.mic.now + 0.3]
-        room.mic.phrase(0.3)
-        room.mic.record(1.0, QUIET)
+    def click_then_ask() -> None:
+        room.mic.click()
         room.mic.phrase(1.5)
 
     room.recognise = [("Игорёк", _nothing), ("Включи музыку", _nothing)]
-    room.turn = [([], click), (["Включаю."], _nothing)]
-    room.mic.record(1.0, QUIET)
+    room.turn = [([], click_then_ask), (["Включаю."], _nothing)]
+    room.mic.record(12.0, QUIET)  # порог VAD опускается к шуму комнаты за секунды: раньше щелчок ниже порога
     room.mic.phrase(0.6)
 
     _serve(room)
 
     assert room.heard == ["Игорёк", "Игорёк, Включи музыку"]
     assert len(room.phrases) == 2 and room.phrases[1] >= 1.5
+
+
+def test_short_request_under_the_click_is_not_lost(room):
+    """23.12 на колонке: «включи музыку» (1,26 с) началась за 0,34 с до щелчка «услышал» — и пропала: по прежней
+    рамке она сошла за сам щелчок."""
+    def ask() -> None:
+        started = room.mic.now - 5 * sh.FRAME_S  # фраза VAD начинается пятью тихими кадрами до речи
+        sh._CLICK[:] = [started + 0.34, started + 0.34 + 0.232]
+        room.mic.phrase(0.3)
+
+    room.recognise = [("Игорёк", _nothing), ("Включи музыку", _nothing)]
+    room.turn = [([], ask), (["Включаю."], _nothing)]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(0.6)
+
+    _serve(room)
+
+    assert room.heard == ["Игорёк", "Игорёк, Включи музыку"]
+    assert room.phrases[1] == pytest.approx(1.26, abs=0.04)  # та самая длина: щелчок длился бы 1,11 с
+
+
+@pytest.mark.parametrize("error, answer", [("", "heard"), ("offline", "no_net")])
+@pytest.mark.parametrize("level, label, called",
+                         [(LOUD, "igorek", True), (NOISE, "igorek", False), (LOUD, "_unknown_", False)])
+def test_name_heard_only_by_own_model_must_be_louder_than_the_room(
+        room, monkeypatch, level, label, called, error, answer):
+    """Облако слов не дало (или не ответило), а своя модель уверена, что это имя. Голосу колонка отвечает — «Слушаю»
+    или «нет интернета», — шуму комнаты нет: за имя модель принимает и его. Громкий стук именем не назван — тоже нет."""
+    monkeypatch.setattr(sh, "kws_score", lambda pcm: (label, 0.97))
+    monkeypatch.setattr(sh, "net_ok", lambda: False)
+    room.error = error
+    room.recognise = [("", _nothing)]
+    room.mic.record(12.0, QUIET)  # порог VAD опускается к шуму комнаты за секунды
+    room.mic.record(0.6, level)
+    room.mic.record(1.0, QUIET)
+
+    _serve(room)
+
+    assert len(room.phrases) == 1  # фраза была в обоих случаях
+    assert room.live.said == ([answer] if called else [])
 
 
 def test_delay_is_counted_from_the_end_of_speech(room):

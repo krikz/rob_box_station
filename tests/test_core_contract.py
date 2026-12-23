@@ -255,6 +255,7 @@ def test_device_facts_promise_only_tools_the_model_gets(contract):
     for tool in ("report_issue", "phone_call"):
         assert (f"`{tool}` tool" in facts) == (tool in offered), tool
     assert ("You have no tool for it" in facts) == (not {"report_issue", "phone_call"} <= offered)
+    assert ("a music player" in facts) == (not {"request_music", "dj_set"} & offered)  # даст ядро музыку — убрать
 
 
 def _turn(contract, name):

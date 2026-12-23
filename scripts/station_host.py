@@ -347,13 +347,19 @@ def own_click(started: float, seconds: float, clicked=None) -> bool:
     пустым: лишний запрос к облаку, секунда-две до следующей фразы человека и лишняя «попытка» в счёте
     «вейк с N-й попытки». В обычном ходе этого нет: пока колонка говорит, микрофон заглушён, после — очищен.
 
-    Свой щелчок — фраза, которая началась, пока он звучал (полсекунды в обе стороны: запуск ``aplay`` и кадры до
-    порога), и в которой нет ничего, кроме него и тишины конца фразы. Заговорил человек — фраза длиннее, и она идёт
-    в распознавание целиком, вместе со щелчком, как раньше: звук не выбрасывается."""
+    Замер 23.12 живым микрофоном, 12 щелчков: фраза всегда ровно 1,11 с (короче VAD не отдаёт) и начинается от
+    −0,09 до +0,07 с от начала щелчка — кадры до порога минус запуск ``aplay``. Рамка — это и небольшой запас.
+    Шире нельзя: с рамкой в полсекунды и фразой до 1,48 с щелчком считались короткие просьбы — «включи музыку»
+    (1,26 с) и «какая у тебя версия» (1,47 с), начатые за 0,34 с до щелчка, пропадали без следа. Лишний щелчок в
+    распознавании стоит секунду, выброшенная просьба — ответа.
+
+    Заговорил человек — фраза длиннее, и она идёт в распознавание целиком, вместе со щелчком. Разобрать слова он
+    мешает мало (23.12, 8 просьб, щелчок на речи, вплотную и за 0,4 с до неё: Yandex верно 23 из 24, MiniMax 17 из
+    24, из прочих семи три — отказ по лимиту, их берёт Yandex)."""
     begin, end = _CLICK if clicked is None else clicked
     if not end:
         return False
-    return begin - 0.5 <= started <= end + 0.5 and seconds <= (end - begin) + END_SILENCE_S + 0.45
+    return begin - 0.15 <= started <= end + 0.1 and seconds <= (end - begin) + END_SILENCE_S + 0.15
 
 
 def play(pcm: bytes, rate: int = TTS_RATE) -> None:
@@ -862,7 +868,17 @@ def device_facts(offered=()) -> str:
             "- Your code (not you) handles these phrases; if asked, tell the person the exact words: «Игорёк, проверь "
             "обновление» (tells what is new), «Игорёк, обновись» (installs it), «Игорёк, включи блютуз» (music from a "
             "phone).\n"
-            + report + phone + JOKE_RULES)
+            + report + phone + NOT_HERE + JOKE_RULES)
+
+
+#: Чего нет ни у модели, ни у кода колонки. 23.12 на «включи музыку» модель в двух ходах из четырёх говорила
+#: «Включаю», на «включи радио» обещала «музыку из библиотеки» и выдумывала слова «Игорёк, включи радио».
+NOT_HERE = (
+    "- What this speaker does NOT have, neither you nor your code: a music player or library, radio, timers, alarms, "
+    "control of lights or other devices. Asked for any of these, say plainly that you cannot; never say «включаю», "
+    "«ставлю» or «запускаю» — 23.12 you said «Включаю» to a request for music and nothing played. Music comes only "
+    "from the person's phone: tell them to say «Игорёк, включи блютуз» and start the song on the phone. Quote only "
+    "the phrases written in these facts, never make up another one for your code.\n")
 
 
 #: Анекдоты (Шифу 09.11: «Игорёк рассказывает не смешные анекдоты»). Живут в коде, а не в промпте колонки: промпт
@@ -1689,7 +1705,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             asked = time.time()
             stt_task = asyncio.ensure_future(asyncio.to_thread(voice.hear, pcm))
             label, prob = await asyncio.to_thread(kws_score, pcm)  # 0,4 с — раньше облака
-            early = label == KWS_WAKE_LABEL and prob >= KWS_EARLY_P
+            named = label == KWS_WAKE_LABEL and station_kws.loud(pcm)  # за имя модель принимает и шум комнаты
+            early = named and prob >= KWS_EARLY_P
             if early and ring.state in ("off", "listen"):
                 ring.set("think")  # своя модель слышит имя: показать сразу, а не через 2–3 с облака
             sprint = voice.stt.sprinter() if (early or buttons.armed()) and not stt_task.done() else ""
@@ -1700,7 +1717,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 + (f"  🔑 kws {label} {prob:.2f}" if label else ""))
             armed = buttons.armed()
             if not heard.ok:  # сбой облака — не тишина: если звали колонку, сказать, что не так
-                if early or armed or kws_wake(label, prob):
+                if early or armed or (named and kws_wake(label, prob)):
                     key = {"limited": "stt_limited"}.get(heard.error) or (
                         "stt_fail" if await asyncio.to_thread(net_ok) else "no_net")
                     await live.trouble(key)
@@ -1716,7 +1733,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 # Только на короткую фразу и не внутри уже открытого окна: 09.11 шум 12 с дал «igorek 0.97» →
                 # «Слушаю», а эхо этого «Слушаю» в открытом окне — снова «Слушаю», и так по кругу
                 short = len(pcm) / 2 / RATE <= KWS_HEARD_MAX_S
-                if not armed and short and (kws_wake(label, prob) or (label == KWS_WAKE_LABEL and prob >= KWS_HEARD_P)):
+                if not armed and short and named and (kws_wake(label, prob) or prob >= KWS_HEARD_P):
                     live.earcon()
                     live.say_offline("heard")
                     await live.drain()
