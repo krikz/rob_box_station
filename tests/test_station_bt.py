@@ -76,6 +76,19 @@ def test_short_command_without_phone_does_not_pretend_to_play():
     assert media.actions == ["pair"]
 
 
+def test_music_without_phone_is_answered_by_code_not_by_the_model():
+    """23.12 «включи музыку» без телефона уходила модели, и та говорила «Включаю», хотя играть нечего."""
+    class NoPhone(bt.BtMedia):
+        async def player(self):
+            return None
+
+    media = NoPhone(log=print)
+    for ask in ("Включи музыку.", "выключи музыку"):
+        answer = asyncio.run(media.handle(ask))
+        assert "не подключён" in answer and "«Игорёк, включи блютуз»" in answer
+    assert asyncio.run(media.handle("продолжай")) is None  # о музыке ни слова — это разговор с моделью
+
+
 def test_yo_is_folded_before_match():
     assert bt.match_command("Включи Блютуз.") == "pair"
     assert bt.match_command("следующая песня") == "next"

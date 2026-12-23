@@ -9,13 +9,14 @@
 * ``pos`` / ``neg`` / ``miss`` — у каждого свой потолок (``RBX_KWS_CAP_POS_MB`` 5, ``…_NEG_MB`` 10, ``…_MISS_MB`` 4);
   «чужие» больше не забирают место у вейка. Файлы не удаляются никогда — забирает их ``pull_real.sh``.
 * ``miss`` — вероятный промах: фраза без вейка (или пустая), за которой в ``MISS_WINDOW_S`` секунд пришло обращение
-  с вейком; или пустой текст, а своя модель слышит «Игорька» (``igorek`` ≥ ``MISS_KWS_P``). Их размечает человек:
-  это сырьё, в обучение напрямую не идёт.
+  с вейком; или пустой текст, а своя модель слышит «Игорька» (``igorek`` ≥ ``MISS_KWS_P``) и фраза громче шума
+  (:func:`loud`). Их размечает человек: это сырьё, в обучение напрямую не идёт.
 * ``index.jsonl`` — строка на файл: вид, текст STT, ответ своей модели, провайдер STT — чтобы размечать не вслепую.
 * На ``/data`` всегда остаётся ``RBX_KWS_FREE_MB`` (8) свободных: обновлению и офлайн-фразам нужно место.
 """
 from __future__ import annotations
 
+import audioop  # в 3.12 ещё есть (удалён в 3.13), как и в station_host
 import io
 import json
 import os
@@ -29,6 +30,12 @@ RATE = 16000
 MISS_WINDOW_S = 15.0
 MISS_KWS_P = 0.5
 WAKE_LABEL = "igorek"
+#: Пик (из 32768), тише которого имя без текста облака — шум комнаты. Замер 23.12 на записях ``10.1.1.13``: из 65
+#: «промахов» вида «облако пусто, своя модель слышит имя» тише 600 — 62, и слов облако не нашло в них и после
+#: усиления. За день 09.11 они заняли весь потолок ``miss``, настоящие промахи с тех пор не копились. Из 105
+#: настоящих обращений тише 600 одно, и его разобрало облако.
+LOUD_PEAK = 600
+LOUD_HEAD_S = 2.0  # громкость — по тому же началу фразы, которое слушает своя модель
 
 
 def _mb(name: str, default: float) -> int:
@@ -46,6 +53,11 @@ def wav_bytes(pcm: bytes, rate: int = RATE) -> bytes:
         w.setframerate(rate)
         w.writeframes(pcm)
     return buf.getvalue()
+
+
+def loud(pcm: bytes) -> bool:
+    """Фраза громче шума комнаты (:data:`LOUD_PEAK`): верить своей модели, когда облако слов не нашло."""
+    return audioop.max(pcm[: int(RATE * LOUD_HEAD_S) * 2], 2) >= LOUD_PEAK
 
 
 def words_of(text: str) -> list:
@@ -146,7 +158,7 @@ class KwsCollector:
             return "pos" if self.save("pos", self._head(pcm, 1.2), meta) else ""
         if where == "inside":
             return ""  # где вейк — без меток времени STT не знаем
-        if where == "empty" and label == WAKE_LABEL and prob >= MISS_KWS_P:
+        if where == "empty" and label == WAKE_LABEL and prob >= MISS_KWS_P and loud(pcm):
             return "miss" if self.save("miss", self._head(pcm), {**meta, "why": "stt_empty_kws_wake"}) else ""
         # «чужое» ждёт окно промаха: пришло обращение — это была попытка позвать (miss), не пришло — neg
         self.recent.append((now, pcm, text, label, prob, provider))

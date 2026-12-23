@@ -211,6 +211,17 @@ def test_device_facts_do_not_promise_tools_the_model_lacks(monkeypatch):
     assert sh.device_facts() == facts  # без сведений о срезе — как будто тулов нет
 
 
+def test_device_facts_say_what_the_speaker_does_not_have(monkeypatch):
+    """23.12 «включи музыку» → «Включаю» и тишина, «включи радио» → «Скажите «Игорёк, включи радио»»: о том, чего у
+    колонки нет, факты молчали, и модель додумывала."""
+    monkeypatch.setattr(sh, "wifi_now", lambda: {"ssid": "net", "ip": "10.1.1.13"})
+    assert sh.NOT_HERE in sh.device_facts()
+
+    for missing in ("music player", "radio", "timers", "alarms", "lights"):
+        assert missing in sh.NOT_HERE
+    assert "never say «включаю»" in sh.NOT_HERE and "«Игорёк, включи блютуз»" in sh.NOT_HERE
+
+
 def test_offered_tools_reads_the_slice_from_core(monkeypatch):
     """Срез берётся у ядра: агент «Личность», владельцы профиля колонки."""
     import types
@@ -403,15 +414,29 @@ def test_report_tool_handler_files_issue(monkeypatch):
 
 def test_own_click_is_not_a_phrase():
     """07.12 на колонке: после голого «Игорёк» щелчок «услышал» попадал в открытый микрофон фразой в 1,1 с и уходил
-    в распознавание. Свой щелчок — фраза, начавшаяся при нём, в которой больше ничего нет."""
+    в распознавание. Свой щелчок — фраза, начавшаяся при нём, в которой больше ничего нет. Числа — замер 23.12
+    живым микрофоном: 12 щелчков, фраза всегда 1,11 с, начало от −0,09 до +0,07 с от начала щелчка."""
     clicked = (100.0, 100.232)  # щелчок: 0,232 с
 
-    assert sh.own_click(99.9, 1.1, clicked) is True  # кадры до порога, щелчок, тишина конца фразы
-    assert sh.own_click(100.3, 1.3, clicked) is True  # aplay запустился не сразу
+    assert sh.own_click(99.91, 1.11, clicked) is True
+    assert sh.own_click(100.07, 1.11, clicked) is True
+    assert sh.own_click(100.3, 1.11, clicked) is True  # aplay запустился не сразу
     assert sh.own_click(99.9, 1.9, clicked) is False  # человек заговорил сразу после щелчка — фраза целиком в облако
-    assert sh.own_click(103.0, 1.1, clicked) is False  # короткая фраза через три секунды — не щелчок
-    assert sh.own_click(98.0, 1.1, clicked) is False  # началась задолго до щелчка
-    assert sh.own_click(99.9, 1.1, (0.0, 0.0)) is False  # щелчка ещё не было
+    assert sh.own_click(103.0, 1.11, clicked) is False  # короткая фраза через три секунды — не щелчок
+    assert sh.own_click(98.0, 1.11, clicked) is False  # началась задолго до щелчка
+    assert sh.own_click(99.9, 1.11, (0.0, 0.0)) is False  # щелчка ещё не было
+
+
+def test_short_words_near_the_click_are_not_the_click():
+    """23.12 на колонке: просьбы «включи музыку» и «какая у тебя версия» начались за 0,34 с до щелчка «услышал», и
+    хост выбросил их как щелчок — ни ответа, ни следа в распознавании."""
+    clicked = (100.0, 100.232)
+
+    assert sh.own_click(99.66, 1.26, clicked) is False  # «включи музыку»
+    assert sh.own_click(99.66, 1.47, clicked) is False  # «какая у тебя версия»
+    assert sh.own_click(99.66, 1.11, clicked) is False  # «да» до щелчка: короче фразы не бывает
+    assert sh.own_click(100.05, 1.32, clicked) is False  # щелчок и сразу «да»: на 0,2 с дольше одного щелчка
+    assert sh.own_click(100.5, 1.11, clicked) is False  # «да» через четверть секунды после щелчка
 
 
 def test_play_click_remembers_when_it_sounded(monkeypatch, tmp_path):
@@ -428,7 +453,7 @@ def test_play_click_remembers_when_it_sounded(monkeypatch, tmp_path):
     begin, end = sh._CLICK
     assert spawned and spawned[0][0] == "aplay"
     assert before <= begin <= sh.time.time() and abs((end - begin) - 0.232) < 0.001
-    assert sh.own_click(begin - 0.1, 1.1) is True and sh.own_click(begin + 5, 1.1) is False
+    assert sh.own_click(begin - 0.05, 1.11) is True and sh.own_click(begin + 5, 1.11) is False
 
 
 def test_first_heard_prefers_words_over_an_earlier_empty_answer():

@@ -1,0 +1,334 @@
+"""Цикл хоста (``serve``) на ленте вместо микрофона: что сказано, пока колонка занята, — доходит или нет.
+
+23.12 на ``10.1.1.13``: «Игорёк… включи музыку». После имени человек переводит дух, 0,8 с тишины кончают фразу, и ход
+«без слов» идёт над одним именем. Просьба в это время уже лежит в очереди микрофона, а конец хода очередь чистил:
+из девяти таких просьб целиком дошла одна. Здесь тот же порядок событий, но без звука, сети и ``arecord``: кадры и
+часы — ленты, распознавание и ход — подставные, VAD, кнопки и сбор примеров — настоящие.
+"""
+
+import array
+import asyncio
+import queue
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import station_bt  # noqa: E402
+import station_host as sh  # noqa: E402
+import station_stt  # noqa: E402
+import station_update  # noqa: E402
+
+QUIET, LOUD = 20, 3000  # уровень кадра: комната и голос рядом с колонкой
+NOISE = 340  # шум, который VAD ещё берёт за фразу: медиана пика у 65 ложных «имён» на записях колонки 23.12 — 344
+CLICK = (1070, 324, 63, 598, 270, 202)  # свой щелчок «услышал», каким его пишет микрофон колонки: замер 23.12
+
+
+class _TapeOver(Exception):
+    """Лента кончилась: настоящий микрофон ждал бы дальше, тест на этом заканчивается."""
+
+
+class _TapeMic(sh.Mic):
+    """Микрофон с ленты: кадры кладёт тест, время записи — время ленты. ``arecord`` и потока качалки нет."""
+
+    def __init__(self) -> None:
+        self.q = queue.Queue()
+        self.now = 1000.0
+        self.heard_at = 0.0
+        self.user_muted = self._muted = False
+        self.closed = False
+
+    def record(self, seconds: float, level: int) -> float:
+        """Записать кусок ровной громкости; ответ — время, когда он кончился."""
+        frame = array.array("h", [level] * (sh.FRAME_IN // 2)).tobytes()
+        for _ in range(round(seconds / sh.FRAME_S)):
+            self.now += sh.FRAME_S
+            self.q.put((self.now, frame))
+        return self.now
+
+    def phrase(self, seconds: float) -> float:
+        """Сказать и замолчать на секунду — этого хватает, чтобы VAD закончил фразу. Ответ — конец речи."""
+        spoken = self.record(seconds, LOUD)
+        self.record(1.0, QUIET)
+        return spoken
+
+    def click(self) -> None:
+        """Щёлкнуть, как :func:`station_host.play_click`: звук приходит в микрофон через 0,09 с после запуска."""
+        sh._CLICK[:] = [self.now, self.now + 0.232]
+        self.record(0.09, QUIET)
+        for level in CLICK:
+            self.record(sh.FRAME_S, level)
+        self.record(1.0, QUIET)
+
+    def frame(self) -> bytes:
+        if self.q.empty():
+            raise _TapeOver
+        return super().frame()
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _Ring:
+    def __init__(self, mic) -> None:
+        self.state = "off"
+
+    def set(self, state: str) -> None:
+        self.state = state
+
+    def idle(self) -> None:
+        self.state = "off"
+
+
+class _Live:
+    """Динамик без звука: конец каждой фразы и сказанное — списками."""
+
+    def __init__(self, stand, voice, mic, ring) -> None:
+        self.begun: list = []
+        self.said: list = []
+
+    def begin(self, t1: float) -> None:
+        self.begun.append(t1)
+
+    def busy(self) -> bool:
+        return False
+
+    def earcon(self) -> None:
+        pass
+
+    def tone(self, kind: str) -> None:
+        self.said.append(kind)
+
+    def speak(self, text: str, key: str = "") -> None:
+        self.said.append(text)
+
+    def say_offline(self, key: str) -> None:
+        self.said.append(key)
+
+    async def trouble(self, key: str) -> None:
+        self.said.append(key)
+
+    def refresh_offline(self, delay: float = 0.0) -> None:
+        pass
+
+    async def drain(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+class _Bt:
+    def __init__(self, log) -> None:
+        pass
+
+    async def ensure_alias(self) -> None:
+        pass
+
+    async def watch_connections(self, on_change) -> None:
+        pass
+
+    async def handle(self, rest: str) -> str:
+        return ""
+
+
+class _Room:
+    """Комната с колонкой: кто что сказал, что из этого распознано и что дошло до хода.
+
+    ``recognise`` и ``turn`` — очереди шагов «(итог, что происходит в комнате, пока это идёт)»."""
+
+    def __init__(self) -> None:
+        self.mic = _TapeMic()
+        self.live: "_Live | None" = None
+        self.recognise: list = []
+        self.turn: list = []
+        self.error = ""  # чем отказало распознавание; пусто — работает
+        self.phrases: list = []  # длина каждой фразы, ушедшей в распознавание, с
+        self.heard: list = []  # текст каждого хода
+
+    def hear(self, pcm: bytes) -> station_stt.Heard:
+        self.phrases.append(len(pcm) / 2 / sh.RATE)
+        text, meanwhile = self.recognise.pop(0)
+        meanwhile()
+        return station_stt.Heard(text, "yandex", self.error)
+
+    async def take_turn(self, text: str, voice: str, source: str) -> types.SimpleNamespace:
+        self.heard.append(text)
+        said, meanwhile = self.turn.pop(0)
+        meanwhile()
+        return types.SimpleNamespace(addressed=True, said=said, reason="", log="")
+
+
+def _nothing() -> None:
+    pass
+
+
+async def _done(*args, **kwargs) -> None:
+    pass
+
+
+@pytest.fixture
+def room(monkeypatch, tmp_path) -> _Room:
+    """Всё, что ``serve`` поднимает до цикла, — подставное: устройства, сеть, Bluetooth, страница настроек."""
+    room = _Room()
+    log = types.SimpleNamespace(window=lambda: [], tokens=lambda: 0)
+    stand = types.SimpleNamespace(
+        rbx_reporter=None, engine=types.SimpleNamespace(log=log), hear=room.take_turn, close=_nothing)
+    chat = types.SimpleNamespace(CONSOLE_VOICE="console", SOURCE_VOICE="voice")
+
+    def live(*args) -> _Live:
+        room.live = _Live(*args)
+        return room.live
+
+    monkeypatch.setenv("RBX_HFP", "0")
+    monkeypatch.delenv("RBX_MIC_FIFO", raising=False)
+    monkeypatch.setattr(sh, "log", lambda line: None)
+    monkeypatch.setattr(sh, "KWS_DIR", tmp_path / "kws")
+    monkeypatch.setattr(sh, "_CLICK", [0.0, 0.0])
+    monkeypatch.setattr(sh, "Mic", lambda: room.mic)
+    monkeypatch.setattr(sh, "Ring", _Ring)
+    monkeypatch.setattr(sh, "LiveOut", live)
+    monkeypatch.setattr(sh, "make_stand", lambda args: (chat, stand))
+    monkeypatch.setattr(sh, "install_phone_tool", lambda *args: None)
+    monkeypatch.setattr(sh, "Keys", lambda *args: None)
+    monkeypatch.setattr(sh, "start_setup", _done)
+    monkeypatch.setattr(sh, "announce_start", lambda *args: None)
+    monkeypatch.setattr(sh, "kws_score", lambda pcm: ("", 0.0))
+    monkeypatch.setattr(station_bt, "BtMedia", _Bt)
+    monkeypatch.setattr(station_update, "Updater", lambda *args: types.SimpleNamespace(current=lambda: "v0.0.0"))
+    return room
+
+
+def _serve(room: _Room) -> None:
+    """Прокрутить цикл до конца ленты."""
+    voice = types.SimpleNamespace(hear=room.hear, stt=types.SimpleNamespace(sprinter=lambda: ""))
+    with pytest.raises(_TapeOver):
+        asyncio.run(asyncio.wait_for(sh.serve(voice, None), 20))
+    assert room.mic.closed
+
+
+def test_request_said_right_after_the_name_is_heard(room):
+    """«Игорёк… включи музыку»: просьба сказана, пока распознаётся имя, — она доходит и целиком."""
+    def ask() -> None:
+        room.mic.record(0.3, QUIET)
+        room.mic.phrase(1.8)
+
+    room.recognise = [("Игорёк", ask), ("Включи музыку", _nothing)]
+    room.turn = [([], _nothing), (["Включаю."], _nothing)]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(0.6)
+
+    _serve(room)
+
+    assert room.heard == ["Игорёк", "Игорёк, Включи музыку"]
+    assert room.phrases[1] >= 1.8  # с начала, а не с середины
+
+
+def test_request_that_outlasts_the_nameless_turn_is_not_cut(room):
+    """Человек начал просьбу до конца хода над именем, а договорил после: начало не выброшено."""
+    room.recognise = [("Игорёк", lambda: room.mic.record(1.2, LOUD)), ("Мой любимый цвет зелёный", _nothing)]
+    room.turn = [([], lambda: room.mic.phrase(1.2)), (["Запомнил."], _nothing)]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(0.6)
+
+    _serve(room)
+
+    assert room.heard == ["Игорёк", "Игорёк, Мой любимый цвет зелёный"]
+    assert room.phrases[1] >= 2.4
+
+
+def test_request_after_noise_is_heard(room):
+    """Хлопнула дверь, в распознавании пусто; человек заговорил, пока облако разбирало хлопок, — его слышно."""
+    room.recognise = [("", lambda: room.mic.phrase(1.5)), ("Игорёк, который час?", _nothing)]
+    room.turn = [(["Десять часов."], _nothing)]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(0.4)
+
+    _serve(room)
+
+    assert room.heard == ["Игорёк, который час?"]
+
+
+def test_own_voice_after_an_answer_is_not_heard(room):
+    """Ход со словами: в очереди микрофона голос самой колонки — он не фраза и в распознавание не идёт."""
+    room.recognise = [("Игорёк, который час?", _nothing)]
+    room.turn = [(["Десять часов."], lambda: room.mic.phrase(1.5))]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.5)
+
+    _serve(room)
+
+    assert room.heard == ["Игорёк, который час?"] and len(room.phrases) == 1
+
+
+def test_own_click_left_in_the_queue_is_not_a_phrase(room):
+    """После хода без слов очередь не чистится — и свой щелчок «услышал» остаётся в ней. Фразу из очереди колонка
+    читает позже, чем она записана, поэтому щелчок узнаётся по времени записи, а не по «сейчас»."""
+    def click_then_ask() -> None:
+        room.mic.click()
+        room.mic.phrase(1.5)
+
+    room.recognise = [("Игорёк", _nothing), ("Включи музыку", _nothing)]
+    room.turn = [([], click_then_ask), (["Включаю."], _nothing)]
+    room.mic.record(12.0, QUIET)  # порог VAD опускается к шуму комнаты за секунды: раньше щелчок ниже порога
+    room.mic.phrase(0.6)
+
+    _serve(room)
+
+    assert room.heard == ["Игорёк", "Игорёк, Включи музыку"]
+    assert len(room.phrases) == 2 and room.phrases[1] >= 1.5
+
+
+def test_short_request_under_the_click_is_not_lost(room):
+    """23.12 на колонке: «включи музыку» (1,26 с) началась за 0,34 с до щелчка «услышал» — и пропала: по прежней
+    рамке она сошла за сам щелчок."""
+    def ask() -> None:
+        started = room.mic.now - 5 * sh.FRAME_S  # фраза VAD начинается пятью тихими кадрами до речи
+        sh._CLICK[:] = [started + 0.34, started + 0.34 + 0.232]
+        room.mic.phrase(0.3)
+
+    room.recognise = [("Игорёк", _nothing), ("Включи музыку", _nothing)]
+    room.turn = [([], ask), (["Включаю."], _nothing)]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(0.6)
+
+    _serve(room)
+
+    assert room.heard == ["Игорёк", "Игорёк, Включи музыку"]
+    assert room.phrases[1] == pytest.approx(1.26, abs=0.04)  # та самая длина: щелчок длился бы 1,11 с
+
+
+@pytest.mark.parametrize("error, answer", [("", "heard"), ("offline", "no_net")])
+@pytest.mark.parametrize("level, label, called",
+                         [(LOUD, "igorek", True), (NOISE, "igorek", False), (LOUD, "_unknown_", False)])
+def test_name_heard_only_by_own_model_must_be_louder_than_the_room(
+        room, monkeypatch, level, label, called, error, answer):
+    """Облако слов не дало (или не ответило), а своя модель уверена, что это имя. Голосу колонка отвечает — «Слушаю»
+    или «нет интернета», — шуму комнаты нет: за имя модель принимает и его. Громкий стук именем не назван — тоже нет."""
+    monkeypatch.setattr(sh, "kws_score", lambda pcm: (label, 0.97))
+    monkeypatch.setattr(sh, "net_ok", lambda: False)
+    room.error = error
+    room.recognise = [("", _nothing)]
+    room.mic.record(12.0, QUIET)  # порог VAD опускается к шуму комнаты за секунды
+    room.mic.record(0.6, level)
+    room.mic.record(1.0, QUIET)
+
+    _serve(room)
+
+    assert len(room.phrases) == 1  # фраза была в обоих случаях
+    assert room.live.said == ([answer] if called else [])
+
+
+def test_delay_is_counted_from_the_end_of_speech(room):
+    """«От конца фразы до звука» — от записи конца фразы: просьба пролежала в очереди, и это тоже ожидание."""
+    ends: list = []
+    room.recognise = [("Игорёк", lambda: ends.append(room.mic.phrase(1.8))), ("Включи музыку", _nothing)]
+    room.turn = [([], _nothing), (["Включаю."], _nothing)]
+    room.mic.record(1.0, QUIET)
+    ends.insert(0, room.mic.phrase(0.6))
+
+    _serve(room)
+
+    assert room.live.begun == [pytest.approx(end + sh.END_SILENCE_S, abs=0.1) for end in ends]
