@@ -1,0 +1,5969 @@
+; English words the program knows, one "word tab PHONES" a line; the rest it reads letter by letter.
+; From CMUdict (Copyright (C) 1993-2015 Carnegie Mellon University, LICENSE.cmudict): words of songs
+; and small talk with their common forms. A few are written the way they are sung: "our", "every", "tears".
+; To teach it a word, add its line in alphabetical order; lines without a tab are skipped.
+a	AH0
+about	AH0 B AW1 T
+about's	AH0 B AW1 T S
+above	AH0 B AH1 V
+above's	AH0 B AH1 V Z
+accordion	AH0 K AO1 R D IY0 AH0 N
+accordions	AH0 K AO1 R D IY0 AH0 N Z
+across	AH0 K R AO1 S
+add	AE1 D
+added	AE1 D AH0 D
+adder	AE1 D ER0
+addiction	AH0 D IH1 K SH AH0 N
+addictions	AH0 D IH1 K SH AH0 N Z
+adding	AE1 D IH0 NG
+adds	AE1 D Z
+addy	AE1 D IY0
+advance	AH0 D V AE1 N S
+advance's	AH0 D V AE1 N S AH0 Z
+advanced	AH0 D V AE1 N S T
+advancer	AH0 D V AE1 N S ER0
+advances	AH0 D V AE1 N S AH0 Z
+advancing	AH0 D V AE1 N S IH0 NG
+affection	AH0 F EH1 K SH AH0 N
+affections	AH0 F EH1 K SH AH0 N Z
+africa	AE1 F R AH0 K AA0
+africa's	AE1 F R AH0 K AH0 Z
+after	AE1 F T ER0
+afternoon	AE2 F T ER0 N UW1 N
+afternoon's	AE2 F T ER0 N UW1 N Z
+afternoons	AE2 F T ER0 N UW1 N Z
+again	AH0 G EH1 N
+against	AH0 G EH1 N S T
+ah	AA1
+ain't	EY1 N T
+air	EH1 R
+air's	EH1 R Z
+aird	EH1 R D
+aired	EH1 R D
+aires	EH1 R IY0 Z
+airing	EH1 R IH0 NG
+airs	EH1 R Z
+airy	EH1 R IY0
+alert	AH0 L ER1 T
+alerted	AH0 L ER1 T IH0 D
+alerting	AH0 L ER1 T IH0 NG
+alertly	AH0 L ER1 T L IY0
+alerts	AH0 L ER1 T S
+alien	EY1 L IY0 AH0 N
+aliens	EY1 L IY0 AH0 N Z
+all	AO1 L
+all's	AO1 L Z
+alleluia	AE2 L EH0 L UW1 Y AA0
+aller	AO1 L ER0
+allers	AO1 L ER0 Z
+alles	EY1 L Z
+alligator	AE1 L AH0 G EY2 T ER0
+alligators	AE1 L AH0 G EY2 T ER0 Z
+alling	AO1 L IH0 NG
+alls	AO1 L Z
+ally	AE1 L AY0
+almost	AO1 L M OW2 S T
+alone	AH0 L OW1 N
+along	AH0 L AO1 NG
+alongs	AH0 L AO1 NG Z
+already	AO0 L R EH1 D IY0
+also	AO1 L S OW0
+although	AO2 L DH OW1
+always	AO1 L W EY2 Z
+am	AE1 M
+amen	EY0 M EH1 N
+amend	AH0 M EH1 N D
+america	AH0 M EH1 R AH0 K AH0
+america's	AH0 M EH1 R AH0 K AH0 Z
+americas	AH0 M EH1 R AH0 K AH0 Z
+among	AH0 M AH1 NG
+an	AE1 N
+anchor	AE1 NG K ER0
+anchor's	AE1 NG K ER0 Z
+anchored	AE1 NG K ER0 D
+anchoring	AE1 NG K ER0 IH0 NG
+anchors	AE1 NG K ER0 Z
+and	AH0 N D
+ander	AE1 N D ER0
+anders	AE1 N D ER0 Z
+andes	AE1 N D IY0 Z
+anding	AE1 N D IH0 NG
+ands	AE1 N D Z
+andy	AE1 N D IY0
+angel	EY1 N JH AH0 L
+angel's	EY1 N JH AH0 L Z
+angeles	AE1 N JH AH0 L IH0 S
+angels	EY1 N JH AH0 L Z
+anger	AE1 NG G ER0
+angered	AE1 NG G ER0 D
+angerer	AE1 NG G ER0 ER0
+angering	AE1 NG G ER0 IH0 NG
+angers	AE1 NG G ER0 Z
+angrier	AE1 NG G R IY0 ER0
+angriest	AE1 NG G R IY0 AH0 S T
+angrily	AE1 NG G R AH0 L IY0
+angry	AE1 NG G R IY0
+another	AH0 N AH1 DH ER0
+another's	AH0 N AH1 DH ER0 Z
+answer	AE1 N S ER0
+answer's	AE1 N S ER0 Z
+answered	AE1 N S ER0 D
+answering	AE1 N S ER0 IH0 NG
+answers	AE1 N S ER0 Z
+antenna	AE0 N T EH1 N AH0
+antenna's	AE0 N T EH1 N AH0 Z
+antennas	AE0 N T EH1 N AH0 Z
+any	EH1 N IY0
+anybody	EH1 N IY0 B AH0 D IY0
+anybody's	EH1 N IY0 B AH0 D IY0 Z
+anyone	EH1 N IY0 W AH2 N
+anyone's	EH1 N IY0 W AH2 N Z
+anything	EH1 N IY0 TH IH2 NG
+anything's	EH1 N IY0 TH IH2 NG Z
+anytime	EH1 N IY0 T AY2 M
+anytime's	EH1 N IY0 T AY2 M Z
+anyway	EH1 N IY0 W EY2
+anyways	EH1 N IY0 W EY2 Z
+anywhere	EH1 N IY0 W EH2 R
+apart	AH0 P AA1 R T
+apologize	AH0 P AA1 L AH0 JH AY2 Z
+apologized	AH0 P AA1 L AH0 JH AY2 Z D
+apologizes	AH0 P AA1 L AH0 JH AY2 Z IH0 Z
+apologizing	AH0 P AA1 L AH0 JH AY2 Z IH0 NG
+appear	AH0 P IH1 R
+appeared	AH0 P IH1 R D
+appearing	AH0 P IH1 R IH0 NG
+appears	AH0 P IH1 R Z
+apple	AE1 P AH0 L
+apple's	AE1 P AH0 L Z
+apples	AE1 P AH0 L Z
+appling	AE1 P AH0 L IH0 NG
+apply	AH0 P L AY1
+april	EY1 P R AH0 L
+april's	EY1 P R AH0 L Z
+are	AA1 R
+aren't	AA1 R AH0 N T
+ares	AA1 R Z
+arey	AE1 R IY0
+arm	AA1 R M
+arm's	AA1 R M Z
+armed	AA1 R M D
+armer	AA1 R M ER0
+armes	AA1 R M Z
+arming	AA1 R M IH0 NG
+arms	AA1 R M Z
+army	AA1 R M IY0
+around	ER0 AW1 N D
+arrive	ER0 AY1 V
+arrived	ER0 AY1 V D
+arrives	ER0 AY1 V Z
+arriving	ER0 AY1 V IH0 NG
+arrow	AE1 R OW0
+arrow's	AE1 R OW0 Z
+arrows	AE1 R OW0 Z
+ary	EH1 R IY0
+as	AE1 Z
+ash	AE1 SH
+asher	AE1 SH ER0
+ashes	AE1 SH AH0 Z
+ashy	AE1 SH IY0
+asia	EY1 ZH AH0
+asia's	EY1 ZH AH0 Z
+ask	AE1 S K
+asked	AE1 S K T
+asker	AE1 S K ER0
+askers	AE1 S K ER0 Z
+asking	AE1 S K IH0 NG
+asks	AE1 S K S
+astronaut	AE1 S T R AH0 N AA2 T
+astronaut's	AE1 S T R AH0 N AA2 T S
+astronauts	AE1 S T R AH0 N AO2 T S
+at	AE1 T
+ate	EY1 T
+ater	EY1 T ER0
+ates	EY1 T S
+atom	AE1 T AH0 M
+atoms	AE1 T AH0 M Z
+attention	AH0 T EH1 N SH AH0 N
+attentions	AH0 T EH1 N SH AH0 N Z
+august	AA1 G AH0 S T
+august's	AO1 G AH0 S T S
+aunt	AE1 N T
+aunt's	AE1 N T S
+aunts	AE1 N T S
+autumn	AO1 T AH0 M
+autumn's	AO1 T AH0 M Z
+avalanche	AE1 V AH0 L AE2 N CH
+avalanches	AE1 V AH0 L AE2 N CH IH0 Z
+awake	AH0 W EY1 K
+away	AH0 W EY1
+aways	EY1 W EY2 Z
+baa	B IY2 EY2 EY1
+baas	B AA1 Z
+babe	B EY1 B
+baber	B EY1 B ER0
+babes	B EY1 B Z
+babies	B EY1 B IY0 Z
+baby	B EY1 B IY0
+baby's	B EY1 B IY0 Z
+back	B AE1 K
+back's	B AE1 K S
+backed	B AE1 K T
+backer	B AE1 K ER0
+backers	B AE1 K ER0 Z
+backes	B AE1 K S
+backing	B AE1 K IH0 NG
+backs	B AE1 K S
+bad	B AE1 D
+bader	B AE1 D ER0
+badly	B AE1 D L IY0
+bady	B EY1 D IY0
+bag	B AE1 G
+bagged	B AE1 G D
+bagging	B AE1 G IH0 NG
+bags	B AE1 G Z
+bake	B EY1 K
+baked	B EY1 K T
+baker	B EY1 K ER0
+bakes	B EY1 K S
+bakey	B EY1 K IY0
+baking	B EY1 K IH0 NG
+ball	B AO1 L
+ball's	B AO1 L Z
+balled	B AO1 L D
+baller	B AO1 L ER0
+balles	B EY1 L Z
+balling	B AO1 L IH0 NG
+balls	B AO1 L Z
+bally	B AE1 L IY0
+banana	B AH0 N AE1 N AH0
+bananas	B AH0 N AE1 N AH0 Z
+band	B AE1 N D
+band's	B AE1 N D Z
+banded	B AE1 N D IH0 D
+bander	B AE1 N D ER0
+banding	B AE1 N D IH0 NG
+bands	B AE1 N D Z
+bandy	B AE1 N D IY0
+bang	B AE1 NG
+banged	B AE1 NG D
+banger	B AE1 NG ER0
+bangers	B AE1 NG ER0 Z
+banging	B AE1 NG IH0 NG
+bangs	B AE1 NG Z
+banjo	B AE1 N JH OW2
+barbie	B AA1 R B IY0
+barbie's	B AA1 R B IY0 Z
+barbier	B AA1 R B IY0 ER0
+barbies	B AA1 R B IY0 Z
+bass	B AE1 S
+bass's	B EY1 S IH0 Z
+basses	B AE1 S IH0 Z
+batteries	B AE1 T ER0 IY0 Z
+battery	B AE1 T ER0 IY0
+be	B IY1
+beach	B IY1 CH
+beach's	B IY1 CH AH0 Z
+beached	B IY1 CH T
+beacher	B IY1 CH ER0
+beaches	B IY1 CH AH0 Z
+beaching	B IY1 CH IH0 NG
+beachy	B IY1 CH IY0
+bear	B EH1 R
+bear's	B EH1 R Z
+beard	B IH1 R D
+bearer	B EH1 R ER0
+bearers	B EH1 R ER0 Z
+bearing	B EH1 R IH0 NG
+bears	B EH1 R Z
+beary	B IH1 R IY0
+beat	B IY1 T
+beater	B IY1 T ER0
+beaters	B IY1 T ER0 Z
+beating	B IY1 T IH0 NG
+beats	B IY1 T S
+beaty	B IY1 T IY0
+beautiful	B Y UW1 T AH0 F AH0 L
+beautifully	B Y UW1 T AH0 F L IY0
+became	B IH0 K EY1 M
+because	B IH0 K AO1 Z
+become	B IH0 K AH1 M
+becomes	B IH0 K AH1 M Z
+becoming	B IH0 K AH1 M IH0 NG
+bed	B EH1 D
+bedded	B EH1 D IH0 D
+bedding	B EH1 D IH0 NG
+beds	B EH1 D Z
+bee	B IY1
+bee's	B IY1 Z
+been	B IH1 N
+beens	B IH1 N Z
+beer	B IH1 R
+beer's	B IY1 R Z
+beers	B IH1 R Z
+beers's	B IH1 R Z IH0 Z
+beery	B IH1 R IY0
+bees	B IY1 Z
+before	B IH0 F AO1 R
+began	B IH0 G AE1 N
+begin	B IH0 G IH1 N
+begin's	B IH0 G IH1 N Z
+beginner	B IH0 G IH1 N ER0
+beginning	B IH0 G IH1 N IH0 NG
+beginnings	B IH0 G IH1 N IH0 NG Z
+begins	B IH0 G IH1 N Z
+begun	B IH0 G AH1 N
+behind	B IH0 HH AY1 N D
+behinds	B IH0 HH AY1 N D Z
+being	B IY1 IH0 NG
+being's	B IY1 IH0 NG Z
+beings	B IY1 IH0 NG Z
+believe	B IH0 L IY1 V
+believed	B IH0 L IY1 V D
+believer	B AH0 L IY1 V ER0
+believers	B AH0 L IY1 V ER0 Z
+believes	B IH0 L IY1 V Z
+believing	B IH0 L IY1 V IH0 NG
+bell	B EH1 L
+bell's	B EH1 L Z
+beller	B EH1 L ER0
+belles	B EH1 L Z
+bellied	B EH1 L IY0 D
+bellies	B EH1 L IY0 Z
+belling	B EH1 L IH0 NG
+bells	B EH1 L Z
+belly	B EH1 L IY0
+belong	B IH0 L AO1 NG
+belonged	B IH0 L AO1 NG D
+belonging	B IH0 L AO1 NG IH0 NG
+belongs	B IH0 L AO1 NG Z
+beloved	B IH0 L AH1 V D
+below	B IH0 L OW1
+beside	B IH0 S AY1 D
+besides	B IH0 S AY1 D Z
+best	B EH1 S T
+best's	B EH1 S T S
+bested	B EH1 S T IH0 D
+bester	B EH1 S T ER0
+besting	B EH1 S T IH0 NG
+bethlehem	B EH1 TH L IH0 HH EH2 M
+bethlehem's	B EH1 TH L IH0 HH EH2 M Z
+better	B EH1 T ER0
+bettered	B EH1 T ER0 D
+bettering	B EH1 T ER0 IH0 NG
+betters	B EH1 T ER0 Z
+between	B IH0 T W IY1 N
+betweens	B IH0 T W IY1 N Z
+bey	B EY1
+beyond	B IH0 AA1 N D
+bicycle	B AY1 S IH0 K AH0 L
+bicycled	B AY1 S IH0 K AH0 L D
+bicycles	B AY1 S IH0 K AH0 L Z
+bicycling	B AY1 S IH2 K AH0 L IH0 NG
+big	B IH1 G
+bigger	B IH1 G ER0
+biggest	B IH1 G AH0 S T
+bigs	B IH1 G Z
+bike	B AY1 K
+biked	B AY1 K T
+biker	B AY1 K ER0
+bikes	B AY1 K S
+biking	B AY1 K IH0 NG
+billion	B IH1 L Y AH0 N
+billions	B IH1 L Y AH0 N Z
+bird	B ER1 D
+bird's	B ER1 D Z
+birder	B ER1 D ER0
+birders	B ER1 D ER0 Z
+birds	B ER1 D Z
+birdy	B ER1 D IY0
+birthday	B ER1 TH D EY2
+birthdays	B ER1 TH D EY2 Z
+bit	B IH1 T
+biter	B AY1 T ER0
+bites	B AY1 T S
+biting	B AY1 T IH0 NG
+bits	B IH1 T S
+bitsy	B IH1 T S IY0
+bitter	B IH1 T ER0
+bitterest	B IH1 T ER0 AH0 S T
+bitterly	B IH1 T ER0 L IY0
+bitters	B IH1 T ER0 Z
+bitting	B IH1 T IH0 NG
+black	B L AE1 K
+black's	B L AE1 K S
+blacked	B L AE1 K T
+blacker	B L AE1 K ER0
+blackest	B L AE1 K AH0 S T
+blacks	B L AE1 K S
+bless	B L EH1 S
+blessed	B L EH1 S T
+blesses	B L EH1 S IH0 Z
+blessing	B L EH1 S IH0 NG
+blew	B L UW1
+blind	B L AY1 N D
+blinded	B L AY1 N D IH0 D
+blinder	B L AY1 N D ER0
+blinders	B L AY1 N D ER0 Z
+blinding	B L AY1 N D IH0 NG
+blindly	B L AY1 N D L IY0
+blinds	B L AY1 N D Z
+blood	B L AH1 D
+blood's	B L AH1 D Z
+blooded	B L AH1 D IH0 D
+bloods	B L AH1 D Z
+bloody	B L AH1 D IY0
+blow	B L OW1
+blowed	B L OW1 D
+blower	B L OW1 ER0
+blowers	B L OW1 ER0 Z
+blowing	B L OW1 IH0 NG
+blows	B L OW1 Z
+blowy	B L OW1 IY0
+blue	B L UW1
+blue's	B L UW1 Z
+blueberries	B L UW1 B EH2 R IY0 Z
+blueberry	B L UW1 B EH2 R IY0
+blued	B L UW1 D
+blueing	B L UW1 IH0 NG
+bluer	B L UW1 ER0
+blues	B L UW1 Z
+bluest	B L UW1 AH0 S T
+bluesy	B L UW1 Z IY0
+bluey	B L UW1 IY0
+bluing	B L UW1 IH0 NG
+boat	B OW1 T
+boat's	B OW1 T S
+boated	B OW1 T IH0 D
+boaters	B OW1 T ER0 Z
+boating	B OW1 T IH0 NG
+boats	B OW1 T S
+bodied	B AA1 D IY0 D
+bodies	B AA1 D IY0 Z
+bodily	B AA1 D AH0 L IY0
+body	B AA1 D IY0
+body's	B AA1 D IY0 Z
+bohemian	B OW0 HH IY1 M IY0 AH0 N
+boies	B OY1 Z
+bold	B OW1 L D
+bolder	B OW1 L D ER0
+boldest	B OW1 L D IH0 S T
+bolding	B OW1 L D IH0 NG
+boldly	B OW1 L D L IY0
+bolds	B OW1 L D Z
+bomb	B AA1 M
+bomb's	B AA1 M Z
+bombed	B AA1 M D
+bomber	B AA1 M ER0
+bombers	B AA1 M ER0 Z
+bombing	B AA1 M IH0 NG
+bombs	B AA1 M Z
+bone	B OW1 N
+boned	B OW1 N D
+boner	B OW1 N ER0
+bones	B OW1 N Z
+boney	B OW1 N IY0
+boning	B OW1 N IH0 NG
+bony	B OW1 N IY0
+boogie	B UW1 G IY0
+book	B UH1 K
+book's	B UH1 K S
+booked	B UH1 K T
+booker	B UH1 K ER0
+bookers	B UH1 K ER0 Z
+booking	B UH1 K IH0 NG
+books	B UH1 K S
+boom	B UW1 M
+boom's	B UW1 M Z
+boomed	B UW1 M D
+boomer	B UW1 M ER0
+boomers	B UW1 M ER0 Z
+booming	B UW1 M IH0 NG
+booms	B UW1 M Z
+born	B AO1 R N
+born's	B AO1 R N Z
+borner	B AO1 R N ER0
+borns	B AO1 R N Z
+boss	B AA1 S
+boss's	B AO1 S IH0 Z
+bossed	B AA1 S T
+bosses	B AO1 S IH0 Z
+bossy	B AO1 S IY0
+both	B OW1 TH
+bother	B AA1 DH ER0
+bothers	B AA1 DH ER0 Z
+bottle	B AA1 T AH0 L
+bottled	B AA1 T AH0 L D
+bottler	B AA1 T L ER0
+bottles	B AA1 T AH0 L Z
+bottling	B AA1 T AH0 L IH0 NG
+bottom	B AA1 T AH0 M
+bottom's	B AA1 T AH0 M Z
+bottomed	B AA1 T AH0 M D
+bottoming	B AA1 T AH0 M IH0 NG
+bottoms	B AA1 T AH0 M Z
+bough	B AW1
+bougher	B AW1 ER0
+boughs	B AW1 Z
+bought	B AA1 T
+boughter	B AO1 T ER0
+bounce	B AW1 N S
+bounced	B AW1 N S T
+bouncer	B AW1 N S ER0
+bounces	B AW1 N S IH0 Z
+bouncing	B AW1 N S IH0 NG
+bouncy	B AW1 N S IY0
+bow	B AW1
+bowed	B AW1 D
+bower	B AW1 ER0
+bowers	B AW1 ER0 Z
+bowes	B OW1 Z
+bowing	B OW1 IH0 NG
+bows	B AW1 Z
+box	B AA1 K S
+boxed	B AA1 K S T
+boxer	B AA1 K S ER0
+boxers	B AA1 K S ER0 Z
+boxes	B AA1 K S AH0 Z
+boxing	B AA1 K S IH0 NG
+boxy	B AA1 K S IY0
+boy	B OY1
+boy's	B OY1 Z
+boyd	B OY1 D
+boyer	B OY1 ER0
+boyers	B OY1 ER0 Z
+boyes	B OY1 Z
+boys	B OY1 Z
+brain	B R EY1 N
+brain's	B R EY1 N Z
+brained	B R EY1 N D
+brainer	B R EY1 N ER0
+brains	B R EY1 N Z
+brainy	B R EY1 N IY0
+brave	B R EY1 V
+braved	B R EY1 V D
+bravely	B R EY1 V L IY0
+braver	B R EY1 V ER0
+braves	B R EY1 V Z
+bravest	B R EY1 V AH0 S T
+braving	B R EY1 V IH0 NG
+bread	B R EH1 D
+breaded	B R EH1 D IH0 D
+breading	B R EH1 D IH0 NG
+breads	B R EH1 D Z
+bready	B R EH1 D IY0
+break	B R EY1 K
+breaker	B R EY1 K ER0
+breakers	B R EY1 K ER0 Z
+breaking	B R EY1 K IH0 NG
+breaks	B R EY1 K S
+breaky	B R EY1 K IY0
+breath	B R EH1 TH
+breathe	B R IY1 DH
+breathed	B R IY1 DH D
+breather	B R IY1 DH ER0
+breathes	B R IY1 DH Z
+breathing	B R IY1 DH IH0 NG
+breathless	B R EH1 TH L AH0 S
+breathlessly	B R EH1 TH L AH0 S L IY0
+breaths	B R EH1 TH S
+breathy	B R EH1 TH IY0
+bridge	B R IH1 JH
+bridge's	B R IH1 JH IH0 Z
+bridged	B R IH1 JH D
+bridger	B R IH1 JH ER0
+bridges	B R IH1 JH AH0 Z
+bridging	B R IH1 JH IH0 NG
+bright	B R AY1 T
+bright's	B R AY1 T S
+brighter	B R AY1 T ER0
+brightest	B R AY1 T AH0 S T
+brightly	B R AY1 T L IY0
+bring	B R IH1 NG
+bringing	B R IH1 NG IH0 NG
+brings	B R IH1 NG Z
+bro	B R OW1
+bro's	B R OW1 Z
+brod	B R AA1 D
+broer	B R OW1 ER0
+broers	B R OW1 ER0 Z
+broke	B R OW1 K
+broken	B R OW1 K AH0 N
+broker	B R OW1 K ER0
+broking	B R OW1 K IH0 NG
+bronze	B R AA1 N Z
+bronzed	B R AA1 N Z D
+bronzes	B R AA1 N Z AH0 Z
+brother	B R AH1 DH ER0
+brother's	B R AH1 DH ER0 Z
+brotherly	B R AH1 DH ER0 L IY0
+brothers	B R AH1 DH ER0 Z
+brought	B R AO1 T
+brown	B R AW1 N
+brown's	B R AW1 N Z
+browned	B R AW1 N D
+browner	B R AW1 N ER0
+brownest	B R AW1 N IH0 S T
+browning	B R AW1 N IH0 NG
+browns	B R AW1 N Z
+broy	B R OY1
+buddier	B AH1 D IY0 ER0
+buddies	B AH1 D IY0 Z
+buddy	B AH1 D IY0
+buddy's	B AH1 D IY0 Z
+bug	B AH1 G
+bugged	B AH1 G D
+bugger	B AH1 G ER0
+bugging	B AH1 G IH0 NG
+bugs	B AH1 G Z
+build	B IH1 L D
+builder	B IH1 L D ER0
+builders	B IH1 L D ER0 Z
+building	B IH1 L D IH0 NG
+builds	B IH1 L D Z
+built	B IH1 L T
+bullet	B UH1 L AH0 T
+bullets	B UH1 L AH0 T S
+bunch	B AH1 N CH
+bunched	B AH1 N CH T
+bunches	B AH1 N CH AH0 Z
+bunching	B AH1 N CH IH0 NG
+bunchy	B AH1 N CH IY0
+bunnies	B AH1 N IY0 Z
+bunny	B AH1 N IY0
+burger	B ER1 G ER0
+burger's	B ER1 G ER0 Z
+burgers	B ER1 G ER0 Z
+burn	B ER1 N
+burned	B ER1 N D
+burner	B ER1 N ER0
+burners	B ER1 N ER0 Z
+burnes	B ER1 N Z
+burning	B ER1 N IH0 NG
+burnings	B ER1 N IH0 NG Z
+burns	B ER1 N Z
+bus	B AH1 S
+bused	B AH1 S T
+buser	B IH1 S ER0
+buses	B AH1 S IH0 Z
+busied	B IH1 Z IY0 D
+busier	B IH1 Z IY0 ER0
+busiest	B IH1 Z IY0 AH0 S T
+busily	B IH1 Z AH0 L IY0
+busing	B AH1 S IH0 NG
+buss	B AH1 S
+busy	B IH1 Z IY0
+but	B AH1 T
+but's	B AH1 T S
+buts	B AH1 T S
+butter	B AH1 T ER0
+buttered	B AH1 T ER0 D
+butterflies	B AH1 T ER0 F L AY2 Z
+butterfly	B AH1 T ER0 F L AY2
+butterfly's	B AH1 T ER0 F L AY2 Z
+buttering	B AH1 T ER0 IH0 NG
+butters	B AH1 T ER0 Z
+buttery	B AH1 T ER0 IY0
+butting	B AH1 T IH0 NG
+button	B AH1 T AH0 N
+buttoned	B AH1 T AH0 N D
+buttons	B AH1 T AH0 N Z
+buy	B AY1
+buy's	B AY1 Z
+buyer	B AY1 ER0
+buyers	B AY1 ER0 Z
+buying	B AY1 IH0 NG
+buys	B AY1 Z
+by	B AY1
+bye	B AY1
+byer	B AY1 ER0
+cake	K EY1 K
+cake's	K EY1 K S
+caked	K EY1 K T
+cakes	K EY1 K S
+california	K AE2 L AH0 F AO1 R N Y AH0
+california's	K AE2 L IH0 F AO1 R N Y AH0 Z
+call	K AO1 L
+call's	K AO1 L Z
+called	K AO1 L D
+caller	K AO1 L ER0
+callers	K AO1 L ER0 Z
+calles	K EY1 L Z
+calling	K AO1 L IH0 NG
+calls	K AO1 L Z
+cally	K AE1 L IY0
+calm	K AA1 M
+calmed	K AA1 M D
+calmer	K AA1 M ER0
+calmes	K AA1 L M EH0 S
+calmest	K AA1 M AH0 S T
+calming	K AA1 M IH0 NG
+calmly	K AA1 M L IY0
+calms	K AA1 M Z
+came	K EY1 M
+camera	K AE1 M R AH0
+camera's	K AE1 M R AH0 Z
+cameras	K AE1 M ER0 AH0 Z
+can	K AE1 N
+can's	K AE1 N Z
+can't	K AE1 N T
+candied	K AE1 N D IY0 D
+candies	K AE1 N D IY0 Z
+candle	K AE1 N D AH0 L
+candler	K AE1 N D AH0 L ER0
+candles	K AE1 N D AH0 L Z
+candy	K AE1 N D IY0
+candy's	K AE1 N D IY0 Z
+caned	K EY1 N D
+canes	K EY1 N Z
+caning	K EY1 N IH0 NG
+canned	K AE1 N D
+canner	K AE1 N ER0
+canning	K AE1 N IH0 NG
+cannon	K AE1 N AH0 N
+cannon's	K AE1 N AH0 N Z
+cannons	K AE1 N AH0 N Z
+cans	K AE1 N Z
+canyon	K AE1 N Y AH0 N
+canyon's	K AE1 N Y AH0 N Z
+canyons	K AE1 N Y AH0 N Z
+captain	K AE1 P T AH0 N
+captain's	K AE1 P T AH0 N Z
+captaining	K AE1 P T AH0 N IH0 NG
+captains	K AE1 P T AH0 N Z
+car	K AA1 R
+car's	K AA1 R Z
+card	K AA1 R D
+card's	K AA1 R D Z
+carded	K AA1 R D IH0 D
+carder	K AA1 R D ER0
+cards	K AA1 R D Z
+cardy	K AA1 R D IY0
+care	K EH1 R
+care's	K EH1 R Z
+cared	K EH1 R D
+career	K ER0 IH1 R
+careers	K ER0 IH1 R Z
+careful	K EH1 R F AH0 L
+carefully	K EH1 R F AH0 L IY0
+careless	K EH1 R L AH0 S
+carelessly	K EH1 R L AH0 S L IY0
+carer	K EH1 R ER0
+cares	K EH1 R Z
+carey	K EH1 R IY0
+caring	K EH1 R IH0 NG
+carly	K AA1 R L IY0
+carol	K AE1 R AH0 L
+carol's	K EH1 R AH0 L Z
+carols	K EH1 R AH0 L Z
+carried	K AE1 R IY0 D
+carrier	K AE1 R IY0 ER0
+carries	K AE1 R IY0 Z
+carry	K AE1 R IY0
+carrying	K AE1 R IY0 IH0 NG
+cars	K AA1 R Z
+cary	K EH1 R IY0
+case	K EY1 S
+case's	K EY1 S IH0 Z
+cases	K EY1 S AH0 Z
+casey	K EY1 S IY0
+casing	K EY1 S IH0 NG
+castle	K AE1 S AH0 L
+castle's	K AE1 S AH0 L Z
+castles	K AE1 S AH0 L Z
+cat	K AE1 T
+cat's	K AE1 T S
+catch	K AE1 CH
+catcher	K AE1 CH ER2
+catchers	K AE1 CH ER2 Z
+catches	K AE1 CH AH0 Z
+catching	K AE1 CH IH0 NG
+catchy	K AE1 CH IY2
+cater	K EY1 T ER0
+caters	K EY1 T ER0 Z
+cates	K EY1 T S
+cats	K AE1 T S
+caught	K AA1 T
+cause	K AO1 Z
+caused	K AA1 Z D
+causer	K AO1 Z ER0
+causes	K AA1 Z AH0 Z
+causey	K AO1 Z IY0
+causing	K AA1 Z IH0 NG
+celebration	S EH2 L AH0 B R EY1 SH AH0 N
+celebrations	S EH2 L AH0 B R EY1 SH AH0 N Z
+cello	CH EH1 L OW0
+center	S EH1 N T ER0
+center's	S EH1 N T ER0 Z
+centered	S EH1 N T ER0 D
+centering	S EH1 N T ER0 IH0 NG
+centers	S EH1 N T ER0 Z
+centuries	S EH1 N CH ER0 IY0 Z
+century	S EH1 N CH ER0 IY0
+century's	S EH1 N CH ER0 IY0 Z
+chair	CH EH1 R
+chaired	CH EH1 R D
+chaires	SH EH1 R Z
+chairing	CH EH1 R IH0 NG
+chairs	CH EH1 R Z
+champagne	SH AE0 M P EY1 N
+champagnes	SH AE0 M P EY1 N Z
+champion	CH AE1 M P IY0 AH0 N
+champion's	CH AE1 M P IY0 AH0 N Z
+championed	CH AE1 M P IY0 AH0 N D
+championing	CH AE1 M P IY0 AH0 N IH0 NG
+champions	CH AE1 M P IY0 AH0 N Z
+chance	CH AE1 N S
+chanced	CH AE1 N S T
+chances	CH AE1 N S AH0 Z
+chancey	CH AE1 N S IY0
+chancy	CH AE1 N S IY0
+change	CH EY1 N JH
+changed	CH EY1 N JH D
+changer	CH EY1 N JH ER0
+changes	CH EY1 N JH AH0 Z
+changing	CH EY1 N JH IH0 NG
+chaos	K EY1 AA0 S
+charge	CH AA1 R JH
+charged	CH AA1 R JH D
+charger	CH AA1 R JH ER0
+chargers	CH AA1 R JH ER0 Z
+charges	CH AA1 R JH AH0 Z
+charging	CH AA1 R JH IH0 NG
+cheese	CH IY1 Z
+cheeser	CH IY1 Z ER0
+cheeses	CH IY1 Z IH0 Z
+cheesy	CH IY1 Z IY0
+cheetah	CH IY1 T AH0
+cheetahs	CH IY1 T AH0 Z
+cherrier	CH EH1 R IY0 ER0
+cherries	CH EH1 R IY0 Z
+cherry	CH EH1 R IY0
+cherry's	CH EH1 R IY0 Z
+chest	CH EH1 S T
+chested	CH EH1 S T AH0 D
+chester	CH EH1 S T ER0
+chesters	CH EH1 S T ER0 Z
+chests	CH EH1 S T S
+chicken	CH IH1 K AH0 N
+chicken's	CH IH1 K AH0 N Z
+chickened	CH IH1 K AH0 N D
+chickening	CH IH1 K AH0 N IH0 NG
+chickens	CH IH1 K AH0 N Z
+child	CH AY1 L D
+child's	CH AY1 L D Z
+childers	CH IH1 L D ER0 Z
+children	CH IH1 L D R AH0 N
+children's	CH IH1 L D R AH0 N Z
+childrens	CH IH1 L D R AH0 N Z
+childs	CH AY1 L D Z
+chimney	CH IH1 M N IY0
+chimneys	CH IH1 M N IY0 Z
+china	CH AY1 N AH0
+china's	CH AY1 N AH0 Z
+chocolate	CH AO1 K L AH0 T
+chocolates	CH AO1 K L AH0 T S
+choice	CH OY1 S
+choicer	CH OY1 S ER0
+choices	CH OY1 S AH0 Z
+choicest	CH OY1 S AH0 S T
+choir	K W AY1 ER0
+choirs	K W AY1 R Z
+choose	CH UW1 Z
+chooses	CH UW1 Z AH0 Z
+choosing	CH UW1 Z IH0 NG
+choosy	CH UW1 Z IY0
+chorus	K AO1 R AH0 S
+choruses	K AO1 R AH0 S IH0 Z
+chose	CH OW1 Z
+chosen	CH OW1 Z AH0 N
+christmas	K R IH1 S M AH0 S
+christmases	K R IH1 S M AH0 S IH0 Z
+chrome	K R OW1 M
+church	CH ER1 CH
+church's	CH ER1 CH AH0 Z
+churches	CH ER1 CH IH0 Z
+cinnamon	S IH1 N AH0 M AH0 N
+circle	S ER1 K AH0 L
+circle's	S ER1 K AH0 L Z
+circled	S ER1 K AH0 L D
+circles	S ER1 K AH0 L Z
+circling	S ER1 K AH0 L IH0 NG
+circuit	S ER1 K AH0 T
+circuit's	S ER1 K AH0 T S
+circuited	S ER1 K AH0 T IH0 D
+circuits	S ER1 K AH0 T S
+cities	S IH1 T IY0 Z
+city	S IH1 T IY0
+city's	S IH1 T IY0 Z
+clap	K L AE1 P
+clapped	K L AE1 P T
+clapper	K L AE1 P ER0
+clapping	K L AE1 P IH0 NG
+claps	K L AE1 P S
+claus	K L AO1 Z
+clauser	K L AO1 Z ER0
+clauses	K L AO1 Z AH0 Z
+clausing	K L AO1 Z IH0 NG
+clauss	K L AO1 S
+clean	K L IY1 N
+cleaned	K L IY1 N D
+cleaner	K L IY1 N ER0
+cleaners	K L IY1 N ER0 Z
+cleanest	K L IY1 N AH0 S T
+cleaning	K L IY1 N IH0 NG
+cleanly	K L IY1 N L IY0
+cleans	K L IY1 N Z
+clear	K L IH1 R
+cleared	K L IH1 R D
+clearer	K L IH1 R ER0
+clearest	K L IH1 R IH0 S T
+clearing	K L IH1 R IH0 NG
+clearly	K L IH1 R L IY0
+clears	K L IH1 R Z
+cleary	K L IH1 R IY0
+clever	K L EH1 V ER0
+cleverer	K L EH1 V AH0 R ER2
+cleverly	K L EH1 V ER0 L IY0
+climb	K L AY1 M
+climbed	K L AY1 M D
+climber	K L AY1 M ER0
+climbers	K L AY1 M ER0 Z
+climbing	K L AY1 M IH0 NG
+climbs	K L AY1 M Z
+clock	K L AA1 K
+clock's	K L AA1 K S
+clocked	K L AA1 K T
+clocker	K L AA1 K ER0
+clockers	K L AA1 K ER0 Z
+clocking	K L AA1 K IH0 NG
+clocks	K L AA1 K S
+close	K L OW1 S
+closed	K L OW1 Z D
+closely	K L OW1 S L IY0
+closer	K L OW1 S ER0
+closes	K L OW1 Z IH0 Z
+closest	K L OW1 S AH0 S T
+closing	K L OW1 Z IH0 NG
+cloud	K L AW1 D
+clouded	K L AW1 D IH0 D
+clouding	K L AW1 D IH0 NG
+clouds	K L AW1 D Z
+cloudy	K L AW1 D IY0
+cluck	K L AH1 K
+clucking	K L AH1 K IH0 NG
+clucks	K L AH1 K S
+coat	K OW1 T
+coat's	K OW1 T S
+coated	K OW1 T AH0 D
+coates	K OW1 EY1 T S
+coating	K OW1 T IH0 NG
+coats	K OW1 T S
+cobra	K OW1 B R AH0
+cobras	K OW1 B R AH0 Z
+code	K OW1 D
+code's	K OW1 D Z
+coded	K OW1 D IH0 D
+coder	K OW1 D ER0
+codes	K OW1 D Z
+coding	K OW1 D IH0 NG
+cody	K OW1 D IY0
+coffee	K AA1 F IY0
+coffee's	K AA1 F IY0 Z
+coffees	K AO1 F IY0 Z
+coffey	K AA1 F IY0
+cold	K OW1 L D
+colder	K OW1 L D ER0
+coldest	K OW1 L D AH0 S T
+coldly	K OW1 L D L IY0
+colds	K OW1 L D Z
+come	K AH1 M
+comely	K AH1 M L IY0
+comer	K AH1 M ER0
+comes	K AH1 M Z
+comet	K AA1 M AH0 T
+comet's	K AA1 M AH0 T S
+comets	K AA1 M AH0 T S
+coming	K AH1 M IH0 NG
+command	K AH0 M AE1 N D
+command's	K AH0 M AE1 N D Z
+commanded	K AH0 M AE1 N D IH0 D
+commander	K AH0 M AE1 N D ER0
+commanders	K AH0 M AE1 N D ER0 Z
+commanding	K AH0 M AE1 N D IH0 NG
+commands	K AH0 M AE1 N D Z
+composer	K AH0 M P OW1 Z ER0
+composer's	K AH0 M P OW1 Z ER0 Z
+composers	K AH0 M P OW1 Z ER0 Z
+computer	K AH0 M P Y UW1 T ER0
+computer's	K AH0 M P Y UW1 T ER0 Z
+computers	K AH0 M P Y UW1 T ER0 Z
+concert	K AA1 N S ER0 T
+concerted	K AH0 N S ER1 T AH0 D
+concerts	K AA1 N S ER0 T S
+concrete	K AH0 N K R IY1 T
+concretely	K AA1 N K R IY2 T L IY0
+conductor	K AH0 N D AH1 K T ER0
+conductors	K AH0 N D AH1 K T ER0 Z
+confession	K AH0 N F EH1 SH AH0 N
+confessions	K AH0 N F EH1 SH AH0 N Z
+confusion	K AH0 N F Y UW1 ZH AH0 N
+confusions	K AH0 N F Y UW1 ZH AH0 N Z
+congratulations	K AH0 N G R AE2 CH AH0 L EY1 SH AH0 N Z
+connect	K AH0 N EH1 K T
+connected	K AH0 N EH1 K T IH0 D
+connecter	K AH0 N EH1 K T ER0
+connecting	K AH0 N EH1 K T IH0 NG
+connects	K AH0 N EH1 K T S
+conquer	K AA1 NG K ER0
+conquered	K AA1 NG K ER0 D
+conquering	K AA1 NG K ER0 IH0 NG
+conquers	K AA1 NG K ER0 Z
+cook	K UH1 K
+cook's	K UH1 K S
+cooked	K UH1 K T
+cooker	K UH1 K ER0
+cookers	K UH1 K ER0 Z
+cookie	K UH1 K IY0
+cookies	K UH1 K IY0 Z
+cooking	K UH1 K IH0 NG
+cooks	K UH1 K S
+cool	K UW1 L
+cooled	K UW1 L D
+cooler	K UW1 L ER0
+coolers	K UW1 L ER0 Z
+coolest	K UW1 L AH0 S T
+cooling	K UW1 L IH0 NG
+coolly	K UW1 L IY0
+cools	K UW1 L Z
+copper	K AA1 P ER0
+copper's	K AA1 P ER0 Z
+coppers	K AA1 P ER0 Z
+coppery	K AA1 P ER0 IY0
+corner	K AO1 R N ER0
+cornered	K AO1 R N ER0 D
+cornering	K AO1 R N ER0 IH0 NG
+corners	K AO1 R N ER0 Z
+corridor	K AO1 R AH0 D ER0
+corridors	K AO1 R IH0 D ER0 Z
+cosmic	K AA1 Z M IH0 K
+cosmonaut	K AO1 Z M AH0 N AO2 T
+cosmonauts	K AO1 Z M AH0 N AO2 T S
+cosmos	K AA1 Z M OW0 S
+could	K UH1 D
+couldn't	K UH1 D AH0 N T
+count	K AW1 N T
+counted	K AW1 N T IH0 D
+counter	K AW1 N T ER0
+counters	K AW1 N T ER0 Z
+counting	K AW1 N T IH0 NG
+countries	K AH1 N T R IY0 Z
+country	K AH1 N T R IY0
+country's	K AH1 N T R IY0 Z
+counts	K AW1 N T S
+county	K AW1 N T IY0
+couple	K AH1 P AH0 L
+couple's	K AH1 P AH0 L Z
+coupled	K AH1 P AH0 L D
+coupler	K AH1 P L ER0
+couples	K AH1 P AH0 L Z
+coupley	K AH1 P L IY0
+coupling	K AH1 P L IH0 NG
+cow	K AW1
+cow's	K AW1 Z
+cowboy	K AW1 B OY2
+cowboy's	K AW1 B OY2 Z
+cowboys	K AW1 B OY2 Z
+cowed	K AW1 D
+cower	K AW1 ER0
+cowing	K AW1 IH0 NG
+cows	K AW1 Z
+cradle	K R EY1 D AH0 L
+cradles	K R EY1 D AH0 L Z
+cradling	K R EY1 D AH0 L IH0 NG
+cram	K R AE1 M
+cramer	K R EY1 M ER0
+crames	K R EY1 M Z
+crammed	K R AE1 M D
+crammer	K R AE1 M ER0
+cramming	K R AE1 M IH0 NG
+crams	K R AE1 M Z
+crawl	K R AO1 L
+crawled	K R AO1 L D
+crawler	K R AO1 L ER0
+crawling	K R AO1 L IH0 NG
+crawls	K R AO1 L Z
+crawly	K R AO1 L IY0
+crazier	K R EY1 Z IY0 ER0
+crazies	K R EY1 Z IY0 Z
+craziest	K R EY1 Z IY0 AH0 S T
+crazily	K R EY1 Z AH0 L IY0
+crazy	K R EY1 Z IY0
+creation	K R IY0 EY1 SH AH0 N
+creations	K R IY0 EY1 SH AH0 N Z
+creep	K R IY1 P
+creeping	K R IY1 P IH0 NG
+creeps	K R IY1 P S
+creepy	K R IY1 P IY0
+cried	K R AY1 D
+crier	K R AY1 ER0
+cries	K R AY1 Z
+crocodile	K R AA1 K AH0 D AY2 L
+crocodiles	K R AA1 K AH0 D AY2 L Z
+cross	K R AO1 S
+cross's	K R AO1 S IH0 Z
+crossed	K R AO1 S T
+crosser	K R AO1 S ER0
+crosses	K R AO1 S IH0 Z
+crossing	K R AO1 S IH0 NG
+crowd	K R AW1 D
+crowd's	K R AW1 D Z
+crowded	K R AW1 D AH0 D
+crowder	K R AW1 D ER0
+crowding	K R AW1 D IH0 NG
+crowds	K R AW1 D Z
+crown	K R AW1 N
+crown's	K R AW1 N Z
+crowned	K R AW1 N D
+crowner	K R AW1 N ER0
+crowning	K R AW1 N IH0 NG
+crowns	K R AW1 N Z
+cruel	K R UW1 AH0 L
+cruelest	K R UW1 L AH0 S T
+cruelly	K R UW1 L IY0
+crush	K R AH1 SH
+crushed	K R AH1 SH T
+crusher	K R AH1 SH ER0
+crushers	K R AH1 SH ER0 Z
+crushes	K R AH1 SH IH0 Z
+crushing	K R AH1 SH IH0 NG
+cry	K R AY1
+cryer	K R AY1 ER0
+crying	K R AY1 IH0 NG
+crystal	K R IH1 S T AH0 L
+crystal's	K R IH1 S T AH0 L Z
+crystals	K R IH1 S T AH0 L Z
+curved	K ER1 V D
+cut	K AH1 T
+cuter	K Y UW1 T ER0
+cutest	K Y UW1 T IH0 S T
+cuts	K AH1 T S
+cutter	K AH1 T ER0
+cutting	K AH1 T IH0 NG
+da	D AA1
+dad	D AE1 D
+dad's	D AE1 D Z
+daddies	D AE1 D IY0 Z
+daddy	D AE1 D IY0
+daddy's	D AE1 D IY0 Z
+dads	D AE1 D Z
+dady	D EY1 D IY0
+daily	D EY1 L IY0
+daisies	D EY1 Z IY0 Z
+daisy	D EY1 Z IY0
+daisy's	D EY1 Z IY0 Z
+dame	D EY1 M
+dame's	D EY1 M Z
+damer	D EY1 M ER0
+dames	D EY1 M Z
+damn	D AE1 M
+damned	D AE1 M D
+damning	D AE1 M IH0 NG
+damns	D AE1 M Z
+dance	D AE1 N S
+danced	D AE1 N S T
+dancer	D AE1 N S ER0
+dancer's	D AE1 N S ER0 Z
+dancers	D AE1 N S ER0 Z
+dances	D AE1 N S AH0 Z
+dancey	D AE1 N S IY0
+dancing	D AE1 N S IH0 NG
+dancy	D AE1 N S IY0
+danger	D EY1 N JH ER0
+dangers	D EY1 N JH ER0 Z
+dark	D AA1 R K
+darker	D AA1 R K ER0
+darkest	D AA1 R K AH0 S T
+darkly	D AA1 R K L IY0
+darling	D AA1 R L IH0 NG
+darlings	D AA1 R L IH0 NG Z
+dashing	D AE1 SH IH0 NG
+data	D EY1 T AH0
+data's	D EY1 T AH0 Z
+datas	D EY1 T AH0 Z
+daughter	D AO1 T ER0
+daughter's	D AO1 T ER0 Z
+daughters	D AO1 T ER0 Z
+daughtery	D AO1 T ER0 IY0
+david	D EY1 V IH0 D
+david's	D EY1 V IH0 D Z
+davids	D EY1 V IH0 D Z
+dawn	D AO1 N
+dawn's	D AO1 N Z
+dawned	D AO1 N D
+dawning	D AO1 N IH0 NG
+dawns	D AO1 N Z
+day	D EY1
+day's	D EY1 Z
+daylight	D EY1 L AY2 T
+daylights	D EY1 L AY2 T S
+days	D EY1 Z
+dead	D EH1 D
+deader	D EH1 D ER0
+deadly	D EH1 D L IY0
+deady	D EH1 D IY0
+deaf	D EH1 F
+dear	D IH1 R
+dearer	D IH1 R ER0
+dearest	D IH1 R AH0 S T
+dearing	D IH1 R IH0 NG
+dearly	D IH1 R L IY0
+deary	D IH1 R IY0
+death	D EH1 TH
+death's	D EH1 TH S
+deathly	D EH1 TH L IY0
+deaths	D EH1 TH S
+december	D IH0 S EH1 M B ER0
+december's	D IH0 S EH1 M B ER0 Z
+decide	D IH2 S AY1 D
+decided	D IH2 S AY1 D IH0 D
+decider	D IH2 S AY1 D ER0
+decides	D IH2 S AY1 D Z
+deciding	D IH2 S AY1 D IH0 NG
+deep	D IY1 P
+deeper	D IY1 P ER0
+deepest	D IY1 P AH0 S T
+deeply	D IY1 P L IY0
+deer	D IH1 R
+deering	D IH1 R IH0 NG
+deery	D IH1 R IY0
+demon	D IY1 M AH0 N
+demond	D AH0 M AA1 N D
+demons	D IY1 M AH0 N Z
+denim	D EH1 N AH0 M
+desert	D EH1 Z ER0 T
+deserted	D IH0 Z ER1 T IH0 D
+deserter	D EH1 Z ER0 T ER0
+deserters	D EH1 Z ER0 T ER0 Z
+deserting	D EH1 Z ER0 T IH0 NG
+deserts	D EH1 Z ER0 T S
+desire	D IH0 Z AY1 ER0
+desired	D IH0 Z AY1 ER0 D
+desires	D IH0 Z AY1 ER0 Z
+desiring	D IH0 Z AY1 ER0 IH0 NG
+destinies	D EH1 S T AH0 N IY0 Z
+destiny	D EH1 S T AH0 N IY0
+destroy	D IH0 S T R OY1
+destroyed	D IH0 S T R OY1 D
+destroyer	D IH0 S T R OY1 ER0
+destroyers	D IH0 S T R OY1 ER0 Z
+destroying	D IH0 S T R OY1 IH0 NG
+destroys	D IH0 S T R OY1 Z
+devil	D EH1 V AH0 L
+devil's	D EH1 V AH0 L Z
+devils	D EH1 V AH0 L Z
+devotion	D IH0 V OW1 SH AH0 N
+di	D IY1
+diamond	D AY1 M AH0 N D
+diamond's	D AY1 M AH0 N D Z
+diamonds	D AY1 M AH0 N D Z
+did	D IH1 D
+didn't	D IH1 D AH0 N T
+die	D AY1
+died	D AY1 D
+dier	D IY1 ER0
+dies	D AY1 Z
+different	D IH1 F R AH0 N T
+differently	D IH1 F R AH0 N T L IY0
+difficult	D IH1 F AH0 K AH0 L T
+difficultly	D IH1 F AH0 K AH0 L T L IY0
+difficulty	D IH1 F AH0 K AH0 L T IY0
+digital	D IH1 JH AH0 T AH0 L
+digital's	D IH1 JH AH0 T AH0 L Z
+digitally	D IH1 JH AH0 T AH0 L IY0
+ding	D IH1 NG
+dinger	D IH1 NG ER0
+dinges	D IH1 N JH IH0 Z
+dings	D IH1 NG Z
+dingy	D IH1 N JH IY0
+dinosaur	D AY1 N AH0 S AO2 R
+dinosaurs	D AY1 N AH0 S AO2 R Z
+dirtier	D ER1 T IY0 ER0
+dirtiest	D ER1 T IY0 AH0 S T
+dirty	D ER1 T IY0
+disappear	D IH2 S AH0 P IH1 R
+disappeared	D IH2 S AH0 P IH1 R D
+disappearing	D IH2 S AH0 P IH1 R IH0 NG
+disappears	D IH2 S AH0 P IH1 R Z
+disco	D IH1 S K OW0
+discos	D IH1 S K OW0 Z
+display	D IH0 S P L EY1
+displayed	D IH0 S P L EY1 D
+displaying	D IH0 S P L EY1 IH0 NG
+displays	D IH0 S P L EY1 Z
+do	D UW1
+doctor	D AA1 K T ER0
+doctor's	D AA1 K T ER0 Z
+doctored	D AA1 K T ER0 D
+doctoring	D AA1 K T ER0 IH0 NG
+doctors	D AA1 K T ER0 Z
+does	D AH1 Z
+doesn't	D AH1 Z AH0 N T
+dog	D AO1 G
+dog's	D AO1 G Z
+dogged	D AO1 G D
+dogging	D AO1 G IH0 NG
+dogs	D AA1 G Z
+doing	D UW1 IH0 NG
+doings	D UW1 IH0 NG Z
+doll	D AA1 L
+doll's	D AA1 L Z
+dollar	D AA1 L ER0
+dollar's	D AA1 L ER0 Z
+dollard	D AA1 L ER0 D
+dollars	D AA1 L ER0 Z
+dolled	D AA1 L D
+dolls	D AA1 L Z
+dolly	D AA1 L IY0
+dolphin	D AA1 L F AH0 N
+dolphins	D AA1 L F AH0 N Z
+don't	D OW1 N T
+don'ts	D OW1 N T S
+done	D AH1 N
+doner	D AO1 N ER0
+dones	D AH1 N Z
+doney	D AA1 N IY0
+dong	D AO1 NG
+donut	D OW1 N AH2 T
+donuts	D OW1 N AH2 T S
+doo	D UW1
+doom	D UW1 M
+doomed	D UW1 M D
+dooming	D UW1 M IH0 NG
+dooms	D UW1 M Z
+door	D AO1 R
+door's	D AO1 R Z
+doors	D AO1 R Z
+down	D AW1 N
+down's	D AW1 N Z
+downed	D AW1 N D
+downer	D AW1 N ER0
+downers	D AW1 N ER0 Z
+downes	D AW1 N Z
+downing	D AW1 N IH0 NG
+download	D AW1 N L OW2 D
+downloaded	D AW1 N L OW2 D IH0 D
+downloading	D AW1 N L OW2 D IH0 NG
+downloads	D AW1 N L OW2 D Z
+downs	D AW1 N Z
+downy	D AW1 N IY0
+dragon	D R AE1 G AH0 N
+dragon's	D R AE1 G AH0 N Z
+dragons	D R AE1 G AH0 N Z
+drank	D R AE1 NG K
+draw	D R AO1
+drawer	D R AO1 R
+drawers	D R AO1 R Z
+drawing	D R AO1 IH0 NG
+drawn	D R AO1 N
+draws	D R AO1 Z
+dream	D R IY1 M
+dreamed	D R IY1 M D
+dreamer	D R IY1 M ER0
+dreamers	D R IY1 M ER0 Z
+dreaming	D R IY1 M IH0 NG
+dreams	D R IY1 M Z
+dreamt	D R EH1 M T
+dreamy	D R IY1 M IY0
+dress	D R EH1 S
+dressed	D R EH1 S T
+dresser	D R EH1 S ER0
+dressers	D R EH1 S ER0 Z
+dresses	D R EH1 S AH0 Z
+dressing	D R EH1 S IH0 NG
+dressy	D R EH1 S IY0
+drew	D R UW1
+drewes	D R UW1 Z
+drews	D R UW1 Z
+dried	D R AY1 D
+drier	D R AY1 ER0
+dries	D R AY1 Z
+driest	D R AY1 AH0 S T
+drill	D R IH1 L
+drilled	D R IH1 L D
+driller	D R IH1 L ER0
+drillers	D R IH1 L ER0 Z
+drilling	D R IH1 L IH0 NG
+drills	D R IH1 L Z
+drink	D R IH1 NG K
+drinker	D R IH1 NG K ER0
+drinkers	D R IH1 NG K ER0 Z
+drinking	D R IH1 NG K IH0 NG
+drinks	D R IH1 NG K S
+drive	D R AY1 V
+drive's	D R AY1 V Z
+driven	D R IH1 V AH0 N
+driver	D R AY1 V ER0
+driver's	D R AY1 V ER0 Z
+drivers	D R AY1 V ER0 Z
+drives	D R AY1 V Z
+driving	D R AY1 V IH0 NG
+drop	D R AA1 P
+dropped	D R AA1 P T
+dropper	D R AA1 P ER0
+dropping	D R AA1 P IH0 NG
+drops	D R AA1 P S
+drove	D R OW1 V
+drover	D R OW1 V ER0
+droves	D R OW1 V Z
+drown	D R AW1 N
+drowned	D R AW1 N D
+drowning	D R AW1 N IH0 NG
+drowns	D R AW1 N Z
+drum	D R AH1 M
+drummed	D R AH1 M D
+drummer	D R AH1 M ER0
+drumming	D R AH1 M IH0 NG
+drums	D R AH1 M Z
+drunk	D R AH1 NG K
+drunken	D R AH1 NG K AH0 N
+drunks	D R AH1 NG K S
+dry	D R AY1
+dryer	D R AY1 ER0
+dryers	D R AY1 ER0 Z
+drying	D R AY1 IH0 NG
+dryly	D R AY1 L IY0
+duck	D AH1 K
+duck's	D AH1 K S
+ducked	D AH1 K T
+ducker	D AH1 K ER0
+ducking	D AH1 K IH0 NG
+ducks	D AH1 K S
+ducky	D AH1 K IY2
+dude	D UW1 D
+dudes	D Y UW1 D Z
+dumpty	D AH1 M P T IY0
+during	D UH1 R IH0 NG
+dusk	D AH1 S K
+dust	D AH1 S T
+dusted	D AH1 S T IH0 D
+duster	D AH1 S T ER0
+dusters	D AH1 S T ER0 Z
+dusting	D AH1 S T IH0 NG
+dusts	D AH1 S T S
+dusty	D AH1 S T IY0
+dwarf	D W AO1 R F
+dwarfed	D W AO1 R F T
+dwarfing	D W AO1 R F IH0 NG
+dwarfs	D W AO1 R F S
+dying	D AY1 IH0 NG
+each	IY1 CH
+eagle	IY1 G AH0 L
+eagle's	IY1 G AH0 L Z
+eagles	IY1 G AH0 L Z
+ear	IY1 R
+eared	IH1 R D
+earlier	ER1 L IY0 ER0
+earliest	ER1 L IY0 AH0 S T
+early	ER1 L IY0
+earring	IH1 R IH0 NG
+ears	IH1 R Z
+earth	ER1 TH
+earth's	ER1 TH S
+earthly	ER1 TH L IY0
+earthquake	ER1 TH K W EY2 K
+earthquake's	ER1 TH K W EY2 K S
+earthquakes	ER1 TH K W EY2 K S
+earths	ER1 TH S
+earthy	ER1 TH IY0
+eary	IH1 R IY0
+easier	IY1 Z IY0 ER0
+easiest	IY1 Z IY0 AH0 S T
+easily	IY1 Z AH0 L IY0
+east	IY1 S T
+east's	IY1 S T S
+easter	IY1 S T ER0
+easterly	IY1 S T ER0 L IY0
+eastes	IY1 S T S
+easy	IY1 Z IY0
+easy's	IY1 Z IY0 Z
+eat	IY1 T
+eaten	IY1 T AH0 N
+eater	IY1 T ER0
+eaters	IY1 T ER0 Z
+eating	IY1 T IH0 NG
+eats	IY1 T S
+edge	EH1 JH
+edged	EH1 JH D
+edger	EH1 JH ER0
+edges	EH1 JH AH0 Z
+edging	EH1 JH IH0 NG
+edgy	EH1 JH IY0
+egg	EH1 G
+egged	EH1 G D
+egger	EH1 G ER0
+eggers	EH1 G ER0 Z
+egging	EH1 G IH0 NG
+eggs	EH1 G Z
+eight	EY1 T
+eight's	EY1 T S
+eighteen	EY0 T IY1 N
+eighteen's	EY0 T IY1 N Z
+eighteens	EY0 T IY1 N Z
+eighth	EY1 T TH
+eighths	EY1 T TH S
+eighties	EY1 T IY0 Z
+eights	EY1 T S
+eighty	EY1 T IY0
+eighty's	EY1 T IY0 Z
+electric	IH0 L EH1 K T R IH0 K
+electric's	IH0 L EH1 K T R IH0 K S
+electricity	IH0 L EH2 K T R IH1 S AH0 T IY0
+electrics	IH0 L EH1 K T R IH0 K S
+elephant	EH1 L AH0 F AH0 N T
+elephant's	EH1 L AH0 F AH0 N T S
+elephants	EH1 L AH0 F AH0 N T S
+elevator	EH1 L AH0 V EY2 T ER0
+elevators	EH1 L AH0 V EY2 T ER0 Z
+eleven	IH0 L EH1 V AH0 N
+eleven's	IH0 L EH1 V AH0 N Z
+elevens	IH0 L EH1 V AH0 N Z
+elf	EH1 L F
+elf's	EH1 L F S
+elfers	EH1 L F ER0 Z
+else	EH1 L S
+else's	EH1 L S IH0 Z
+elser	EH1 L S ER0
+elses	EH1 L S IH0 Z
+elsey	EH1 L S IY0
+elves	EH1 L V Z
+em	AH0 M
+emergencies	IH0 M ER1 JH AH0 N S IY0 Z
+emergency	IH0 M ER1 JH AH0 N S IY0
+emotion	IH0 M OW1 SH AH0 N
+emotions	IH0 M OW1 SH AH0 N Z
+emptied	EH1 M P T IY0 D
+emptier	EH1 M P T IY0 ER0
+empties	EH1 M P T IY0 Z
+empty	EH1 M P T IY0
+emptying	EH1 M P T IY0 IH0 NG
+end	EH1 N D
+ended	EH1 N D AH0 D
+ender	EH1 N D ER0
+enders	EH1 N D ER0 Z
+ending	EH1 N D IH0 NG
+endings	EH1 N D IH0 NG Z
+endless	EH1 N D L AH0 S
+endlessly	EH1 N D L AH0 S L IY0
+ends	EH1 N D Z
+endy	EH1 N D IY0
+enemies	EH1 N AH0 M IY0 Z
+enemy	EH1 N AH0 M IY0
+enemy's	EH1 N AH0 M IY0 Z
+energies	EH1 N ER0 JH IY0 Z
+energy	EH1 N ER0 JH IY0
+energy's	EH1 N ER0 JH IY0 Z
+engine	EH1 N JH AH0 N
+engine's	EH1 N JH AH0 N Z
+engined	EH1 N JH AH0 N D
+engineer	EH1 N JH AH0 N IH1 R
+engineers	EH1 N JH AH0 N IH1 R Z
+engines	EH1 N JH AH0 N Z
+england	IH1 NG G L AH0 N D
+england's	IH1 NG G L AH0 N D Z
+englander	IH1 NG G L AH0 N D ER0
+englanders	IH1 NG G L AH0 N D ER0 Z
+englands	IH1 NG G L AH0 N D Z
+enough	IH0 N AH1 F
+enough's	IH0 N AH1 F S
+entrance	EH1 N T R AH0 N S
+entranced	IH0 N T R AE1 N S T
+entrances	EH1 N T R AH0 N S AH0 Z
+europe	Y UH1 R AH0 P
+europe's	Y UH1 R AH0 P S
+eve	IY1 V
+even	IY1 V IH0 N
+evened	IY1 V AH0 N D
+evening	IY1 V N IH0 NG
+evening's	IY1 V N IH0 NG Z
+evenings	IY1 V N IH0 NG Z
+evenly	IY1 V AH0 N L IY0
+evens	IY1 V AH0 N Z
+ever	EH1 V ER0
+evered	EH1 V ER0 D
+everest	EH1 V ER0 AH0 S T
+everly	EH1 V ER0 L IY0
+evers	EH1 V ER0 Z
+every	EH1 V R IY0
+everybody	EH1 V R IY0 B AA2 D IY0
+everybody's	EH1 V R IY0 B AA2 D IY0 Z
+everyday	EH1 V R IY0 D EY1
+everyone	EH1 V R IY0 W AH2 N
+everyone's	EH1 V R IY0 W AH2 N Z
+everything	EH1 V R IY0 TH IH2 NG
+everything's	EH1 V R IY0 TH IH2 NG Z
+everythings	EH1 V R IY0 TH IH2 NG Z
+everytime	EH1 V R IY0 T AY2 M
+everywhere	EH1 V R IY0 W EH2 R
+eves	IY1 V Z
+evil	IY1 V AH0 L
+evils	IY1 V AH0 L Z
+evolution	EH2 V AH0 L UW1 SH AH0 N
+exactly	IH0 G Z AE1 K T L IY0
+exactly's	IH0 G Z AE1 K T L IY0 Z
+eye	AY1
+eye's	AY1 Z
+eyed	AY1 D
+eyeing	AY1 IH0 NG
+eyer	AY1 ER0
+eyes	AY1 Z
+fa	F AA1
+face	F EY1 S
+faced	F EY1 S T
+facer	F EY1 S ER0
+faces	F EY1 S AH0 Z
+facey	F EY1 S IY0
+facing	F EY1 S IH0 NG
+fact	F AE1 K T
+factly	F AE1 K T L IY0
+factories	F AE1 K T ER0 IY0 Z
+factory	F AE1 K T ER0 IY0
+factory's	F AE1 K T ER0 IY0 Z
+facts	F AE1 K T S
+fairies	F EH1 R IY0 Z
+fairy	F EH1 R IY0
+fairytale	F EH1 R IY0 T EY2 L
+fairytales	F EH1 R IY0 T EY2 L Z
+faith	F EY1 TH
+faiths	F EY1 TH S
+fall	F AO1 L
+fall's	F AO1 L Z
+fallen	F AA1 L AH0 N
+faller	F AO1 L ER0
+falling	F AA1 L IH0 NG
+falls	F AO1 L Z
+false	F AO1 L S
+falsely	F AO1 L S L IY0
+families	F AE1 M AH0 L IY0 Z
+family	F AE1 M AH0 L IY0
+family's	F AE1 M AH0 L IY0 Z
+fandango	F AE0 N D AE1 NG G OW2
+far	F AA1 R
+far's	F AA1 R Z
+fared	F EH1 R D
+fares	F EH1 R Z
+faring	F EH1 R IY0 NG
+farly	F AA1 R L IY0
+farm	F AA1 R M
+farm's	F AA1 R M Z
+farmed	F AA1 R M D
+farmer	F AA1 R M ER0
+farmer's	F AA1 R M ER0 Z
+farmers	F AA1 R M ER0 Z
+farming	F AA1 R M IH0 NG
+farms	F AA1 R M Z
+farrer	F AA1 R ER0
+fast	F AE1 S T
+fasted	F AE1 S T IH0 D
+faster	F AE1 S T ER0
+fastest	F AE1 S T AH0 S T
+fasting	F AE1 S T IH0 NG
+fasts	F AE1 S T S
+fate	F EY1 T
+fated	F EY1 T IH0 D
+fates	F EY1 T S
+father	F AA1 DH ER0
+father's	F AA1 DH ER0 Z
+fathered	F AA1 DH ER0 D
+fathering	F AA1 DH ER0 IH0 NG
+fatherly	F AA1 DH ER0 L IY0
+fathers	F AA1 DH ER0 Z
+favorite	F EY1 V R IH0 T
+favorites	F EY1 V ER0 IH0 T S
+fear	F IH1 R
+feared	F IH1 R D
+fearing	F IH1 R IH0 NG
+fearless	F IH1 R L AH0 S
+fears	F IH1 R Z
+february	F EH1 B Y AH0 W EH2 R IY0
+february's	F EH1 B Y AH0 W EH2 R IY0 Z
+fed	F EH1 D
+fed's	F EH1 D Z
+fedder	F EH1 D ER0
+feder	F EH1 D ER0
+feds	F EH1 D Z
+feed	F IY1 D
+feeder	F IY1 D ER0
+feeders	F IY1 D ER0 Z
+feeding	F IY1 D IH0 NG
+feeds	F IY1 D Z
+feel	F IY1 L
+feeler	F IY1 L ER0
+feelers	F IY1 L ER0 Z
+feeling	F IY1 L IH0 NG
+feels	F IY1 L Z
+feely	F IY1 L IY0
+feet	F IY1 T
+fell	F EH1 L
+fella	F EH1 L AH0
+fellas	F EH1 L AH0 S
+felled	F EH1 L D
+feller	F EH1 L ER0
+fellers	F EH1 L ER0 Z
+felling	F EH1 L IH0 NG
+fells	F EH1 L Z
+felt	F EH1 L T
+felter	F EH1 L T ER0
+feltes	F EH1 L T S
+felts	F EH1 L T S
+felty	F EH1 L T IY0
+fernando	F ER0 N AE1 N D OW0
+fernando's	F ER0 N AE1 N D OW0 Z
+few	F Y UW1
+fewer	F Y UW1 ER0
+fewest	F Y UW1 AH0 S T
+fi	F AY1
+field	F IY1 L D
+field's	F IY1 L D Z
+fielded	F IY1 L D IH0 D
+fielder	F IY1 L D ER0
+fielders	F IY1 L D ER0 Z
+fielding	F IY1 L D IH0 NG
+fields	F IY1 L D Z
+fifteen	F IH0 F T IY1 N
+fifteen's	F IH0 F T IY1 N Z
+fifteens	F IH0 F T IY1 N Z
+fifth	F IH1 F TH
+fifths	F IH1 F TH S
+fifties	F IH1 F T IY0 Z
+fifty	F IH1 F T IY0
+fifty's	F IH1 F T IY0 Z
+figaro	F IH1 G ER0 OW2
+fight	F AY1 T
+fight's	F AY1 T Z
+fighter	F AY1 T ER0
+fighters	F AY1 T ER0 Z
+fighting	F AY1 T IH0 NG
+fights	F AY1 T S
+fill	F IH1 L
+filled	F IH1 L D
+filler	F IH1 L ER0
+fillers	F IH1 L ER0 Z
+filling	F IH1 L IH0 NG
+fills	F IH1 L Z
+filly	F IH1 L IY0
+film	F IH1 L M
+film's	F IH1 L M Z
+filmed	F IH1 L M D
+filmer	F IH1 L M ER0
+filming	F IH1 L M IH0 NG
+films	F IH1 L M Z
+filthy	F IH1 L TH IY0
+finally	F AY1 N AH0 L IY0
+find	F AY1 N D
+finder	F AY1 N D ER0
+finders	F AY1 N D ER0 Z
+finding	F AY1 N D IH0 NG
+finds	F AY1 N D Z
+fine	F AY1 N
+fined	F AY1 N D
+finely	F AY1 N L IY0
+finer	F AY1 N ER0
+fines	F AY1 N Z
+finest	F AY1 N AH0 S T
+finger	F IH1 NG G ER0
+fingered	F IH1 NG G ER0 D
+fingering	F IH1 NG G ER0 IH0 NG
+fingers	F IH1 NG G ER0 Z
+fining	F AY1 N IH0 NG
+finish	F IH1 N IH0 SH
+finished	F IH1 N IH0 SH T
+finisher	F IH1 N IH0 SH ER0
+finishers	F IH1 N IH0 SH ER0 Z
+finishes	F IH1 N IH0 SH IH0 Z
+finishing	F IH1 N IH0 SH IH0 NG
+fire	F AY1 ER0
+fire's	F AY1 ER0 Z
+fired	F AY1 ER0 D
+fires	F AY1 ER0 Z
+firing	F AY1 R IH0 NG
+first	F ER1 S T
+first's	F ER1 S T S
+firstly	F ER1 S T L IY0
+firsts	F ER1 S T S
+fish	F IH1 SH
+fish's	F IH1 SH IH0 Z
+fished	F IH1 SH T
+fisher	F IH1 SH ER0
+fishers	F IH1 SH ER0 Z
+fishes	F IH1 SH AH0 Z
+fishing	F IH1 SH IH0 NG
+fishy	F IH1 SH IY0
+five	F AY1 V
+five's	F AY1 V Z
+fives	F AY1 V Z
+fix	F IH1 K S
+fixed	F IH1 K S T
+fixer	F IH1 K S ER0
+fixes	F IH1 K S IH0 Z
+fixing	F IH1 K S IH0 NG
+flame	F L EY1 M
+flamed	F L EY1 M D
+flamer	F L EY1 M ER0
+flames	F L EY1 M Z
+flaming	F L EY1 M IH0 NG
+flat	F L AE1 T
+flater	F L EY1 T ER0
+flatly	F L AE1 T L IY0
+flats	F L AE1 T S
+flatter	F L AE1 T ER0
+flew	F L UW1
+flied	F L AY1 D
+flier	F L AY1 ER0
+flies	F L AY1 Z
+float	F L OW1 T
+floated	F L OW1 T AH0 D
+floater	F L OW1 T ER0
+floaters	F L OW1 T ER0 Z
+floating	F L OW1 T IH0 NG
+floats	F L OW1 T S
+floor	F L AO1 R
+floored	F L AO1 R D
+flooring	F L AO1 R IH0 NG
+floors	F L AO1 R Z
+flower	F L AW1 ER0
+flowered	F L AW1 ER0 D
+flowering	F L AW1 ER0 IH0 NG
+flowers	F L AW1 ER0 Z
+flowery	F L AW1 ER0 IY0
+flown	F L OW1 N
+flute	F L UW1 T
+flutes	F L UW1 T S
+fluty	F L UW1 T IY0
+fly	F L AY1
+flyer	F L AY1 ER0
+flyers	F L AY1 ER0 Z
+flying	F L AY1 IH0 NG
+folks	F OW1 K S
+folksy	F OW1 K S IY0
+follow	F AA1 L OW0
+followed	F AA1 L OW0 D
+follower	F AA1 L OW0 ER0
+followers	F AA1 L OW0 ER0 Z
+following	F AA1 L OW0 IH0 NG
+follows	F AA1 L OW0 Z
+food	F UW1 D
+food's	F UW1 D Z
+foods	F UW1 D Z
+foot	F UH1 T
+footed	F UH1 T IH0 D
+footer	F UH1 T ER0
+footing	F UH1 T IH0 NG
+for	F AO1 R
+ford	F AO1 R D
+forest	F AO1 R AH0 S T
+forest's	F AO1 R AH0 S T S
+forested	F AO1 R AH0 S T AH0 D
+forester	F AO1 R AH0 S T ER0
+foresters	F AO1 R AH0 S T ER0 Z
+forests	F AO1 R AH0 S T S
+forever	F ER0 EH1 V ER0
+forget	F ER0 G EH1 T
+forgets	F ER0 G EH1 T S
+forgetting	F ER0 G EH1 T IH0 NG
+forgot	F ER0 G AA1 T
+forgotten	F ER0 G AA1 T AH0 N
+forrer	F AO1 ER0 R
+forrest	F AO1 R AH0 S T
+fors	F ER1 Z
+fortier	F AO1 R T IY0 ER0
+forties	F AO1 R T IY0 Z
+forty	F AO1 R T IY0
+forty's	F AO1 R T IY0 Z
+fought	F AO1 T
+found	F AW1 N D
+founded	F AW1 N D IH0 D
+founder	F AW1 N D ER0
+founders	F AW1 N D ER0 Z
+founding	F AW1 N D IH0 NG
+four	F AO1 R
+four's	F AO1 R Z
+fours	F AO1 R Z
+fourteen	F AO1 R T IY1 N
+fourteens	F AO1 R T IY1 N Z
+fourth	F AO1 R TH
+fourth's	F AO1 R TH S
+fourthly	F AO1 R TH L IY0
+fourths	F AO1 R TH S
+fox	F AA1 K S
+fox's	F AA1 K S AH0 Z
+foxes	F AA1 K S AH0 Z
+foxy	F AA1 K S IY0
+free	F R IY1
+freed	F R IY1 D
+freedom	F R IY1 D AH0 M
+freedom's	F R IY1 D AH0 M Z
+freedoms	F R IY1 D AH0 M Z
+freeing	F R IY1 IH0 NG
+freely	F R IY1 L IY0
+freer	F R IY1 ER0
+frees	F R IY1 Z
+freest	F R IY1 IH0 S T
+freeze	F R IY1 Z
+freezer	F R IY1 Z ER0
+freezes	F R IY1 Z IH0 Z
+freezing	F R IY1 Z IH0 NG
+frey	F R EY1
+friday	F R AY1 D IY0
+friday's	F R AY1 D IY0 Z
+fridays	F R AY1 D IY0 Z
+friend	F R EH1 N D
+friend's	F R EH1 N D Z
+friendly	F R EH1 N D L IY0
+friends	F R EH1 N D Z
+frog	F R AA1 G
+frog's	F R AA1 G Z
+frogs	F R AA1 G Z
+from	F R AH1 M
+fromer	F R OW1 M ER0
+frommer	F R AA1 M ER0
+frosty	F R AO1 S T IY0
+froze	F R OW1 Z
+frozen	F R OW1 Z AH0 N
+fuel	F Y UW1 AH0 L
+fuel's	F Y UW1 AH0 L Z
+fueled	F Y UW1 AH0 L D
+fueling	F Y UW1 L IH0 NG
+fuels	F Y UW1 AH0 L Z
+full	F UH1 L
+full's	F UH1 L Z
+fuller	F UH1 L ER0
+fullest	F UH1 L AH0 S T
+fully	F UH1 L IY0
+funnier	F AH1 N IY0 ER0
+funniest	F AH1 N IY0 AH0 S T
+funny	F AH1 N IY0
+fury	F Y UH1 R IY0
+future	F Y UW1 CH ER0
+future's	F Y UW1 CH ER0 Z
+futures	F Y UW1 CH ER0 Z
+galaxies	G AE1 L AH0 K S IY0 Z
+galaxy	G AE1 L AH0 K S IY0
+galaxy's	G AE1 L AH0 K S IY0 Z
+galileo	G AE2 L AH0 L IY1 OW0
+galileo's	G AE2 L AH0 L IY1 OW0 Z
+game	G EY1 M
+game's	G EY1 M Z
+gamely	G EY1 M L IY0
+gamer	G EY1 M ER0
+games	G EY1 M Z
+gamest	G EY1 M AH0 S T
+gaming	G EY1 M IH0 NG
+gang	G AE1 NG
+gang's	G AE1 NG Z
+ganger	G AE1 NG ER0
+ganges	G AE1 N JH IY0 Z
+ganging	G AE1 NG IH0 NG
+gangly	G AE1 NG L IY0
+gangs	G AE1 NG Z
+garage	G ER0 AA1 ZH
+garages	G ER0 AA1 ZH IH0 Z
+garden	G AA1 R D AH0 N
+garden's	G AA1 R D AH0 N Z
+gardened	G AA1 R D AH0 N D
+gardener	G AA1 R D AH0 N ER0
+gardeners	G AA1 R D AH0 N ER0 Z
+gardening	G AA1 R D AH0 N IH0 NG
+gardens	G AA1 R D AH0 N Z
+gas	G AE1 S
+gas's	G AE1 S IH0 Z
+gases	G AE1 S AH0 Z
+gass	G AE1 S
+gave	G EY1 V
+gaver	G EY1 V ER0
+geese	G IY1 S
+geesey	G IY1 S IY0
+generation	JH EH2 N ER0 EY1 SH AH0 N
+generation's	JH EH2 N ER0 EY1 SH AH0 N Z
+generations	JH EH2 N ER0 EY1 SH AH0 N Z
+gentle	JH EH1 N T AH0 L
+gentlemen	JH EH1 N T AH0 L M IH0 N
+gentlemen's	JH EH1 N T AH0 L M EH2 N Z
+gentler	JH EH1 N T L ER0
+gentles	JH EH1 N T AH0 L Z
+gentlest	JH EH1 N T AH0 L AH0 S T
+gently	JH EH1 N T L IY0
+george	JH AO1 R JH
+george's	JH AO1 R JH AH0 Z
+georges	JH AO1 R JH AH0 Z
+georgy	JH AO1 R JH IY0
+get	G EH1 T
+geter	G EH1 T ER0
+gets	G EH1 T S
+getter	G EH1 T ER0
+getting	G EH1 T IH0 NG
+ghost	G OW1 S T
+ghostly	G OW1 S T L IY0
+ghosts	G OW1 S T S
+giant	JH AY1 AH0 N T
+giant's	JH AY1 AH0 N T S
+giants	JH AY1 AH0 N T S
+gift	G IH1 F T
+gifted	G IH1 F T AH0 D
+gifting	G IH1 F T IH0 NG
+gifts	G IH1 F T S
+girl	G ER1 L
+girl's	G ER1 L Z
+girls	G ER1 L Z
+give	G IH1 V
+given	G IH1 V AH0 N
+givens	G IH1 V AH0 N Z
+giver	G IH1 V ER0
+gives	G IH1 V Z
+giving	G IH1 V IH0 NG
+glacier	G L EY1 SH ER0
+glacier's	G L EY1 SH ER0 Z
+glaciers	G L EY1 SH ER0 Z
+glad	G L AE1 D
+gladd	G L AE1 D
+gladding	G L AE1 D IH0 NG
+glades	G L EY1 D Z
+gladly	G L AE1 D L IY0
+glance	G L AE1 N S
+glanced	G L AE1 N S T
+glances	G L AE1 N S IH0 Z
+glancing	G L AE1 N S IH0 NG
+glancy	G L AE1 N S IY0
+glide	G L AY1 D
+glided	G L AY1 D IH0 D
+glider	G L AY1 D ER0
+glides	G L AY1 D Z
+gliding	G L AY1 D IH0 NG
+glories	G L AO1 R IY0 Z
+glorious	G L AO1 R IY0 AH0 S
+gloriously	G L AO1 R IY0 AH0 S L IY0
+glory	G L AO1 R IY0
+glow	G L OW1
+glowed	G L OW1 D
+glower	G L AW1 ER0
+glowing	G L OW1 IH0 NG
+glows	G L OW1 Z
+go	G OW1
+goal	G OW1 L
+goals	G OW1 L Z
+goat	G OW1 T
+goat's	G OW1 T S
+goates	G OW1 EY0 T S
+goats	G OW1 T S
+goblin	G AA1 B L IH0 N
+goblins	G AA1 B L IH0 N Z
+god	G AA1 D
+god's	G AA1 D Z
+godding	G AA1 D IH0 NG
+goding	G OW1 D IH0 NG
+godly	G AA1 D L IY0
+gods	G AA1 D Z
+goes	G OW1 Z
+goeser	G OW1 Z ER0
+going	G OW1 IH0 NG
+goings	G OW1 IH0 NG Z
+gold	G OW1 L D
+gold's	G OW1 L D Z
+golden	G OW1 L D AH0 N
+golden's	G OW1 L D AH0 N Z
+golder	G OW1 L D ER0
+goldest	G OW1 L D IH0 S T
+golding	G OW1 L D IH0 NG
+golds	G OW1 L D Z
+goldy	G OW1 L D IY0
+gone	G AO1 N
+goner	G AA1 N ER0
+gonna	G AA1 N AH0
+good	G UH1 D
+good's	G UH1 D Z
+goodbye	G UH2 D B AY1
+goodbyes	G UH2 D B AY1 Z
+gooder	G UH1 D ER0
+gooders	G UH1 D ER0 Z
+gooding	G UH1 D IH0 NG
+goodly	G UH1 D L IY0
+goodness	G UH1 D N AH0 S
+goodnight	G UH1 D N AY2 T
+goodnights	G UH1 D N AY2 T S
+goods	G UH1 D Z
+goody	G UH1 D IY0
+google	G UW1 G AH0 L
+google's	G UW1 G AH0 L Z
+googled	G UW1 G AH0 L D
+googles	G UW1 G AH0 L Z
+googling	G UW1 G L IH0 NG
+goose	G UW1 S
+goose's	G UW1 S IH0 Z
+goosey	G UW1 S IY0
+gorilla	G ER0 IH1 L AH0
+gorillas	G ER0 IH1 L AH0 Z
+got	G AA1 T
+gotta	G AA1 T AH0
+gotten	G AA1 T AH0 N
+grab	G R AE1 B
+grabbed	G R AE1 B D
+grabber	G R AE1 B ER0
+grabbing	G R AE1 B IH0 NG
+graber	G R EY1 B ER0
+grabs	G R AE1 B Z
+gracious	G R EY1 SH AH0 S
+graciously	G R EY1 SH AH0 S L IY0
+grandfather	G R AE1 N D F AA2 DH ER0
+grandfather's	G R AE1 N D F AA2 DH ER0 Z
+grandfathered	G R AE1 N D F AA2 DH ER0 D
+grandfathering	G R AE1 N D F AA2 DH ER0 IH0 NG
+grandfatherly	G R AE1 N D F AA2 DH ER0 L IY0
+grandfathers	G R AE1 N D F AA2 DH ER0 Z
+grandma	G R AE1 N D M AA0
+grandma's	G R AE1 N D M AA2 Z
+grandmas	G R AE1 N D M AA2 Z
+grandmother	G R AE1 N D M AH2 DH ER0
+grandmother's	G R AE1 N D M AH2 DH ER0 Z
+grandmotherly	G R AE1 N D M AH2 DH ER0 L IY0
+grandmothers	G R AE1 N D M AH2 DH ER0 Z
+grandpa	G R AE1 N D P AA2
+grandpa's	G R AE1 N P AA2 Z
+grandpas	G R AE1 N D P AA2 Z
+granite	G R AE1 N AH0 T
+grass	G R AE1 S
+grassed	G R AE1 S T
+grasser	G R AE1 S ER0
+grassers	G R AE1 S ER0 Z
+grasses	G R AE1 S AH0 Z
+grassy	G R AE1 S IY0
+gravity	G R AE1 V AH0 T IY0
+gray	G R EY1
+gray's	G R EY1 Z
+grayer	G R EY1 ER0
+grayest	G R EY1 IH0 S T
+graying	G R EY1 IH0 NG
+grays	G R EY1 Z
+great	G R EY1 T
+great's	G R EY1 T S
+greater	G R EY1 T ER0
+greatest	G R EY1 T AH0 S T
+greatly	G R EY1 T L IY0
+greats	G R EY1 T S
+green	G R IY1 N
+green's	G R IY1 N Z
+greened	G R IY1 N D
+greener	G R IY1 N ER0
+greenest	G R IY1 N IH0 S T
+greening	G R IY1 N IH0 NG
+greenly	G R IY1 N L IY0
+greens	G R IY1 N Z
+grew	G R UW1
+grey	G R EY1
+grey's	G R EY1 Z
+greying	G R EY1 IH0 NG
+grief	G R IY1 F
+group	G R UW1 P
+group's	G R UW1 P S
+grouped	G R UW1 P T
+grouper	G R UW1 P ER0
+groupers	G R UW1 P ER0 Z
+grouping	G R UW1 P IH0 NG
+groups	G R UW1 P S
+grow	G R OW1
+grower	G R OW1 ER0
+growers	G R OW1 ER0 Z
+growing	G R OW1 IH0 NG
+grown	G R OW1 N
+grows	G R OW1 Z
+guess	G EH1 S
+guessed	G EH1 S T
+guesser	G EH1 S ER0
+guessers	G EH1 S ER0 Z
+guesses	G EH1 S AH0 Z
+guessing	G EH1 S IH0 NG
+guier	G AY1 ER0
+guilt	G IH1 L T
+guilty	G IH1 L T IY0
+guitar	G IH0 T AA1 R
+guitars	G IH0 T AA1 R Z
+gun	G AH1 N
+gun's	G AH1 N Z
+gunned	G AH1 N D
+gunner	G AH1 N ER0
+gunning	G AH1 N IH0 NG
+guns	G AH1 N Z
+guy	G AY1
+guy's	G AY1 Z
+guyer	G AY1 ER0
+guys	G AY1 Z
+ha	HH AA1
+had	HH AE1 D
+hadd	HH AE1 D
+hader	HH EY1 D ER0
+hades	HH EY1 D IY0 Z
+hadn't	HH AE1 D AH0 N T
+hair	HH EH1 R
+hair's	HH EH1 R Z
+haired	HH EH1 R D
+hairs	HH EH1 R Z
+hairy	HH EH1 R IY0
+half	HH AE1 F
+half's	HH AE1 F S
+hallelujah	HH AE2 L AH0 L UW1 Y AH0
+halloween	HH AE2 L AH0 W IY1 N
+halloween's	HH AE2 L AH0 W IY1 N Z
+hammer	HH AE1 M ER0
+hammer's	HH AE1 M ER0 Z
+hammered	HH AE1 M ER0 D
+hammering	HH AE1 M ER0 IH0 NG
+hammers	HH AE1 M ER0 Z
+hand	HH AE1 N D
+hand's	HH AE1 N D Z
+handed	HH AE1 N D AH0 D
+hander	HH AE1 N D ER0
+handers	HH AE1 N D ER0 Z
+handing	HH AE1 N D IH0 NG
+handly	HH AE1 N D L IY0
+hands	HH AE1 N D Z
+handy	HH AE1 N D IY0
+hang	HH AE1 NG
+hanged	HH AE1 NG D
+hanger	HH AE1 NG ER0
+hangers	HH AE1 NG ER0 Z
+hanging	HH AE1 NG IH0 NG
+hangs	HH AE1 NG Z
+happen	HH AE1 P AH0 N
+happened	HH AE1 P AH0 N D
+happening	HH AE1 P AH0 N IH0 NG
+happens	HH AE1 P AH0 N Z
+happier	HH AE1 P IY0 ER0
+happiest	HH AE1 P IY0 AH0 S T
+happily	HH AE1 P AH0 L IY0
+happy	HH AE1 P IY0
+harbor	HH AA1 R B ER0
+harbor's	HH AA1 R B ER0 Z
+harbored	HH AA1 R B ER0 D
+harboring	HH AA1 R B ER0 IH0 NG
+harbors	HH AA1 R B ER0 Z
+harbory	HH AA1 R B AH0 R IY0
+hard	HH AA1 R D
+harder	HH AA1 R D ER0
+harders	HH AA1 R D ER0 Z
+hardest	HH AA1 R D AH0 S T
+harding	HH AA1 R D IH0 NG
+hardly	HH AA1 R D L IY0
+hards	HH AA1 R D Z
+hardy	HH AA1 R D IY0
+harmonies	HH AA1 R M AH0 N IY0 Z
+harmony	HH AA1 R M AH0 N IY0
+has	HH AE1 Z
+haser	HH EH1 Z ER0
+hasn't	HH AE1 Z AH0 N T
+hass	HH AE1 S
+hat	HH AE1 T
+hat's	HH AE1 T S
+hate	HH EY1 T
+hated	HH EY1 T AH0 D
+hater	HH EY1 T ER0
+haters	HH EY1 T ER0 Z
+hates	HH EY1 T S
+hating	HH EY1 T IH0 NG
+hats	HH AE1 T S
+hatter	HH AE1 T ER0
+have	HH AE1 V
+haven't	HH AE1 V AH0 N T
+haver	HH EH1 V ER0
+haves	HH AE1 V Z
+havey	HH EY1 V IY0
+having	HH AE1 V IH0 NG
+he	HH IY1
+he'd	HH IY1 D
+he'll	HH IY1 L
+he's	HH IY1 Z
+head	HH EH1 D
+head's	HH EH1 D Z
+headed	HH EH1 D AH0 D
+header	HH EH1 D ER0
+headers	HH EH1 D ER0 Z
+heading	HH EH1 D IH0 NG
+heads	HH EH1 D Z
+heady	HH EH1 D IY0
+heal	HH IY1 L
+heald	HH IY1 L D
+healed	HH IY1 L D
+healer	HH IY1 L ER0
+healers	HH IY1 L ER0 Z
+healing	HH IY1 L IH0 NG
+heals	HH IY1 L Z
+healy	HH IY1 L IY0
+hear	HH IY1 R
+heard	HH ER1 D
+hearer	HH IY1 R ER0
+hearers	HH IY1 R ER0 Z
+hearing	HH IY1 R IH0 NG
+hears	HH IY1 R Z
+heart	HH AA1 R T
+heart's	HH AA1 R T S
+hearted	HH AA1 R T AH0 D
+hearts	HH AA1 R T S
+hearty	HH AA1 R T IY0
+heaven	HH EH1 V AH0 N
+heaven's	HH EH1 V AH0 N Z
+heavener	HH EH1 V AH0 N ER0
+heavenly	HH EH1 V AH0 N L IY0
+heavens	HH EH1 V AH0 N Z
+heavier	HH EH1 V IY0 ER0
+heavies	HH EH1 V IY0 Z
+heaviest	HH EH1 V IY0 AH0 S T
+heavily	HH EH1 V AH0 L IY0
+heavy	HH EH1 V IY0
+hee	HH IY1
+heed	HH IY1 D
+heer	HH IY1 ER0
+hees	HH IY1 Z
+heier	HH AY1 ER0
+held	HH EH1 L D
+helder	HH EH1 L D ER0
+helds	HH EH1 L D Z
+hell	HH EH1 L
+hell's	HH EH1 L Z
+heller	HH EH1 L ER0
+helling	HH EH1 L IH0 NG
+hello	HH AH0 L OW1
+help	HH EH1 L P
+helped	HH EH1 L P T
+helper	HH EH1 L P ER0
+helpers	HH EH1 L P ER0 Z
+helping	HH EH1 L P IH0 NG
+helpless	HH EH1 L P L AH0 S
+helplessly	HH EH1 L P L AH0 S L IY0
+helps	HH EH1 L P S
+hen	HH EH1 N
+hen's	HH EH1 N Z
+henes	HH IY1 N Z
+henly	HH EH1 N L IY0
+henner	HH EH1 N ER0
+henning	HH EH1 N IH0 NG
+hens	HH EH1 N Z
+her	HH ER1
+her's	HH ER1 Z
+herd	HH ER1 D
+here	HH IY1 R
+here's	HH IH1 R Z
+hering	HH ER1 IH0 NG
+hero	HH IH1 R OW0
+hero's	HH IH1 R OW0 Z
+herod	HH EH1 R AH0 D
+heroes	HH IH1 R OW0 Z
+heros	HH IH1 R OW0 Z
+herring	HH EH1 R IH0 NG
+hers	HH ER0 Z
+herself	HH ER0 S EH1 L F
+hey	HH EY1
+heyd	HH EY1 D
+heyer	HH EY1 ER0
+heying	HH EY1 IH0 NG
+heys	HH EY1 Z
+hi	HH AY1
+hid	HH IH1 D
+hidden	HH IH1 D AH0 N
+hide	HH AY1 D
+hideaway	HH AY1 D AH0 W EY2
+hider	HH AY1 D ER0
+hides	HH AY1 D Z
+hiding	HH AY1 D IH0 NG
+hidy	HH AY1 D IY0
+high	HH AY1
+higher	HH AY1 ER0
+highest	HH AY1 AH0 S T
+highly	HH AY1 L IY0
+highs	HH AY1 Z
+highway	HH AY1 W EY2
+highway's	HH AY1 W EY2 Z
+highways	HH AY1 W EY2 Z
+hill	HH IH1 L
+hill's	HH IH1 L Z
+hiller	HH IH1 L ER0
+hilling	HH IH1 L IH0 NG
+hills	HH IH1 L Z
+hilly	HH IH1 L IY0
+him	HH IH1 M
+himes	HH AY1 M Z
+himself	HH IH0 M S EH1 L F
+his	HH IH1 Z
+hiser	HH AY1 Z ER0
+hiss	HH IH1 S
+histories	HH IH1 S T ER0 IY0 Z
+history	HH IH1 S T ER0 IY0
+history's	HH IH1 S T ER0 IY0 Z
+hit	HH IH1 T
+hites	HH AY1 T S
+hits	HH IH1 T S
+hitter	HH IH1 T ER0
+hitting	HH IH1 T IH0 NG
+hmm	HH AH1 M
+ho	HH OW1
+hold	HH OW1 L D
+holder	HH OW1 L D ER0
+holders	HH OW1 L D ER0 Z
+holding	HH OW1 L D IH0 NG
+holds	HH OW1 L D Z
+holiday	HH AA1 L AH0 D EY2
+holiday's	HH AA1 L AH0 D EY2 Z
+holidays	HH AA1 L AH0 D EY2 Z
+holier	HH OW1 L IY0 ER0
+holiest	HH OW1 L IY0 IH0 S T
+hollywood	HH AA1 L IY0 W UH2 D
+hollywood's	HH AA1 L IY0 W UH2 D Z
+holy	HH OW1 L IY0
+home	HH OW1 M
+home's	HH OW1 M Z
+homed	HH OW1 M D
+homeless	HH OW1 M L AH0 S
+homely	HH OW1 M L IY0
+homer	HH OW1 M ER0
+homes	HH OW1 M Z
+homey	HH OW1 M IY0
+homing	HH OW1 M IH0 NG
+honey	HH AH1 N IY0
+honeys	HH AH1 N IY0 Z
+hope	HH OW1 P
+hope's	HH OW1 P S
+hoped	HH OW1 P T
+hopeless	HH OW1 P L AH0 S
+hopelessly	HH OW1 P L AH0 S L IY0
+hopes	HH OW1 P S
+hoping	HH OW1 P IH0 NG
+horn	HH AO1 R N
+horn's	HH AO1 R N Z
+horned	HH AO1 R N D
+horner	HH AO1 R N ER0
+horning	HH AO1 R N IH0 NG
+horns	HH AO1 R N Z
+horny	HH AO1 R N IY0
+horse	HH AO1 R S
+horse's	HH AO1 R S AH0 Z
+horsed	HH AO1 R S T
+horsely	HH AO1 R S L IY0
+horses	HH AO1 R S AH0 Z
+horsey	HH AO1 R S IY0
+horsing	HH AO1 R S IH0 NG
+hot	HH AA1 T
+hotel	HH OW0 T EH1 L
+hotel's	HH OW0 T EH1 L Z
+hotels	HH OW0 T EH1 L Z
+hotly	HH AA1 T L IY0
+hots	HH AA1 T S
+hotter	HH AA1 T ER0
+hottest	HH AA1 T AH0 S T
+hour	AW1 ER0
+hour's	AW1 ER0 Z
+hourly	AW1 R L IY0
+hours	AW1 ER0 Z
+house	HH AW1 S
+house's	HH AW1 S IH0 Z
+housed	HH AW1 Z D
+houser	HH AW1 Z ER0
+houses	HH AW1 S AH0 Z
+housing	HH AW1 Z IH0 NG
+how	HH AW1
+how's	HH AW1 Z
+hower	HH AW1 ER0
+howes	HH AW1 Z
+however	HH AW2 EH1 V ER0
+hug	HH AH1 G
+huge	HH Y UW1 JH
+hugely	HH Y UW1 JH L IY0
+hugest	HH Y UW1 JH AH0 S T
+hugged	HH AH1 G D
+hugger	HH AH1 G ER0
+hugging	HH AH1 G IH0 NG
+hugs	HH AH1 G Z
+human	HH Y UW1 M AH0 N
+human's	HH Y UW1 M AH0 N Z
+humanly	HH Y UW1 M AH0 N L IY0
+humans	HH Y UW1 M AH0 N Z
+humpty	HH AH1 M P T IY0
+hundred	HH AH1 N D R AH0 D
+hundred's	HH AH1 N D R IH0 D Z
+hundreds	HH AH1 N D R AH0 D Z
+hunger	HH AH1 NG G ER0
+hungering	HH AH1 NG G ER0 IH0 NG
+hungrier	HH AH1 NG G R IY0 ER0
+hungrily	HH AH1 NG G R AH0 L IY0
+hungry	HH AH1 NG G R IY0
+hurricane	HH ER1 AH0 K EY2 N
+hurricane's	HH ER1 AH0 K EY2 N Z
+hurricanes	HH ER1 AH0 K EY2 N Z
+hurried	HH ER1 IY0 D
+hurries	HH ER1 IY0 Z
+hurry	HH ER1 IY0
+hurrying	HH ER1 IY0 IH0 NG
+hurt	HH ER1 T
+hurting	HH ER1 T IH0 NG
+hurts	HH ER1 T S
+husband	HH AH1 Z B AH0 N D
+husband's	HH AH1 Z B AH0 N D Z
+husbands	HH AH1 Z B AH0 N D Z
+hypnotize	HH IH1 P N AH0 T AY2 Z
+hypnotized	HH IH1 P N AH0 T AY2 Z D
+hypnotizes	HH IH1 P N AH0 T AY2 Z AH0 Z
+i	AY1
+i'd	AY1 D
+i'll	AY1 L
+i'm	AY1 M
+i've	AY1 V
+ice	AY1 S
+iced	AY1 S T
+ices	AY1 S AH0 Z
+icing	AY1 S IH0 NG
+icy	AY1 S IY0
+idea	AY0 D IY1 AH0
+idea's	AY0 D IY1 AH0 Z
+ideas	AY0 D IY1 AH0 Z
+if	IH1 F
+ignorance	IH1 G N ER0 AH0 N S
+igor	IY1 G AO0 R
+illusion	IH2 L UW1 ZH AH0 N
+illusions	IH2 L UW1 ZH AH0 N Z
+imagination	IH2 M AE2 JH AH0 N EY1 SH AH0 N
+imaginations	IH2 M AE2 JH AH0 N EY1 SH AH0 N Z
+imagine	IH2 M AE1 JH AH0 N
+imagined	IH2 M AE1 JH AH0 N D
+imagineer	IH2 M AE2 JH AH0 N IH1 R
+imagines	IH2 M AE1 JH AH0 N Z
+imagining	IH2 M AE1 JH AH0 N IH0 NG
+in	IH0 N
+infant	IH1 N F AH0 N T
+infant's	IH1 N F AH0 N T S
+infants	IH1 N F AH0 N T S
+innocence	IH1 N AH0 S AH0 N S
+inside	IH2 N S AY1 D
+insider	IH2 N S AY1 D ER0
+insides	IH2 N S AY1 D Z
+instead	IH2 N S T EH1 D
+internet	IH1 N T ER0 N EH2 T
+internet's	IH1 N T ER0 N EH2 T S
+into	IH1 N T UW0
+iron	AY1 ER0 N
+ironed	AY1 ER0 N D
+ironing	AY1 ER0 N IH0 NG
+irons	AY1 ER0 N Z
+irony	AY1 R AH0 N IY0
+is	IH1 Z
+island	AY1 L AH0 N D
+island's	AY1 L AH0 N D Z
+islander	AY1 L AH0 N D ER0
+islanders	AY1 L AH0 N D ER0 Z
+islands	AY1 L AH0 N D Z
+isn't	IH1 Z AH0 N T
+it	IH1 T
+it'll	IH1 T AH0 L
+it's	IH1 T S
+its	IH1 T S
+itself	IH2 T S EH1 L F
+itsy	IH1 T S IY0
+jack	JH AE1 K
+jack's	JH AE1 K S
+jacked	JH AE1 K T
+jacking	JH AE1 K IH0 NG
+jacks	JH AE1 K S
+jacky	JH AE1 K IY0
+jam	JH AE1 M
+jam's	JH AE1 M Z
+james	JH EY1 M Z
+james's	JH EY1 M Z IH0 Z
+jammed	JH AE1 M D
+jammer	JH AE1 M ER0
+jamming	JH AE1 M IH0 NG
+jams	JH AE1 M Z
+january	JH AE1 N Y UW0 EH2 R IY0
+january's	JH AE1 N Y UW0 EH2 R IY0 Z
+japan	JH AH0 P AE1 N
+japan's	JH AH0 P AE1 N Z
+japans	JH AH0 P AE1 N Z
+jasmine	JH AE1 Z M AH0 N
+jazz	JH AE1 Z
+jazzed	JH AE1 Z D
+jazzy	JH AE1 Z IY0
+jiggle	JH IH1 G AH0 L
+jiggling	JH IH1 G AH0 L IH0 NG
+jill	JH IH1 L
+jingle	JH IH1 NG G AH0 L
+jingles	JH IH1 NG G AH0 L Z
+job	JH AA1 B
+job's	JH AA1 B Z
+jobber	JH AA1 B ER0
+jobes	JH OW1 B Z
+jobs	JH AA1 B Z
+john	JH AA1 N
+john's	JH AA1 N Z
+johns	JH AA1 N Z
+johny	JH AA1 N IY0
+join	JH OY1 N
+joined	JH OY1 N D
+joiner	JH OY1 N ER0
+joines	JH OY1 N Z
+joining	JH OY1 N IH0 NG
+joins	JH OY1 N Z
+jollier	JH AA1 L IY0 ER0
+jollies	JH AA1 L IY0 Z
+jolliest	JH AA1 L IY0 AH0 S T
+jolly	JH AA1 L IY0
+jollying	JH AA1 L IY0 IH0 NG
+joy	JH OY1
+joy's	JH OY1 Z
+joyful	JH OY1 F AH0 L
+joyfully	JH OY1 F AH0 L IY0
+joying	JH OY1 IH0 NG
+joys	JH OY1 Z
+juice	JH UW1 S
+juices	JH UW1 S AH0 Z
+juicy	JH UW1 S IY0
+july	JH UW2 L AY1
+july's	JH UW2 L AY1 Z
+jump	JH AH1 M P
+jumped	JH AH1 M P T
+jumper	JH AH1 M P ER0
+jumpers	JH AH1 M P ER0 Z
+jumping	JH AH1 M P IH0 NG
+jumps	JH AH1 M P S
+jumpy	JH AH1 M P IY0
+june	JH UW1 N
+june's	JH UW1 N Z
+junes	JH UW1 N Z
+jungle	JH AH1 NG G AH0 L
+jungles	JH AH1 NG G AH0 L Z
+jupiter	JH UW1 P AH0 T ER0
+jupiter's	JH UW1 P AH0 T ER0 Z
+just	JH AH1 S T
+juster	JH AH1 S T ER0
+justice	JH AH1 S T AH0 S
+justice's	JH AH1 S T IH0 S IH0 Z
+justices	JH AH1 S T AH0 S AH0 Z
+justly	JH AH1 S T L IY0
+justy	JH AH1 S T IY0
+keep	K IY1 P
+keeper	K IY1 P ER0
+keepers	K IY1 P ER0 Z
+keeping	K IY1 P IH0 NG
+keeps	K IY1 P S
+kept	K EH1 P T
+ketchup	K EH1 CH AH0 P
+key	K IY1
+key's	K IY1 Z
+keyboard	K IY1 B AO2 R D
+keyboarding	K IY1 B AO2 R D IH0 NG
+keyboards	K IY1 B AO2 R D Z
+keyed	K IY1 D
+keyes	K IY1 Z
+keying	K IY1 IH0 NG
+keys	K IY1 Z
+kick	K IH1 K
+kicked	K IH1 K T
+kicker	K IH1 K ER0
+kickers	K IH1 K ER0 Z
+kicking	K IH1 K IH0 NG
+kicks	K IH1 K S
+kid	K IH1 D
+kid's	K IH1 D Z
+kidd	K IH1 D
+kidded	K IH1 D IH0 D
+kidder	K IH1 D ER0
+kidding	K IH1 D IH0 NG
+kids	K IH1 D Z
+kill	K IH1 L
+killed	K IH1 L D
+killer	K IH1 L ER0
+killers	K IH1 L ER0 Z
+killing	K IH1 L IH0 NG
+kills	K IH1 L Z
+kind	K AY1 N D
+kinder	K AY1 N D ER0
+kindest	K AY1 N D AH0 S T
+kindly	K AY1 N D L IY0
+kinds	K AY1 N D Z
+kindy	K AY1 N D IY0
+king	K IH1 NG
+king's	K IH1 NG Z
+kingly	K IH1 NG L IY0
+kings	K IH1 NG Z
+kiss	K IH1 S
+kissed	K IH1 S T
+kisser	K IH1 S ER0
+kisses	K IH1 S AH0 Z
+kissing	K IH1 S IH0 NG
+kitchen	K IH1 CH AH0 N
+kitchen's	K IH1 CH AH0 N Z
+kitchener	K IH1 CH AH0 N ER0
+kitchens	K IH1 CH AH0 N Z
+kitten	K IH1 T AH0 N
+kittens	K IH1 T AH0 N Z
+knee	N IY1
+kneed	N IY1 D
+kneeing	N IY1 IH0 NG
+kneer	N IH1 R
+knees	N IY1 Z
+knew	N UW1
+knight	N AY1 T
+knight's	N AY1 T S
+knighted	N AY1 T IH0 D
+knightly	N AY1 T L IY0
+knights	N AY1 T S
+knock	N AA1 K
+knocked	N AA1 K T
+knocking	N AA1 K IH0 NG
+knocks	N AA1 K S
+know	N OW1
+knowed	N OW1 D
+knower	N OW1 ER0
+knowing	N OW1 IH0 NG
+known	N OW1 N
+knowns	N OW1 N Z
+knows	N OW1 Z
+la	L AA1
+ladies	L EY1 D IY0 Z
+lady	L EY1 D IY0
+lady's	L EY1 D IY0 Z
+ladybug	L EY1 D IY0 B AH2 G
+ladybugs	L EY1 D IY0 B AH2 G Z
+lake	L EY1 K
+lake's	L EY1 K S
+laker	L EY1 K ER0
+lakes	L EY1 K S
+lakey	L EY1 K IY0
+lamb	L AE1 M
+lamb's	L AE1 M Z
+lambing	L AE1 M IH0 NG
+lambs	L AE1 M Z
+lamby	L AE1 M B IY0
+lamp	L AE1 M P
+lamping	L AE1 M P IH0 NG
+lamps	L AE1 M P S
+large	L AA1 R JH
+largely	L AA1 R JH L IY0
+larger	L AA1 R JH ER0
+largest	L AA1 R JH AH0 S T
+laser	L EY1 Z ER0
+laser's	L EY1 Z ER0 Z
+lasers	L EY1 Z ER0 Z
+last	L AE1 S T
+last's	L AE1 S T S
+lasted	L AE1 S T AH0 D
+laster	L AE1 S T ER0
+lastest	L AE1 S T AH0 S T
+lasting	L AE1 S T IH0 NG
+lastly	L AE1 S T L IY0
+lasts	L AE1 S T S
+late	L EY1 T
+lately	L EY1 T L IY0
+later	L EY1 T ER0
+latest	L EY1 T AH0 S T
+laugh	L AE1 F
+laughed	L AE1 F T
+laugher	L AA1 K ER0
+laughing	L AE1 F IH0 NG
+laughingly	L AE1 F IH0 NG L IY0
+laughs	L AE1 F S
+lavender	L AE1 V AH0 N D ER0
+law	L AO1
+law's	L AO1 Z
+lawes	L AO1 Z
+lawing	L AO1 IH0 NG
+laws	L AO1 Z
+lay	L EY1
+lay's	L EY1 Z
+layer	L EY1 ER0
+layers	L EY1 ER0 Z
+laying	L EY1 IH0 NG
+lays	L EY1 Z
+lazier	L EY1 Z IY0 ER0
+laziest	L EY1 Z IY0 AH0 S T
+lazily	L AE1 Z AH0 L IY0
+lazy	L EY1 Z IY0
+lead	L EH1 D
+leaded	L EH1 D IH0 D
+leader	L IY1 D ER0
+leaders	L IY1 D ER0 Z
+leading	L IY1 D IH0 NG
+leads	L IY1 D Z
+leaf	L IY1 F
+leafed	L IY1 F T
+leafing	L IY1 F IH0 NG
+leafs	L IY1 F S
+leafy	L IY1 F IY0
+leap	L IY1 P
+leaped	L EH1 P T
+leaping	L IY1 P IH0 NG
+leaps	L IY1 P S
+learn	L ER1 N
+learned	L ER1 N D
+learner	L ER1 N ER0
+learners	L ER1 N ER0 Z
+learning	L ER1 N IH0 NG
+learns	L ER1 N Z
+least	L IY1 S T
+leather	L EH1 DH ER0
+leathers	L EH1 DH ER0 Z
+leathery	L EH1 DH ER0 IY0
+leave	L IY1 V
+leaver	L IY1 V ER0
+leaves	L IY1 V Z
+leavey	L IY1 V IY0
+leaving	L IY1 V IH0 NG
+leavy	L IY1 V IY0
+led	L EH1 D
+leder	L EH1 D ER0
+left	L EH1 F T
+left's	L EH1 F T S
+lefty	L EH1 F T IY0
+leg	L EH1 G
+leg's	L EH1 G Z
+legend	L EH1 JH AH0 N D
+legends	L EH1 JH AH0 N D Z
+leger	L EH1 JH ER0
+legged	L EH1 G AH0 D
+legging	L EH1 G IH0 NG
+legs	L EH1 G Z
+lemon	L EH1 M AH0 N
+lemonade	L EH1 M AH0 N EY1 D
+lemond	L EH1 M AH0 N D
+lemons	L EH1 M AH0 N Z
+less	L EH1 S
+lesser	L EH1 S ER0
+lessing	L EH1 S IH0 NG
+lesson	L EH1 S AH0 N
+lessons	L EH1 S AH0 N Z
+let	L EH1 T
+let's	L EH1 T S
+lets	L EH1 T S
+letter	L EH1 T ER0
+lettered	L EH1 T ER0 D
+lettering	L EH1 T ER0 IH0 NG
+letters	L EH1 T ER0 Z
+letting	L EH1 T IH0 NG
+liberties	L IH1 B ER0 T IY2 Z
+liberty	L IH1 B ER0 T IY2
+liberty's	L IH1 B ER0 T IY2 Z
+lie	L AY1
+lied	L AY1 D
+lies	L AY1 Z
+life	L AY1 F
+life's	L AY1 F S
+lifer	L AY1 F ER0
+lifes	L AY1 F S
+light	L AY1 T
+light's	L AY1 T S
+lighted	L AY1 T AH0 D
+lighter	L AY1 T ER0
+lighters	L AY1 T ER0 Z
+lightest	L AY1 T AH0 S T
+lighting	L AY1 T IH0 NG
+lightly	L AY1 T L IY0
+lightning	L AY1 T N IH0 NG
+lightnings	L AY1 T N IH0 NG Z
+lights	L AY1 T S
+lighty	L AY1 T IY0
+like	L AY1 K
+liked	L AY1 K T
+likely	L AY1 K L IY0
+likes	L AY1 K S
+liking	L AY1 K IH0 NG
+lilies	L IH1 L IY0 Z
+lily	L IH1 L IY0
+lily's	L IH1 L IY2 Z
+line	L AY1 N
+line's	L AY1 N Z
+lined	L AY1 N D
+liner	L AY1 N ER0
+lines	L AY1 N Z
+lining	L AY1 N IH0 NG
+lion	L AY1 AH0 N
+lion's	L AY1 AH0 N Z
+lions	L AY1 AH0 N Z
+lip	L IH1 P
+lipped	L IH1 P T
+lipper	L IH1 P ER0
+lips	L IH1 P S
+listen	L IH1 S AH0 N
+listened	L IH1 S AH0 N D
+listener	L IH1 S AH0 N ER0
+listeners	L IH1 S AH0 N ER0 Z
+listening	L IH1 S AH0 N IH0 NG
+listens	L IH1 S AH0 N Z
+lit	L IH1 T
+liter	L IY1 T ER0
+liters	L IY1 T ER0 Z
+lites	L AY1 T S
+lits	L IH1 T S
+litter	L IH1 T ER0
+little	L IH1 T AH0 L
+little's	L IH1 T AH0 L Z
+littler	L IH1 T AH0 L ER0
+littles	L IH1 T AH0 L Z
+littlest	L IH1 T AH0 L AH0 S T
+live	L AY1 V
+lived	L IH1 V D
+lively	L AY1 V L IY0
+liver	L IH1 V ER0
+lives	L IH1 V Z
+living	L IH1 V IH0 NG
+livings	L IH1 V IH0 NG Z
+load	L OW1 D
+loaded	L OW1 D IH0 D
+loader	L OW1 D ER0
+loaders	L OW1 D ER0 Z
+loading	L OW1 D IH0 NG
+loads	L OW1 D Z
+lock	L AA1 K
+locked	L AA1 K T
+locker	L AA1 K ER0
+lockers	L AA1 K ER0 Z
+locking	L AA1 K IH0 NG
+locks	L AA1 K S
+locomotive	L OW2 K AH0 M OW1 T IH0 V
+locomotives	L OW2 K AH0 M OW1 T IH0 V Z
+london	L AH1 N D AH0 N
+london's	L AH1 N D AH0 N Z
+londoner	L AH1 N D AH0 N ER0
+londoners	L AH1 N D AH0 N ER0 Z
+lonely	L OW1 N L IY0
+long	L AO1 NG
+long's	L AO1 NG Z
+longed	L AO1 NG D
+longer	L AO1 NG G ER0
+longest	L AO1 NG G AH0 S T
+longing	L AO1 NG IH0 NG
+longs	L AO1 NG Z
+look	L UH1 K
+looked	L UH1 K T
+looker	L UH1 K ER0
+lookers	L UH1 K ER0 Z
+looking	L UH1 K IH0 NG
+looks	L UH1 K S
+lord	L AO1 R D
+lord's	L AO1 R D Z
+lordly	L AO1 R D L IY2
+lords	L AO1 R D Z
+lordy	L AO1 R D IY2
+lose	L UW1 Z
+loser	L UW1 Z ER0
+loses	L UW1 Z AH0 Z
+losey	L AA1 S IY0
+losing	L UW1 Z IH0 NG
+lost	L AO1 S T
+lot	L AA1 T
+lot's	L AA1 T S
+lots	L AA1 T S
+lotter	L AA1 T ER0
+loud	L AW1 D
+louder	L AW1 D ER0
+loudest	L AW1 D AH0 S T
+loudly	L AW1 D L IY0
+love	L AH1 V
+love's	L AH1 V Z
+loved	L AH1 V D
+lovely	L AH1 V L IY0
+lover	L AH1 V ER0
+lover's	L AH1 V ER0 Z
+lovering	L AH1 V ER0 IH0 NG
+lovers	L AH1 V ER0 Z
+loves	L AH1 V Z
+loving	L AH1 V IH0 NG
+low	L OW1
+lower	L OW1 ER0
+lowered	L OW1 ER0 D
+lowering	L OW1 ER0 IH0 NG
+lowers	L OW1 ER0 Z
+lowery	L AW1 ER0 IY0
+lowes	L OW1 Z
+lowest	L OW1 AH0 S T
+lowing	L OW1 IH0 NG
+lowly	L OW1 L IY0
+lows	L OW1 Z
+lowy	L OW1 IY0
+luck	L AH1 K
+lucked	L AH1 K T
+lucker	L AH1 K ER0
+lucking	L AH1 K IH0 NG
+lucks	L AH1 K S
+lucky	L AH1 K IY0
+lullabies	L AH1 L AH0 B AY2 Z
+lullaby	L AH1 L AH0 B AY2
+lying	L AY1 IH0 NG
+lyric	L IH1 R IH0 K
+lyrics	L IH1 R IH0 K S
+ma'am	M AE1 M
+macarena	M AE0 K AH0 R IY1 N AH0
+macdonald	M AH0 K D AA1 N AH0 L D
+macdonald's	M AH0 K D AA1 N AH0 L D Z
+machine	M AH0 SH IY1 N
+machine's	M AH0 SH IY1 N Z
+machined	M AH0 SH IY1 N D
+machines	M AH0 SH IY1 N Z
+machining	M AH0 SH IY1 N IH0 NG
+mad	M AE1 D
+madd	M AE1 D
+madder	M AE1 D ER0
+madding	M AE1 D IH0 NG
+made	M EY1 D
+mader	M EY1 D ER0
+madey	M EY1 D IY0
+madly	M AE1 D L IY0
+mady	M EY1 D IY0
+maestro	M AY1 S T R OW0
+magic	M AE1 JH IH0 K
+magic's	M AE1 JH IH0 K S
+maier	M EY1 ER0
+make	M EY1 K
+maker	M EY1 K ER0
+makes	M EY1 K S
+making	M EY1 K IH0 NG
+mama	M AA1 M AH0
+mama's	M AA1 M AH0 Z
+mamas	M AA1 M AH0 Z
+mamma	M AA1 M AH0
+man	M AE1 N
+man's	M AE1 N Z
+maned	M EY1 N D
+maner	M EY1 N ER0
+maners	M EY1 N ER0 Z
+manes	M EY1 N Z
+manger	M EY1 N JH ER0
+manier	M EH1 N IY0 ER0
+manly	M AE1 N L IY0
+manned	M AE1 N D
+manner	M AE1 N ER0
+manning	M AE1 N IH0 NG
+mans	M AE1 N Z
+mansion	M AE1 N SH AH0 N
+mansions	M AE1 N CH AH0 N Z
+many	M EH1 N IY0
+marble	M AA1 R B AH0 L
+marble's	M AA1 R B AH0 L Z
+marbled	M AA1 R B AH0 L D
+marbles	M AA1 R B AH0 L Z
+march	M AA1 R CH
+march's	M AA1 R CH IH0 Z
+marched	M AA1 R CH T
+marcher	M AA1 R CH ER0
+marchers	M AA1 R CH ER0 Z
+marches	M AA1 R CH IH0 Z
+marching	M AA1 R CH IH0 NG
+marier	M EH1 R IY0 ER0
+mark	M AA1 R K
+mark's	M AA1 R K S
+marked	M AA1 R K T
+marker	M AA1 R K ER0
+markers	M AA1 R K ER0 Z
+marking	M AA1 R K IH0 NG
+marks	M AA1 R K S
+marky	M AA1 R K IY0
+mars	M AA1 R Z
+mars's	M AA1 R Z IH0 Z
+mary	M EH1 R IY0
+mary's	M EH1 R IY0 Z
+master	M AE1 S T ER0
+master's	M AE1 S T ER0 Z
+mastered	M AE1 S T ER0 D
+mastering	M AE1 S T ER0 IH0 NG
+masterly	M AE1 S T ER0 L IY0
+masters	M AE1 S T ER0 Z
+mastery	M AE1 S T ER0 IY0
+matter	M AE1 T ER0
+matter's	M AE1 T ER0 Z
+mattered	M AE1 T ER0 D
+matters	M AE1 T ER0 Z
+may	M EY1
+may's	M EY1 Z
+maybe	M EY1 B IY0
+mayer	M EY1 ER0
+mayers	M EY1 ER0 Z
+mayes	M EY1 Z
+mays	M EY1 Z
+me	M IY1
+mean	M IY1 N
+meaner	M IY1 N ER0
+meanest	M IY1 N AH0 S T
+meaning	M IY1 N IH0 NG
+means	M IY1 N Z
+meant	M EH1 N T
+meany	M IY1 N IY0
+meat	M IY1 T
+meats	M IY1 T S
+meaty	M IY1 T IY0
+meet	M IY1 T
+meeting	M IY1 T IH0 NG
+meets	M IY1 T S
+melodies	M EH1 L AH0 D IY0 Z
+melody	M EH1 L AH0 D IY0
+melt	M EH1 L T
+melted	M EH1 L T AH0 D
+melting	M EH1 L T IH0 NG
+melts	M EH1 L T S
+memories	M EH1 M ER0 IY0 Z
+memory	M EH1 M ER0 IY0
+men	M EH1 N
+men's	M EH1 N Z
+mend	M EH1 N D
+menning	M EH1 N IH0 NG
+mens	M EH1 N Z
+mercier	M ER1 S IY2 ER0
+mercies	M ER1 S IY2 Z
+mercy	M ER1 S IY0
+merrier	M EH1 R IY0 ER0
+merrily	M EH1 R AH0 L IY0
+merry	M EH1 R IY0
+met	M EH1 T
+met's	M EH1 T S
+metal	M EH1 T AH0 L
+metal's	M EH1 T AH0 L Z
+metals	M EH1 T AH0 L Z
+meted	M IY1 T IH0 D
+meteor	M IY1 T IY0 ER0
+meteors	M IY1 T IY0 ER0 Z
+meter	M IY1 T ER0
+meters	M IY1 T ER0 Z
+mets	M EH1 T S
+metter	M EH1 T ER0
+mi	M IY1
+mia	M IY1 AH0
+mice	M AY1 S
+michael	M AY1 K AH0 L
+michael's	M AY1 K AH0 L Z
+michaels	M AY1 K AH0 L Z
+microphone	M AY1 K R AH0 F OW2 N
+microphones	M AY1 K R OW0 F OW2 N Z
+middle	M IH1 D AH0 L
+middling	M IH1 D AH0 L IH0 NG
+midnight	M IH1 D N AY2 T
+might	M AY1 T
+mightier	M AY1 T IY0 ER0
+mightiest	M AY1 T IY0 AH0 S T
+mightily	M AY1 T AH0 L IY0
+mightn't	M AY1 T AH0 N T
+mighty	M AY1 T IY0
+mild	M AY1 L D
+milder	M AY1 L D ER0
+mildest	M AY1 L D AH0 S T
+mildly	M AY1 L D L IY0
+milk	M IH1 L K
+milked	M IH1 L K T
+milking	M IH1 L K IH0 NG
+milks	M IH1 L K S
+milky	M IH1 L K IY0
+million	M IH1 L Y AH0 N
+millions	M IH1 L Y AH0 N Z
+mind	M AY1 N D
+mind's	M AY1 N D Z
+minded	M AY1 N D AH0 D
+minder	M AY1 N D ER0
+minding	M AY1 N D IH0 NG
+minds	M AY1 N D Z
+mindy	M IH1 N D IY0
+mine	M AY1 N
+mine's	M AY1 N Z
+mined	M AY1 N D
+mineer	M AY1 N ER0
+miner	M AY1 N ER0
+mines	M AY1 N Z
+mining	M AY1 N IH0 NG
+minute	M IH1 N AH0 T
+minute's	M IH1 N AH0 T S
+minutely	M IH1 N AH0 T L IY0
+minutes	M IH1 N AH0 T S
+mirror	M IH1 R ER0
+mirror's	M IH1 R ER0 Z
+mirrored	M IH1 R ER0 D
+mirroring	M IH1 R ER0 IH0 NG
+mirrors	M IH1 R ER0 Z
+miss	M IH1 S
+missed	M IH1 S T
+misses	M IH1 S AH0 Z
+missile	M IH1 S AH0 L
+missile's	M IH1 S AH0 L Z
+missiles	M IH1 S AH0 L Z
+missing	M IH1 S IH0 NG
+missy	M IH1 S IY0
+mister	M IH1 S T ER0
+misters	M IH1 S T ER0 Z
+mistletoe	M IH1 S AH0 L T OW2
+mistress	M IH1 S T R AH0 S
+mistresses	M IH1 S T R AH0 S AH0 Z
+mix	M IH1 K S
+mixed	M IH1 K S T
+mixer	M IH1 K S ER0
+mixers	M IH1 K S ER0 Z
+mixes	M IH1 K S AH0 Z
+mixing	M IH1 K S IH0 NG
+mom	M AA1 M
+mom's	M AA1 M Z
+moment	M OW1 M AH0 N T
+moment's	M OW1 M AH0 N T S
+moments	M OW1 M AH0 N T S
+mommies	M AA1 M IY0 Z
+mommy	M AA1 M IY0
+mommy's	M AA1 M IY0 Z
+moms	M AA1 M Z
+monday	M AH1 N D IY0
+monday's	M AH1 N D IY0 Z
+mondays	M AH1 N D IY0 Z
+money	M AH1 N IY0
+money's	M AH1 N IY0 Z
+moneyed	M AH1 N IY0 D
+moneys	M AH1 N IY0 Z
+monkey	M AH1 NG K IY0
+monkey's	M AH1 NG K IY0 Z
+monkeying	M AH1 NG K IY0 IH0 NG
+monkeys	M AH1 NG K IY0 Z
+monster	M AA1 N S T ER0
+monsters	M AA1 N S T ER0 Z
+month	M AH1 N TH
+month's	M AH1 N TH S
+monthly	M AH1 N TH L IY0
+months	M AH1 N TH S
+moo	M UW1
+mood	M UW1 D
+mooers	M UW1 ER0 Z
+moon	M UW1 N
+moon's	M UW1 N Z
+moonlight	M UW1 N L AY2 T
+moonlighting	M UW1 N L AY2 T IH0 NG
+moons	M UW1 N Z
+moos	M UW1 Z
+more	M AO1 R
+mores	M AO1 R EY2 Z
+morey	M AO1 R IY0
+moring	M AO1 R IH0 NG
+morning	M AO1 R N IH0 NG
+morning's	M AO1 R N IH0 NG Z
+mornings	M AO1 R N IH0 NG Z
+mory	M AO1 R IY0
+moscow	M AA1 S K OW2
+moscow's	M AO1 S K OW2 Z
+most	M OW1 S T
+moster	M OW1 S T ER0
+mostly	M OW1 S T L IY0
+mother	M AH1 DH ER0
+mother's	M AH1 DH ER0 Z
+mothering	M AH1 DH ER0 IH0 NG
+motherly	M AH1 DH ER0 L IY0
+mothers	M AH1 DH ER0 Z
+motor	M OW1 T ER0
+motor's	M OW1 T ER0 Z
+motoring	M OW1 T ER0 IH0 NG
+motors	M OW1 T ER0 Z
+mountain	M AW1 N T AH0 N
+mountain's	M AW1 N T AH0 N Z
+mountains	M AW1 N T AH0 N Z
+mouse	M AW1 S
+mouser	M AW1 Z ER0
+mousy	M AW1 S IY0
+mouth	M AW1 TH
+mouthed	M AW1 DH D
+mouthing	M AW1 DH IH0 NG
+mouths	M AW1 DH Z
+mouthy	M AW1 TH IY0
+move	M UW1 V
+moved	M UW1 V D
+mover	M UW1 V ER0
+moves	M UW1 V Z
+movie	M UW1 V IY0
+movie's	M UW1 V IY0 Z
+movies	M UW1 V IY0 Z
+moving	M UW1 V IH0 NG
+much	M AH1 CH
+music	M Y UW1 Z IH0 K
+music's	M Y UW1 Z IH0 K S
+musics	M Y UW1 Z IH0 K S
+must	M AH1 S T
+mustard	M AH1 S T ER0 D
+mustards	M AH1 S T ER0 D Z
+muster	M AH1 S T ER0
+musters	M AH1 S T ER0 Z
+mustn't	M AH1 S AH0 N T
+musty	M AH1 S T IY0
+my	M AY1
+myself	M AY2 S EH1 L F
+myth	M IH1 TH
+myths	M IH1 TH S
+na	N AA1
+name	N EY1 M
+name's	N EY1 M Z
+named	N EY1 M D
+namely	N EY1 M L IY0
+namer	N EY1 M ER0
+names	N EY1 M Z
+naming	N EY1 M IH0 NG
+narrow	N EH1 R OW0
+narrowed	N EH1 R OW0 D
+narrower	N EH1 R OW0 ER0
+narrowest	N EH1 R OW0 AH0 S T
+narrowing	N EH1 R OW0 IH0 NG
+narrowly	N EH1 R OW0 L IY0
+narrows	N EH1 R OW0 Z
+nastier	N AE1 S T IY0 ER0
+nastiest	N AE1 S T IY0 AH0 S T
+nasty	N AE1 S T IY0
+nation	N EY1 SH AH0 N
+nation's	N EY1 SH AH0 N Z
+nations	N EY1 SH AH0 N Z
+near	N IH1 R
+neared	N IH1 R D
+nearer	N IH1 R ER0
+nearest	N IH1 R AH0 S T
+nearing	N IH1 R IH0 NG
+nearly	N IH1 R L IY0
+nears	N IH1 R Z
+neary	N IH1 R IY0
+neck	N EH1 K
+necked	N EH1 K T
+necker	N EH1 K ER0
+necks	N EH1 K S
+need	N IY1 D
+needed	N IY1 D AH0 D
+needing	N IY1 D IH0 NG
+needn't	N IY1 D AH0 N T
+needs	N IY1 D Z
+needy	N IY1 D IY0
+neighbor	N EY1 B ER0
+neighbor's	N EY1 B ER0 Z
+neighboring	N EY1 B ER0 IH0 NG
+neighborly	N EY1 B ER0 L IY0
+neighbors	N EY1 B ER0 Z
+neon	N IY1 AA0 N
+neons	N IY1 AA2 N Z
+network	N EH1 T W ER2 K
+network's	N EH1 T W ER2 K S
+networked	N EH1 T W ER2 K T
+networking	N EH1 T W ER2 K IH0 NG
+networks	N EH1 T W ER2 K S
+never	N EH1 V ER0
+nevers	N EH1 V ER0 Z
+new	N UW1
+newer	N UW1 ER0
+newest	N UW1 AH0 S T
+newly	N UW1 L IY0
+news	N UW1 Z
+news's	N UW1 Z IH0 Z
+newsy	N UW1 Z IY0
+next	N EH1 K S T
+next's	N EH1 K S T S
+nice	N AY1 S
+nicely	N AY1 S L IY0
+nicer	N AY1 S ER0
+nicest	N AY1 S IH0 S T
+night	N AY1 T
+night's	N AY1 T S
+nighter	N AY1 T ER0
+nighters	N AY1 T ER0 Z
+nightly	N AY1 T L IY0
+nights	N AY1 T S
+nine	N AY1 N
+nine's	N AY1 N Z
+niner	N AY1 N ER0
+nines	N AY1 N Z
+nineteen	N AY1 N T IY1 N
+nineties	N AY1 N T IY0 Z
+ninety	N AY1 N T IY0
+ninety's	N AY1 N T IY0 Z
+ninth	N AY1 N TH
+ninths	N AY1 N TH S
+no	N OW1
+nobodies	N OW1 B AA2 D IY2 Z
+nobody	N OW1 B AA2 D IY2
+nobody's	N OW1 B AA2 D IY2 Z
+noel	N OW0 EH1 L
+noel's	N OW0 EH1 L Z
+noise	N OY1 Z
+noises	N OY1 Z IH0 Z
+noisier	N OY1 Z IY0 ER0
+noisiest	N OY1 Z IY0 AH0 S T
+noisily	N OY1 Z AH0 L IY0
+noisy	N OY1 Z IY0
+none	N AH1 N
+noodle	N UW1 D AH0 L
+noodles	N UW1 D AH0 L Z
+noon	N UW1 N
+noons	N UW1 N Z
+nope	N OW1 P
+nor	N AO1 R
+nord	N AO1 R D
+nored	N AO1 R D
+norred	N AO1 R D
+north	N AO1 R TH
+north's	N AO1 R TH S
+norther	N AO1 R DH ER0
+nose	N OW1 Z
+nosed	N OW1 Z D
+noses	N OW1 Z IH0 Z
+nosing	N OW1 Z IH0 NG
+nosy	N OW1 Z IY0
+not	N AA1 T
+noted	N OW1 T AH0 D
+notes	N OW1 T S
+nothing	N AH1 TH IH0 NG
+nothing's	N AH1 TH IH0 NG Z
+nothings	N AH1 TH IH0 NG Z
+noting	N OW1 T IH0 NG
+nots	N AA1 T S
+notter	N AA1 T ER0
+november	N OW0 V EH1 M B ER0
+november's	N OW0 V EH1 M B ER0 Z
+now	N AW1
+now's	N AW1 Z
+nowhere	N OW1 W EH2 R
+nuclear	N UW1 K L IY0 ER0
+number	N AH1 M B ER0
+number's	N AH1 M B ER0 Z
+numbered	N AH1 M B ER0 D
+numbering	N AH1 M B ER0 IH0 NG
+numbers	N AH1 M B ER0 Z
+o'clock	AH0 K L AA1 K
+obey	OW0 B EY1
+obeyed	OW0 B EY1 D
+obeying	OW0 B EY1 IH0 NG
+obeys	OW0 B EY1 Z
+obsession	AH0 B S EH1 SH AH0 N
+obsessions	AH0 B S EH1 SH AH0 N Z
+ocean	OW1 SH AH0 N
+ocean's	OW1 SH AH0 N Z
+oceans	OW1 SH AH0 N Z
+october	AA0 K T OW1 B ER0
+october's	AA0 K T OW1 B ER0 Z
+of	AH1 V
+off	AO1 F
+off's	AO1 F S
+offer	AO1 F ER0
+offers	AO1 F ER0 Z
+office	AO1 F IH0 S
+office's	AO1 F AH0 S IH0 Z
+officer	AO1 F AH0 S ER0
+offices	AO1 F AH0 S AH0 Z
+offing	AO1 F IH0 NG
+offs	AO1 F S
+often	AO1 F AH0 N
+oftener	AO1 F AH0 N ER0
+oh	OW1
+oil	OY1 L
+oil's	OY1 L Z
+oiled	OY1 L D
+oiler	OY1 L ER0
+oilers	OY1 L ER0 Z
+oiling	OY1 L IH0 NG
+oils	OY1 L Z
+oily	OY1 L IY0
+oink	OY1 NG K
+ok	OW1 K EY1
+okay	OW2 K EY1
+okayed	OW2 K EY1 D
+okays	OW2 K EY1 Z
+old	OW1 L D
+old's	OW1 L D Z
+older	OW1 L D ER0
+oldest	OW1 L D AH0 S T
+olds	OW1 L D Z
+on	AA1 N
+once	W AH1 N S
+one	W AH1 N
+one's	W AH1 N Z
+ones	W AH1 N Z
+oney	OW1 N IY0
+only	OW1 N L IY0
+onto	AA1 N T UW0
+ooh	UW1
+oohs	UW1 Z
+open	OW1 P AH0 N
+opened	OW1 P AH0 N D
+opener	OW1 P AH0 N ER0
+openers	OW1 P AH0 N ER0 Z
+opening	OW1 P AH0 N IH0 NG
+openly	OW1 P AH0 N L IY0
+opens	OW1 P AH0 N Z
+opera	AA1 P R AH0
+opera's	AA1 P R AH0 Z
+operas	AA1 P R AH0 Z
+or	AO1 R
+oracle	AO1 R AH0 K AH0 L
+oracle's	AO1 R AH0 K AH0 L Z
+oracles	AO1 R AH0 K AH0 L Z
+orange	AO1 R AH0 N JH
+oranges	AO1 R AH0 N JH AH0 Z
+orbit	AO1 R B AH0 T
+orbited	AO1 R B AH0 T AH0 D
+orbiter	AO1 R B AH0 T ER0
+orbiters	AO1 R B AH0 T ER0 Z
+orbiting	AO1 R B AH0 T IH0 NG
+orbits	AO1 R B AH0 T S
+order	AO1 R D ER0
+order's	AO1 R D ER0 Z
+ordered	AO1 R D ER0 D
+ordering	AO1 R D ER0 IH0 NG
+orderly	AO1 R D ER0 L IY0
+orders	AO1 R D ER0 Z
+organ	AO1 R G AH0 N
+organs	AO1 R G AH0 N Z
+other	AH1 DH ER0
+other's	AH1 DH ER0 Z
+others	AH1 DH ER0 Z
+ought	AO1 T
+oughtn't	AO1 T AH0 N T
+our	AW1 R
+ours	AW1 R Z
+ourselves	AW0 ER0 S EH1 L V Z
+out	AW1 T
+out's	AW1 T S
+outed	AW1 T AH0 D
+outer	AW1 T ER0
+outing	AW1 T IH0 NG
+outs	AW1 T S
+outside	AW1 T S AY1 D
+outsider	AW0 T S AY1 D ER0
+outsides	AW1 T S AY1 D Z
+over	OW1 V ER0
+overly	OW1 V ER0 L IY0
+overs	OW1 V ER0 Z
+overy	OW1 V ER0 IY0
+owl	AW1 L
+owls	AW1 L Z
+own	OW1 N
+owned	OW1 N D
+owner	OW1 N ER0
+owners	OW1 N ER0 Z
+owning	OW1 N IH0 NG
+owns	OW1 N Z
+page	P EY1 JH
+page's	P EY1 JH IH0 Z
+paged	P EY1 JH D
+pager	P EY1 JH ER0
+pages	P EY1 JH AH0 Z
+pagey	P EY1 JH IY0
+paging	P EY1 JH IH0 NG
+paid	P EY1 D
+pain	P EY1 N
+pained	P EY1 N D
+pains	P EY1 N Z
+paint	P EY1 N T
+painted	P EY1 N T IH0 D
+painter	P EY1 N T ER0
+painters	P EY1 N T ER0 Z
+painting	P EY1 N T IH0 NG
+paints	P EY1 N T S
+pair	P EH1 R
+paired	P EH1 R D
+pairing	P EH1 R IH0 NG
+pairs	P EH1 R Z
+pancake	P AE1 N K EY2 K
+pancaked	P AE1 N K EY2 K T
+pancakes	P AE1 N K EY2 K S
+panther	P AE1 N TH ER0
+panther's	P AE1 N TH ER0 Z
+panthers	P AE1 N TH ER0 Z
+pants	P AE1 N T S
+papa	P AA1 P AH2
+papa's	P AA1 P AA2 Z
+papas	P AA1 P AH0 Z
+papay	P AE1 P EY0
+paper	P EY1 P ER0
+paper's	P EY1 P ER0 Z
+papered	P EY1 P ER0 D
+papering	P EY1 P ER0 IH0 NG
+papers	P EY1 P ER0 Z
+papery	P EY1 P ER0 IY0
+paradise	P EH1 R AH0 D AY2 S
+paralyze	P EH1 R AH0 L AY2 Z
+paralyzed	P EH1 R AH0 L AY2 Z D
+paralyzes	P EH1 R AH0 L AY2 Z IH0 Z
+paralyzing	P EH1 R AH0 L AY2 Z IH0 NG
+paranoid	P EH1 R AH0 N OY2 D
+paris	P EH1 R IH0 S
+paris's	P EH1 R IH0 S IH0 Z
+part	P AA1 R T
+part's	P AA1 R T S
+parted	P AA1 R T IH0 D
+partied	P AA1 R T IY0 D
+parties	P AA1 R T IY0 Z
+parting	P AA1 R T IH0 NG
+partly	P AA1 R T L IY0
+parts	P AA1 R T S
+party	P AA1 R T IY0
+party's	P AA1 R T IY0 Z
+partying	P AA1 R T IY0 IH0 NG
+pass	P AE1 S
+passed	P AE1 S T
+passer	P AE1 S ER0
+passers	P AE1 S ER0 Z
+passes	P AE1 S AH0 Z
+passing	P AE1 S IH0 NG
+passion	P AE1 SH AH0 N
+passions	P AE1 SH AH0 N Z
+past	P AE1 S T
+pasted	P EY1 S T IH0 D
+paster	P AE1 S T ER0
+pastes	P EY1 S T S
+pasting	P EY1 S T IH0 NG
+pasts	P AE1 S T S
+path	P AE1 TH
+paths	P AE1 DH Z
+patience	P EY1 SH AH0 N S
+paul	P AO1 L
+paul's	P AO1 L Z
+paules	P AO1 L Z
+pauling	P AO1 L IH0 NG
+pauls	P AO1 L Z
+pauly	P AO1 L IY0
+pay	P EY1
+payer	P EY1 ER0
+payers	P EY1 ER0 Z
+paying	P EY1 IH0 NG
+pays	P EY1 Z
+peace	P IY1 S
+pen	P EH1 N
+pen's	P EH1 N Z
+pencil	P EH1 N S AH0 L
+penciled	P EH1 N S AH0 L D
+pencils	P EH1 N S AH0 L Z
+penguin	P EH1 NG G W AH0 N
+penguins	P EH1 NG G W AH0 N Z
+penned	P EH1 N D
+penner	P EH1 N ER0
+penning	P EH1 N IH0 NG
+pens	P EH1 N Z
+people	P IY1 P AH0 L
+people's	P IY1 P AH0 L Z
+peopled	P IY1 P AH0 L D
+peoples	P IY1 P AH0 L Z
+perfect	P ER0 F EH1 K T
+perfected	P ER0 F EH1 K T IH0 D
+perfecting	P ER0 F EH1 K T IH0 NG
+perfectly	P ER1 F AH0 K T L IY0
+perhaps	P ER0 HH AE1 P S
+person	P ER1 S AH0 N
+person's	P ER1 S AH0 N Z
+persons	P ER1 S AH0 N Z
+peter	P IY1 T ER0
+peter's	P IY1 T ER0 Z
+petered	P IY1 T ER0 D
+petering	P IY1 T ER0 IH0 NG
+peters	P IY1 T ER0 Z
+petery	P IY1 T ER0 IY0
+phone	F OW1 N
+phone's	F OW1 N Z
+phoned	F OW1 N D
+phones	F OW1 N Z
+phoney	F OW1 N IY0
+phoning	F OW1 N IH0 NG
+phony	F OW1 N IY0
+photo	F OW1 T OW2
+photo's	F OW1 T OW2 Z
+photos	F OW1 T OW2 Z
+piano	P IY0 AE1 N OW0
+piano's	P IY0 AE1 N OW0 Z
+pianos	P IY0 AE1 N OW0 Z
+pick	P IH1 K
+picked	P IH1 K T
+picker	P IH1 K ER0
+pickers	P IH1 K ER0 Z
+picking	P IH1 K IH0 NG
+pickle	P IH1 K AH0 L
+pickled	P IH1 K AH0 L D
+pickler	P IH1 K AH0 L ER0
+pickles	P IH1 K AH0 L Z
+pickling	P IH1 K L IH0 NG
+picks	P IH1 K S
+picky	P IH1 K IY0
+picture	P IH1 K CH ER0
+picture's	P IH1 K CH ER0 Z
+pictured	P IH1 K CH ER0 D
+pictures	P IH1 K CH ER0 Z
+picturing	P IH1 K CH ER0 IH0 NG
+pie	P AY1
+piece	P IY1 S
+pieced	P IY1 S T
+pieces	P IY1 S AH0 Z
+piecing	P IY1 S IH0 NG
+pied	P AY1 D
+pier	P IH1 R
+pies	P AY1 Z
+pig	P IH1 G
+pig's	P IH1 G Z
+pigs	P IH1 G Z
+pink	P IH1 NG K
+pinker	P IH1 NG K ER0
+pinkest	P IH1 NG K IH0 S T
+pinks	P IH1 NG K S
+pinky	P IH1 NG K IY0
+pirate	P AY1 R AH0 T
+pirate's	P AY1 R AH0 T S
+pirated	P AY1 R AH0 T IH0 D
+pirates	P AY1 R AH0 T S
+pirating	P AY1 R AH0 T IH0 NG
+pizza	P IY1 T S AH0
+pizza's	P IY1 T S AH0 Z
+pizzas	P IY1 T S AH0 Z
+place	P L EY1 S
+place's	P L EY1 S IH0 Z
+placed	P L EY1 S T
+placer	P L AE1 S ER0
+places	P L EY1 S AH0 Z
+placing	P L EY1 S IH0 NG
+plan	P L AE1 N
+plan's	P L AE1 N Z
+plane	P L EY1 N
+plane's	P L EY1 N Z
+planed	P L EY1 N D
+planer	P L EY1 N ER0
+planers	P L EY1 N ER0 Z
+planes	P L EY1 N Z
+planet	P L AE1 N AH0 T
+planet's	P L AE1 N AH0 T S
+planets	P L AE1 N AH0 T S
+planned	P L AE1 N D
+planner	P L AE1 N ER0
+planning	P L AE1 N IH0 NG
+plans	P L AE1 N Z
+plastic	P L AE1 S T IH0 K
+plastics	P L AE1 S T IH0 K S
+play	P L EY1
+play's	P L EY1 Z
+played	P L EY1 D
+player	P L EY1 ER0
+player's	P L EY1 ER0 Z
+players	P L EY1 ER0 Z
+playing	P L EY1 IH0 NG
+plays	P L EY1 Z
+please	P L IY1 Z
+pleased	P L IY1 Z D
+pleaser	P L IY1 Z ER0
+pleases	P L IY1 Z IH0 Z
+pleasing	P L IY1 Z IH0 NG
+pleasure	P L EH1 ZH ER0
+pleasures	P L EH1 ZH ER0 Z
+pocket	P AA1 K AH0 T
+pocketed	P AA1 K AH0 T IH0 D
+pocketing	P AA1 K AH0 T IH0 NG
+pockets	P AA1 K AH0 T S
+point	P OY1 N T
+point's	P OY1 N T S
+pointed	P OY1 N T IH0 D
+pointer	P OY1 N T ER0
+pointers	P OY1 N T ER0 Z
+pointing	P OY1 N T IH0 NG
+points	P OY1 N T S
+pointy	P OY1 N T IY0
+poison	P OY1 Z AH0 N
+poisoned	P OY1 Z AH0 N D
+poisoning	P OY1 Z AH0 N IH0 NG
+poisons	P OY1 Z AH0 N Z
+pole	P OW1 L
+poles	P OW1 L Z
+poley	P OW1 L IY0
+poling	P OW1 L IH0 NG
+polite	P AH0 L AY1 T
+politely	P AH0 L AY1 T L IY0
+polites	P AH0 L AY1 T S
+polity	P AA1 L AH0 T IY0
+poly	P AA1 L IY0
+poor	P UW1 R
+poor's	P UW1 R Z
+poorer	P UW1 R ER0
+poorest	P UW1 R IH0 S T
+poorly	P UW1 R L IY0
+poors	P UW1 R Z
+popcorn	P AA1 P K AO2 R N
+possession	P AH0 Z EH1 SH AH0 N
+possessions	P AH0 Z EH1 SH AH0 N Z
+potato	P AH0 T EY1 T OW2
+potatoes	P AH0 T EY1 T OW0 Z
+pound	P AW1 N D
+pound's	P AW1 N D Z
+pounded	P AW1 N D IH0 D
+pounder	P AW1 N D ER0
+pounders	P AW1 N D ER0 Z
+pounding	P AW1 N D IH0 NG
+pounds	P AW1 N D Z
+pour	P AO1 R
+poured	P AO1 R D
+pouring	P AO1 R IH0 NG
+pours	P AO1 R Z
+power	P AW1 ER0
+power's	P AW1 ER0 Z
+powered	P AW1 ER0 D
+powering	P AW1 ER0 IH0 NG
+powers	P AW1 ER0 Z
+praise	P R EY1 Z
+praised	P R EY1 Z D
+praises	P R EY1 Z AH0 Z
+praising	P R EY1 Z IH0 NG
+pray	P R EY1
+prayed	P R EY1 D
+prayer	P R EH1 R
+prayers	P R EH1 R Z
+praying	P R EY1 IH0 NG
+prays	P R EY1 Z
+present	P R EH1 Z AH0 N T
+presented	P R IY0 Z EH1 N T IH0 D
+presenter	P R EH1 Z AH0 N T ER0
+presenters	P R EH1 Z AH0 N T ER0 Z
+presenting	P R IH0 Z EH1 N T IH0 NG
+presently	P R EH1 Z AH0 N T L IY0
+presents	P R EH1 Z AH0 N T S
+prettier	P R IH1 T IY0 ER0
+pretties	P R IH1 T IY0 Z
+prettiest	P R IH1 T IY0 AH0 S T
+pretty	P R IH1 T IY0
+priceless	P R AY1 S L AH0 S
+pride	P R AY1 D
+prided	P R AY1 D IH0 D
+prides	P R AY1 D Z
+prince	P R IH1 N S
+prince's	P R IH1 N S IH0 Z
+princely	P R IH1 N S L IY0
+princes	P R IH1 N S AH0 Z
+princess	P R IH1 N S EH0 S
+princess's	P R IH1 N S EH0 S IH0 Z
+princesses	P R IH1 N S EH0 S IH0 Z
+print	P R IH1 N T
+printed	P R IH1 N T IH0 D
+printer	P R IH1 N T ER0
+printers	P R IH1 N T ER0 Z
+printing	P R IH1 N T IH0 NG
+prints	P R IH1 N T S
+printy	P R IH1 N T IY0
+prison	P R IH1 Z AH0 N
+prison's	P R IH1 Z AH0 N Z
+prisoned	P R IH1 Z AH0 N D
+prisoner	P R IH1 Z AH0 N ER0
+prisoner's	P R IH1 Z AH0 N ER0 Z
+prisoners	P R IH1 Z AH0 N ER0 Z
+prisons	P R IH1 Z AH0 N Z
+prize	P R AY1 Z
+prized	P R AY1 Z D
+prizes	P R AY1 Z AH0 Z
+probably	P R AA1 B AH0 B L IY2
+problem	P R AA1 B L AH0 M
+problem's	P R AA1 B L AH0 M Z
+problems	P R AA1 B L AH0 M Z
+processor	P R AA1 S EH2 S ER0
+processor's	P R AA1 S EH2 S ER0 Z
+processors	P R AA1 S EH2 S ER0 Z
+program	P R OW1 G R AE2 M
+program's	P R OW1 G R AE2 M Z
+programing	P R OW1 G R AE2 M IH0 NG
+programmed	P R OW1 G R AE2 M D
+programmer	P R OW1 G R AE2 M ER0
+programming	P R OW1 G R AE2 M IH0 NG
+programs	P R OW1 G R AE2 M Z
+promise	P R AA1 M AH0 S
+promised	P R AA1 M AH0 S T
+promises	P R AA1 M AH0 S AH0 Z
+promising	P R AA1 M AH0 S IH0 NG
+prophet	P R AA1 F AH0 T
+prophets	P R AA1 F AH0 T S
+pull	P UH1 L
+pulled	P UH1 L D
+puller	P UH1 L ER0
+pulling	P UH1 L IH0 NG
+pulls	P UH1 L Z
+pumpkin	P AH1 M P K IH0 N
+pumpkins	P AH1 M P K AH0 N Z
+puppet	P AH1 P AH0 T
+puppets	P AH1 P AH0 T S
+puppies	P AH1 P IY0 Z
+puppy	P AH1 P IY0
+purple	P ER1 P AH0 L
+purples	P ER1 P AH0 L Z
+push	P UH1 SH
+pushed	P UH1 SH T
+pusher	P UH1 SH ER0
+pushers	P UH1 SH ER0 Z
+pushes	P UH1 SH AH0 Z
+pushing	P UH1 SH IH0 NG
+pushy	P UH1 SH IY0
+put	P UH1 T
+putes	P Y UW1 T S
+puts	P UH1 T S
+putted	P AH1 T IH0 D
+putter	P AH1 T ER0
+putting	P AH1 T IH0 NG
+quack	K W AE1 K
+quacks	K W AE1 K S
+queen	K W IY1 N
+queen's	K W IY1 N Z
+queener	K W IY1 N ER0
+queens	K W IY1 N Z
+question	K W EH1 S CH AH0 N
+question's	K W EH1 S CH AH0 N Z
+questioned	K W EH1 S CH AH0 N D
+questioner	K W EH1 S CH AH0 N ER0
+questioners	K W EH1 S CH AH0 N ER0 Z
+questioning	K W EH1 S CH AH0 N IH0 NG
+questions	K W EH1 S CH AH0 N Z
+quick	K W IH1 K
+quicker	K W IH1 K ER0
+quickest	K W IH1 K IH0 S T
+quickly	K W IH1 K L IY0
+quiet	K W AY1 AH0 T
+quieted	K W AY1 AH0 T IH0 D
+quieter	K W AY1 AH0 T ER0
+quietest	K W AY1 AH0 T AH0 S T
+quieting	K W AY1 AH0 T IH0 NG
+quietly	K W AY1 AH0 T L IY0
+quiets	K W AY1 AH0 T S
+quite	K W AY1 T
+rabbit	R AE1 B AH0 T
+rabbits	R AE1 B AH0 T S
+race	R EY1 S
+race's	R EY1 S IH0 Z
+raced	R EY1 S T
+racer	R EY1 S ER0
+races	R EY1 S AH0 Z
+racey	R EY1 S IY0
+racing	R EY1 S IH0 NG
+racy	R EY1 S IY0
+radio	R EY1 D IY0 OW2
+radio's	R EY1 D IY0 OW2 Z
+radioactive	R EY2 D IY0 OW0 AE1 K T IH0 V
+radioed	R EY1 D IY0 OW2 D
+radios	R EY1 D IY0 OW2 Z
+rage	R EY1 JH
+raged	R EY1 JH D
+rager	R EY1 G ER0
+rages	R EY1 JH IH0 Z
+raging	R EY1 JH IH0 NG
+railroad	R EY1 L R OW2 D
+railroad's	R EY1 L R OW2 D Z
+railroaded	R EY1 L R OW2 D IH0 D
+railroading	R EY1 L R OW2 D IH0 NG
+railroads	R EY1 L R OW2 D Z
+railway	R EY1 L W EY2
+railway's	R EY1 L W EY2 Z
+railways	R EY1 L W EY2 Z
+rain	R EY1 N
+rainbow	R EY1 N B OW2
+rainbows	R EY1 N B OW2 Z
+rained	R EY1 N D
+rainer	R EY1 N ER0
+raines	R EY1 N Z
+raining	R EY1 N IH0 NG
+rains	R EY1 N Z
+rainy	R EY1 N IY0
+ran	R AE1 N
+rand	R AE1 N D
+ranes	R EY1 N Z
+rang	R AE1 NG
+ranged	R EY1 N JH D
+ranger	R EY1 N JH ER0
+rangers	R EY1 N JH ER0 Z
+ranges	R EY1 N JH AH0 Z
+ranging	R EY1 N JH IH0 NG
+rangy	R EY1 N JH IY0
+rans	R AE1 N Z
+re	R EY1
+reach	R IY1 CH
+reached	R IY1 CH T
+reaches	R IY1 CH AH0 Z
+reaching	R IY1 CH IH0 NG
+read	R EH1 D
+read's	R IY1 D Z
+reader	R IY1 D ER0
+readers	R IY1 D ER0 Z
+readied	R EH1 D IY0 D
+readier	R EH1 D IY0 ER0
+readies	R EH1 D IY0 Z
+readily	R EH1 D AH0 L IY0
+reading	R IY1 D IH0 NG
+readinger	R EH1 D IH0 NG ER0
+readings	R IY1 D IH0 NG Z
+reads	R IY1 D Z
+ready	R EH1 D IY0
+readying	R EH1 D IY0 IH0 NG
+real	R IY1 L
+realize	R IY1 AH0 L AY2 Z
+realized	R IY1 AH0 L AY2 Z D
+realizes	R IY1 AH0 L AY2 Z IH0 Z
+realizing	R IY1 AH0 L AY2 Z IH0 NG
+really	R IH1 L IY0
+reason	R IY1 Z AH0 N
+reasoned	R IY1 Z AH0 N D
+reasoner	R IY1 Z AH0 N ER0
+reasoning	R IY1 Z AH0 N IH0 NG
+reasons	R IY1 Z AH0 N Z
+rebel	R EH1 B AH0 L
+rebel's	R EH1 B AH0 L Z
+rebels	R EH1 B AH0 L Z
+recognize	R EH1 K AH0 G N AY2 Z
+recognized	R EH1 K AH0 G N AY2 Z D
+recognizes	R EH1 K AH0 G N AY2 Z AH0 Z
+recognizing	R EH1 K AH0 G N AY2 Z IH0 NG
+red	R EH1 D
+redd	R EH1 D
+redder	R EH1 D ER0
+reddest	R EH1 D IH0 S T
+redding	R EH1 D IH0 NG
+reder	R EH1 D ER0
+reding	R IY1 D IH0 NG
+reds	R EH1 D Z
+reindeer	R EY1 N D IH2 R
+remember	R IH0 M EH1 M B ER0
+remembered	R IH0 M EH1 M B ER0 D
+remembering	R IH0 M EH1 M B ER0 IH0 NG
+remembers	R IH0 M EH1 M B ER0 Z
+rest	R EH1 S T
+rested	R EH1 S T AH0 D
+rester	R EH1 S T ER0
+resting	R EH1 S T IH0 NG
+restless	R EH1 S T L AH0 S
+restlessly	R EH1 S T L AH0 S L IY0
+rests	R EH1 S T S
+return	R IH0 T ER1 N
+returned	R IH0 T ER1 N D
+returning	R IH0 T ER1 N IH0 NG
+returns	R IH0 T ER1 N Z
+revenge	R IY0 V EH1 N JH
+revolution	R EH2 V AH0 L UW1 SH AH0 N
+revolution's	R EH2 V AH0 L UW1 SH AH0 N Z
+revolutions	R EH2 V AH0 L UW1 SH AH0 N Z
+rhapsody	R AE1 P S AH0 D IY0
+rhythm	R IH1 DH AH0 M
+rhythms	R IH1 DH AH0 M Z
+rice	R AY1 S
+rice's	R AY1 S IH0 Z
+rich	R IH1 CH
+rich's	R IH1 CH IH0 Z
+richer	R IH1 CH ER0
+riches	R IH1 CH AH0 Z
+richest	R IH1 CH AH0 S T
+richly	R IH1 CH L IY0
+ridden	R IH1 D AH0 N
+ride	R AY1 D
+rider	R AY1 D ER0
+rides	R AY1 D Z
+riding	R AY1 D IH0 NG
+right	R AY1 T
+right's	R AY1 T S
+righted	R AY1 T IH0 D
+righter	R AY1 T ER0
+rightly	R AY1 T L IY0
+rights	R AY1 T S
+righty	R AY1 T IY0
+ring	R IH1 NG
+ring's	R IH1 NG Z
+ringed	R IH1 NG D
+ringer	R IH1 NG ER0
+ringers	R IH1 NG ER0 Z
+ringing	R IH1 NG IH0 NG
+rings	R IH1 NG Z
+riot	R AY1 AH0 T
+rioted	R AY1 AH0 T IH0 D
+rioter	R AY1 AH0 T ER0
+rioters	R AY1 AH0 T ER0 Z
+rioting	R AY1 AH0 T IH0 NG
+riots	R AY1 AH0 T S
+rise	R AY1 Z
+risen	R IH1 Z AH0 N
+riser	R AY1 Z ER0
+rises	R AY1 Z AH0 Z
+rising	R AY1 Z IH0 NG
+risinger	R AY1 Z IH0 NG ER0
+river	R IH1 V ER0
+river's	R IH1 V ER0 Z
+rivers	R IH1 V ER0 Z
+road	R OW1 D
+road's	R OW1 D Z
+roades	R OW1 D Z
+roads	R OW1 D Z
+roady	R OW1 D IY0
+robot	R OW1 B AA2 T
+robot's	R OW1 B AA2 T S
+robots	R OW1 B AA2 T S
+rock	R AA1 K
+rock's	R AA1 K S
+rocked	R AA1 K T
+rocker	R AA1 K ER0
+rockers	R AA1 K ER0 Z
+rocket	R AA1 K AH0 T
+rocket's	R AA1 K AH0 T S
+rocketed	R AA1 K AH0 T IH0 D
+rocketing	R AA1 K AH0 T IH0 NG
+rockets	R AA1 K AH0 T S
+rocking	R AA1 K IH0 NG
+rocks	R AA1 K S
+rocky	R AA1 K IY0
+rode	R OW1 D
+roder	R OW1 D ER0
+rodes	R OW1 D Z
+rody	R OW1 D IY0
+roll	R OW1 L
+roll's	R OW1 L Z
+rolled	R OW1 L D
+roller	R OW1 L ER0
+rollers	R OW1 L ER0 Z
+rolling	R OW1 L IH0 NG
+rollinger	R OW1 L IH0 NG ER0
+rollings	R OW1 L IH0 NG Z
+rolls	R OW1 L Z
+rolly	R OW1 L IY0
+romance	R OW0 M AE1 N S
+romances	R OW0 M AE1 N S IH0 Z
+romancing	R OW0 M AE1 N S IH0 NG
+roof	R UW1 F
+roofed	R UW1 F T
+roofer	R UW1 F ER0
+roofers	R UW1 F ER0 Z
+roofing	R UW1 F IH0 NG
+roofs	R UW1 F S
+room	R UW1 M
+room's	R UW1 M Z
+rooming	R UW1 M IH0 NG
+rooms	R UW1 M Z
+roomy	R UW1 M IY0
+rooster	R UW1 S T ER0
+roosters	R UW1 S T ER0 Z
+rose	R OW1 Z
+rose's	R OW1 Z IH0 Z
+roser	R OW1 Z ER0
+roses	R OW1 Z IH0 Z
+rosey	R OW1 Z IY0
+rosing	R OW1 Z IH0 NG
+rosy	R OW1 Z IY0
+rough	R AH1 F
+rough's	R AH1 F S
+roughed	R AH1 F T
+rougher	R AH1 F ER0
+roughest	R AH1 F AH0 S T
+roughing	R AH1 F IH0 NG
+roughly	R AH1 F L IY0
+round	R AW1 N D
+round's	R AW1 N D Z
+rounded	R AW1 N D AH0 D
+rounder	R AW1 N D ER0
+rounding	R AW1 N D IH0 NG
+roundly	R AW1 N D L IY0
+rounds	R AW1 N D Z
+roundy	R AW1 N D IY0
+row	R OW1
+row's	R OW1 Z
+rowed	R OW1 D
+rower	R OW1 ER0
+rowes	R OW1 Z
+rowing	R OW1 IH0 NG
+rowly	R OW1 L IY0
+rows	R OW1 Z
+rubber	R AH1 B ER0
+rubbers	R AH1 B ER0 Z
+rubbery	R AH1 B ER0 IY0
+rude	R UW1 D
+rudely	R UW1 D L IY0
+ruder	R UW1 D ER0
+rudest	R UW1 D AH0 S T
+ruding	R UW1 D IH0 NG
+rudolph	R UW1 D AO0 L F
+rudy	R UW1 D IY0
+rule	R UW1 L
+rule's	R UW1 L Z
+ruled	R UW1 L D
+ruler	R UW1 L ER0
+rules	R UW1 L Z
+ruley	R UW1 L IY0
+ruling	R UW1 L IH0 NG
+rum	R AH1 M
+rumble	R AH1 M B AH0 L
+rumbled	R AH1 M B AH0 L D
+rumbles	R AH1 M B AH0 L Z
+rumbley	R AH1 M B L IY0
+rumbling	R AH1 M B AH0 L IH0 NG
+rumer	R UW1 M ER0
+rums	R AH1 M Z
+run	R AH1 N
+run's	R AH1 N Z
+runaway	R AH1 N AH0 W EY2
+runaways	R AH1 N AH0 W EY2 Z
+rund	R AH1 N D
+runes	R UW1 N Z
+rung	R AH1 NG
+rungs	R AH1 NG Z
+runner	R AH1 N ER0
+running	R AH1 N IH0 NG
+runs	R AH1 N Z
+russia	R AH1 SH AH0
+russia's	R AH1 SH AH0 Z
+rust	R AH1 S T
+rust's	R AH1 S T S
+rusted	R AH1 S T IH0 D
+rustier	R AH1 S T IY0 ER0
+rustiest	R AH1 S T IY0 AH0 S T
+rusting	R AH1 S T IH0 NG
+rusts	R AH1 S T S
+rusty	R AH1 S T IY0
+rusty's	R AH1 S T IY0 Z
+rustys	R AH1 S T IY0 Z
+sacred	S EY1 K R AH0 D
+sad	S AE1 D
+sadder	S AE1 D ER0
+saddest	S AE1 D AH0 S T
+saddle	S AE1 D AH0 L
+saddled	S AE1 D AH0 L D
+saddler	S AE1 D AH0 L ER0
+saddles	S AE1 D AH0 L Z
+saddling	S AE1 D AH0 L IH0 NG
+sader	S EY1 D ER0
+sadly	S AE1 D L IY0
+said	S EH1 D
+sail	S EY1 L
+sailed	S EY1 L D
+sailer	S EY1 L ER0
+sailing	S EY1 L IH0 NG
+sailor	S EY1 L ER0
+sailor's	S EY1 L ER0 Z
+sailors	S EY1 L ER0 Z
+sails	S EY1 L Z
+salt	S AO1 L T
+salted	S AO1 L T IH0 D
+salter	S AO1 L T ER0
+salters	S AO1 L T ER0 Z
+salting	S AO1 L T IH0 NG
+salts	S AO1 L T S
+salty	S AO1 L T IY0
+salvation	S AE0 L V EY1 SH AH0 N
+same	S EY1 M
+same's	S EY1 M Z
+sameer	S AA2 M IH1 R
+sames	S EY1 M Z
+sand	S AE1 N D
+sand's	S AE1 N D Z
+sanded	S AE1 N D IH0 D
+sander	S AE1 N D ER0
+sanders	S AE1 N D ER0 Z
+sanding	S AE1 N D IH0 NG
+sandman	S AE1 N D M AE2 N
+sands	S AE1 N D Z
+sandwich	S AE1 N D W IH0 CH
+sandwiched	S AE1 N D W IH2 CH T
+sandwiches	S AE1 N D W IH0 CH IH0 Z
+sandy	S AE1 N D IY0
+sang	S AE1 NG
+sanger	S AE1 NG ER0
+santa	S AE1 N T AH0
+santa's	S AE1 N T AH0 Z
+santas	S AE1 N T AH0 S
+sat	S AE1 T
+sated	S EY1 T IH0 D
+satellite	S AE1 T AH0 L AY2 T
+satellite's	S AE1 T AH0 L AY2 T S
+satellites	S AE1 T AH0 L AY2 T S
+sater	S AE1 T ER0
+sates	S EY1 T S
+satisfaction	S AE2 T AH0 S F AE1 K SH AH0 N
+satisfactions	S AE2 T AH0 S F AE1 K SH AH0 N Z
+satter	S AE1 T ER0
+saturday	S AE1 T ER0 D IY0
+saturday's	S AE1 T ER0 D IY0 Z
+saturdays	S AE1 T ER0 D IY0 Z
+saturn	S AE1 T ER0 N
+saturn's	S AE1 T ER0 N Z
+saturns	S AE1 T ER0 N Z
+sausage	S AO1 S AH0 JH
+sausages	S AO1 S IH0 JH IH0 Z
+save	S EY1 V
+save's	S EY1 V Z
+saved	S EY1 V D
+savely	S EY1 V L IY0
+saver	S EY1 V ER0
+saves	S EY1 V Z
+saving	S EY1 V IH0 NG
+saw	S AO1
+sawed	S AO1 D
+sawing	S AO1 IH0 NG
+saws	S AO1 Z
+saxophone	S AE1 K S AH0 F OW2 N
+saxophones	S AE1 K S AH0 F OW2 N Z
+say	S EY1
+sayed	S AA2 Y EH1 D
+sayer	S EY1 ER0
+sayers	S EY1 ER0 Z
+saying	S EY1 IH0 NG
+says	S EH1 Z
+scan	S K AE1 N
+scanned	S K AE1 N D
+scanner	S K AE1 N ER0
+scanning	S K AE1 N IH0 NG
+scans	S K AE1 N Z
+scare	S K EH1 R
+scared	S K EH1 R D
+scares	S K EH1 R Z
+scarier	S K EH1 R IY0 ER0
+scariest	S K EH1 R IY0 AH0 S T
+scaring	S K EH1 R IH0 NG
+scary	S K EH1 R IY0
+school	S K UW1 L
+school's	S K UW1 L Z
+schooled	S K UW1 L D
+schooler	S K UW1 L ER0
+schoolers	S K UW1 L ER0 Z
+schooling	S K UW1 L IH0 NG
+schools	S K UW1 L Z
+scorpion	S K AO1 R P IY0 AH0 N
+scorpions	S K AO1 R P IY0 AH0 N Z
+scream	S K R IY1 M
+screamed	S K R IY1 M D
+screamer	S K R IY1 M ER0
+screamers	S K R IY1 M ER0 Z
+screaming	S K R IY1 M IH0 NG
+screams	S K R IY1 M Z
+screen	S K R IY1 N
+screened	S K R IY1 N D
+screener	S K R IY1 N ER0
+screeners	S K R IY1 N ER0 Z
+screening	S K R IY1 N IH0 NG
+screens	S K R IY1 N Z
+sea	S IY1
+sea's	S IY1 Z
+sealy	S IY1 L IY0
+seas	S IY1 Z
+season	S IY1 Z AH0 N
+season's	S IY1 Z AH0 N Z
+seasoned	S IY1 Z AH0 N D
+seasoning	S IY1 Z AH0 N IH0 NG
+seasons	S IY1 Z AH0 N Z
+seay	S EY1
+second	S EH1 K AH0 N D
+second's	S EH1 K AH0 N D Z
+seconded	S EH1 K AH0 N D IH0 D
+secondly	S EH1 K AH0 N D L IY0
+seconds	S EH1 K AH0 N D Z
+secret	S IY1 K R AH0 T
+secret's	S IY1 K R AH0 T S
+secreted	S AH0 K R IY1 T IH0 D
+secretly	S IY1 K R IH0 T L IY0
+secrets	S IY1 K R AH0 T S
+see	S IY1
+seed	S IY1 D
+seeing	S IY1 IH0 NG
+seek	S IY1 K
+seeker	S IY1 K ER0
+seekers	S IY1 K ER0 Z
+seeking	S IY1 K IH0 NG
+seeks	S IY1 K S
+seely	S IY1 L IY0
+seem	S IY1 M
+seemed	S IY1 M D
+seeming	S IY1 M IH0 NG
+seems	S IY1 M Z
+seen	S IY1 N
+seer	S IY1 R
+sees	S IY1 Z
+sell	S EH1 L
+seller	S EH1 L ER0
+sellers	S EH1 L ER0 Z
+selling	S EH1 L IH0 NG
+sells	S EH1 L Z
+send	S EH1 N D
+sender	S EH1 N D ER0
+senders	S EH1 N D ER0 Z
+sending	S EH1 N D IH0 NG
+sends	S EH1 N D Z
+sensation	S EH0 N S EY1 SH AH0 N
+sensations	S EH0 N S EY1 SH AH0 N Z
+sensor	S EH1 N S ER0
+sensor's	S EH1 N S ER0 Z
+sensors	S EH1 N S ER0 Z
+sensory	S EH1 N S ER0 IY0
+sent	S EH1 N T
+senter	S EH1 N T ER0
+senters	S EH1 N T ER0 Z
+senty	S EH1 N T IY0
+september	S EH0 P T EH1 M B ER0
+september's	S EH0 P T EH1 M B ER0 Z
+servant	S ER1 V AH0 N T
+servants	S ER1 V AH0 N T S
+server	S ER1 V ER0
+servers	S ER1 V ER0 Z
+set	S EH1 T
+sets	S EH1 T S
+setter	S EH1 T ER0
+setting	S EH1 T IH0 NG
+seven	S EH1 V AH0 N
+seven's	S EH1 V AH0 N Z
+sevens	S EH1 V AH0 N Z
+seventeen	S EH1 V AH0 N T IY1 N
+seventeens	S EH1 V AH0 N T IY2 N Z
+seventh	S EH1 V AH0 N TH
+sevenths	S EH1 V AH0 N TH S
+seventies	S EH1 V AH0 N T IY0 Z
+seventy	S EH1 V AH0 N T IY0
+seventy's	S EH1 V AH0 N T IY0 Z
+several	S EH1 V R AH0 L
+severally	S EH1 V R AH0 L IY0
+shadow	SH AE1 D OW2
+shadowed	SH AE1 D OW0 D
+shadowing	SH AE1 D OW0 IH0 NG
+shadows	SH AE1 D OW2 Z
+shadowy	SH AE1 D OW0 IY0
+shake	SH EY1 K
+shaker	SH EY1 K ER0
+shakes	SH EY1 K S
+shaking	SH EY1 K IH0 NG
+shaky	SH EY1 K IY0
+shall	SH AE1 L
+shall's	SH AE1 L Z
+shame	SH EY1 M
+shamed	SH EY1 M D
+shames	SH EY1 M Z
+shaming	SH EY1 M IH0 NG
+share	SH EH1 R
+share's	SH EH1 R Z
+shared	SH EH1 R D
+sharer	SH EH1 R ER0
+shares	SH EH1 R Z
+sharing	SH EH1 R IH0 NG
+shark	SH AA1 R K
+sharking	SH AA1 R K IH0 NG
+sharks	SH AA1 R K S
+sharp	SH AA1 R P
+sharp's	SH AA1 R P S
+sharper	SH AA1 R P ER0
+sharpest	SH AA1 R P AH0 S T
+sharply	SH AA1 R P L IY0
+sharps	SH AA1 R P S
+sharpy	SH AA1 R P IY0
+she	SH IY1
+she'd	SH IY1 D
+she'll	SH IY1 L
+she's	SH IY1 Z
+shed	SH EH1 D
+sheep	SH IY1 P
+sheep's	SH IY1 P S
+sheeps	SH IY1 P S
+sheer	SH IH1 R
+sher	SH ER1
+shine	SH AY1 N
+shined	SH AY1 N D
+shiner	SH AY1 N ER0
+shines	SH AY1 N Z
+shing	SH IH1 NG
+shining	SH AY1 N IH0 NG
+shiny	SH AY1 N IY0
+ship	SH IH1 P
+ship's	SH IH1 P S
+shipes	SH AY1 P S
+shipped	SH IH1 P T
+shipper	SH IH1 P ER0
+shipping	SH IH1 P IH0 NG
+ships	SH IH1 P S
+shirt	SH ER1 T
+shirted	SH ER1 T IH0 D
+shirting	SH ER1 T IH0 NG
+shirts	SH ER1 T S
+shoe	SH UW1
+shoe's	SH UW1 Z
+shoes	SH UW1 Z
+shone	SH OW1 N
+shoney	SH OW1 N IY0
+shook	SH UH1 K
+shoot	SH UW1 T
+shooter	SH UW1 T ER0
+shooters	SH UW1 T ER0 Z
+shooting	SH UW1 T IH0 NG
+shoots	SH UW1 T S
+shop	SH AA1 P
+shop's	SH AA1 P S
+shopped	SH AA1 P T
+shopper	SH AA1 P ER0
+shopping	SH AA1 P IH0 NG
+shops	SH AA1 P S
+short	SH AO1 R T
+shorted	SH AO1 R T IH0 D
+shorter	SH AO1 R T ER0
+shortest	SH AO1 R T IH0 S T
+shorting	SH AO1 R T IH0 NG
+shortly	SH AO1 R T L IY0
+shorts	SH AO1 R T S
+shorty	SH AO1 R T IY0
+shot	SH AA1 T
+shots	SH AA1 T S
+should	SH UH1 D
+shoulder	SH OW1 L D ER0
+shouldered	SH OW1 L D ER0 D
+shouldering	SH OW1 L D ER0 IH0 NG
+shoulders	SH OW1 L D ER0 Z
+shouldn't	SH UH1 D AH0 N T
+shout	SH AW1 T
+shouted	SH AW1 T IH0 D
+shouting	SH AW1 T IH0 NG
+shouts	SH AW1 T S
+show	SH OW1
+show's	SH OW1 Z
+showed	SH OW1 D
+shower	SH AW1 ER0
+showers	SH AW1 ER0 Z
+showing	SH OW1 IH0 NG
+shown	SH OW1 N
+shows	SH OW1 Z
+showy	SH OW1 IY0
+shuffle	SH AH1 F AH0 L
+shuffled	SH AH1 F AH0 L D
+shuffler	SH AH1 F AH0 L ER0
+shuffles	SH AH1 F AH0 L Z
+shuffling	SH AH1 F L IH0 NG
+shut	SH AH1 T
+shutes	SH UW1 T S
+shuts	SH AH1 T S
+shutter	SH AH1 T ER0
+shutting	SH AH1 T IH0 NG
+shy	SH AY1
+sick	S IH1 K
+sicker	S IH1 K ER0
+sickest	S IH1 K AH0 S T
+sickly	S IH1 K L IY0
+side	S AY1 D
+side's	S AY1 D Z
+sided	S AY1 D IH0 D
+sider	S AY1 D ER0
+sides	S AY1 D Z
+sidey	S AY1 D IY0
+siding	S AY1 D IH0 NG
+sigh	S AY1
+sighed	S AY1 D
+sighing	S AY1 IH0 NG
+sighs	S AY1 Z
+sign	S AY1 N
+sign's	S AY1 N Z
+signal	S IH1 G N AH0 L
+signal's	S IH1 G N AH0 L Z
+signaled	S IH1 G N AH0 L D
+signaling	S IH1 G N AH0 L IH0 NG
+signals	S IH1 G N AH0 L Z
+signed	S AY1 N D
+signer	S AY1 N ER0
+signers	S AY1 N ER0 Z
+signing	S AY1 N IH0 NG
+signs	S AY1 N Z
+silence	S AY1 L AH0 N S
+silenced	S AY1 L AH0 N S T
+silencer	S AY1 L AH0 N S ER2
+silences	S AY1 L AH0 N S IH0 Z
+silencing	S AY1 L AH0 N S IH0 NG
+silent	S AY1 L AH0 N T
+silently	S AY1 L AH0 N T L IY0
+sillier	S IH1 L IY0 ER0
+silliest	S IH1 L IY0 AH0 S T
+silly	S IH1 L IY0
+silver	S IH1 L V ER0
+silver's	S IH1 L V ER0 Z
+silvers	S IH1 L V ER0 Z
+silvery	S IH1 L V ER0 IY0
+simple	S IH1 M P AH0 L
+simpler	S IH1 M P AH0 L ER0
+simplest	S IH1 M P L AH0 S T
+simply	S IH1 M P L IY0
+since	S IH1 N S
+sing	S IH1 NG
+sing's	S IH1 NG Z
+singed	S IH1 N JH D
+singer	S IH1 NG ER0
+singer's	S IH1 NG ER0 Z
+singers	S IH1 NG ER0 Z
+singing	S IH1 NG IH0 NG
+singly	S IH1 NG G L IY0
+sings	S IH1 NG Z
+sink	S IH1 NG K
+sinker	S IH1 NG K ER0
+sinking	S IH1 NG K IH0 NG
+sinks	S IH1 NG K S
+sir	S ER1
+sires	S AY1 R Z
+sirs	S ER1 R Z
+sister	S IH1 S T ER0
+sister's	S IH1 S T ER0 Z
+sisters	S IH1 S T ER0 Z
+sit	S IH1 T
+sited	S AY1 T IH0 D
+sites	S AY1 T S
+siting	S AY1 T IH0 NG
+sits	S IH1 T S
+sitter	S IH1 T ER0
+sitting	S IH1 T IH0 NG
+situation	S IH2 CH UW0 EY1 SH AH0 N
+situation's	S IH2 CH UW0 EY1 SH AH0 N Z
+situations	S IH2 CH UW0 EY1 SH AH0 N Z
+six	S IH1 K S
+six's	S IH1 K S IH0 Z
+sixed	S IH1 K S T
+sixer	S IH1 K S ER0
+sixers	S IH1 K S ER0 Z
+sixes	S IH1 K S IH0 Z
+sixteen	S IH0 K S T IY1 N
+sixteen's	S IH2 K S T IY1 N Z
+sixteens	S IH1 K S T IY1 N Z
+sixth	S IH1 K S TH
+sixths	S IH1 K S TH S
+sixties	S IH1 K S T IY0 Z
+sixty	S IH1 K S T IY0
+sixty's	S IH1 K S T IY0 Z
+skied	S K IY1 D
+skier	S K AY1 R
+skies	S K AY1 Z
+skin	S K IH1 N
+skin's	S K IH1 N Z
+skinned	S K IH1 N D
+skinner	S K IH1 N ER0
+skins	S K IH1 N Z
+sky	S K AY1
+sky's	S K AY1 Z
+slam	S L AE1 M
+slammed	S L AE1 M D
+slammer	S L AE1 M ER0
+slamming	S L AE1 M IH0 NG
+slams	S L AE1 M Z
+slave	S L EY1 V
+slaves	S L EY1 V Z
+sleep	S L IY1 P
+sleeper	S L IY1 P ER0
+sleepers	S L IY1 P ER0 Z
+sleepily	S L IY1 P AH0 L IY0
+sleeping	S L IY1 P IH0 NG
+sleeps	S L IY1 P S
+sleepy	S L IY1 P IY0
+sleigh	S L EY1
+slept	S L EH1 P T
+slide	S L AY1 D
+slider	S L AY1 D ER0
+slides	S L AY1 D Z
+sliding	S L AY1 D IH0 NG
+slow	S L OW1
+slowed	S L OW1 D
+slower	S L OW1 ER0
+slowest	S L OW1 AH0 S T
+slowing	S L OW1 IH0 NG
+slowly	S L OW1 L IY0
+slows	S L OW1 Z
+small	S M AO1 L
+smaller	S M AO1 L ER0
+smallest	S M AO1 L AH0 S T
+smalling	S M AO1 L IH0 NG
+smalls	S M AO1 L Z
+smart	S M AA1 R T
+smarted	S M AA1 R T IH0 D
+smarter	S M AA1 R T ER0
+smartest	S M AA1 R T AH0 S T
+smarting	S M AA1 R T IH0 NG
+smartly	S M AA1 R T L IY0
+smarts	S M AA1 R T S
+smarty	S M AA1 R T IY0
+smile	S M AY1 L
+smiled	S M AY1 L D
+smiles	S M AY1 L Z
+smiley	S M AY1 L IY0
+smiling	S M AY1 L IH0 NG
+smoke	S M OW1 K
+smoked	S M OW1 K T
+smoker	S M OW1 K ER0
+smokes	S M OW1 K S
+smokey	S M OW1 K IY0
+smoking	S M OW1 K IH0 NG
+smoky	S M OW1 K IY0
+smooth	S M UW1 DH
+smoothed	S M UW1 DH D
+smoother	S M UW1 DH ER0
+smoothest	S M UW1 DH AH0 S T
+smoothing	S M UW1 DH IH0 NG
+smoothly	S M UW1 DH L IY0
+smooths	S M UW1 DH Z
+snake	S N EY1 K
+snake's	S N EY1 K S
+snakes	S N EY1 K S
+snaking	S N EY1 K IH0 NG
+snap	S N AE1 P
+snapped	S N AE1 P T
+snapper	S N AE1 P ER0
+snapping	S N AE1 P IH0 NG
+snaps	S N AE1 P S
+snow	S N OW1
+snow's	S N OW1 Z
+snowed	S N OW1 D
+snowflake	S N OW1 F L EY2 K
+snowflakes	S N OW1 F L EY2 K S
+snowing	S N OW1 IH0 NG
+snowman	S N OW1 M AE2 N
+snows	S N OW1 Z
+snowy	S N OW1 IY0
+so	S OW1
+sock	S AA1 K
+socked	S AA1 K T
+socking	S AA1 K IH0 NG
+socks	S AA1 K S
+soft	S AA1 F T
+softer	S AA1 F T ER0
+softest	S AO1 F T AH0 S T
+softly	S AO1 F T L IY0
+sol	S AA1 L
+sold	S OW1 L D
+solder	S AA1 D ER0
+soldier	S OW1 L JH ER0
+soldier's	S OW1 L JH ER0 Z
+soldiering	S OW1 L JH ER0 IH0 NG
+soldiers	S OW1 L JH ER0 Z
+soler	S OW1 L ER0
+soles	S OW1 L Z
+solly	S AA1 L IY0
+solution	S AH0 L UW1 SH AH0 N
+solutions	S AH0 L UW1 SH AH0 N Z
+some	S AH1 M
+somebody	S AH1 M B AA2 D IY0
+somebody's	S AH1 M B AA2 D IY0 Z
+someday	S AH1 M D EY2
+someone	S AH1 M W AH2 N
+someone's	S AH1 M W AH2 N Z
+somer	S AH1 M ER0
+somes	S AH1 M Z
+something	S AH1 M TH IH0 NG
+something's	S AH1 M TH IH0 NG Z
+somethings	S AH1 M TH IH2 NG Z
+sometime	S AH1 M T AY2 M
+sometimes	S AH0 M T AY1 M Z
+somewhere	S AH1 M W EH2 R
+somewheres	S AH1 M W EH2 R Z
+son	S AH1 N
+son's	S AH1 N Z
+sonata	S AH0 N AA1 T AH0
+sonatas	S AA2 N AA1 T AH0 Z
+sones	S OW1 N Z
+song	S AO1 NG
+song's	S AO1 NG Z
+songer	S AO1 NG ER0
+songs	S AO1 NG Z
+songy	S AA1 N JH IY0
+sonner	S AA1 N ER0
+sons	S AH1 N Z
+sony	S OW1 N IY0
+soon	S UW1 N
+sooner	S UW1 N ER0
+sooners	S UW1 N ER0 Z
+soonest	S UW1 N AH0 S T
+sorcerer	S AO1 R S ER0 ER0
+sorcerers	S AO1 R S ER0 ER0 Z
+sorrow	S AA1 R OW0
+sorrows	S AA1 R OW0 Z
+sorry	S AA1 R IY0
+sort	S AO1 R T
+sorted	S AO1 R T IH0 D
+sorter	S AO1 R T ER0
+sorters	S AO1 R T ER0 Z
+sorting	S AO1 R T IH0 NG
+sorts	S AO1 R T S
+soul	S OW1 L
+soules	S UW1 L Z
+souls	S OW1 L Z
+sound	S AW1 N D
+sound's	S AW1 N D Z
+sounded	S AW1 N D IH0 D
+sounder	S AW1 N D ER0
+soundest	S AW1 N D AH0 S T
+sounding	S AW1 N D IH0 NG
+soundly	S AW1 N D L IY0
+sounds	S AW1 N D Z
+soup	S UW1 P
+soup's	S UW1 P S
+souped	S UW1 P T
+soups	S UW1 P S
+soupy	S UW1 P IY2
+sour	S AW1 ER0
+soured	S AW1 ER0 D
+souring	S AW1 ER0 IH0 NG
+sours	S AW1 ER0 Z
+south	S AW1 TH
+south's	S AW1 TH S
+souther	S AH1 DH ER0
+southers	S AH1 DH ER0 Z
+souths	S AW1 TH S
+space	S P EY1 S
+spaced	S P EY1 S T
+spacer	S P EY1 S ER0
+spaces	S P EY1 S AH0 Z
+spaceship	S P EY1 S SH IH2 P
+spaceships	S P EY1 S SH IH2 P S
+spacey	S P EY1 S IY0
+spacing	S P EY1 S IH0 NG
+spark	S P AA1 R K
+sparked	S P AA1 R K T
+sparkes	S P AA1 R K S
+sparking	S P AA1 R K IH0 NG
+sparkle	S P AA1 R K AH0 L
+sparkled	S P AA1 R K AH0 L D
+sparkles	S P AA1 R K AH0 L Z
+sparkling	S P AA1 R K L IH0 NG
+sparkly	S P AA1 R K L IY0
+sparks	S P AA1 R K S
+sparky	S P AA1 R K IY0
+speak	S P IY1 K
+speaker	S P IY1 K ER0
+speaker's	S P IY1 K ER0 Z
+speakers	S P IY1 K ER0 Z
+speakes	S P IY1 K S
+speaking	S P IY1 K IH0 NG
+speaks	S P IY1 K S
+special	S P EH1 SH AH0 L
+special's	S P EH1 SH AH0 L Z
+specially	S P EH1 SH AH0 L IY0
+specials	S P EH1 SH AH0 L Z
+spider	S P AY1 D ER0
+spiders	S P AY1 D ER0 Z
+spin	S P IH1 N
+spines	S P AY1 N Z
+spinner	S P IH1 N ER0
+spinning	S P IH1 N IH0 NG
+spins	S P IH1 N Z
+spiny	S P AY1 N IY0
+spirit	S P IH1 R AH0 T
+spirit's	S P IH1 R IH0 T S
+spirited	S P IH1 R IH0 T IH0 D
+spirits	S P IH1 R IH0 T S
+spoke	S P OW1 K
+spoken	S P OW1 K AH0 N
+spokenly	S P OW1 K AH0 N L IY0
+spokes	S P OW1 K S
+spooky	S P UW1 K IY0
+spotlight	S P AA1 T L AY2 T
+spotlighted	S P AA1 T L AY2 T IH0 D
+spotlighting	S P AA1 T L AY2 T IH0 NG
+spotlights	S P AA1 T L AY2 T S
+spout	S P AW1 T
+spouted	S P AW1 T IH0 D
+spouting	S P AW1 T IH0 NG
+spouts	S P AW1 T S
+spring	S P R IH1 NG
+spring's	S P R IH1 NG Z
+springer	S P R IH1 NG ER0
+springing	S P R IH1 NG IH0 NG
+springs	S P R IH1 NG Z
+square	S K W EH1 R
+squared	S K W EH1 R D
+squarely	S K W EH1 R L IY0
+squares	S K W EH1 R Z
+squaring	S K W EH1 R IH0 NG
+stab	S T AE1 B
+stabbed	S T AE1 B D
+stabbing	S T AE1 B IH0 NG
+stabs	S T AE1 B Z
+stage	S T EY1 JH
+staged	S T EY1 JH D
+stager	S T EY1 JH ER0
+stages	S T EY1 JH AH0 Z
+staging	S T EY1 JH IH0 NG
+stair	S T EH1 R
+stairs	S T EH1 R Z
+stairway	S T EH1 R W EY2
+stairways	S T EH1 R W EY2 Z
+stand	S T AE1 N D
+stander	S T AE1 N D ER0
+standing	S T AE1 N D IH0 NG
+stands	S T AE1 N D Z
+star	S T AA1 R
+star's	S T AA1 R Z
+stared	S T EH1 R D
+starer	S T EH1 R ER0
+stares	S T EH1 R Z
+staring	S T EH1 R IH0 NG
+starlight	S T AA1 R L AY2 T
+starred	S T AA1 R D
+starring	S T AA1 R IH0 NG
+stars	S T AA1 R Z
+start	S T AA1 R T
+started	S T AA1 R T IH0 D
+starter	S T AA1 R T ER0
+starters	S T AA1 R T ER0 Z
+starting	S T AA1 R T IH0 NG
+starts	S T AA1 R T S
+stary	S T EH1 R IY0
+station	S T EY1 SH AH0 N
+station's	S T EY1 SH AH0 N Z
+stationed	S T EY1 SH AH0 N D
+stationer	S T EY1 SH AH0 N ER0
+stationers	S T EY1 SH AH0 N ER0 Z
+stationing	S T EY1 SH AH0 N IH0 NG
+stations	S T EY1 SH AH0 N Z
+stay	S T EY1
+stayed	S T EY1 D
+stayer	S T EY1 ER0
+staying	S T EY1 IH0 NG
+stays	S T EY1 Z
+steadied	S T EH1 D IY0 D
+steadier	S T EH1 D IY0 ER0
+steadily	S T EH1 D AH0 L IY0
+steady	S T EH1 D IY0
+steel	S T IY1 L
+steel's	S T IY1 L Z
+steeled	S T IY1 L D
+steeler	S T IY1 L ER0
+steelers	S T IY1 L ER0 Z
+steels	S T IY1 L Z
+steely	S T IY1 L IY0
+step	S T EH1 P
+stepped	S T EH1 P T
+stepper	S T EH1 P ER0
+stepping	S T EH1 P IH0 NG
+steps	S T EH1 P S
+still	S T IH1 L
+stilled	S T IH1 L D
+stiller	S T IH1 L ER0
+stills	S T IH1 L Z
+stocking	S T AA1 K IH0 NG
+stockinger	S T AA1 K IH0 NG ER0
+stockings	S T AA1 K IH0 NG Z
+stomach	S T AH1 M AH0 K
+stomachs	S T AH1 M AH0 K S
+stomp	S T AA1 M P
+stomped	S T AA1 M P T
+stomping	S T AA1 M P IH0 NG
+stone	S T OW1 N
+stone's	S T OW1 N Z
+stoned	S T OW1 N D
+stoner	S T OW1 N ER0
+stones	S T OW1 N Z
+stoney	S T OW1 N IY0
+stoning	S T OW1 N IH0 NG
+stony	S T OW1 N IY0
+stood	S T UH1 D
+stop	S T AA1 P
+stopped	S T AA1 P T
+stopper	S T AA1 P ER0
+stopping	S T AA1 P IH0 NG
+stops	S T AA1 P S
+store	S T AO1 R
+store's	S T AO1 R Z
+stored	S T AO1 R D
+storer	S T AO1 R ER0
+stores	S T AO1 R Z
+storey	S T AO1 R IY0
+storied	S T AO1 R IY0 D
+stories	S T AO1 R IY0 Z
+storing	S T AO1 R IH0 NG
+storm	S T AO1 R M
+storm's	S T AO1 R M Z
+stormed	S T AO1 R M D
+stormer	S T AO1 R M ER0
+stormes	S T AO1 R M Z
+storming	S T AO1 R M IH0 NG
+storms	S T AO1 R M Z
+stormy	S T AO1 R M IY0
+story	S T AO1 R IY0
+story's	S T AO1 R IY0 Z
+stowaway	S T OW1 AH0 W EY2
+stowaway's	S T OW1 AH0 W EY2 Z
+stowaways	S T OW1 AH0 W EY2 Z
+straight	S T R EY1 T
+straighter	S T R EY1 T ER0
+straights	S T R EY1 T S
+strange	S T R EY1 N JH
+strangely	S T R EY1 N JH L IY0
+stranger	S T R EY1 N JH ER0
+stranger's	S T R EY1 N JH ER0 Z
+strangers	S T R EY1 N JH ER0 Z
+strangest	S T R EY1 N JH IH0 S T
+strawberries	S T R AO1 B EH2 R IY0 Z
+strawberry	S T R AO1 B EH2 R IY0
+stream	S T R IY1 M
+streamed	S T R IY1 M D
+streamer	S T R IY1 M ER0
+streamers	S T R IY1 M ER0 Z
+streaming	S T R IY1 M IH0 NG
+streams	S T R IY1 M Z
+street	S T R IY1 T
+street's	S T R IY1 T S
+streeter	S T R IY1 T ER0
+streeters	S T R IY1 T ER0 Z
+streets	S T R IY1 T S
+streety	S T R IY1 T IY0
+strong	S T R AO1 NG
+stronger	S T R AO1 NG ER0
+strongest	S T R AO1 NG G AH0 S T
+strongly	S T R AO1 NG L IY0
+student	S T UW1 D AH0 N T
+student's	S T UW1 D AH0 N T S
+students	S T UW1 D AH0 N T S
+studied	S T AH1 D IY0 D
+studies	S T AH1 D IY0 Z
+study	S T AH1 D IY0
+study's	S T AH1 D IY0 Z
+studying	S T AH1 D IY0 IH0 NG
+stupid	S T UW1 P AH0 D
+stupider	S T UW1 P IH0 D ER0
+stupidest	S T UW1 P IH0 D AH0 S T
+stupidly	S T UW1 P AH0 D L IY0
+submarine	S AH1 B M ER0 IY2 N
+submarine's	S AH1 B M ER0 IY2 N Z
+submarines	S AH1 B M ER0 IY2 N Z
+such	S AH1 CH
+sucher	S AH1 CH ER0
+suchy	S AH1 CH IY0
+suddenly	S AH1 D AH0 N L IY0
+sugar	SH UH1 G ER0
+sugar's	SH UH1 G ER0 Z
+sugared	SH UH1 G ER0 D
+sugars	SH UH1 G ER0 Z
+sugary	SH UH1 G ER0 IY0
+summer	S AH1 M ER0
+summer's	S AH1 M ER0 Z
+summers	S AH1 M ER0 Z
+sun	S AH1 N
+sun's	S AH1 N Z
+sund	S AH1 N D
+sunday	S AH1 N D EY2
+sunday's	S AH1 N D EY2 Z
+sundays	S AH1 N D EY2 Z
+sung	S AH1 NG
+sung's	S AH1 NG Z
+sunning	S AH1 N IH0 NG
+sunrise	S AH1 N R AY2 Z
+sunrise's	S AH1 N R AY2 Z IH0 Z
+suns	S AH1 N Z
+sunset	S AH1 N S EH2 T
+sunsets	S AH1 N S EH2 T S
+sunshine	S AH1 N SH AY2 N
+sunshine's	S AH1 N SH AY2 N Z
+sunshiny	S AH1 N SH AY2 N IY0
+suny	S UW1 N IY2
+sure	SH UH1 R
+surely	SH UH1 R L IY0
+surer	SH UH1 R ER0
+sures	SH UH1 R Z
+surest	SH UH1 R IH0 S T
+swam	S W AE1 M
+sweet	S W IY1 T
+sweeter	S W IY1 T ER0
+sweetest	S W IY1 T AH0 S T
+sweetheart	S W IY1 T HH AA2 R T
+sweethearts	S W IY1 T HH AA2 R T S
+sweeting	S W IY1 T IH0 NG
+sweetly	S W IY1 T L IY0
+sweets	S W IY1 T S
+swim	S W IH1 M
+swimmer	S W IH1 M ER0
+swimming	S W IH1 M IH0 NG
+swims	S W IH1 M Z
+swing	S W IH1 NG
+swinger	S W IH1 NG ER0
+swingers	S W IH1 NG ER0 Z
+swinging	S W IH1 NG IH0 NG
+swings	S W IH1 NG Z
+sword	S AO1 R D
+swords	S AO1 R D Z
+sympathize	S IH1 M P AH0 TH AY2 Z
+sympathized	S IH1 M P AH0 TH AY2 Z D
+sympathizer	S IH1 M P AH0 TH AY2 Z ER0
+sympathizes	S IH1 M P AH0 TH AY2 Z IH0 Z
+sympathizing	S IH1 M P AH0 TH AY2 Z IH0 NG
+symphonies	S IH1 M F AH0 N IY0 Z
+symphony	S IH1 M F AH0 N IY0
+symphony's	S IH1 M F AH0 N IY0 Z
+system	S IH1 S T AH0 M
+system's	S IH1 S T AH0 M Z
+systems	S IH1 S T AH0 M Z
+table	T EY1 B AH0 L
+table's	T EY1 B AH0 L Z
+tabled	T EY1 B AH0 L D
+tabler	T EY1 B AH0 L ER0
+tables	T EY1 B AH0 L Z
+tabling	T EY1 B AH0 L IH0 NG
+take	T EY1 K
+taken	T EY1 K AH0 N
+taker	T EY1 K ER0
+takes	T EY1 K S
+taking	T EY1 K IH0 NG
+tale	T EY1 L
+tales	T EY1 L Z
+talk	T AO1 K
+talk's	T AO1 K S
+talked	T AO1 K T
+talker	T AO1 K ER0
+talkers	T AO1 K ER0 Z
+talking	T AO1 K IH0 NG
+talks	T AO1 K S
+talky	T AO1 K IY0
+tall	T AO1 L
+taller	T AO1 L ER0
+tallest	T AO1 L IH0 S T
+tally	T AE1 L IY0
+tambourine	T AE2 M B ER0 IY1 N
+tango	T AE1 NG G OW0
+tangos	T AE1 NG G OW0 Z
+tank	T AE1 NG K
+tank's	T AE1 NG K S
+tanked	T AE1 NG K T
+tanker	T AE1 NG K ER0
+tankers	T AE1 NG K ER0 Z
+tanking	T AE1 NG K IH0 NG
+tanks	T AE1 NG K S
+taught	T AO1 T
+tea	T IY1
+teach	T IY1 CH
+teacher	T IY1 CH ER0
+teacher's	T IY1 CH ER0 Z
+teachers	T IY1 CH ER0 Z
+teaches	T IY1 CH AH0 Z
+teaching	T IY1 CH IH0 NG
+team	T IY1 M
+team's	T IY1 M Z
+teamed	T IY1 M D
+teamer	T IY1 M ER0
+teaming	T IY1 M IH0 NG
+teams	T IY1 M Z
+tear	T IH1 R
+tearing	T EH1 R IH0 NG
+tears	T IH1 R Z
+teary	T IH1 R IY0
+teas	T IY1 Z
+teeth	T IY1 TH
+teething	T IY1 DH IH0 NG
+telephone	T EH1 L AH0 F OW2 N
+telephone's	T EH1 L AH0 F OW2 N Z
+telephoned	T EH1 L AH0 F OW2 N D
+telephones	T EH1 L AH0 F OW2 N Z
+telephoning	T EH1 L AH0 F OW2 N IH0 NG
+telephony	T EH1 L AH0 F OW2 N IY0
+television	T EH1 L AH0 V IH2 ZH AH0 N
+television's	T EH1 L AH0 V IH2 ZH AH0 N Z
+televisions	T EH1 L AH0 V IH2 ZH AH0 N Z
+tell	T EH1 L
+teller	T EH1 L ER0
+tellers	T EH1 L ER0 Z
+telles	T EH1 L Z
+telling	T EH1 L IH0 NG
+tells	T EH1 L Z
+telly	T EH1 L IY0
+temptation	T EH0 M T EY1 SH AH0 N
+temptations	T EH0 M T EY1 SH AH0 N Z
+ten	T EH1 N
+ten's	T EH1 N Z
+tend	T EH1 N D
+tender	T EH1 N D ER0
+tendered	T EH1 N D ER0 D
+tendering	T EH1 N D ER0 IH0 NG
+tenderly	T EH1 N D ER0 L IY0
+tenders	T EH1 N D ER0 Z
+tener	T EH1 N ER0
+tenner	T EH1 N ER0
+tens	T EH1 N Z
+tenth	T EH1 N TH
+tenths	T EH1 N TH S
+tequila	T AH0 K IY1 L AH0
+test	T EH1 S T
+test's	T EH1 S T S
+tested	T EH1 S T IH0 D
+tester	T EH1 S T ER0
+testers	T EH1 S T ER0 Z
+testes	T EH1 S T IY2 Z
+testing	T EH1 S T IH0 NG
+tests	T EH1 S T S
+testy	T EH1 S T IY0
+than	DH AE1 N
+thank	TH AE1 NG K
+thank's	TH AE1 NG K S
+thanked	TH AE1 NG K T
+thanking	TH AE1 NG K IH0 NG
+thanks	TH AE1 NG K S
+that	DH AE1 T
+that'll	DH AE1 T AH0 L
+that's	DH AE1 T S
+the	DH AH0
+their	DH EH1 R
+theirs	DH EH1 R Z
+them	DH EH1 M
+themed	TH IY1 M D
+themes	TH IY1 M Z
+theming	TH IY1 M IH0 NG
+themselves	DH EH0 M S EH1 L V Z
+then	DH EH1 N
+there	DH EH1 R
+there's	DH EH1 R Z
+these	DH IY1 Z
+theses	TH IY1 S IY0 Z
+thesing	DH IY1 Z IH0 NG
+they	DH EY1
+they'd	DH EY1 D
+they'll	DH EY1 L
+they're	DH EH1 R
+they've	DH EY1 V
+thick	TH IH1 K
+thicker	TH IH1 K ER0
+thickest	TH IH1 K IH0 S T
+thickly	TH IH1 K L IY0
+thin	TH IH1 N
+thing	TH IH1 NG
+thing's	TH IH1 NG Z
+things	TH IH1 NG Z
+thingy	TH IH1 NG IY0
+think	TH IH1 NG K
+think's	TH IH1 NG K S
+thinker	TH IH1 NG K ER0
+thinkers	TH IH1 NG K ER0 Z
+thinking	TH IH1 NG K IH0 NG
+thinks	TH IH1 NG K S
+thinly	TH IH1 N L IY0
+thinned	TH IH1 N D
+thinner	TH IH1 N ER0
+thinnest	TH IH1 N IH0 S T
+thinning	TH IH1 N IH0 NG
+thins	TH IH1 N Z
+third	TH ER1 D
+third's	TH ER1 D Z
+thirdly	TH ER1 D L IY0
+thirds	TH ER1 D Z
+thirst	TH ER1 S T
+thirsting	TH ER1 S T IH0 NG
+thirsts	TH ER1 S T S
+thirsty	TH ER1 S T IY0
+thirteen	TH ER1 T IY1 N
+thirteen's	TH ER1 T IY2 N Z
+thirties	TH ER1 T IY0 Z
+thirty	TH ER1 D IY2
+thirty's	TH ER1 D IY2 Z
+this	DH IH1 S
+those	DH OW1 Z
+though	DH OW1
+thought	TH AO1 T
+thoughts	TH AO1 T S
+thousand	TH AW1 Z AH0 N D
+thousands	TH AW1 Z AH0 N D Z
+three	TH R IY1
+three's	TH R IY1 Z
+threes	TH R IY1 Z
+threw	TH R UW1
+through	TH R UW1
+throughs	TH R UW1 Z
+throw	TH R OW1
+thrower	TH R OW1 ER0
+throwers	TH R OW1 ER0 Z
+throwing	TH R OW1 IH0 NG
+thrown	TH R OW1 N
+throws	TH R OW1 Z
+thumb	TH AH1 M
+thumbed	TH AH1 M D
+thumbing	TH AH1 M IH0 NG
+thumbs	TH AH1 M Z
+thunder	TH AH1 N D ER0
+thundered	TH AH1 N D ER0 D
+thundering	TH AH1 N D ER0 IH0 NG
+thunders	TH AH1 N D ER0 Z
+thunderstruck	TH AH1 N D ER0 S T R AH2 K
+thursday	TH ER1 Z D EY2
+thursday's	TH ER1 Z D IY0 Z
+thursdays	TH ER1 Z D EY0 Z
+thy	DH AY1
+ti	T IY1
+tick	T IH1 K
+ticked	T IH1 K T
+ticker	T IH1 K ER0
+ticking	T IH1 K IH0 NG
+ticks	T IH1 K S
+tie	T AY1
+tied	T AY1 D
+tieing	T AY1 IH0 NG
+tier	T IY1 R
+ties	T AY1 Z
+tiger	T AY1 G ER0
+tiger's	T AY1 G ER0 Z
+tigers	T AY1 G ER0 Z
+til	T IH1 L
+till	T IH1 L
+tiller	T IH1 L ER0
+tilles	T AY1 L Z
+tilling	T IH1 L IH0 NG
+tilly	T IH1 L IY0
+time	T AY1 M
+time's	T AY1 M Z
+timed	T AY1 M D
+timeless	T AY1 M L AH0 S
+timely	T AY1 M L IY0
+timer	T AY1 M ER0
+times	T AY1 M Z
+timing	T AY1 M IH0 NG
+tinier	T AY1 N IY0 ER0
+tiniest	T AY1 N IY0 AH0 S T
+tiny	T AY1 N IY0
+tired	T AY1 ER0 D
+to	T UW1
+tock	T AA1 K
+today	T AH0 D EY1
+today's	T AH0 D EY1 Z
+todays	T AH0 D EY1 Z
+toe	T OW1
+toed	T OW1 D
+toeing	T OW1 IH0 NG
+toes	T OW1 Z
+together	T AH0 G EH1 DH ER0
+togethers	T AH0 G EH1 DH ER0 Z
+told	T OW1 L D
+tomato	T AH0 M EY1 T OW2
+tomatoes	T AH0 M EY1 T OW0 Z
+tomatos	T AH0 M EY1 T OW2 Z
+tomorrow	T AH0 M AA1 R OW2
+tomorrow's	T AH0 M AA1 R OW2 Z
+tomorrows	T AH0 M AA1 R OW2 Z
+tongue	T AH1 NG
+tongued	T AH1 NG D
+tongues	T AH1 NG Z
+tonight	T AH0 N AY1 T
+tonight's	T AH0 N AY1 T S
+too	T UW1
+took	T UH1 K
+tooker	T UH1 K ER0
+tookes	T UH1 K S
+tool	T UW1 L
+tooled	T UW1 L D
+tooling	T UW1 L IH0 NG
+tools	T UW1 L Z
+tooth	T UW1 TH
+toothed	T UW1 TH T
+toothy	T UW1 TH IY0
+top	T AA1 P
+topped	T AA1 P T
+topper	T AA1 P ER0
+topping	T AA1 P IH0 NG
+tops	T AA1 P S
+tornado	T AO0 R N EY1 D OW2
+tornado's	T AO0 R N EY1 D OW2 Z
+tornadoes	T AO0 R N EY1 D OW0 Z
+tornados	T AO0 R N EY1 D OW2 Z
+touch	T AH1 CH
+touched	T AH1 CH T
+touches	T AH1 CH AH0 Z
+touching	T AH1 CH IH0 NG
+touchy	T AH1 CH IY0
+toward	T AH0 W AO1 R D
+towards	T AH0 W AO1 R D Z
+tower	T AW1 ER0
+tower's	T AW1 ER0 Z
+towered	T AW1 ER0 D
+towering	T AW1 ER0 IH0 NG
+towers	T AW1 ER0 Z
+towery	T OW0 ER1 IY0
+town	T AW1 N
+town's	T AW1 N Z
+towner	T AW1 N ER0
+towners	T AW1 N ER0 Z
+townes	T AW1 N Z
+towns	T AW1 N Z
+toxic	T AA1 K S IH0 K
+toxics	T AA1 K S IH0 K S
+toy	T OY1
+toy's	T OY1 Z
+toyed	T OY1 D
+toying	T OY1 IH0 NG
+toys	T OY1 Z
+tractor	T R AE1 K T ER0
+tractors	T R AE1 K T ER0 Z
+train	T R EY1 N
+train's	T R EY1 N Z
+trained	T R EY1 N D
+trainer	T R EY1 N ER0
+trainers	T R EY1 N ER0 Z
+training	T R EY1 N IH0 NG
+trains	T R EY1 N Z
+travel	T R AE1 V AH0 L
+traveled	T R AE1 V AH0 L D
+traveler	T R AE1 V AH0 L ER0
+travelers	T R AE1 V AH0 L ER0 Z
+traveling	T R AE1 V AH0 L IH0 NG
+travels	T R AE1 V AH0 L Z
+treasure	T R EH1 ZH ER0
+treasured	T R EH1 ZH ER0 D
+treasurer	T R EH1 ZH ER0 ER0
+treasures	T R EH1 ZH ER0 Z
+treasury	T R EH1 ZH ER0 IY0
+tree	T R IY1
+trees	T R IY1 Z
+treetop	T R IY1 T AO2 P
+treetops	T R IY1 T AO2 P S
+trey	T R EY1
+tried	T R AY1 D
+trier	T R AY1 ER0
+tries	T R AY1 Z
+trigger	T R IH1 G ER0
+triggered	T R IH1 G ER0 D
+triggering	T R IH1 G ER0 IH0 NG
+triggers	T R IH1 G ER0 Z
+triumphant	T R AY0 AH1 M F AH0 N T
+triumphantly	T R AY0 AH1 M F AH0 N T L IY0
+troll	T R OW1 L
+troll's	T R OW1 L Z
+trolling	T R OW1 L IH0 NG
+trolls	T R OW1 L Z
+trooper	T R UW1 P ER0
+trooper's	T R UW1 P ER0 Z
+troopers	T R UW1 P ER0 Z
+trouble	T R AH1 B AH0 L
+troubled	T R AH1 B AH0 L D
+troubles	T R AH1 B AH0 L Z
+troubling	T R AH1 B AH0 L IH0 NG
+truck	T R AH1 K
+truck's	T R AH1 K S
+trucked	T R AH1 K T
+trucker	T R AH1 K ER0
+truckers	T R AH1 K ER0 Z
+trucking	T R AH1 K IH0 NG
+trucks	T R AH1 K S
+true	T R UW1
+truer	T R UW1 ER0
+truest	T R UW1 IH0 S T
+trumpet	T R AH1 M P AH0 T
+trumpeted	T R AH1 M P AH0 T IH0 D
+trumpeter	T R AH1 M P AH0 T ER0
+trumpeting	T R AH1 M P AH0 T IH0 NG
+trumpets	T R AH1 M P AH0 T S
+trust	T R AH1 S T
+trust's	T R AH1 S T S
+trusted	T R AH1 S T IH0 D
+trusting	T R AH1 S T IH0 NG
+trusts	T R AH1 S T S
+trusty	T R AH1 S T IY0
+truth	T R UW1 TH
+truths	T R UW1 TH S
+try	T R AY1
+trying	T R AY1 IH0 NG
+tuesday	T UW1 Z D IY0
+tuesday's	T UW1 Z D IY0 Z
+tuesdays	T UW1 Z D EY2 Z
+tune	T UW1 N
+tuned	T UW1 N D
+tuner	T UW1 N ER0
+tunes	T UW1 N Z
+tuning	T UW1 N IH0 NG
+turkey	T ER1 K IY0
+turkey's	T ER1 K IY0 Z
+turkeys	T ER1 K IY0 Z
+turn	T ER1 N
+turned	T ER1 N D
+turner	T ER1 N ER0
+turning	T ER1 N IH0 NG
+turns	T ER1 N Z
+turtle	T ER1 T AH0 L
+turtle's	T ER1 T AH0 L Z
+turtles	T ER1 T AH0 L Z
+twelve	T W EH1 L V
+twenties	T W EH1 N T IY0 Z
+twenty	T W EH1 N T IY0
+twenty's	T W EH1 N T IY0 Z
+twice	T W AY1 S
+twilight	T W AY1 L AY2 T
+twinkle	T W IH1 NG K AH0 L
+twinkled	T W IH1 NG K AH0 L D
+twinkles	T W IH1 NG K AH0 L Z
+twinkling	T W IH1 NG K AH0 L IH0 NG
+twinkly	T W IH1 NG K AH0 L IY2
+twist	T W IH1 S T
+twisted	T W IH1 S T IH0 D
+twister	T W IH1 S T ER0
+twisters	T W IH1 S T ER0 Z
+twisting	T W IH1 S T IH0 NG
+twists	T W IH1 S T S
+twisty	T W IH1 S T IY0
+two	T UW1
+two's	T UW1 Z
+twos	T UW1 Z
+uglier	AH1 G L IY0 ER0
+ugliest	AH1 G L IY0 AH0 S T
+ugly	AH1 G L IY0
+uh	AH1
+uncle	AH1 NG K AH0 L
+uncle's	AH1 NG K AH0 L Z
+uncles	AH1 NG K AH0 L Z
+under	AH1 N D ER0
+underly	AH2 N D ER0 L AY1
+understand	AH2 N D ER0 S T AE1 N D
+understanding	AH2 N D ER0 S T AE1 N D IH0 NG
+understands	AH2 N D ER0 S T AE1 N D Z
+understood	AH2 N D ER0 S T UH1 D
+unforgiven	AH2 N F AO0 R G IH1 V AH0 N
+unicorn	Y UW1 N IH0 K AO2 R N
+universe	Y UW1 N AH0 V ER2 S
+universes	Y UW1 N AH0 V ER2 S IH0 Z
+unless	AH0 N L EH1 S
+until	AH0 N T IH1 L
+up	AH1 P
+update	AH0 P D EY1 T
+updated	AH0 P D EY1 T IH0 D
+updates	AH0 P D EY1 T S
+updating	AH0 P D EY1 T IH0 NG
+upload	AH1 P L OW2 D
+uploaded	AH1 P L OW2 D IH0 D
+uploading	AH1 P L OW2 D IH0 NG
+uploads	AH1 P L OW2 D Z
+upon	AH0 P AA1 N
+us	AH1 S
+use	Y UW1 S
+used	Y UW1 Z D
+user	Y UW1 Z ER0
+uses	Y UW1 S AH0 Z
+using	Y UW1 Z IH0 NG
+usually	Y UW1 ZH AH0 W AH0 L IY0
+valley	V AE1 L IY0
+valley's	V AE1 L IY0 Z
+valleys	V AE1 L IY0 Z
+vampire	V AE1 M P AY0 R
+vampire's	V AE1 M P AY0 R Z
+vampires	V AE1 M P AY0 R Z
+vanilla	V AH0 N IH1 L AH0
+velvet	V EH1 L V AH0 T
+velvety	V EH1 L V AH0 T IY0
+vengeance	V EH1 N JH AH0 N S
+venom	V EH1 N AH0 M
+verse	V ER1 S
+versed	V ER1 S T
+verser	V ER1 S ER0
+verses	V ER1 S AH0 Z
+very	V EH1 R IY0
+village	V IH1 L AH0 JH
+village's	V IH1 L IH0 JH IH0 Z
+villager	V IH1 L IH0 JH ER0
+villages	V IH1 L AH0 JH AH0 Z
+violence	V AY1 AH0 L AH0 N S
+violets	V AY1 AH0 L AH0 T S
+violin	V AY0 AH0 L IH1 N
+violins	V AY0 AH0 L IH1 N Z
+virgin	V ER1 JH IH0 N
+virgin's	V ER1 JH AH0 N Z
+virgins	V ER1 JH AH0 N Z
+vodka	V AA1 D K AH0
+vodkas	V AA1 D K AH0 Z
+vogue	V OW1 G
+voice	V OY1 S
+voice's	V OY1 S IH0 Z
+voiced	V OY1 S T
+voices	V OY1 S AH0 Z
+voicing	V OY1 S IH0 NG
+volcano	V AA0 L K EY1 N OW0
+volcano's	V AA0 L K EY1 N OW0 Z
+volcanoes	V AA0 L K EY1 N OW0 Z
+volcanos	V AA0 L K EY1 N OW0 Z
+waffle	W AA1 F AH0 L
+waffled	W AA1 F AH0 L D
+waffles	W AA1 F AH0 L Z
+waffling	W AA1 F L IH0 NG
+wait	W EY1 T
+waited	W EY1 T IH0 D
+waiter	W EY1 T ER0
+waiters	W EY1 T ER0 Z
+waites	W EY1 T S
+waiting	W EY1 T IH0 NG
+waits	W EY1 T S
+wake	W EY1 K
+wakely	W EY1 K L IY0
+wakes	W EY1 K S
+waking	W EY1 K IH0 NG
+walk	W AO1 K
+walked	W AO1 K T
+walker	W AO1 K ER0
+walkers	W AO1 K ER0 Z
+walking	W AO1 K IH0 NG
+walks	W AO1 K S
+wall	W AO1 L
+wall's	W AO1 L Z
+walled	W AO1 L D
+waller	W AO1 L ER0
+walles	W AO1 L Z
+walling	W AO1 L IH0 NG
+walls	W AO1 L Z
+wally	W AO1 L IY0
+waltz	W AO1 L T S
+waltzer	W AO1 L T S ER0
+waltzes	W AO1 L T S AH0 Z
+waltzing	W AO1 L T S IH0 NG
+wander	W AA1 N D ER0
+wandered	W AA1 N D ER0 D
+wanderer	W AA1 N D ER0 ER0
+wanderers	W AA1 N D ER0 ER0 Z
+wandering	W AA1 N D ER0 IH0 NG
+wanders	W AA1 N D ER0 Z
+wanna	W AA1 N AH0
+want	W AA1 N T
+wanted	W AO1 N T IH0 D
+wanting	W AA1 N T IH0 NG
+wants	W AA1 N T S
+war	W AO1 R
+war's	W AO1 R Z
+ward	W AO1 R D
+wares	W EH1 R Z
+waring	W EH1 R IH0 NG
+warm	W AO1 R M
+warmed	W AO1 R M D
+warmer	W AO1 R M ER0
+warmest	W AO1 R M AH0 S T
+warming	W AO1 R M IH0 NG
+warmly	W AO1 R M L IY0
+warms	W AO1 R M Z
+warning	W AO1 R N IH0 NG
+warningly	W AO1 R N IH0 NG L IY0
+warnings	W AO1 R N IH0 NG Z
+warring	W AO1 R IH0 NG
+wars	W AO1 R Z
+wary	W EH1 R IY0
+was	W AA1 Z
+wash	W AA1 SH
+washed	W AA1 SH T
+washer	W AA1 SH ER0
+washers	W AA1 SH ER0 Z
+washes	W AA1 SH IH0 Z
+washing	W AA1 SH IH0 NG
+washy	W AA1 SH IY0
+wasn't	W AA1 Z AH0 N T
+wass	W AH1 S
+watch	W AA1 CH
+watched	W AA1 CH T
+watcher	W AA1 CH ER0
+watchers	W AA1 CH ER0 Z
+watches	W AA1 CH AH0 Z
+watching	W AA1 CH IH0 NG
+water	W AO1 T ER0
+water's	W AO1 T ER0 Z
+watered	W AO1 T ER0 D
+waterer	W AO1 T ER0 ER0
+waterfall	W AO1 T ER0 F AO2 L
+waterfalls	W AO1 T ER0 F AO2 L Z
+watering	W AO1 T ER0 IH0 NG
+waterloo	W AO1 T ER0 L UW2
+waters	W AO1 T ER0 Z
+watery	W AO1 T ER0 IY0
+way	W EY1
+way's	W EY1 Z
+ways	W EY1 Z
+we	W IY1
+we'd	W IY1 D
+we'll	W IY1 L
+we're	W IY1 R
+we've	W IY1 V
+weak	W IY1 K
+weaker	W IY1 K ER0
+weakest	W IY1 K AH0 S T
+weakly	W IY1 K L IY0
+weaks	W IY1 K S
+wear	W EH1 R
+wearer	W EH1 R ER0
+wearers	W EH1 R ER0 Z
+wearing	W EH1 R IH0 NG
+wears	W EH1 R Z
+weary	W IH1 R IY0
+wednesday	W EH1 N Z D IY0
+wednesday's	W EH1 N Z D IY0 Z
+wednesdays	W EH1 N Z D EY2 Z
+week	W IY1 K
+week's	W IY1 K S
+weekes	W IY1 K S
+weekly	W IY1 K L IY0
+weeks	W IY1 K S
+welcome	W EH1 L K AH0 M
+welcomed	W EH1 L K AH0 M D
+welcomes	W EH1 L K AH0 M Z
+welcoming	W EH1 L K AH0 M IH0 NG
+weld	W EH1 L D
+weld's	W EH1 L D Z
+welded	W EH1 L D IH0 D
+welder	W EH1 L D ER0
+welders	W EH1 L D ER0 Z
+welding	W EH1 L D IH0 NG
+welds	W EH1 L D Z
+weldy	W EH1 L D IY0
+well	W EH1 L
+weller	W EH1 L ER0
+welles	W EH1 L Z
+welling	W EH1 L IH0 NG
+wells	W EH1 L Z
+went	W EH1 N T
+were	W ER1
+weren't	W ER1 AH0 N T
+werewolf	W EH1 R W UH2 L F
+wery	W EH1 R IY0
+west	W EH1 S T
+west's	W EH1 S T S
+wester	W EH1 S T ER0
+wet	W EH1 T
+wetter	W EH1 T ER0
+wettest	W EH1 T AH0 S T
+wetting	W EH1 T IH0 NG
+whale	W EY1 L
+whale's	W EY1 L Z
+whaler	W EY1 L ER0
+whales	W EY1 L Z
+whaley	W EY1 L IY0
+whaling	W EY1 L IH0 NG
+what	W AH1 T
+what's	W AH1 T S
+whatever	W AH2 T EH1 V ER0
+whatever's	W AH2 T EH1 V ER0 Z
+whats	W AH0 T S
+wheel	W IY1 L
+wheeled	W IY1 L D
+wheeler	W IY1 L ER0
+wheelers	W IY1 L ER0 Z
+wheeling	W IY1 L IH0 NG
+wheels	W IY1 L Z
+when	W EH1 N
+when's	W EH1 N Z
+whenever	W EH0 N EH1 V ER0
+where	W EH1 R
+where's	W EH1 R Z
+wherever	W EH0 R EH1 V ER0
+whether	W EH1 DH ER0
+which	W IH1 CH
+which's	W IH1 CH IH0 Z
+while	W AY1 L
+whiles	W AY1 L Z
+whiskey	W IH1 S K IY0
+whiskeys	W IH1 S K IY0 Z
+whisper	W IH1 S P ER0
+whispered	W IH1 S P ER0 D
+whisperer	W IH1 S P AH0 R ER2
+whisperers	W IH1 S P AH0 R ER2 Z
+whispering	W IH1 S P ER0 IH0 NG
+whispers	W IH1 S P ER0 Z
+whistle	W IH1 S AH0 L
+whistled	W IH1 S AH0 L D
+whistler	W IH1 S L ER0
+whistles	W IH1 S AH0 L Z
+whistling	W IH1 S L IH0 NG
+white	W AY1 T
+white's	W AY1 T S
+whited	W AY1 T IH0 D
+whitely	W AY1 T L IY0
+whiter	W AY1 T ER0
+whites	W AY1 T S
+whitest	W AY1 T IH0 S T
+whitey	W AY1 T IY2
+whiting	W AY1 T IH0 NG
+who	HH UW1
+who's	HH UW1 Z
+whoever	HH UW0 EH1 V ER0
+whoever's	HH UW0 EH1 V ER0 Z
+whole	HH OW1 L
+wholes	HH OW1 L Z
+wholey	HH AA1 L IY0
+whom	HH UW1 M
+whose	HH UW1 Z
+why	W AY1
+why's	W AY1 Z
+whys	W AY1 Z
+wi	W AY1
+wicked	W IH1 K AH0 D
+wickedly	W IH1 K IH0 D L IY0
+wide	W AY1 D
+wide's	W AY1 D Z
+widely	W AY1 D L IY0
+wider	W AY1 D ER0
+widest	W AY1 D AH0 S T
+widing	W AY1 D IH0 NG
+wife	W AY1 F
+wife's	W AY1 F S
+wifi	W AY1 F AY2
+wiggle	W IH1 G AH0 L
+wiggled	W IH1 G AH0 L D
+wiggles	W IH1 G AH0 L Z
+wiggling	W IH1 G AH0 L IH0 NG
+wiggly	W IH1 G AH0 L IY0
+wild	W AY1 L D
+wilder	W AY1 L D ER0
+wildes	W AY1 L D Z
+wildest	W AY1 L D IH0 S T
+wilding	W AY1 L D IH0 NG
+wildly	W AY1 L D L IY0
+wilds	W AY1 L D Z
+will	W IH1 L
+will's	W IH1 L Z
+willed	W IH1 L D
+willer	W IH1 L ER0
+willers	W IH1 L ER0 Z
+willes	W AY1 L Z
+willing	W IH1 L IH0 NG
+wills	W IH1 L Z
+willy	W IH1 L IY0
+win	W IH1 N
+win's	W IH1 N Z
+wind	W AY1 N D
+wind's	W IH1 N D Z
+winded	W IH1 N D IH0 D
+winder	W IH1 N D ER0
+winders	W IH1 N D ER0 Z
+windes	W IH1 N D Z
+winding	W AY1 N D IH0 NG
+window	W IH1 N D OW0
+windowed	W IH1 N D OW0 D
+windows	W IH1 N D OW0 Z
+winds	W IH1 N D Z
+windy	W IH1 N D IY0
+wine	W AY1 N
+wine's	W AY1 N Z
+wined	W AY1 N D
+winer	W AY1 N ER0
+wines	W AY1 N Z
+winey	W AY1 N IY0
+wining	W AY1 N IH0 NG
+winner	W IH1 N ER0
+winning	W IH1 N IH0 NG
+wins	W IH1 N Z
+winter	W IH1 N T ER0
+winter's	W IH1 N T ER0 Z
+wintered	W IH1 N T ER0 D
+winters	W IH1 N T ER0 Z
+wire	W AY1 ER0
+wired	W AY1 ER0 D
+wires	W AY1 ER0 Z
+wiring	W AY1 R IH0 NG
+wiry	W IH1 R IY0
+wish	W IH1 SH
+wished	W IH1 SH T
+wisher	W IH1 SH ER0
+wishers	W IH1 SH ER0 Z
+wishes	W IH1 SH IH0 Z
+wishing	W IH1 SH IH0 NG
+wishy	W IH1 SH IY0
+witch	W IH1 CH
+witch's	W IH1 CH IH0 Z
+witcher	W IH1 CH ER0
+witches	W IH1 CH AH0 Z
+witching	W IH1 CH IH0 NG
+witchy	W IH1 CH IY0
+with	W IH1 DH
+wither	W IH1 DH ER0
+withers	W IH1 DH ER0 Z
+within	W IH0 DH IH1 N
+without	W IH0 TH AW1 T
+wizard	W IH1 Z ER0 D
+wizards	W IH1 Z ER0 D Z
+woke	W OW1 K
+wolf	W UH1 L F
+wolf's	W UH1 L F S
+wolfer	W UH1 L F ER0
+wolfing	W UH1 L F IH2 NG
+woman	W UH1 M AH0 N
+woman's	W UH1 M AH0 N Z
+women	W IH1 M AH0 N
+women's	W IH1 M AH0 N Z
+won	W AH1 N
+won't	W OW1 N T
+wond	W AO1 N D
+wonder	W AH1 N D ER0
+wonder's	W AH1 N D ER0 Z
+wondered	W AH1 N D ER0 D
+wonderful	W AH1 N D ER0 F AH0 L
+wonderfully	W AH1 N D ER0 F AH0 L IY0
+wondering	W AH1 N D ER0 IH0 NG
+wonderland	W AH1 N D ER0 L AE2 N D
+wonderly	W AH1 N D ER0 L IY0
+wonders	W AH1 N D ER0 Z
+wool	W UH1 L
+woolly	W UH1 L IY0
+wools	W UH1 L Z
+wooly	W UH1 L IY0
+wop	W AA1 P
+wops	W AA1 P S
+word	W ER1 D
+word's	W ER1 D Z
+worded	W ER1 D IH0 D
+wording	W ER1 D IH0 NG
+words	W ER1 D Z
+wordy	W ER1 D IY0
+wore	W AO1 R
+work	W ER1 K
+work's	W ER1 K S
+worked	W ER1 K T
+worker	W ER1 K ER0
+worker's	W ER1 K ER0 Z
+workers	W ER1 K ER0 Z
+working	W ER1 K IH0 NG
+works	W ER1 K S
+workshop	W ER1 K SH AA2 P
+workshops	W ER1 K SH AA2 P S
+world	W ER1 L D
+world's	W ER1 L D Z
+worlder	W ER1 L D ER0
+worlders	W ER1 L D ER0 Z
+worldly	W ER1 L D L IY0
+worlds	W ER1 L D Z
+worn	W AO1 R N
+worner	W AO1 R N ER0
+worried	W ER1 IY0 D
+worrier	W ER1 IY0 ER0
+worries	W ER1 IY0 Z
+worry	W ER1 IY0
+worrying	W ER1 IY0 IH0 NG
+worse	W ER1 S
+worst	W ER1 S T
+worsted	W ER1 S T IH0 D
+worster	W ER1 S T ER0
+would	W UH1 D
+wouldn't	W UH1 D AH0 N T
+wow	W AW1
+wow's	W AW1 Z
+wowed	W AW1 D
+wowing	W AW1 IH0 NG
+wows	W AW1 Z
+wrap	R AE1 P
+wrapped	R AE1 P T
+wrapper	R AE1 P ER0
+wrapping	R AE1 P IH0 NG
+wraps	R AE1 P S
+wreath	R IY1 TH
+wreaths	R IY1 TH S
+write	R AY1 T
+writer	R AY1 T ER0
+writer's	R AY1 T ER0 Z
+writers	R AY1 T ER0 Z
+writes	R AY1 T S
+writing	R AY1 T IH0 NG
+written	R IH1 T AH0 N
+wrong	R AO1 NG
+wronged	R AO1 NG D
+wrongly	R AO1 NG L IY0
+wrongs	R AO1 NG Z
+wrote	R OW1 T
+y'all	Y AO2 L
+yeah	Y AE1
+year	Y IH1 R
+year's	Y IH1 R Z
+yearly	Y IH1 R L IY0
+years	Y IH1 R Z
+yeary	Y IH1 R IY0
+yellow	Y EH1 L OW0
+yellower	Y EH1 L OW0 ER0
+yellowest	Y EH1 L OW0 IH0 S T
+yellowing	Y EH1 L OW0 IH0 NG
+yellows	Y EH1 L OW0 Z
+yep	Y EH1 P
+yes	Y EH1 S
+yeses	Y EH1 S IH0 Z
+yesterday	Y EH1 S T ER0 D EY2
+yesterday's	Y EH1 S T ER0 D EY2 Z
+yesterdays	Y EH1 S T ER0 D EY2 Z
+yet	Y EH1 T
+yetter	Y EH1 T ER0
+yonder	Y AA1 N D ER0
+york	Y AO1 R K
+york's	Y AO1 R K S
+yorker	Y AO1 R K ER0
+yorkers	Y AO1 R K ER0 Z
+yorks	Y AO1 R K S
+you	Y UW1
+you'd	Y UW1 D
+you'll	Y UW1 L
+you're	Y UH1 R
+you've	Y UW1 V
+young	Y AH1 NG
+young's	Y AH1 NG Z
+younger	Y AH1 NG G ER0
+youngers	Y AH1 NG G ER0 Z
+youngest	Y AH1 NG G AH0 S T
+youngs	Y AH1 NG Z
+your	Y AO1 R
+yours	Y UH1 R Z
+yourself	Y ER0 S EH1 L F
+yourselfer	Y AO2 R S EH1 L F ER0
+yourselfers	Y AO2 R S EH1 L F ER0 Z
+yous	Y UW1 S
+zero	Z IH1 R OW0
+zero's	Z IH1 R OW0 Z
+zeroed	Z IH1 R OW0 D
+zeroes	Z IH1 R OW0 Z
+zeroing	Z IY1 R OW0 IH0 NG
+zeros	Z IH1 R OW0 Z
+zombie	Z AA1 M B IY0
+zombies	Z AA1 M B IY0 Z

@@ -5,10 +5,10 @@
 //! English ones. A stress mark after a vowel (U+0301) decides the stress; without one the engine
 //! knows the common words and stresses the first vowel of the rest.
 
+use crate::english::english;
 use crate::voices::{Body, Phrase, Sound};
 use chimera::phonetics::Intonation;
 use chimera::phonetics::Segment;
-use chimera::phonetics::english::EnglishG2P;
 use chimera::phonetics::planner::{PlanOptions, plan_utterance};
 use chimera::phonetics::russian;
 use chimera::voice::human_voice::SourcePatch;
@@ -68,13 +68,13 @@ fn breaths(text: &str) -> Vec<Breath> {
     out
 }
 
-fn segments(words: &[String], english: &EnglishG2P) -> Vec<Segment> {
+fn segments(words: &[String]) -> Vec<Segment> {
     let mut out: Vec<Segment> = Vec::new();
     for (i, word) in words.iter().enumerate() {
         let mut sounds = if russian::contains_russian(word) {
             russian::word_before(word, words.get(i + 1).map(String::as_str), false)
         } else {
-            english.word(&word.replace('’', "'"), true)
+            english().word(&word.replace('’', "'"), true)
         };
         if let Some(last) = sounds.last_mut() {
             last.word_end = Some(true);
@@ -92,12 +92,11 @@ pub fn phrases(text: &str, body: Body, fs: f64) -> Result<Vec<Phrase>, String> {
     if text.contains(|c: char| c.is_ascii_digit()) {
         return Err("числа нужно писать словами".into());
     }
-    let english = EnglishG2P::new();
     let f0 = body.speaking_f0();
     let mut out = Vec::new();
     let mut at = 0.0;
     for breath in breaths(text) {
-        let sounds = segments(&breath.words, &english);
+        let sounds = segments(&breath.words);
         if sounds.is_empty() {
             continue;
         }
@@ -156,13 +155,13 @@ mod tests {
     #[test]
     fn a_stress_mark_stays_with_its_word() {
         assert_eq!(split("Химе́ра поёт"), [("Химе́ра поёт".into(), false, 0.0)]);
-        let stressed: Vec<u8> = segments(&["Химе́ра".into()], &EnglishG2P::new()).iter().filter_map(|s| s.stress).collect();
+        let stressed: Vec<u8> = segments(&["Химе́ра".into()]).iter().filter_map(|s| s.stress).collect();
         assert_eq!(stressed, [0, 1, 0]);
     }
 
     #[test]
     fn russian_and_latin_words_live_in_one_phrase() {
-        let sounds = segments(&["слушай".into(), "rock".into()], &EnglishG2P::new());
+        let sounds = segments(&["слушай".into(), "rock".into()]);
         assert_eq!(sounds.iter().filter(|s| s.word_end == Some(true)).count(), 2);
     }
 

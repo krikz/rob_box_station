@@ -68,6 +68,7 @@ for pkg in ("rob_box_core", "rob_box_dialog", "rob_box_dialog_host", "rob_box_ha
 
 import station_kws  # noqa: E402  (живые примеры вейка и промахи облака)
 import station_offline  # noqa: E402  (фразы заранее — звучат без сети)
+import station_song  # noqa: E402  (пение CHIMERA — тоже без сети)
 import station_stt  # noqa: E402  (STT: MiniMax → Яндекс, хедж)
 
 RATE = 16000
@@ -433,6 +434,9 @@ class _NoAudioYet(Exception):
 class Voice:
     """STT — цепочка провайдеров (``station_stt``: MiniMax → Яндекс), TTS — MiniMax (ключи ``scripts/dialogue/.env``)."""
 
+    #: Песня или речь CHIMERA, которая считается или звучит: глушит её та же кнопка, что и речь.
+    render: "station_song.Render | None" = None
+
     def __init__(self) -> None:
         from rob_box_llm.providers.minimax_tts import MiniMaxTTSProvider  # noqa: PLC0415
 
@@ -489,9 +493,56 @@ class Voice:
                 mic.flush()
                 mic.muted = False
 
+    async def play_render(self, render: "station_song.Render", mic: Mic | None = None, on_sound=None) -> None:
+        """Песня CHIMERA: первый кусок звука значит, что остальное поспеет, — дальше прямо из программы в ``aplay``."""
+        self.cut, self.render = False, render
+        self.proc = None
+        try:
+            data = await asyncio.wait_for(asyncio.to_thread(render.read), render.patience)
+            if not data and not self.cut:
+                raise RuntimeError(render.report)
+            if self.cut:
+                return
+            if mic:
+                mic.muted = True
+            self.proc = subprocess.Popen(aplay_cmd(station_song.RATE), stdin=subprocess.PIPE)
+            if on_sound:
+                on_sound()
+            while data and not self.cut:
+                await asyncio.wait_for(asyncio.to_thread(self.proc.stdin.write, data), PLAY_SLACK_S * 2)
+                if mic:
+                    mic.muted_since = time.time()  # песня длиннее терпения сторожа глухоты, но она идёт
+                data = await asyncio.wait_for(asyncio.to_thread(render.read), PLAY_SLACK_S * 2)
+        except BrokenPipeError:
+            if not self.cut:  # кнопка снимает aplay прямо посреди записи
+                raise
+        finally:
+            await asyncio.to_thread(render.stop)
+            if self.proc is not None:
+                await self._play_out(self.proc, "песня")
+            self.render = None
+            if mic:
+                await asyncio.sleep(0.3)
+                mic.flush()
+                mic.muted = False
+
+    async def _play_out(self, proc: subprocess.Popen, what: str) -> None:
+        """Звук кончился — закрыть вход ``aplay`` и дать доиграть: осталось не больше запаса, секунды. Дольше — завис."""
+        try:
+            proc.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass  # aplay остановлен кнопкой
+        try:
+            await asyncio.wait_for(asyncio.to_thread(proc.wait), PLAY_SLACK_S * 3)
+        except asyncio.TimeoutError:
+            log(f"⚠ {what}: aplay не доиграл хвост — завис, обрываю")
+            await asyncio.to_thread(stop_player, proc, f"хвост: {what}")
+
     def stop(self) -> None:
-        """Кнопка: оборвать текущую реплику (aplay убить, поток синтеза бросить)."""
+        """Кнопка: оборвать текущую реплику (aplay убить, поток синтеза и песню бросить)."""
         self.cut = True
+        if self.render is not None:
+            self.render.stop()
         stop_player(self.proc, "стоп")
 
     async def say(self, text: str, mic: Mic | None = None, on_sound=None, voice: str | None = None) -> float:
@@ -575,15 +626,7 @@ class Voice:
                 log(f"поток TTS: {type(exc).__name__} посреди фразы")
         finally:
             if proc is not None:
-                try:
-                    proc.stdin.close()
-                except (BrokenPipeError, OSError):
-                    pass  # aplay остановлен кнопкой
-                try:  # в aplay осталось не больше ~запаса звука: доиграть — секунды, дольше — завис
-                    await asyncio.wait_for(asyncio.to_thread(proc.wait), PLAY_SLACK_S * 3)
-                except asyncio.TimeoutError:
-                    log("⚠ поток TTS: aplay не доиграл хвост — завис, обрываю")
-                    await asyncio.to_thread(stop_player, proc, "хвост потока")
+                await self._play_out(proc, "поток TTS")
         return first
 
     def stt_limited(self) -> bool:
@@ -888,6 +931,7 @@ def device_facts(offered=()) -> str:
                  "tool for it: if asked to call, tell the person these exact words, and never say «звоню» or "
                  "«набираю» — 09.11 you said «Звоню Киру» and nothing was dialled.\n")
     state = STATE_FACT if STATUS_TOOL in offered else ""
+    singing = station_song.SINGING_FACTS if station_song.SING_TOOL in offered else ""
     return (f"- Wi-Fi network: {net['ssid'] or 'none'}; IP address: {net['ip'] or 'none'}.\n" + state +
             f"- Settings page (keys, prompt, Wi-Fi, voice): {page}. Saving needs the Alice button press first.\n"
             "- Say an IP address by its number groups, as people read it aloud (10.1.1.13 → «десять, один, один, "
@@ -895,7 +939,7 @@ def device_facts(offered=()) -> str:
             "- Your code (not you) handles these phrases; if asked, tell the person the exact words: «Игорёк, проверь "
             "обновление» (tells what is new), «Игорёк, обновись» (installs it), «Игорёк, включи блютуз» (music from a "
             "phone).\n"
-            + report + phone + NOT_HERE + JOKE_RULES)
+            + report + phone + NOT_HERE + singing + JOKE_RULES)
 
 
 #: Состояние колонки по просьбе: в каталоге ядра тул описан как «батарея и датчики робота», о громкости там ни слова.
@@ -1277,6 +1321,10 @@ def make_stand(args: argparse.Namespace):
     if os.environ.get("RBX_HFP", "1").strip().lower() not in ("0", "off", "false", "no"):
         if register_tool(PHONE_TOOL, PHONE_TOOL_DESCRIPTION, PHONE_TOOL_PARAMETERS):
             host_tools.append(PHONE_TOOL)
+    singer = station_song.open_singer(BASE, log)
+    for name, description, parameters in station_song.tool_table(singer.songs) if singer else ():
+        if register_tool(name, description, parameters):
+            host_tools.append(name)
     owners = tuple(setup.PROFILE_OWNERS) + ((HOST_OWNER,) if host_tools and adopt_host_tools(host_tools) else ())
     # Профиль продукта колонки (формат ядра 4): его читает сухой стенд (robot_prompt/robot_owners ядра v0.7.2).
     from rob_box_dialog.profile import load_profile  # noqa: PLC0415
@@ -1296,7 +1344,7 @@ def make_stand(args: argparse.Namespace):
     t0 = time.time()
     # что из тулов хоста модель реально увидит: по этому факты устройства и говорят «вызови тул» или «скажи слова»
     offered = offered_tools(owners)
-    own = sorted({REPORT_TOOL, PHONE_TOOL} & offered)
+    own = sorted({REPORT_TOOL, PHONE_TOOL, *station_song.TOOLS} & offered)
     log(f"🧰 тулы хоста у модели: {', '.join(own) if own else 'нет — жалобу и звонок делает код по словам'}")
     # Как chat.build_stand, но с нашей правкой системного промпта (дополнение + факты устройства): у консоли шов
     # system_patch, PROMPT_DIR в ядре v0.7.2 выпилен.
@@ -1320,6 +1368,9 @@ def make_stand(args: argparse.Namespace):
     install_report_tool(stand, stand.rbx_reporter)
     if PHONE_TOOL in host_tools:
         install_phone_tool(stand, None, None)  # у показанного модели тула всегда есть обработчик; телефон даёт serve
+    stand.rbx_singer = singer
+    if singer:
+        station_song.install_tools(stand, singer, BASE, log)
     log(f"ядро готово за {time.time() - t0:.1f} с (вейк: {', '.join(WAKE_WORDS)})")
     return chat, stand
 
@@ -1400,8 +1451,22 @@ def volume_question(text: str) -> bool:
     return about_volume and bool(words & VOLUME_ASK) and words <= VOLUME_ASK | VOLUME_REST
 
 
+async def sing_now(live: "LiveOut", key: str, voice: str) -> None:
+    """Песня по прямой просьбе. Пока колонка говорит, что сейчас споёт, программа уже считает."""
+    live.earcon()
+    try:
+        title, render = await asyncio.to_thread(live.singer.sing, key, (), voice)
+    except (OSError, ValueError) as exc:
+        log(f"🎵 не возьмусь: {exc}")
+        live.say_offline("sing_fail")
+    else:
+        live.hold(title, render)
+        live.say_offline("sing")
+    await live.drain()
+
+
 async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: Mic, hfp=None) -> bool:
-    """Команды, которые решает код (ADR-0148), — после вейка: громкость, обновление, жалоба, звонок, Bluetooth.
+    """Команды, которые решает код (ADR-0148), — после вейка: громкость, обновление, песня, жалоба, звонок, Bluetooth.
     Выполнил — ``True``."""
     import station_report  # noqa: PLC0415
     import station_update  # noqa: PLC0415
@@ -1438,6 +1503,11 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         if station_update.should_restart(installed):
             updater.arm_watchdog()  # окно сторожа начинается здесь: озвучка уже позади (08.11: откат)
             restart_self(mic, "обновление", announce=False)
+        return True
+    singer = getattr(live, "singer", None)
+    ordered = station_song.song_command(rest, singer.songs) if singer else None
+    if ordered:  # «спой ёлочку» — песня из песенника со своими словами: ни модель, ни сеть не нужны
+        await sing_now(live, *ordered)
         return True
     import station_chimera  # noqa: PLC0415
 
@@ -1849,11 +1919,17 @@ class LiveOut:
     Обёртки — через ``functools.wraps``: ход сверяет сигнатуру портов (``turn._accepts`` по ``inspect.signature``).
     """
 
+    #: Песня, которую заказал тул: уже считается, в очередь встанет после реплики модели (:meth:`drain`).
+    _held: "tuple | None" = None
+    #: Она же от заказа до последнего звука: пока не кончилась, второй не будет.
+    _song: "station_song.Render | None" = None
+
     def __init__(self, stand, voice: Voice, mic: Mic | None, ring: "Ring | None" = None) -> None:
         import functools  # noqa: PLC0415
 
         self._voice, self._mic, self._ring = voice, mic, ring
-        self._queue: asyncio.Queue = asyncio.Queue()  # (текст, голос, офлайн-ключ | Path клипа)
+        self.singer = getattr(stand, "rbx_singer", None)  # нет программы пения — нет и команды «спой»
+        self._queue: asyncio.Queue = asyncio.Queue()  # (текст, голос, офлайн-ключ | Path клипа | Render песни)
         self._stand = stand
         self._t1 = 0.0
         self.offline = station_offline.OfflinePhrases(OFFLINE_DIR, log)
@@ -1919,12 +1995,19 @@ class LiveOut:
     async def _play(self) -> None:
         while True:
             line, voice_id, key = await self._queue.get()
-            if self._ring and self._ring.state != "error":
-                self._ring.set("speak")
+            song = isinstance(key, station_song.Render)
+            self._show("think" if song else "speak")  # песне до первого звука ещё считаться несколько секунд
             started: list = []
-            mark = lambda: started.append(time.time())  # noqa: E731
+
+            def mark(started=started) -> None:
+                started.append(time.time())
+                self._show("speak")
+
             try:
-                if isinstance(key, Path):  # локальный клип: тот же проигрыватель, тот же stop
+                if song:
+                    await self._voice.play_render(key, self._mic, mark)
+                    log(f"🎵 {line}, от конца фразы до звука {self._gap(started)} с; {key.report}")
+                elif isinstance(key, Path):  # локальный клип: тот же проигрыватель, тот же stop
                     await self._voice.play_wav(key, self._mic, mark)
                     log(f"🔊 клип {key.name}, от конца фразы до звука {self._gap(started)} с")
                 else:
@@ -1942,29 +2025,52 @@ class LiveOut:
             except Exception as exc:  # noqa: BLE001
                 log(f"реплика не прозвучала ({type(exc).__name__}): «{line}»")
                 if not started:  # синтез упал до звука — молчать нельзя: офлайн-фраза или тон ошибки
-                    await self._fallback_sound()
+                    await self._fallback_sound("sing_fail" if song else "tts_fail")
             finally:
+                if self._song is key:
+                    self._song = None
                 self._queue.task_done()
                 if self._ring and self._queue.empty() and self._ring.state != "error":
                     self._ring.idle()
 
+    def _show(self, state: str) -> None:
+        if self._ring and self._ring.state != "error":
+            self._ring.set(state)
+
     def _gap(self, started: list) -> str:
         return f"{started[0] - self._t1:.2f}" if started else "—"
 
-    async def _fallback_sound(self) -> None:
+    async def _fallback_sound(self, key: str) -> None:
         if self._ring:
             self._ring.flash("error", 2.0)
-        pcm = self.offline.pcm("tts_fail") or station_offline.tone("error")
+        pcm = self.offline.pcm(key) or station_offline.tone("error")
         try:
             await self._voice.play_pcm(pcm, self._mic)
             log("🔊 синтез не ответил — сыграл запасной звук")
         except Exception as exc:  # noqa: BLE001
             log(f"запасной звук не сыграл: {type(exc).__name__}")
 
-    def play_clip(self, path: Path):
+    def clip(self, path: Path) -> None:
         """Один локальный клип в очередь динамика. Владелец проигрывателя — ``Voice``: ``stop`` глушит и его."""
         self._queue.put_nowait((path.name, None, path))
+
+    def play_clip(self, path: Path):
+        """Клип — и дождаться, пока доиграет."""
+        self.clip(path)
         return self._queue.join()
+
+    def hold(self, title: str, render: "station_song.Render") -> None:
+        """Песня заказана и считается; зазвучит, когда доскажет модель."""
+        self._held, self._song = (title, None, render), render
+
+    def performing(self) -> bool:
+        """Песня считается, ждёт очереди или звучит."""
+        return self._song is not None
+
+    def _queue_held(self) -> None:
+        if self._held is not None:
+            self._queue.put_nowait(self._held)
+            self._held = None
 
     def speak(self, text: str, key: str = "") -> None:
         """Фраза кода (не хода модели) — в ту же очередь динамика; ``key`` — офлайн-фраза, если она уже есть."""
@@ -1990,16 +2096,22 @@ class LiveOut:
         await self.drain()
 
     def busy(self) -> bool:
-        return not self._queue.empty() or (self._voice.proc is not None and self._voice.proc.poll() is None)
+        return (not self._queue.empty() or self.performing()
+                or (self._voice.proc is not None and self._voice.proc.poll() is None))
 
     def stop(self) -> None:
-        """Кнопка Алисы во время речи: оборвать реплику и всё, что стоит в очереди."""
+        """Кнопка Алисы во время речи: оборвать реплику и всё, что стоит в очереди. Песню — и пока она считается."""
+        self._queue_held()
         while not self._queue.empty():
-            self._queue.get_nowait()
+            _line, _voice, key = self._queue.get_nowait()
+            if isinstance(key, station_song.Render):
+                key.stop()
             self._queue.task_done()
+        self._song = None
         self._voice.stop()
 
     async def drain(self) -> None:
+        self._queue_held()
         await self._queue.join()
         # Ход без реплики (адресовано, но `said` пуст) ничего не кладёт в очередь — `_play` не проснётся,
         # и кольцо останется в «думаю» навсегда (08.11: «Игорёк, задумался» — think висел 3 минуты).

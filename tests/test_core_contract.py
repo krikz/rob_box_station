@@ -27,11 +27,16 @@ from pathlib import Path
 
 import pytest
 
+from singing_kit import ON_LINUX, kit
+
 ROOT = Path(__file__).resolve().parents[1]
 PIN = (ROOT / "scripts" / "core_ref.txt").read_text(encoding="utf-8").split()[0]
 #: Тулы, без которых колонка не колонка: время, поиск, память, громкость, свой статус.
 REQUIRED_TOOLS = {"get_current_time", "search_web", "memory_save", "memory_search", "set_volume", "get_robot_status",
                   "get_battery_level"}
+#: Тулы хоста: жалоба и звонок — всегда, пение — если комплект цел (на Windows подмена программы не запускается).
+HOST_TOOLS = ["phone_call", "report_issue"] if os.name == "nt" else [
+    "chimera_say", "creature_sound", "phone_call", "report_issue", "sing"]
 #: Движение, лицо, камера, музыка — владельцев у колонки нет (ADR-0160 §8 К3): модель этих тулов видеть не должна.
 FORBIDDEN_TOOLS = {"navigate_to_waypoint", "move_direction", "stop_navigation", "play_animation", "people_list",
                    "get_perception_context", "request_music", "dj_set", "play_sound"}
@@ -89,8 +94,9 @@ class Phone:
 
 
 class Live:
+    # Динамик-заглушка: что сказано и что спето.
     def __init__(self):
-        self.said = []
+        self.said, self.sung = [], []
 
     def speak(self, text, key=""):
         self.said.append(text)
@@ -98,8 +104,15 @@ class Live:
     def earcon(self):
         pass
 
+    def performing(self):
+        return False
+
+    def hold(self, title, render):
+        self.sung.append([title, render.read().decode()])
+
 
 phone, live = Phone(), Live()
+stand.rbx_live = live
 sh.install_phone_tool(stand, phone, live)
 
 
@@ -140,6 +153,10 @@ async def turns():
         ToolCall("c1", "command", {"speech": "Поставь драйвер."})])
     out["show_word"] = await turn("Игорёк, расскажи анекдот и покажи анимацию", [
         ToolCall("c1", "command", {"speech": "Колобок повесился."})])
+    if stand.rbx_singer:
+        out["song"] = await turn("Игорёк, спой про кота", [
+            ToolCall("c1", "sing", {"tune": "kalinka", "words": ["Кот наш ходит по дорожке"]}),
+            ToolCall("c2", "command", {"speech": "Сейчас спою."})])
     return out
 
 
@@ -147,15 +164,16 @@ from rob_box_core import tool_catalog as tc
 
 owners = stand.session.snapshot.owners
 offered = sorted(sh.offered_tools(owners))
+host_tools = (sh.REPORT_TOOL, sh.PHONE_TOOL, *sh.station_song.TOOLS)
 source = dict(line.split(" ", 1) for line in (base / "core" / "SOURCE").read_text(encoding="utf-8").splitlines())
 report = {
     "core_ref": source.get("ref"),
     "owners": list(owners),
     "offered": offered,
-    "in_catalog": sorted(name for name in (sh.REPORT_TOOL, sh.PHONE_TOOL) if name in tc._BY_NAME),
+    "in_catalog": sorted(name for name in host_tools if name in tc._BY_NAME),
     "handlers": {name: callable(getattr(stand.tools, "_t_" + name, None))
-                 for name in ("get_robot_status", "get_battery_level", "set_volume", "search_web", sh.REPORT_TOOL,
-                              sh.PHONE_TOOL)},
+                 for name in ("get_robot_status", "get_battery_level", "set_volume", "search_web",
+                              *(tool for tool in host_tools if tool in offered))},
     "seams": {
         "ports.stage": callable(getattr(stand.ports, "stage", None)),
         "speech.say": callable(getattr(stand.speech, "say", None)),
@@ -173,6 +191,7 @@ report = {
     "turns": asyncio.run(turns()),
     "phone_asked": phone.asked,
     "phone_said": live.said,
+    "sung": live.sung,
 }
 stand.close()
 print("CONTRACT " + json.dumps(report, ensure_ascii=False))
@@ -206,6 +225,7 @@ def contract(tmp_path_factory):
             archive.extractall(work, filter="data")
         except TypeError:  # Питон до 3.12 без фильтра распаковки
             archive.extractall(work)
+    kit(work / "rbx")
     env = dict(os.environ, RBX_BASE=str(work / "rbx"), RBX_SCRIPTS=str(ROOT / "scripts"), PYTHONUTF8="1",
                DEEPSEEK_API_KEY="contract-test-no-network", MINIMAX_API_KEY="contract-test-no-network",
                MINIMAX_GROUP_ID="0", RBX_HFP="1", RBX_REPORT_DRY="1")
@@ -229,7 +249,7 @@ def test_host_builds_the_stand_on_the_core(contract):
 
 def test_seams_the_host_relies_on_exist(contract):
     """Имена ядра, за которые держится хост: обработчики тулов стенда, порты речи, окно ходов, голос сессии."""
-    assert contract["in_catalog"] == ["phone_call", "report_issue"]
+    assert contract["in_catalog"] == HOST_TOOLS
     assert all(contract["handlers"].values()), contract["handlers"]
     assert all(contract["seams"].values()), contract["seams"]
 
@@ -245,8 +265,8 @@ def test_host_tools_reach_the_model(contract):
     """Жалоба и звонок — тулы хоста под своим владельцем: ядро отдаёт их модели (решение Шифу 09.11 «дать
     инструмент модели»). 07.12 срез по владельцам их отрезал: в запросе модели было 7 тулов без этих двух."""
     assert "station" in contract["owners"]
-    assert {"report_issue", "phone_call"} <= set(contract["offered"])
-    assert any("тулы хоста у модели: phone_call, report_issue" in line for line in contract["log"])
+    assert set(HOST_TOOLS) <= set(contract["offered"])
+    assert f"🧰 тулы хоста у модели: {', '.join(HOST_TOOLS)}" in contract["log"]
 
 
 def test_device_facts_promise_only_tools_the_model_gets(contract):
@@ -286,6 +306,15 @@ def test_model_can_dial_a_contact_and_a_number_the_person_said(contract):
     _turn(contract, "dial_said_number")
     assert contract["phone_asked"][:2] == ["набери Киру", "набери +7 916 111-22-33"]
     assert contract["phone_said"][:2] == ["Звоню: Кир.", "Звоню: Кир."]
+
+
+@ON_LINUX
+def test_model_can_sing(contract):
+    """Модель зовёт ``sing`` со своими словами: заказ доходит до программы, а звук — до динамика (#5027)."""
+    turn = _turn(contract, "song")
+    assert "sing" in turn["offered"] and turn["said"] == ["Сейчас спою."]
+    assert contract["sung"] == [["«Калинка»", "sound"]]
+    assert "SINGING" in contract["facts"]
 
 
 def test_core_code_runs_only_tools_the_station_owns(contract):

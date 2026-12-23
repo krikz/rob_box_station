@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build chimera-live as static programs: aarch64 and armv7 for the speaker, x86-64 for a PC.
+# Build chimera-live as static programs: aarch64 for the speaker, x86-64 for a PC.
 #
 #   tools/chimera_live/build.sh [target...]
 #
@@ -10,7 +10,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 image=rust:1.91.1
 targets=("$@")
 if [ ${#targets[@]} -eq 0 ]; then
-  targets=(aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf x86_64-unknown-linux-musl)
+  targets=(aarch64-unknown-linux-musl x86_64-unknown-linux-musl)
 fi
 
 # shellcheck disable=SC2016  # expanded inside the container
@@ -22,7 +22,7 @@ docker run --rm \
     rustup target add "$@"
     for target in "$@"; do
       case "$target" in
-        aarch64-* | armv7-*) cpu=cortex-a53 ;;
+        aarch64-*) cpu=cortex-a53 ;;
         *) cpu=x86-64 ;;
       esac
       # rust-lld and the self-contained musl: no cross compiler is needed

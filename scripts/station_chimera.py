@@ -46,10 +46,14 @@ def clip_for(base: Path, text: str) -> "tuple[Path, dict] | None":
         return None
     if len(found) != 1:
         raise ValueError(f"фраза «{key}» указывает на {len(found)} клипа")
-    name = found[0]
+    return clip_file(base, found[0])
+
+
+def clip_file(base: Path, name: str) -> "tuple[Path, dict]":
+    """Клип комплекта по имени файла и его запись в манифесте. Нет такого, битый хеш, чужой формат — ``ValueError``."""
     if not isinstance(name, str) or "/" in name or name != Path(name).name:
         raise ValueError(f"имя клипа не локальное: {name!r}")
-    meta = (profile.get("files") or {}).get(name)
+    meta = (load_profile(base).get("files") or {}).get(name)
     if not isinstance(meta, dict) or not meta.get("sha256"):
         raise ValueError(f"в манифесте нет SHA256 для {name}")
     path = base / "assets" / CLIPS_DIR / name

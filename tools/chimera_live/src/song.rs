@@ -15,10 +15,10 @@
 //! `at` in beats. A part with `beat` instead of `notes` is a beatboxer: engine beat notation,
 //! looped for `beats` beats.
 
+use crate::english::english;
 use crate::voices::{Body, Phrase, Sound, length};
 use chimera::phonetics::Syllable;
 use chimera::phonetics::beatbox::parse_beat;
-use chimera::phonetics::english::EnglishG2P;
 use chimera::phonetics::mandarin::MandarinLexicon;
 use chimera::phonetics::sing::{SongOptions, SungNote, midi_to_hz, plan_song};
 use chimera::phonetics::syllables::{Lang, lyrics_in};
@@ -118,7 +118,7 @@ fn runs(notes: &[[f64; 2]]) -> (Vec<Run>, f64) {
 }
 
 fn syllables(text: &str, lang: Lang) -> Vec<Syllable> {
-    lyrics_in(text, &EnglishG2P::new(), &MandarinLexicon::new(), lang)
+    lyrics_in(text, english(), &MandarinLexicon::new(), lang)
 }
 
 /// Carries the vowel before onto a further note.

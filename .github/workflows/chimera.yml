@@ -1,0 +1,57 @@
+# Программа пения CHIMERA. Она лежит в комплекте готовой (assets/chimera/chimera-live): обновлятор колонки кладёт файлы
+# тега как есть, собрать её на колонке нечем. Здесь проверяется, что лежит ровно то, что собирается из
+# tools/chimera_live, и что настоящая программа берёт каждую песню песенника.
+name: chimera
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/chimera.yml"
+      - "assets/**"
+      - "scripts/station_song.py"
+      - "tests/test_station_song.py"
+      - "tools/chimera_live/**"
+  push:
+    branches: [main]
+    paths:
+      - "assets/**"
+      - "tools/chimera_live/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chimera-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  chimera-live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      BUILT: ${{ github.workspace }}/tools/chimera_live/target
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Тесты программы
+        run: docker run --rm -v "$PWD/tools/chimera_live:/live" -w /live rust:1.91.1 cargo test --release --locked
+
+      - name: Сборка для колонки и для этой машины
+        run: tools/chimera_live/build.sh
+
+      - name: В комплекте — эта же программа
+        run: |
+          sha256sum "$BUILT/aarch64-unknown-linux-musl/release/chimera-live" assets/chimera/chimera-live
+          cmp "$BUILT/aarch64-unknown-linux-musl/release/chimera-live" assets/chimera/chimera-live
+
+      - name: Песенник настоящей программой
+        env:
+          CHIMERA_LIVE: ${{ github.workspace }}/tools/chimera_live/target/x86_64-unknown-linux-musl/release/chimera-live
+        run: |
+          python -m pip install --quiet "pytest>=8,<10"
+          python -m pytest tests/test_station_song.py -q
