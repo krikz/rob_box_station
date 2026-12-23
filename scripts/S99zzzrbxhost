@@ -23,7 +23,7 @@ loop() {
     [ -f "$LOG" ] && mv -f "$LOG" "$LOG.1"
     echo "$(date) rbxhost: старт #$n" > "$LOG"
     t0=$(date +%s)
-    cd "$DIR" && TZ=CET-1 "$PY" -X utf8 -u station_host.py --db "$DIR/station_memory.db" >> "$LOG" 2>&1 < /dev/null
+    cd "$DIR" && "$PY" -X utf8 -u station_host.py --db "$DIR/station_memory.db" >> "$LOG" 2>&1 < /dev/null
     rc=$?
     echo "$(date) rbxhost: выход rc=$rc" >> "$LOG"
     killall arecord aplay 2>/dev/null

@@ -7,8 +7,11 @@
 
 import asyncio
 import hashlib
+import json
 import os
+import subprocess
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -1071,3 +1074,63 @@ def test_trim_log_leaves_alone_a_log_it_cannot_safely_cut(tmp_path):
     finally:
         os.close(plain)
         os.close(elsewhere)
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="на Windows нет tzset")
+@pytest.mark.parametrize("settings, offset", [({}, "+0300"), ({"RBX_TZ": "YEKT-5"}, "+0500")])
+def test_new_host_sets_its_own_timezone(tmp_path, settings, offset):
+    """23.12: в 14:47 по Москве колонка сказала «двенадцать сорок семь» — старый init-скрипт запускает её с
+    ``TZ=CET-1``, а обновление по воздуху его не меняет. Пояс ставит хост: из настроек, без них — Москва."""
+    (tmp_path / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    env = {**os.environ, "RBX_BASE": str(tmp_path), "TZ": "CET-1"}
+    env.pop("RBX_TZ", None)
+    code = "import time, station_host; print(time.strftime('%z'))"
+
+    out = subprocess.run([sys.executable, "-c", code], cwd=Path(sh.__file__).parent, env=env, check=True,
+                         capture_output=True, text=True, encoding="utf-8")
+
+    assert out.stdout.split()[-1] == offset
+
+
+@pytest.mark.parametrize("mode", ["start_setup", "serve_setup_only"])
+def test_timezone_from_the_page_works_at_once(monkeypatch, mode):
+    """Пояс сохранили на странице — «который час» верен сразу, без перезапуска: и с ключами, и до них."""
+    import station_setup as setup
+
+    class _Page:
+        def __init__(self, settings_path, env_path, auth, on_saved, log, **kwargs):
+            self.on_saved = on_saved
+
+        async def start(self):
+            self.on_saved({"RBX_WAKE": "игорёк", "RBX_VOLUME": "200", "RBX_LED": "60", "RBX_TZ": "YEKT-5"}, [])
+            raise OSError("дальше этой строки тесту не надо")
+
+    class _Improv:
+        def __init__(self, *args):
+            pass
+
+        async def start(self):
+            pass
+
+    for name in ("RBX_WAKE", "RBX_VOLUME", "RBX_LED", "RBX_RING_STYLE", "RBX_TZ", "TZ"):
+        monkeypatch.setenv(name, os.environ.get(name, ""))  # после теста окружение вернётся
+    monkeypatch.setattr(sh, "WAKE_WORDS", list(sh.WAKE_WORDS))
+    monkeypatch.setattr(sh, "LED_BRIGHT", sh.LED_BRIGHT)
+    monkeypatch.setitem(sh.STATION_STATE, "volume", 0)
+    monkeypatch.setattr(sh, "Keys", lambda loop, on_key: None)
+    monkeypatch.setattr(sh.subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(setup, "SettingsServer", _Page)
+    monkeypatch.setattr(setup, "Improv", _Improv)
+
+    if mode == "start_setup":
+        coro = sh.start_setup(types.SimpleNamespace(), None, _Ring(), types.SimpleNamespace())
+    else:
+        coro = sh.serve_setup_only()
+    try:
+        asyncio.run(coro)
+        assert os.environ["TZ"] == "YEKT-5"
+        assert not hasattr(time, "tzset") or time.strftime("%z") == "+0500"
+    finally:
+        monkeypatch.undo()
+        if hasattr(time, "tzset"):
+            time.tzset()

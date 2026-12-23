@@ -39,6 +39,24 @@ try:
         os.environ.setdefault(str(_k), str(_v))
 except (OSError, ValueError):
     pass
+#: Часовой пояс колонки (``RBX_TZ``, страница настроек). Базы поясов на ней нет, поэтому строка POSIX: ``MSK-3`` —
+#: Москва, как у робота; минус здесь значит «восточнее Гринвича».
+TIMEZONE_DEFAULT = "MSK-3"
+
+
+def set_timezone() -> str:
+    """Поставить процессу пояс из ``RBX_TZ``: по нему идут «который час», дата и журнал.
+
+    ``TZ`` из окружения не смотрим: init-скрипт колонок, поставленных до 23.12, запускает хост с ``TZ=CET-1``, а
+    обновление по воздуху init-скрипт не меняет. В 14:47 по Москве такая колонка отвечала «двенадцать сорок семь»."""
+    zone = os.environ.get("RBX_TZ") or TIMEZONE_DEFAULT
+    os.environ["RBX_TZ"] = os.environ["TZ"] = zone  # RBX_TZ читает и форма страницы: видно то, что в силе
+    if hasattr(time, "tzset"):  # на Windows его нет (тесты на компьютере)
+        time.tzset()
+    return zone
+
+
+set_timezone()
 for sub in ("site", "core", "core/scripts/dialog", "core/scripts/dialogue"):
     sys.path.insert(0, str(BASE / sub))
 # rob_box_voice в ядре v0.7.2 нет (ADR-0167 Ш3): STT MiniMax — rob_box_llm.stt_providers; rob_box_dialog_host —
@@ -2324,6 +2342,7 @@ async def start_setup(stand, mic: Mic, ring: Ring, buttons: "Buttons") -> None:
     def on_saved(new: dict, keys: list) -> None:
         global LED_BRIGHT
         os.environ.update(new)
+        set_timezone()
         WAKE_WORDS[:] = [w for w in new["RBX_WAKE"].split(",") if w]
         stand.wake = list(WAKE_WORDS)
         LED_BRIGHT = int(new["RBX_LED"])
@@ -2405,6 +2424,7 @@ async def serve_setup_only() -> None:
 
     def on_saved(new: dict, keys: list) -> None:
         os.environ.update(new)
+        set_timezone()
         volume = int(new.get("RBX_VOLUME", VOLUME))
         subprocess.run(["amixer", "-q", "sset", "Master", str(volume)], check=False)
         if keys:  # ключи читает только новый процесс
