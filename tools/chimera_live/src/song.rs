@@ -401,6 +401,17 @@ mod tests {
     }
 
     #[test]
+    fn voices_with_repeats_in_the_same_places_sing_the_words_together() {
+        let laid = |pitches: [f64; 4]| {
+            let notes = pitches.iter().map(|midi| [*midi, 1.0]).collect();
+            sung(&lay(&Run { at: 0.0, notes }, &words("мама"), 0.5).unwrap())
+        };
+        assert_ne!(laid([60.0, 60.0, 64.0, 64.0]), laid([57.0, 57.0, 57.0, 60.0]));
+        // so a choir marks the repeat its other voices do not make: 64.01 is not 64
+        assert_eq!(laid([60.0, 60.0, 64.0, 64.01]), laid([57.0, 57.0, 57.01, 60.0]));
+    }
+
+    #[test]
     fn a_line_that_cannot_be_sung_in_time_says_so() {
         let e = lay(&run(&[0.5, 0.5]), &words("раз два три четыре пять шесть семь"), 0.5).unwrap_err();
         assert!(e.contains("не помещается") && e.contains("четыре"), "{e}");

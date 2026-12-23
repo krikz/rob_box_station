@@ -1451,11 +1451,11 @@ def volume_question(text: str) -> bool:
     return about_volume and bool(words & VOLUME_ASK) and words <= VOLUME_ASK | VOLUME_REST
 
 
-async def sing_now(live: "LiveOut", key: str, voice: str) -> None:
+async def sing_now(live: "LiveOut", key: str, voice: str, choir: bool) -> None:
     """Песня по прямой просьбе. Пока колонка говорит, что сейчас споёт, программа уже считает."""
     live.earcon()
     try:
-        title, render = await asyncio.to_thread(live.singer.sing, key, (), voice)
+        title, render = await asyncio.to_thread(live.singer.sing, key, (), voice, choir)
     except (OSError, ValueError) as exc:
         log(f"🎵 не возьмусь: {exc}")
         live.say_offline("sing_fail")

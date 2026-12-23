@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import queue
 import re
@@ -25,6 +26,9 @@ RATE = 16000
 MAX_S = 60.0
 #: Голос → середина его удобного регистра, MIDI. Мелодия сдвигается к ней целиком: вне регистра голос почти не слышен.
 VOICES = {"male": 56.0, "female": 67.5, "child": 72.0}
+#: Уровень голоса программа делит на корень из числа голосов. Наш солист громче остальных, и без этой прибавки хор
+#: выходил на 4 дБ тише одного голоса.
+CHOIR_GAIN = 1.5
 
 # ------------------------------------------------------------------ песенник
 
@@ -47,6 +51,19 @@ def parse_notes(text: str) -> tuple:
 
 
 @dataclass(frozen=True)
+class Part:
+    """Голос хора рядом с солистом. Без ``sings`` и ``beat`` поёт слова песни, слог в слог с ним."""
+
+    voice: str
+    gain: float = 1.0
+    notes: tuple = ()  # со словами песни — высота на каждую звучащую ноту мелодии, с ``sings`` — свой ритм
+    sings: str = ""  # слог подпевки: «дум», «у»
+    octave: int = 0  # на сколько октав выше мелодии
+    after: float = 0.0  # на сколько долей позже солиста: канон
+    beat: str = ""  # битбокс: удары через шестнадцатую
+
+
+@dataclass(frozen=True)
 class Song:
     """Мелодия песенника со своими словами."""
 
@@ -59,6 +76,7 @@ class Song:
     lines: tuple  # строка на фразу, слог на ноту; отдельный «~» тянет гласную на следующую ноту
     lang: str = "en"  # как читать латиницу
     hint: str = ""  # что модели знать о словах
+    choir: tuple = ()  # голоса рядом с солистом
 
     def syllables(self) -> list:
         """Сколько слогов помещается в каждую строку."""
@@ -68,13 +86,83 @@ class Song:
         """Длина одного куплета."""
         return sum(beats for phrase in self.phrases for _, beats in phrase) * 60 / self.bpm
 
-    def order(self, lines=(), voice: str = "") -> dict:
-        """Заказ программе: слова и голос — свои, если не названы другие."""
-        body = voice or self.voice
+    def order(self, lines=(), voice: str = "", choir: bool = False) -> dict:
+        """Заказ программе: слова и голос — свои, если не названы другие. У хора голоса всегда свои."""
+        body = voice if voice and not choir else self.voice
         sung = [midi for phrase in self.phrases for midi, _ in phrase if midi]
-        return {"bpm": self.bpm, "body": body, "transpose": round(VOICES[body] - (min(sung) + max(sung)) / 2),
-                "notes": [note for phrase in self.phrases for note in (*phrase, (0, 0))],
-                "lines": list(lines or self.lines), "lang": self.lang}
+        solo = {"body": body, "transpose": round(VOICES[body] - (min(sung) + max(sung)) / 2),
+                "notes": _in_a_row(self.phrases), "lines": list(lines or self.lines), "lang": self.lang}
+        return {"bpm": self.bpm, "parts": self._parts(solo)} if choir else {"bpm": self.bpm, **solo}
+
+    def _parts(self, solo: dict) -> list:
+        """Хор: солист, голоса с теми же словами, подпевки и битбокс — пока не кончатся слова."""
+        end = self._words_end(solo["lines"]) + max((part.after for part in self.choir if not part.beat), default=0)
+        singing = [part for part in self.choir if not (part.sings or part.beat)]
+        rows = _same_steps([solo["notes"], *(_along(solo["notes"], part.notes) for part in singing)])
+        parts = [{**solo, "gain": 1.0, "notes": rows[0]}]
+        for part, notes in zip(singing, rows[1:]):
+            parts.append({**solo, "body": part.voice, "gain": part.gain, "at": part.after, "notes": notes,
+                          "transpose": solo["transpose"] + 12 * part.octave})
+        for part in self.choir:
+            if part.sings:
+                notes = _over_and_over(part.notes, end)
+                parts.append({"body": part.voice, "gain": part.gain, "transpose": solo["transpose"], "notes": notes,
+                              "lyrics": " ".join(part.sings for midi, _ in notes if midi)})
+            elif part.beat:
+                parts.append({"body": part.voice, "gain": part.gain, "beat": part.beat, "at": part.after,
+                              "beats": end - part.after})
+        return [{**part, "gain": round(CHOIR_GAIN * part["gain"], 3)} for part in parts]
+
+    def _words_end(self, lines: list) -> float:
+        """Доля, на которой кончаются слова: лишние строки программа поёт с начала мелодии, а нехватку раздаёт по
+        фразам, по слову самое малое."""
+        lengths = [sum(beats for _, beats in phrase) for phrase in self.phrases]
+        words = [len(re.findall(r"\S*[\w~]\S*", line)) for line in lines]
+        verses, rest = divmod(max(sum(map(bool, words)), min(len(lengths), sum(words))), len(lengths))
+        return verses * sum(lengths) + sum(lengths[:rest])
+
+
+def _in_a_row(phrases) -> list:
+    """Фразы одна за другой. Между ними пауза в ноль долей — вдох."""
+    return [note for phrase in phrases for note in (*phrase, (0, 0))]
+
+
+def _along(melody: list, pitches: tuple) -> list:
+    """Второй голос: своя высота на каждой ноте мелодии. Без высот — та же мелодия."""
+    own = iter([midi for midi, _ in pitches if midi] or [midi for midi, _ in melody if midi])
+    return [(next(own) if midi else 0, beats) for midi, beats in melody]
+
+
+def _same_steps(rows: list) -> list:
+    """Голоса с общими словами. Когда слогов меньше, чем нот, программа сливает повторённую ноту с предыдущей, и голоса
+    с повторами в разных местах разошлись бы в словах. Поэтому повтор, который есть не у всех, сдвинут на сотую
+    полутона: на слух та же нота, для программы — другая."""
+    out = [[row[0]] for row in rows]
+    for i in range(1, len(rows[0])):
+        together = all(row[i][0] == row[i - 1][0] for row in rows)
+        for row, notes in zip(rows, out):
+            midi, beats = row[i]
+            before = notes[-1][0]
+            if together:
+                midi = before
+            elif midi == row[i - 1][0] == before:
+                midi += 0.01
+            notes.append((midi, beats))
+    return out
+
+
+def _over_and_over(notes: tuple, end: float) -> list:
+    """Подпевка куплет за куплетом, ровно до доли ``end``."""
+    out, now = [], 0.0
+    for midi, beats in itertools.cycle(notes):
+        if end - now < 1e-6:
+            return out
+        out.append((midi, min(beats, end - now)))
+        now += beats
+
+
+def _part(part: dict) -> Part:
+    return Part(**{**part, "notes": tuple(_in_a_row(map(parse_notes, part.get("notes", ()))))})
 
 
 def load_songs(base: Path) -> dict:
@@ -83,7 +171,8 @@ def load_songs(base: Path) -> dict:
         book = json.loads((base / "assets" / "songs.json").read_text(encoding="utf-8"))
         return {key: Song(title=song["title"], names=tuple(song["names"]), mood=song["mood"], bpm=float(song["bpm"]),
                           voice=song["voice"], phrases=tuple(parse_notes(line) for line in song["notes"]),
-                          lines=tuple(song["lines"]), lang=song.get("lang", "en"), hint=song.get("hint", ""))
+                          lines=tuple(song["lines"]), lang=song.get("lang", "en"), hint=song.get("hint", ""),
+                          choir=tuple(_part(part) for part in song["choir"]))
                 for key, song in book.items()}
     except (OSError, KeyError, TypeError, AttributeError, ValueError) as exc:
         raise ValueError(f"песенник не читается: {exc!r}") from exc
@@ -94,21 +183,23 @@ def load_songs(base: Path) -> dict:
 _VERBS = {"спой", "спойте", "напой", "пропой", "исполни"}
 _AROUND = {"а", "ну", "ка", "давай", "теперь", "пожалуйста", "мне", "нам", "песню", "песенку", "химерой", "голосом"}
 _BODIES = {"мужским": "male", "женским": "female", "детским": "child"}
+_CHOIR = "хором"
 
 
 def _words(text: str) -> list:
     return re.findall(r"\w+", text.lower().replace("ё", "е"))
 
 
-def song_command(text: str, songs: dict) -> "tuple[str, str] | None":
-    """«Спой нам ёлочку детским голосом» → ключ песни и голос. Остальное («спой про кота») решает модель: слова
-    ей придётся сочинить."""
+def song_command(text: str, songs: dict) -> "tuple[str, str, bool] | None":
+    """«Спой нам ёлочку детским голосом» → ключ песни, голос и хором ли. Остальное («спой про кота») решает модель:
+    слова ей придётся сочинить."""
     words = _words(text)
     if not _VERBS & set(words):
         return None
     voice = next((_BODIES[word] for word in words if word in _BODIES), "")
-    asked = [word for word in words if word not in _VERBS | _AROUND | set(_BODIES)]
-    return next(((key, voice) for key, song in songs.items() if asked in map(_words, song.names)), None)
+    asked = [word for word in words if word not in _VERBS | _AROUND | set(_BODIES) | {_CHOIR}]
+    key = next((key for key, song in songs.items() if asked in map(_words, song.names)), None)
+    return key and (key, voice, _CHOIR in words)
 
 
 # ------------------------------------------------------------------ программа
@@ -174,12 +265,13 @@ class Singer:
     def __init__(self, program: Path, songs: dict) -> None:
         self.program, self.songs = program, songs
 
-    def sing(self, key: str, lines=(), voice: str = "") -> "tuple[str, Render]":
+    def sing(self, key: str, lines=(), voice: str = "", choir: bool = False) -> "tuple[str, Render]":
         """Начать считать песню: её название и заказ в работе. Не споёт — ``ValueError`` с причиной."""
         if key not in self.songs:
             raise ValueError(f"такой мелодии нет: {key!r}")
         song = self.songs[key]
-        return f"«{song.title}»", self._start(["sing"], json.dumps(song.order(lines, _body(voice)), ensure_ascii=False))
+        order = json.dumps(song.order(lines, _body(voice), choir), ensure_ascii=False)
+        return f"«{song.title}»" + " хором" * choir, self._start(["sing"], order)
 
     def say(self, text: str, voice: str = "") -> "tuple[str, Render]":
         """Начать считать речь CHIMERA."""
@@ -243,9 +335,10 @@ SINGING_FACTS = (
     "speaker, without the internet. It is meant to sound odd and creaky, your owner loves it so: never apologise for "
     f"it. Asked to sing («спой», «напой»), call the `{SING_TOOL}` tool and never recite song words in your speech "
     "voice instead. A song that is not in the tool's list you cannot sing: say so and offer to sing one from the list, "
-    "with words about what the person asked. You sing alone, there is no choir yet. While you sing you hear nobody: "
-    "the button on top stops the song. Singing is not playing music: «включи песню» still means a recording you do "
-    f"not have. «Скажи Химерой», «голосом Химеры» — the `{SAY_TOOL}` tool; to imitate a creature — `{SOUND_TOOL}`.\n")
+    "with words about what the person asked. You sing alone or, when asked («хором»), as a whole choir. While you sing "
+    "you hear nobody: the button on top stops the song. Singing is not playing music: «включи песню» still means a "
+    f"recording you do not have. «Скажи Химерой», «голосом Химеры» — the `{SAY_TOOL}` tool; to imitate a creature — "
+    f"`{SOUND_TOOL}`.\n")
 
 
 def _tune_line(key: str, song: Song) -> str:
@@ -275,7 +368,10 @@ def tool_table(songs: dict) -> list:
             "tune": {"type": "string", "enum": list(songs)},
             "words": {"type": "array", "items": {"type": "string"},
                       "description": "Your own words, a line per phrase of the tune. Omit to sing the tune's own."},
-            "voice": voice}}),
+            "voice": voice,
+            "choir": {"type": "boolean", "description": "Several voices at once: a second voice or a canon, a bass, "
+                      "humming, a beatbox. Only when the person asks for a choir («хором», «на голоса»). Its voices "
+                      "are set, `voice` does not change them."}}}),
         (SAY_TOOL, say, {"type": "object", "required": ["text"], "properties": {
             "text": {"type": "string", "description": "What to say, numbers spelled out."}, "voice": voice}}),
         (SOUND_TOOL, sound, {"type": "object", "required": ["creature"], "properties": {
@@ -310,7 +406,7 @@ def install_tools(stand, singer: Singer, base: Path, log) -> None:
         words = args.get("words") or []
         lines = words.splitlines() if isinstance(words, str) else [str(line) for line in words]
         return perform(lambda: singer.sing(str(args.get("tune") or ""), [line for line in lines if line.strip()],
-                                           str(args.get("voice") or "")))
+                                           str(args.get("voice") or ""), args.get("choir") is True))
 
     def say(args: dict) -> tuple:
         return perform(lambda: singer.say(str(args.get("text") or ""), str(args.get("voice") or "")))

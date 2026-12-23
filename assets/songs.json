@@ -24,6 +24,35 @@
       "За окнами снежок.",
       "Пою вам песню звонкую,",
       "Ваш маленький дружок."
+    ],
+    "choir": [
+      {
+        "voice": "female",
+        "notes": [
+          "E4 C5 C5 B4 C5 G4 E4 E4",
+          "E4 C5 C5 D5 B4 E5",
+          "E5 F5 F5 D5 D5 C5 B4 G4",
+          "E4 C5 C5 B4 G4 E4"
+        ],
+        "gain": 0.4
+      },
+      {
+        "voice": "male",
+        "sings": "дум",
+        "notes": [
+          "r:.5 C3 G2 C3 G2",
+          "C3 G2 C3 C3",
+          "F2 C3 C3 G2",
+          "C3 G2 C3:1.5"
+        ],
+        "gain": 1.55
+      },
+      {
+        "voice": "male",
+        "beat": "B . t . Pf . t .",
+        "after": 0.5,
+        "gain": 1.3
+      }
     ]
   },
   "jingle_bells": {
@@ -60,6 +89,42 @@
       "Jingle all the way!",
       "Oh, what fun it is to ride in a",
       "one horse open sleigh!"
+    ],
+    "choir": [
+      {
+        "voice": "male",
+        "notes": [
+          "C4 C4 C4 C4 C4 C4",
+          "C4 E4 G3 B3 C4",
+          "A3 A3 A3 A3 A3 G3 G3 G3 G3",
+          "C4 B3 B3 C4 B3 B3",
+          "C4 C4 C4 C4 C4 C4",
+          "C4 E4 G3 B3 C4",
+          "A3 A3 A3 A3 A3 G3 G3 G3 G3",
+          "D4 D4 B3 G3 E3"
+        ],
+        "gain": 0.75
+      },
+      {
+        "voice": "male",
+        "sings": "дум",
+        "notes": [
+          "C3:2 G3:2 C3:2 G3:2",
+          "C3:2 G3:2 C3:2 G3:2",
+          "F3:2 C3:2 C3:2 G3:2",
+          "G3:2 D3:2 G3:2 G3:2",
+          "C3:2 G3:2 C3:2 G3:2",
+          "C3:2 G3:2 C3:2 G3:2",
+          "F3:2 C3:2 C3:2 G3:2",
+          "G3:2 D3:2 C3:4"
+        ],
+        "gain": 2.1
+      },
+      {
+        "voice": "male",
+        "beat": "B . t . Pf . t . B . t . Pf . t .",
+        "gain": 1.3
+      }
     ]
   },
   "silent_night": {
@@ -93,6 +158,52 @@
       "Все игрушечки спят уж давно.",
       "Спи под ясной звездой ~",
       "Мир и покой над тобой."
+    ],
+    "choir": [
+      {
+        "voice": "female",
+        "notes": [
+          "E4 F4 E4 C4",
+          "E4 F4 E4 C4",
+          "F4 F4 D4",
+          "E4 E4 E4",
+          "F4 F4 A4 G4 F4 E4 F4 E4 C4",
+          "F4 F4 A4 G4 F4 E4 F4 E4 C4",
+          "B4 B4 D5 B4 G4 E4 G4",
+          "E4 E4 C4 D4 D4 B3 G3"
+        ],
+        "gain": 0.8
+      },
+      {
+        "voice": "male",
+        "sings": "у",
+        "notes": [
+          "C3:6",
+          "C3:6",
+          "G2:6",
+          "C3:6",
+          "F2:6 C3:6",
+          "F2:6 C3:6",
+          "G2:6 C3:6",
+          "C3:3 G2:3 C3:6"
+        ],
+        "gain": 2.0
+      },
+      {
+        "voice": "male",
+        "sings": "у",
+        "notes": [
+          "G3:6",
+          "G3:6",
+          "B3:6",
+          "C4:6",
+          "A3:6 G3:6",
+          "A3:6 G3:6",
+          "B3:6 C4:6",
+          "G3:3 F3:3 E3:6"
+        ],
+        "gain": 0.5
+      }
     ]
   },
   "lullaby": {
@@ -126,6 +237,52 @@
       "Будет снова заря.",
       "Тихо ночь пролетит,",
       "Всё вокруг крепко спит."
+    ],
+    "choir": [
+      {
+        "voice": "female",
+        "notes": [
+          "Eb4 Eb4 G4 Eb4 Eb4 G4",
+          "Eb4 G4 Bb4 Bb4 Ab4 Ab4 G4",
+          "D4 Eb4 F4 D4 D4 Eb4 F4",
+          "D4 F4 Bb4 Ab4 F4 Ab4 G4",
+          "Eb4 Eb4 C5 Ab4 Eb4 G4",
+          "Eb4 Bb3 F4 G4 Ab4 G4",
+          "Eb4 Eb4 C5 Ab4 Eb4 G4",
+          "Eb4 Bb3 F4 Eb4 D4 Bb3"
+        ],
+        "gain": 0.7
+      },
+      {
+        "voice": "male",
+        "sings": "у",
+        "notes": [
+          "r:1 Eb3:3 Eb3:3",
+          "Eb3:3 Bb2:3",
+          "Bb2:3 Bb2:3",
+          "Bb2:3 Eb3:3",
+          "Ab2:3 Eb3:3",
+          "Bb2:3 Eb3:3",
+          "Ab2:3 Eb3:3",
+          "Bb2:3 Eb3:2"
+        ],
+        "gain": 1.85
+      },
+      {
+        "voice": "male",
+        "sings": "у",
+        "notes": [
+          "r:1 G3:3 G3:3",
+          "G3:3 Ab3:3",
+          "Ab3:3 Ab3:3",
+          "Ab3:3 G3:3",
+          "Ab3:3 G3:3",
+          "Ab3:3 G3:3",
+          "Ab3:3 G3:3",
+          "Ab3:3 G3:2"
+        ],
+        "gain": 0.6
+      }
     ]
   },
   "kalinka": {
@@ -151,6 +308,34 @@
       "В саду ягода малинка, малинка моя!",
       "Калинка, калинка, калинка моя!",
       "В саду ягода малинка, малинка моя!"
+    ],
+    "choir": [
+      {
+        "voice": "female",
+        "octave": 1,
+        "gain": 0.4
+      },
+      {
+        "voice": "male",
+        "notes": [
+          "D#4 F#4 D#4 E4 F#4 D#4 E4 F#4 E4 D#4 E4",
+          "D#4 D#4 F#4 E4 D#4 E4 F#4 D#4 E4 F#4 E4 D#4 E4",
+          "D#4 F#4 D#4 E4 F#4 D#4 E4 F#4 E4 D#4 E4",
+          "D#4 D#4 F#4 E4 D#4 E4 F#4 D#4 E4 F#4 E4 D#4 E4"
+        ],
+        "gain": 0.65
+      },
+      {
+        "voice": "male",
+        "sings": "дум",
+        "notes": [
+          "B3 F#3 B3 F#3 B3 F#3 E3 E3",
+          "B3 F#3 B3 F#3 B3 F#3 E3 E3",
+          "B3:.88 F#3:.88 B3:.88 F#3:.88 B3:.88 F#3:.88 E3:.88 E3:.88",
+          "B3:.88 F#3:.88 B3:.88 F#3:.88 B3:.88 F#3:.88 E3:.88 E3:.88"
+        ],
+        "gain": 1.9
+      }
     ]
   },
   "korobeiniki": {
@@ -179,6 +364,39 @@
       "Есть и ситцы, и парча.",
       "Пожалей, мо ~ я зазнобушка,",
       "Молодецкого плеча."
+    ],
+    "choir": [
+      {
+        "voice": "female",
+        "octave": 1,
+        "gain": 0.45
+      },
+      {
+        "voice": "male",
+        "notes": [
+          "E4 E4 G#4 E4 E4 E4 A4 C5 B4 A4",
+          "G#4 A4 G#4 G#4 A4 E4 C4",
+          "D5 E5 F5 E5 D5 C5 D5 C5 B4 A4",
+          "G#4 A4 G#4 G#4 A4 E4 C4"
+        ],
+        "gain": 0.7
+      },
+      {
+        "voice": "male",
+        "sings": "дум",
+        "notes": [
+          "E4 B3 E4 B3 A3 E4 A3 E4",
+          "E4 B3 E4 B3 A3 E4 A3:2",
+          "D4 A3 D4 A3 A3 E4 A3 E4",
+          "E4 B3 E4 B3 A3 E4 A3:2"
+        ],
+        "gain": 2.05
+      },
+      {
+        "voice": "male",
+        "beat": "B . t . Pf . t . B . B . Pf . t .",
+        "gain": 1.3
+      }
     ]
   },
   "chizhik": {
@@ -206,6 +424,34 @@
       "На Фонтанке ~ водку пил.",
       "Выпил рюмку, выпил две,",
       "Зашумело ~ в голове."
+    ],
+    "choir": [
+      {
+        "voice": "female",
+        "notes": [
+          "C5 G4 C5 G4 D5 C5 B4",
+          "D4 D4 D4 F4 G4 E4 E4 E4",
+          "C5 G4 C5 G4 D5 C5 B4",
+          "D4 D4 D4 F4 G4 E4 E4 E4"
+        ],
+        "gain": 0.45
+      },
+      {
+        "voice": "male",
+        "sings": "дум",
+        "notes": [
+          "C3 G2 B2 G2",
+          "D3 G2 C3 C3",
+          "C3 G2 B2 G2",
+          "D3 G2 C3 C3"
+        ],
+        "gain": 1.05
+      },
+      {
+        "voice": "male",
+        "beat": "B . t . Pf . t .",
+        "gain": 1.3
+      }
     ]
   },
   "brother_jacob": {
@@ -232,6 +478,30 @@
       "Спишь ли ты? Спишь ли ты?",
       "Слышишь звон на башне, слышишь звон на башне?",
       "Динь, дан, дон, динь, дан, дон."
+    ],
+    "choir": [
+      {
+        "voice": "female",
+        "after": 8,
+        "gain": 0.7
+      },
+      {
+        "voice": "male",
+        "after": 16,
+        "octave": -1,
+        "gain": 0.7
+      },
+      {
+        "voice": "male",
+        "sings": "бом",
+        "notes": [
+          "C2:2 G1:2 C2:2 G1:2",
+          "C2:2 G1:2 C2:2 G1:2",
+          "C2:2 G1:2 C2:2 G1:2",
+          "C2:2 G1:2 C2:2 G1:2"
+        ],
+        "gain": 0.9
+      }
     ]
   },
   "ode_to_joy": {
@@ -258,6 +528,34 @@
       "Пусть играет весь наш дом!",
       "Будет весело и звонко,",
       "Если вместе мы поём!"
+    ],
+    "choir": [
+      {
+        "voice": "female",
+        "octave": 1,
+        "gain": 0.5
+      },
+      {
+        "voice": "male",
+        "notes": [
+          "C4 C4 D4 E4 E4 D4 C4 B3",
+          "G3 G3 B3 C4 C4 B3 B3",
+          "C4 C4 D4 E4 E4 D4 C4 B3",
+          "G3 G3 B3 C4 B3 G3 E3"
+        ],
+        "gain": 0.7
+      },
+      {
+        "voice": "male",
+        "sings": "дум",
+        "notes": [
+          "C3:2 E3:2 G3:2 G3:2",
+          "C3:2 G3:2 G3:2 G3:2",
+          "C3:2 E3:2 G3:2 G3:2",
+          "C3:2 G3:2 G3:1.5 C3:.5 C3:2"
+        ],
+        "gain": 1.8
+      }
     ]
   },
   "birthday": {
@@ -287,7 +585,41 @@
       "С днём рожденья, наш милый!",
       "С днём рожденья тебя!"
     ],
-    "hint": "третья строка — с именем того, кого поздравляют: «С днём рожденья, наш Саша!»"
+    "hint": "третья строка — с именем того, кого поздравляют: «С днём рожденья, наш Саша!»",
+    "choir": [
+      {
+        "voice": "male",
+        "notes": [
+          "E3 E3 F3 E3 E3 D3",
+          "D3 D3 F3 D3 F3 E3",
+          "E3 E3 E4 C4 G3 G3 F3",
+          "A3 A3 G3 E3 F3 E3"
+        ],
+        "gain": 0.95
+      },
+      {
+        "voice": "male",
+        "sings": "дум",
+        "notes": [
+          "r C3 r:2 G3 r:2",
+          "G3 r:2 C3 r:2",
+          "C3 r:2 F3 r:3",
+          "G3 r G3 C3:2"
+        ],
+        "gain": 2.3
+      },
+      {
+        "voice": "female",
+        "sings": "па",
+        "notes": [
+          "r r E4 E4 r F4 F4",
+          "r F4 F4 r E4 E4",
+          "r E4 E4 r F4 F4 r",
+          "r E4 F4 E4:2"
+        ],
+        "gain": 0.5
+      }
+    ]
   },
   "little_star": {
     "title": "Звёздочка",
@@ -319,6 +651,46 @@
       "Песню тихую поёт.",
       "Звёздочка горит в окне",
       "И подмигивает мне."
+    ],
+    "choir": [
+      {
+        "voice": "female",
+        "notes": [
+          "C4 C4 E4 E4 F4 F4 E4",
+          "A3 A3 G3 G3 F3 F3 E3",
+          "E4 E4 D4 D4 C4 C4 B3",
+          "E4 E4 D4 D4 C4 C4 B3",
+          "C4 C4 E4 E4 F4 F4 E4",
+          "A3 A3 G3 G3 F3 F3 E3"
+        ],
+        "gain": 0.45
+      },
+      {
+        "voice": "male",
+        "sings": "дум",
+        "notes": [
+          "C2:2 C2:2 F2:2 C2:2",
+          "F2:2 C2:2 G1:2 C2:2",
+          "C2:2 G1:2 C2:2 G1:2",
+          "C2:2 G1:2 C2:2 G1:2",
+          "C2:2 C2:2 F2:2 C2:2",
+          "F2:2 C2:2 G1:2 C2:2"
+        ],
+        "gain": 1.65
+      },
+      {
+        "voice": "male",
+        "sings": "у",
+        "notes": [
+          "G2:4 A2:2 G2:2",
+          "C3:4 B2:2 G2:2",
+          "C3:2 B2:2 G2:4",
+          "C3:2 B2:2 G2:4",
+          "G2:4 A2:2 G2:2",
+          "C3:4 B2:2 G2:2"
+        ],
+        "gain": 0.45
+      }
     ]
   },
   "birch": {
@@ -346,6 +718,40 @@
       "Во поле кудрявая стояла,",
       "Люли, люли, стояла,",
       "Люли, люли, стояла."
+    ],
+    "choir": [
+      {
+        "voice": "female",
+        "notes": [
+          "C4 C4 C4 C4 B3 A3 A3 G#3 A3",
+          "C4 C4 E4 C4 B3 B3 A3 A3 G#3 A3",
+          "G#3 A3 B3 A3 A3 G#3 A3",
+          "G#3 A3 B3 A3 A3 G#3 A3"
+        ],
+        "gain": 0.6
+      },
+      {
+        "voice": "male",
+        "sings": "у",
+        "notes": [
+          "A2:2 G2 A2 E2 A2",
+          "A2:2 G2 A2 E2 A2",
+          "E2:2 G2 A2 E2 A2",
+          "E2:2 G2 A2 E2 A2"
+        ],
+        "gain": 1.5
+      },
+      {
+        "voice": "male",
+        "sings": "у",
+        "notes": [
+          "E3:2 D3 E3 E3:2",
+          "E3:2 D3 E3 E3:2",
+          "E3:2 D3 E3 E3:2",
+          "E3:2 D3 E3 E3:2"
+        ],
+        "gain": 0.45
+      }
     ]
   }
 }

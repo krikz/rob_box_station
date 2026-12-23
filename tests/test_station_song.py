@@ -60,6 +60,80 @@ def test_order_takes_other_words_and_voice():
     assert usual["transpose"] - other["transpose"] == ss.VOICES[song.voice] - ss.VOICES["male"]
 
 
+# ------------------------------------------------------------------ хор
+
+#: Где какой голос слышен из маленького динамика, MIDI.
+REACH = {"male": (39, 67), "female": (54, 79), "child": (65, 79)}
+#: Секунды и септимы в полутонах: рядом с солистом они режут слух.
+HARSH = {1, 2, 10, 11}
+
+
+def _length(notes) -> float:
+    return sum(beats for _midi, beats in notes)
+
+
+@pytest.mark.parametrize("key", SONGS)
+def test_choir_fits_the_tune(key):
+    """С теми же словами — нота на ноту мелодии, подпевка — длиной с куплет, битбокс укладывается в него целиком."""
+    song = SONGS[key]
+    verse = sum(map(_length, song.phrases))
+    assert 3 <= len(song.choir) <= 4, "больше пяти голосов колонка вовремя не посчитает"
+    for part in song.choir:
+        if part.beat:
+            assert verse % (len(part.beat.split()) / 4) == 0
+        elif part.sings:
+            assert _length(part.notes) == verse
+        else:
+            assert sum(1 for midi, _beats in part.notes if midi) in (0, sum(song.syllables()))
+
+
+@pytest.mark.parametrize("key", SONGS)
+def test_choir_is_heard_and_does_not_clash(key):
+    """Каждый голос — в своём регистре, а второй голос не попадает с солистом ни в секунду, ни в септиму."""
+    parts = SONGS[key].order(choir=True)["parts"]
+    for part in parts:
+        low, high = REACH[part["body"]]
+        assert all(low <= round(midi) + part["transpose"] <= high for midi, _beats in part.get("notes", ()) if midi)
+        if "lines" in part and not part.get("at"):
+            pairs = zip(parts[0]["notes"], part["notes"])
+            assert not HARSH & {round(abs(solo - second)) % 12 for (solo, _), (second, _) in pairs}
+
+
+def test_choir_has_its_own_voices():
+    """Голоса хора заданы вместе с его нотами: чужой голос солиста сдвинул бы песню из-под них."""
+    song = SONGS["kalinka"]
+    assert song.order(voice="child", choir=True) == song.order(choir=True)
+    assert "parts" not in song.order()
+
+
+@pytest.mark.parametrize("lines, beats", [
+    ((), 16),
+    (["Раз", "два", "три", "четыре", "пять"], 20),  # пятая строка — с начала мелодии
+    (["Ля-ля-ля"], 4),  # одно слово — одна фраза
+    (["Кот — и пёс"], 12),  # программа раздаёт слова по фразам, тире — не слово
+    (["Раз", "два", "три", "…"], 12),
+])
+def test_choir_sings_until_the_words_end(lines, beats):
+    solo, second, hum, drums = SONGS["yolochka"].order(lines, choir=True)["parts"]
+    assert solo["lines"] == second["lines"] == list(lines or SONGS["yolochka"].lines)
+    assert _length(hum["notes"]) == drums["at"] + drums["beats"] == beats
+    assert len(hum["lyrics"].split()) == sum(1 for midi, _beats in hum["notes"] if midi)
+
+
+def test_accompaniment_waits_for_the_last_voice_of_the_canon():
+    solo, *canon, bell = SONGS["brother_jacob"].order(choir=True)["parts"]
+    assert all(voice["notes"] == solo["notes"] for voice in canon)
+    assert _length(bell["notes"]) == _length(solo["notes"]) + max(voice["at"] for voice in canon)
+
+
+def test_voices_repeat_notes_together_or_not_at_all():
+    """Повтор ноты программа сливает, когда слогов мало. Повтор одного голоса — чуть другая нота: не сольётся."""
+    rows = [[(60, 1), (60, 1), (64, 1), (64, 1), (64, 1), (0, 0)],
+            [(57, 1), (57, 1), (57, 1), (60, 1), (60, 1), (0, 0)]]
+    assert ss._same_steps(rows) == [[(60, 1), (60, 1), (64, 1), (64.01, 1), (64.01, 1), (0, 0)],
+                                    [(57, 1), (57, 1), (57.01, 1), (60, 1), (60, 1), (0, 0)]]
+
+
 @pytest.mark.parametrize("text", ["", "{}", '{"a": {}}', '{"a": []}', "[1]"])
 def test_broken_songbook_is_one_error(tmp_path, text):
     (tmp_path / "assets").mkdir()
@@ -72,11 +146,15 @@ def test_broken_songbook_is_one_error(tmp_path, text):
 
 
 @pytest.mark.parametrize("asked, found", [
-    ("спой ёлочку", ("yolochka", "")),
-    ("Спой нам, пожалуйста, калинку!", ("kalinka", "")),
-    ("а ну-ка спой колыбельную детским голосом", ("lullaby", "child")),
-    ("спой химерой песенку про чижика", ("chizhik", "")),
-    ("исполни Jingle Bells мужским голосом", ("jingle_bells", "male")),
+    ("спой ёлочку", ("yolochka", "", False)),
+    ("Спой нам, пожалуйста, калинку!", ("kalinka", "", False)),
+    ("а ну-ка спой колыбельную детским голосом", ("lullaby", "child", False)),
+    ("спой химерой песенку про чижика", ("chizhik", "", False)),
+    ("исполни Jingle Bells мужским голосом", ("jingle_bells", "male", False)),
+    ("спой хором ёлочку", ("yolochka", "", True)),
+    ("Спойте калинку хором!", ("kalinka", "", True)),
+    ("спой хором", None),
+    ("спой хором про кота", None),
     ("спой про кота", None),  # слова придумает модель
     ("спой", None),  # что именно — спросит или решит модель
     ("спой ёлочку и калинку", None),
@@ -162,6 +240,9 @@ def test_singer_orders_songs_and_speech(tmp_path):
     assert title == "«Ёлочка»" and b"".join(iter(render.read, b"")) == b"sound"
     assert told(".args").split() == ["sing"]
     assert json.loads(told(".order")) == json.loads(json.dumps(SONGS["yolochka"].order(["Ля-ля"], "male")))
+    title, render = singer.sing("yolochka", choir=True)
+    assert title == "«Ёлочка» хором" and render.read() == b"sound"
+    assert json.loads(told(".order")) == json.loads(json.dumps(SONGS["yolochka"].order(choir=True)))
     title, render = singer.say("Доброе утро")
     assert "Доброе утро" in title and render.read() == b"sound"
     assert told(".args").split() == ["say", "male"] and told(".order") == "Доброе утро"
@@ -213,14 +294,24 @@ def test_broken_kit_does_not_sing(tmp_path, spoil):
 @pytest.mark.skipif(not os.environ.get("CHIMERA_LIVE"), reason="нет CHIMERA_LIVE — собранной tools/chimera_live")
 @pytest.mark.parametrize("key", SONGS)
 def test_program_takes_every_song(key):
-    """Каждую строку — ровно слог на ноту, и песню целиком: настоящая программа отказывает, если слоги не сошлись."""
-    whole = SONGS[key].order()
-    tune = {name: whole[name] for name in ("bpm", "body", "transpose", "lang")}
-    lines = [{**tune, "notes": notes, "lyrics": words} for notes, words in zip(SONGS[key].phrases, SONGS[key].lines)]
-    for order in (whole, *lines):
+    """Каждую строку — ровно слог на ноту, песню целиком и хором: настоящая программа отказывает, если слоги не сошлись.
+    Хор кончает вместе с солистом, канон — на свои доли позже."""
+    song = SONGS[key]
+    whole = song.order()
+
+    def seconds(order: dict) -> float:
         render = ss.Render([os.environ["CHIMERA_LIVE"], "sing"], json.dumps(order, ensure_ascii=False))
         render.stop()
-        assert 0 < render.seconds <= ss.MAX_S
+        return render.seconds
+
+    tune = {name: whole[name] for name in ("bpm", "body", "transpose", "lang")}
+    for notes, words in zip(song.phrases, song.lines):
+        assert seconds({**tune, "notes": notes, "lyrics": words}) > 0
+    late = max(part.after for part in song.choir if not part.beat) * 60 / song.bpm
+    for lines in ((), song.lines + song.lines[:1], ["Ля-ля"], ["Кот — и пёс"]):
+        alone, together = seconds(song.order(lines)), seconds(song.order(lines, choir=True))
+        assert 0 < alone <= together <= ss.MAX_S
+        assert together - alone == pytest.approx(late, abs=60 / song.bpm + 0.3)  # фраза может кончаться паузой в долю
 
 
 # ------------------------------------------------------------------ тулы модели
@@ -244,8 +335,8 @@ class _Singer:
     def __init__(self, refusal: str = "") -> None:
         self.refusal, self.asked, self.render = refusal, [], _Song()
 
-    def sing(self, key, lines=(), voice=""):
-        self.asked.append((key, list(lines), voice))
+    def sing(self, key, lines=(), voice="", choir=False):
+        self.asked.append((key, list(lines), voice, choir))
         if self.refusal:
             raise ValueError(self.refusal)
         return f"«{SONGS[key].title}»", self.render
@@ -289,8 +380,14 @@ def test_sing_tool_starts_the_song(words, lines):
     stand = _tools(singer)
     ok, answer = stand.tools._t_sing({"tune": "kalinka", "words": words, "voice": "male"})
     assert ok and answer["status"] == "started" and answer["seconds"] == 12
-    assert singer.asked == [("kalinka", lines, "male")]
+    assert singer.asked == [("kalinka", lines, "male", False)]
     assert stand.rbx_live.held == ("«Калинка»", singer.render)
+
+
+def test_sing_tool_calls_the_choir():
+    singer = _Singer()
+    assert _tools(singer).tools._t_sing({"tune": "kalinka", "choir": True})[0]
+    assert singer.asked == [("kalinka", [], "", True)]
 
 
 def test_say_tool_speaks_with_the_same_throat():
@@ -551,11 +648,15 @@ def _ask(monkeypatch, tmp_path, text, singer):
     return _on_stage(monkeypatch, tmp_path, scenario, singer=singer)
 
 
-def test_known_song_needs_no_model(monkeypatch, tmp_path):
+@pytest.mark.parametrize("text, asked", [
+    ("спой ёлочку детским голосом", ("yolochka", [], "child", False)),
+    ("спой хором ёлочку", ("yolochka", [], "", True)),
+])
+def test_known_song_needs_no_model(monkeypatch, tmp_path, text, asked):
     """«Спой ёлочку» код исполняет сам: фраза «сейчас спою», а за ней песня."""
     singer = _Singer()
-    done, heard, _shown = _ask(monkeypatch, tmp_path, "спой ёлочку детским голосом", singer)
-    assert done and singer.asked == [("yolochka", [], "child")]
+    done, heard, _shown = _ask(monkeypatch, tmp_path, text, singer)
+    assert done and singer.asked == [asked]
     assert heard[0] in station_offline.PHRASES["sing"] and heard[1:] == [singer.render]
 
 
