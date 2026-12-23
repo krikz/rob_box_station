@@ -214,6 +214,31 @@ def test_device_facts_do_not_promise_tools_the_model_lacks(monkeypatch):
     assert sh.device_facts() == facts  # без сведений о срезе — как будто тулов нет
 
 
+def test_device_facts_point_to_the_state_tool(monkeypatch):
+    """«На сколько процентов ты сейчас говоришь»: с этим фактом модель зовёт тул состояния (3 из 3), без него — ни разу
+    из трёх, в описании тула о громкости ни слова. Тула в срезе нет — факт о нём молчит."""
+    monkeypatch.setattr(sh, "wifi_now", lambda: {"ssid": "net", "ip": "10.1.1.13"})
+    assert "volume" in sh.STATE_FACT and "`get_robot_status`" in sh.STATE_FACT
+
+    assert sh.STATE_FACT in sh.device_facts({"get_robot_status"})
+    assert "get_robot_status" not in sh.device_facts({"search_web"})
+
+
+def test_volume_is_told_on_the_scale_it_is_set_in(monkeypatch):
+    """«Поставь громкость на 50» и «какая громкость» — одна шкала, проценты кнопок, а не «157 из 255»."""
+    monkeypatch.setattr(sh, "wifi_now", lambda: {"ssid": "net", "ip": "10.1.1.13"})
+    monkeypatch.setattr(sh.subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setitem(sh.STATION_STATE, "volume", 230)
+    stand = types.SimpleNamespace(tools=types.SimpleNamespace())
+    sh.install_station_tools(stand)
+
+    done, change = stand.tools._t_set_volume({"action": "set", "level": 50})
+    known, state = stand.tools._t_get_robot_status({})
+
+    assert done and known and state["volume"] == f"{change['new_volume']} %" == "50 %"
+    assert (change["old_volume"], sh.volume_percent(sh.VOL_MIN), sh.volume_percent(sh.VOL_MAX)) == (87, 0, 100)
+
+
 def test_device_facts_say_what_the_speaker_does_not_have(monkeypatch):
     """23.12 «включи музыку» → «Включаю» и тишина, «включи радио» → «Скажите «Игорёк, включи радио»»: о том, чего у
     колонки нет, факты молчали, и модель додумывала."""
@@ -745,6 +770,33 @@ def test_update_same_version_does_not_install(monkeypatch):
     said = _update("обновись", updater, monkeypatch)
     assert updater.installed == []
     assert said == ["Обновлений нет, у меня версия v0.2.5."]
+
+
+@pytest.mark.parametrize("phrase, own", [
+    ("какая у тебя громкость?", True),
+    ("А какая сейчас громкость", True),
+    ("Какой у тебя уровень громкости?", True),
+    ("на какой громкости ты говоришь", True),
+    ("насколько громко ты сейчас говоришь", True),
+    ("скажи громкость в процентах", True),
+    ("поставь громкость на пятьдесят", False),  # просьба, а не вопрос — тул модели
+    ("ты громко говоришь", False),  # не вопрос: это просят потише
+    ("какая громкость вредна для слуха", False),  # спрашивают не о колонке
+    ("на сколько процентов ты сейчас говоришь", False),  # окольный вопрос: модели помогает факт о туле
+    ("какой у тебя голос", False),
+])
+def test_volume_question(phrase, own):
+    assert sh.volume_question(phrase) is own
+
+
+def test_volume_question_is_answered_by_code(monkeypatch):
+    """23.12 «какая у тебя громкость» → трижды из трёх «сообщить не могу»: число знает код, он и отвечает."""
+    monkeypatch.setitem(sh.STATION_STATE, "volume", 230)
+    live = _Live()
+
+    done = asyncio.run(sh.code_command(f"{sh.WAKE_WORDS[0]}, какая у тебя громкость?", live, None, None, None, None))
+
+    assert done and live.said == ["Громкость 87 из ста."]
 
 
 class _Proc:

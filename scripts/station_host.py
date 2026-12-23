@@ -23,6 +23,7 @@ import io
 import json
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -99,6 +100,13 @@ KEY_MUTE, KEY_VOL_DOWN, KEY_VOL_UP, KEY_ACTION = 113, 114, 115, 582
 #: Сенсорные кнопки срабатывают парой (Алиса + громкость минус в одну метку времени): второе нажатие в окне — шум.
 KEY_GUARD_S = 0.15
 VOL_MIN, VOL_MAX, VOL_STEP = 60, 255, 25
+
+
+def volume_percent(value: int) -> int:
+    """Громкость ``amixer`` в процентах по шкале кнопок и ``set_volume``: человеку называем то же, что он просит."""
+    return round(100 * (value - VOL_MIN) / (VOL_MAX - VOL_MIN))
+
+
 #: Кнопка Алисы без речи: следующая фраза в это окно адресована колонке без вейка.
 ARM_S = 8.0
 LED_BRIGHT = int(os.environ.get("RBX_LED", "255"))  # из 255; 255 — яркость анимаций Алисы
@@ -879,7 +887,8 @@ def device_facts(offered=()) -> str:
                  "«Игорёк, позвони маме», «Игорёк, набери <номер>», «Игорёк, прими», «Игорёк, сбрось». You have no "
                  "tool for it: if asked to call, tell the person these exact words, and never say «звоню» or "
                  "«набираю» — 09.11 you said «Звоню Киру» and nothing was dialled.\n")
-    return (f"- Wi-Fi network: {net['ssid'] or 'none'}; IP address: {net['ip'] or 'none'}.\n"
+    state = STATE_FACT if STATUS_TOOL in offered else ""
+    return (f"- Wi-Fi network: {net['ssid'] or 'none'}; IP address: {net['ip'] or 'none'}.\n" + state +
             f"- Settings page (keys, prompt, Wi-Fi, voice): {page}. Saving needs the Alice button press first.\n"
             "- Say an IP address by its number groups, as people read it aloud (10.1.1.13 → «десять, один, один, "
             "тринадцать»).\n"
@@ -887,6 +896,13 @@ def device_facts(offered=()) -> str:
             "обновление» (tells what is new), «Игорёк, обновись» (installs it), «Игорёк, включи блютуз» (music from a "
             "phone).\n"
             + report + phone + NOT_HERE + JOKE_RULES)
+
+
+#: Состояние колонки по просьбе: в каталоге ядра тул описан как «батарея и датчики робота», о громкости там ни слова.
+STATUS_TOOL = "get_robot_status"
+STATE_FACT = (
+    "- Your voice volume (percent, the same scale as `set_volume`), microphone and uptime right now are in the "
+    f"`{STATUS_TOOL}` tool: asked about them, call it and say what it returned; never say you cannot know them.\n")
 
 
 #: Чего нет ни у модели, ни у кода колонки. 23.12 на «включи музыку» модель в двух ходах из четырёх говорила
@@ -995,7 +1011,7 @@ def install_station_tools(stand) -> None:
             "name": os.environ.get("RBX_NAME", "Игорёк"),
             "network": {"wifi_ssid": net["ssid"] or None, "ip_address": net["ip"] or None,
                         "settings_page": f"http://{net['ip']}:{port}/" if net["ip"] else None},
-            "volume": f"{STATION_STATE['volume']} из 255", "microphone": "выключен кнопкой"
+            "volume": f"{volume_percent(STATION_STATE['volume'])} %", "microphone": "выключен кнопкой"
             if STATION_STATE["mic_muted"] else "включён",
             "power": "от сети, батареи нет", "uptime_min": round((time.time() - STATION_STATE["started"]) / 60),
         }
@@ -1015,9 +1031,8 @@ def install_station_tools(stand) -> None:
         new = max(VOL_MIN, min(VOL_MAX, new))
         subprocess.run(["amixer", "-q", "sset", "Master", str(new)], check=False)
         STATION_STATE["volume"] = new
-        pct = lambda v: round(100 * (v - VOL_MIN) / (VOL_MAX - VOL_MIN))  # noqa: E731
         log(f"🔈 громкость голосом: {old} → {new}")
-        return True, {"status": "done", "old_volume": pct(old), "new_volume": pct(new)}
+        return True, {"status": "done", "old_volume": volume_percent(old), "new_volume": volume_percent(new)}
 
     def unavailable(what: str):
         def handler(args: dict) -> tuple:
@@ -1368,8 +1383,25 @@ def without_wake(text: str) -> "str | None":
     return " ".join(keep).strip(" ,.!?;:")
 
 
+#: «Какая у тебя громкость», «насколько громко ты говоришь»: слова вопроса и всё, что может стоять рядом. Любое другое
+#: слово — вопрос уже не о громкости колонки («какая громкость вредна для слуха»), на него отвечает модель.
+VOLUME_ASK = frozenset("какая какой какова каков сколько насколько скажи назови".split())
+VOLUME_REST = frozenset("а ну и мне у тебя твоя твой ты сейчас стоит на громко громкость громкости уровень звука голоса "
+                        "говоришь работаешь в процентах процентов колонки".split())
+
+
+def volume_question(text: str) -> bool:
+    """Спрашивают громкость самой колонки — число знает код (ADR-0148).
+
+    23.12 модель на этот вопрос три раза из трёх ответила «сообщить не могу», а с подсказкой о туле в фактах
+    (``STATE_FACT``) называла число в одном ответе из трёх."""
+    words = set(re.findall(r"\w+", text.lower().replace("ё", "е")))
+    about_volume = bool(words & {"громко", "громкость", "громкости"})
+    return about_volume and bool(words & VOLUME_ASK) and words <= VOLUME_ASK | VOLUME_REST
+
+
 async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: Mic, hfp=None) -> bool:
-    """Команды, которые решает код (ADR-0148), — после вейка: обновление, жалоба, звонок, Bluetooth.
+    """Команды, которые решает код (ADR-0148), — после вейка: громкость, обновление, жалоба, звонок, Bluetooth.
     Выполнил — ``True``."""
     import station_report  # noqa: PLC0415
     import station_update  # noqa: PLC0415
@@ -1377,6 +1409,11 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
     rest = without_wake(text)
     if rest is None:
         return False
+    if volume_question(rest):
+        live.earcon()
+        live.speak(f"Громкость {volume_percent(STATION_STATE['volume'])} из ста.")
+        await live.drain()
+        return True
     command = station_update.update_command(rest)
     if command:  # обновление: «проверь» — только рассказать, «обновись» — поставить
         live.earcon()
