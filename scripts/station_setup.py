@@ -6,10 +6,10 @@
 * **Смена сети без риска потерять колонку**: новая сеть добавляется к сохранённым (``wpa_cli add_network``) с
   приоритетом выше прочих; старые не выключаются. Не подключилась за ``WIFI_WAIT_S`` — сеть удаляется, колонка
   возвращается в прежнюю сама.
-* **Страница настроек** ``http://<колонка>:8080/``: вейк, голос, громкость, яркость кольца, ключи LLM/TTS (видны
-  только последние 4 знака), промпт (персона + дополнение колонки, свои копии — ``Prompts``; основу промпта даёт
-  ядро v0.7.2), смена сети Wi-Fi (тем же безопасным ``connect_wifi``). Сохранение — только в окно после нажатия
-  любой кнопки колонки (как Improv): чужой в сети не сменит.
+* **Страница настроек** ``http://<колонка>:8080/``: вейк, голос, громкость, яркость кольца, часовой пояс, ключи
+  LLM/TTS (видны только последние 4 знака), промпт (персона + дополнение колонки, свои копии — ``Prompts``; основу
+  промпта даёт ядро v0.7.2), смена сети Wi-Fi (тем же безопасным ``connect_wifi``). Сохранение — только в окно после
+  нажатия любой кнопки колонки (как Improv): чужой в сети не сменит.
 
 Чистые функции (разбор пакетов Improv, проверка настроек, форма) — без D-Bus, их гоняет ``tests/test_station_setup.py``.
 """
@@ -53,6 +53,13 @@ LOG_MARKERS = ("🎤", "ход ", "STT", "🔊", "🔔", "🔑", "⚠", "🔘", 
                "ошибк", "упал", "слушаю", "версия", "🧭", "⏱", "🔎", "ядро:")
 #: Стиль кольца (``station_host.Ring``): свои разноцветные эффекты или родные анимации Алисы (одним цветом).
 RING_STYLES = {"color": "разноцветное", "alice": "как у Алисы"}
+#: Часовой пояс для выбора на странице: строка POSIX для ``RBX_TZ`` → город. Базы поясов на колонке нет, имя вроде
+#: ``Europe/Moscow`` она не поймёт. Знак в строке обратный: ``MSK-3`` — это UTC+3.
+TIMEZONES = {"MSK-3": "Москва (UTC+3)", "EET-2": "Калининград (UTC+2)", "SAMT-4": "Самара (UTC+4)",
+             "YEKT-5": "Екатеринбург (UTC+5)", "OMST-6": "Омск (UTC+6)", "KRAT-7": "Новосибирск, Красноярск (UTC+7)",
+             "IRKT-8": "Иркутск (UTC+8)", "YAKT-9": "Якутск (UTC+9)", "VLAT-10": "Владивосток (UTC+10)",
+             "MAGT-11": "Магадан (UTC+11)", "PETT-12": "Камчатка (UTC+12)",
+             "CET-1CEST,M3.5.0,M10.5.0/3": "Белград, Берлин (UTC+1, летом +2)", "UTC0": "по Гринвичу (UTC+0)"}
 #: Голоса MiniMax для выбора на странице (id → как назвать); пусто — голос по умолчанию.
 VOICES = {"": "по умолчанию", "Russian_ReliableMan": "Надёжный мужчина", "Russian_BrightHeroine": "Яркая героиня",
           "Russian_AttractiveGuy": "Обаятельный парень", "Russian_AmbitiousWoman": "Целеустремлённая женщина",
@@ -208,6 +215,11 @@ def check_settings(form: Dict[str, str]) -> Dict[str, str]:
     if style not in RING_STYLES:
         raise ValueError("кольцо: нет такого стиля")
     out["RBX_RING_STYLE"] = style
+    zone = form.get("tz", "")
+    if zone:  # пусто — страница открыта до обновления или пояс вписан в settings.json руками: не трогаем
+        if zone not in TIMEZONES:
+            raise ValueError("часовой пояс: нет в списке")
+        out["RBX_TZ"] = zone
     return out
 
 
@@ -405,6 +417,10 @@ def render_page(settings: Dict[str, str], env: Dict[str, str], note: str = "", p
                      f"{html.escape(v)}</option>" for k, v in VOICES.items())
     rings = "".join(f'<option value="{k}"{" selected" if k == (settings.get("RBX_RING_STYLE") or "color") else ""}>'
                     f"{html.escape(v)}</option>" for k, v in RING_STYLES.items())
+    zone = settings.get("RBX_TZ") or next(iter(TIMEZONES))
+    zones = "" if zone in TIMEZONES else f'<option value="" selected>{html.escape(zone)}, вписан руками</option>'
+    zones += "".join(f'<option value="{html.escape(k)}"{" selected" if k == zone else ""}>{html.escape(v)}</option>'
+                     for k, v in TIMEZONES.items())
     keys = "".join(f'<label>{k} <small>сейчас {html.escape(mask(env.get(k, "")))}</small>'
                    f'<input name="{k}" type="password" placeholder="пусто — не менять" autocomplete="off"></label>'
                    for k in KEY_NAMES)
@@ -441,6 +457,7 @@ def render_page(settings: Dict[str, str], env: Dict[str, str], note: str = "", p
 {field("Громкость (60–255)", "volume", settings.get("RBX_VOLUME", "230"), "number")}
 {field("Яркость кольца (0–255)", "led", settings.get("RBX_LED", "255"), "number")}
 <label>Кольцо<select name="ring">{rings}</select></label>
+<label>Часовой пояс<select name="tz">{zones}</select></label>
 <h3>Ключи</h3>{keys}
 <button type="submit">Сохранить</button></form>{prompt_form}{wifi_form}</body></html>"""
 
@@ -745,7 +762,7 @@ class SettingsServer:
 
     async def _page(self, note: str = "") -> str:
         current = {k: os.environ.get(k, "") for k in
-                        ("RBX_WAKE", "RBX_VOLUME", "RBX_LED", "RBX_VOICE", "RBX_RING_STYLE")}
+                        ("RBX_WAKE", "RBX_VOLUME", "RBX_LED", "RBX_VOICE", "RBX_RING_STYLE", "RBX_TZ")}
         settings = {**current, **load_settings(self.settings_path)}
         return render_page(settings, read_env(self.env_path), note, self.prompts, await self._wifi_info())
 

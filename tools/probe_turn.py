@@ -5,7 +5,7 @@
 попадание в кэш DeepSeek (``prompt_cache_hit_tokens``) и размер промпта в символах. Звука нет.
 
     # колонка (рядом со station_host.py):
-    TZ=CET-1 /data/opt/python/bin/python3.12 -X utf8 probe_turn.py
+    /data/opt/python/bin/python3.12 -X utf8 probe_turn.py
     # ПК (из корня rob_box_project, ядро из чекаута):
     RBX_PC=1 python -X utf8 path/to/probe_turn.py
 """

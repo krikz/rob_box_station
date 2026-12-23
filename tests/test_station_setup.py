@@ -1,5 +1,7 @@
 """Чистые функции первой настройки колонки: пакеты Improv Wi-Fi, проверка формы, ``.env``, страница."""
+import re
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -69,6 +71,41 @@ def test_ring_style_on_the_page():
         ss.check_settings({**base, "ring": "disco"})
     page = ss.render_page({"RBX_RING_STYLE": "alice"}, {})
     assert '<option value="alice" selected>' in page and "разноцветное" in page
+
+
+def test_timezone_on_the_page():
+    """23.12: пояс выбирается на странице. Чужая строка не сохраняется; поля нет — прежний пояс остаётся."""
+    base = {"wake": "игорёк", "volume": "230", "led": "60", "voice": ""}
+    assert ss.check_settings({**base, "tz": "YEKT-5"})["RBX_TZ"] == "YEKT-5"
+    assert "RBX_TZ" not in ss.check_settings(base)
+    assert "RBX_TZ" not in ss.check_settings({**base, "tz": ""})
+    with pytest.raises(ValueError, match="часовой пояс"):
+        ss.check_settings({**base, "tz": "Europe/Moscow"})  # базы поясов на колонке нет — было бы UTC молча
+    assert '<option value="MSK-3" selected>Москва (UTC+3)</option>' in ss.render_page({}, {})
+    assert '<option value="YEKT-5" selected>' in ss.render_page({"RBX_TZ": "YEKT-5"}, {})
+
+
+def test_timezone_written_by_hand_survives_the_page():
+    """Пояса нет в списке — страница показывает его первым с пустым значением, и «Сохранить» его не меняет."""
+    page = ss.render_page({"RBX_TZ": "IST-5:30"}, {})
+    select = re.search(r'<select name="tz">(.*?)</select>', page, re.S).group(1)
+    assert select.startswith('<option value="" selected>IST-5:30, вписан руками</option>')
+    assert select.count(" selected>") == 1
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="на Windows нет tzset")
+def test_timezone_strings_mean_what_the_page_says(monkeypatch):
+    """Знак в строке POSIX обратный: «Екатеринбург (UTC+5)» — это плюс пять часов, а не минус."""
+    winter = 1798027200  # 2026-12-23 12:00 UTC
+    try:
+        for zone, label in ss.TIMEZONES.items():
+            monkeypatch.setenv("TZ", zone)
+            time.tzset()
+            hours = int(re.search(r"UTC\+(\d+)", label).group(1))
+            assert time.localtime(winter).tm_gmtoff == hours * 3600, label
+    finally:
+        monkeypatch.undo()
+        time.tzset()
 
 
 def test_jovialman_on_the_page():
@@ -480,6 +517,20 @@ def _server(tmp_path, saved=None, token="tok"):
     return ss.SettingsServer(tmp_path / "settings.json", tmp_path / ".env", ss.Auth(),
                              lambda new, keys: (saved if saved is not None else []).append((new, keys)),
                              lambda *a: None, base=tmp_path, log_path=_bug_log(tmp_path), token=lambda: token)
+
+
+def test_page_shows_the_timezone_in_force(tmp_path, monkeypatch):
+    """Пояс не выбирали: страница показывает тот, что в силе у хоста (``RBX_TZ`` окружения), а не первый в списке."""
+    import asyncio
+
+    monkeypatch.setenv("RBX_TZ", "YEKT-5")
+    server = _server(tmp_path)
+
+    async def no_wifi():
+        return {}
+
+    monkeypatch.setattr(server, "_wifi_info", no_wifi)
+    assert '<option value="YEKT-5" selected>' in asyncio.run(server._page())
 
 
 def test_save_keeps_settings_that_are_not_in_the_form(tmp_path):
