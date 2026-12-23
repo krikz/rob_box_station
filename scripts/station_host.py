@@ -127,7 +127,11 @@ class Mic:
         #: Звонок по телефону: кадры уходят собеседнику, а не в VAD (вейк в разговоре не слушаем).
         self.tap = None
         self._released = False  # микрофон отпущен: arecord остановлен, fd устройства закрыт (#5027)
-        self.q: "queue.Queue[bytes]" = queue.Queue(maxsize=int(30 / FRAME_S))  # 30 с запаса
+        #: Кадры с временем записи, 30 с запаса.
+        self.q: "queue.Queue[tuple[float, bytes]]" = queue.Queue(maxsize=int(30 / FRAME_S))
+        #: Когда записан последний отданный кадр. Это не «сейчас»: сказанное, пока колонка думала, лежит в очереди,
+        #: и VAD читает её быстрее, чем идёт время.
+        self.heard_at = 0.0
         self._thread = threading.Thread(target=self._pump, daemon=True)
         self._thread.start()
 
@@ -182,14 +186,15 @@ class Mic:
                 continue
             if self._released or self.muted or self.user_muted:
                 continue  # повторная проверка: флаг мог подняться, пока кадр читался
+            stamped = (time.time(), fr)
             try:
-                self.q.put_nowait(fr)
+                self.q.put_nowait(stamped)
             except queue.Full:
                 try:
                     self.q.get_nowait()
                 except queue.Empty:
                     pass
-                self.q.put_nowait(fr)
+                self.q.put_nowait(stamped)
 
     def _revive(self, exc: BaseException, failures: int) -> None:
         """Свой ``arecord`` умер сам — открыть заново после паузы (растёт до ``MIC_RETRY_MAX_S``).
@@ -228,7 +233,8 @@ class Mic:
             self.q.get_nowait()
 
     def frame(self) -> bytes:
-        return self.q.get()
+        self.heard_at, fr = self.q.get()
+        return fr
 
     @property
     def released(self) -> bool:
@@ -1675,11 +1681,12 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             if await fifo_phrase(fifo, buttons, live, updater, reporter, bt, mic, hfp, stand, chat):
                 continue  # фраза из fifo ушла в ту же ветку, что heard.text после STT (#5027)
             pcm = await asyncio.to_thread(vad.utterance, mic)
-            t1 = time.time()
+            t1 = mic.heard_at  # конец фразы по записи: из очереди она читается позже, чем сказана
             if own_click(t1 - len(pcm) / 2 / RATE, len(pcm) / 2 / RATE):
                 log(f"🔔 в микрофоне свой щелчок ({len(pcm) / 2 / RATE:.1f} с) — не фраза, в облако не идёт")
                 continue
             live.begin(t1)
+            asked = time.time()
             stt_task = asyncio.ensure_future(asyncio.to_thread(voice.hear, pcm))
             label, prob = await asyncio.to_thread(kws_score, pcm)  # 0,4 с — раньше облака
             early = label == KWS_WAKE_LABEL and prob >= KWS_EARLY_P
@@ -1689,7 +1696,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             heard = await first_heard(stt_task, asyncio.ensure_future(
                 asyncio.to_thread(voice.stt.hear_one, sprint, pcm))) if sprint else await stt_task
             text, t2 = heard.text, time.time()
-            log(f"🎤 {len(pcm) / 2 / RATE:.1f} с → STT {heard.provider or heard.error} {t2 - t1:.2f} с: «{text}»"
+            log(f"🎤 {len(pcm) / 2 / RATE:.1f} с → STT {heard.provider or heard.error} {t2 - asked:.2f} с: «{text}»"
                 + (f"  🔑 kws {label} {prob:.2f}" if label else ""))
             armed = buttons.armed()
             if not heard.ok:  # сбой облака — не тишина: если звали колонку, сказать, что не так
@@ -1716,8 +1723,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                     buttons.arm(ring)
                 elif ring.state == "think":
                     ring.idle()
-                mic.flush()
-                continue
+                continue  # очередь не чистим: после своего «Слушаю» её очистила озвучка, после шума в ней — человек
             text = buttons.address(wake_fix(text, label, prob))
             if station_kws.wake_position(text, WAKE_WORDS) == "start":
                 tries = kws.promote_misses(now=t1)
@@ -1752,10 +1758,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                     log(f"   ядро: {line[:300]}")
             log(f"ход {t3 - t2:.2f} с: {result.said}")
             log(f"🧠 окно после хода: записей {len(stand.engine.log.window())}, токенов {stand.engine.log.tokens()}")
-            await live.drain()
-            if wordless_tail(ring, result, buttons):
-                log(f"🎤 ход без слов — слушаю дальше {ARM_S:.0f} с")
-            mic.flush()
+            await finish_turn(live, mic, ring, result, buttons)
     finally:
         live.close()
         ring.idle()  # что бы ни случилось в цикле, кольцо не должно остаться в «думаю»/«говорю»
@@ -2354,6 +2357,20 @@ def wordless_tail(ring: "Ring | None", result, buttons: "Buttons | None" = None)
     ring.set("listen")
     asyncio.get_running_loop().call_later(ARM_S, ring.idle)
     return True
+
+
+async def finish_turn(live: "LiveOut", mic: Mic, ring: "Ring | None", result, buttons: "Buttons | None") -> None:
+    """Конец хода: дать договорить и убрать из микрофона свой голос — если он был.
+
+    23.12 на ``10.1.1.13``: «Игорёк… включи музыку» — после имени человек переводит дух, 0,8 с тишины кончают фразу,
+    и ход «без слов» идёт над одним именем. Просьба тем временем уже лежит в очереди микрофона, а очередь после хода
+    чистилась всегда: из девяти таких просьб целиком дошла одна, пять пропали. Своего звука в ходе без слов нет,
+    кроме щелчка (:func:`own_click`), — в очереди только человек, и чистить её нельзя."""
+    await live.drain()
+    if wordless_tail(ring, result, buttons):
+        log(f"🎤 ход без слов — слушаю дальше {ARM_S:.0f} с")
+        return
+    mic.flush()
 
 
 async def serve_setup_only() -> None:

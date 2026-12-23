@@ -199,6 +199,22 @@ def test_pump_reopens_arecord_that_died_by_itself(monkeypatch):
         mic.close()
 
 
+def test_frame_remembers_when_it_was_recorded(monkeypatch):
+    """Кадр отдаётся с временем записи: пока колонка думала, сказанное ждало в очереди, и «сейчас» — не то время."""
+    mic, _spawned = _mic(monkeypatch)
+    try:
+        assert _wait(lambda: mic.q.qsize() > 0)
+        time.sleep(0.2)
+        before = time.time()
+
+        frame = mic.frame()
+
+        assert isinstance(frame, bytes) and len(frame) == sh.FRAME_IN
+        assert before - 2 < mic.heard_at < before - 0.1
+    finally:
+        mic.close()
+
+
 def test_pump_keeps_trying_while_device_is_busy(monkeypatch):
     """Устройство занято (``arecord`` выходит сразу) — попытки идут с растущей паузой, а не одна и глухота; лог —
     не строка на каждую попытку. Устройство освободилось — кадры пошли."""
