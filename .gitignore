@@ -4,3 +4,4 @@ __pycache__/
 *.raw
 training/kws/out/
 dl_runtime/
+target/

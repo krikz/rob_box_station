@@ -1,0 +1,23 @@
+[package]
+name = "chimera-live"
+description = "CHIMERA sings and speaks to stdout while it computes: the voice engine for a small speaker"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+# The engine: https://github.com/jamesondh/chimera-vocal-synth (MIT), pinned to the commit the robot runs
+chimera = { git = "https://github.com/jamesondh/chimera-vocal-synth", rev = "caf270abf893bdc63f6342059d4468f754edf5c6" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = "fat"
+panic = "abort"
+debug = false
+strip = true
+
+[profile.test]
+opt-level = 3
