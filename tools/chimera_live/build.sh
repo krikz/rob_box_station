@@ -3,9 +3,10 @@
 #
 #   tools/chimera_live/build.sh [target...]
 #
-# Needs only docker. The programs land in target/<target>/release/chimera-live.
+# Needs only docker and git. The programs land in target/<target>/release/chimera-live.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
+./engine.sh
 
 image=rust:1.91.1
 targets=("$@")

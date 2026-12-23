@@ -1996,7 +1996,7 @@ class LiveOut:
         while True:
             line, voice_id, key = await self._queue.get()
             song = isinstance(key, station_song.Render)
-            self._show("think" if song else "speak")  # песне до первого звука ещё считаться несколько секунд
+            self._show("think" if song else "speak")  # песня до первого звука ещё считается
             started: list = []
 
             def mark(started=started) -> None:

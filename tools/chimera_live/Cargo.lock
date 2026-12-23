@@ -5,7 +5,6 @@ version = 4
 [[package]]
 name = "chimera"
 version = "0.2.0"
-source = "git+https://github.com/jamesondh/chimera-vocal-synth?rev=caf270abf893bdc63f6342059d4468f754edf5c6#caf270abf893bdc63f6342059d4468f754edf5c6"
 dependencies = [
  "libm",
  "serde",

@@ -38,6 +38,15 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Движок с ускорением
+        run: tools/chimera_live/engine.sh
+
+      - name: Тесты движка — быстрый голос тот же, что полный
+        run: >-
+          docker run --rm -v "$PWD/tools/chimera_live:/live" -w /live/engine -e CARGO_TARGET_DIR=/live/target/engine
+          rust:1.91.1 cargo test --release --locked -p chimera
+          --lib --test fast_voice --test golden_voice --test golden_geometry
+
       - name: Тесты программы
         run: docker run --rm -v "$PWD/tools/chimera_live:/live" -w /live rust:1.91.1 cargo test --release --locked
 
