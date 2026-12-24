@@ -154,9 +154,17 @@ async def turns():
     out["show_word"] = await turn("Игорёк, расскажи анекдот и покажи анимацию", [
         ToolCall("c1", "command", {"speech": "Колобок повесился."})])
     if stand.rbx_singer:
+        # Второго круга у модели нет: о песне говорит колонка.
         out["song"] = await turn("Игорёк, спой про кота", [
-            ToolCall("c1", "sing", {"tune": "kalinka", "words": ["Кот наш ходит по дорожке"]}),
-            ToolCall("c2", "command", {"speech": "Сейчас спою."})])
+            ToolCall("c1", "sing", {"piece": "", "tune": "kalinka", "words": ["Кот наш ходит по дорожке"]})])
+        out["foreign_song"] = await turn("Игорёк, спой токкату Баха", [
+            ToolCall("c1", "sing", {"piece": "Токката и фуга ре минор", "by": "Бах"})])
+        out["chimera_words"] = await turn("Игорёк, скажи химерой доброе утро", [
+            ToolCall("c1", "chimera_say", {"text": "Доброе утро"})])
+        for clip in (base / "assets").rglob("elephant.wav"):
+            clip.unlink()  # комплект без одного клипа
+        out["no_such_sound"] = await turn("Игорёк, изобрази слона", [
+            ToolCall("c1", "creature_sound", {"creature": "слон"})])
     return out
 
 
@@ -310,11 +318,18 @@ def test_model_can_dial_a_contact_and_a_number_the_person_said(contract):
 
 @ON_LINUX
 def test_model_can_sing(contract):
-    """Модель зовёт ``sing`` со своими словами: заказ доходит до программы, а звук — до динамика (#5027)."""
+    """Модель зовёт ``sing`` со своими словами: заказ доходит до программы, а звук — до динамика (#5027). О песне
+    говорит колонка, сразу: с классом ``query`` модель поясняла её ещё десять секунд (24.12)."""
     turn = _turn(contract, "song")
-    assert "sing" in turn["offered"] and turn["said"] == ["Сейчас спою."]
-    assert contract["sung"] == [["«Калинка»", "sound"]]
+    assert "sing" in turn["offered"] and turn["model_calls"] == 1
+    assert turn["said"] == ["Мотив — «Калинка», слова мои."]
     assert "SINGING" in contract["facts"]
+    refused = _turn(contract, "foreign_song")
+    assert len(refused["said"]) == 1 and refused["said"][0].startswith("Нот «Токката и фуга ре минор» у меня нет. ")
+    assert _turn(contract, "chimera_words")["said"] == []  # говорит Химера
+    assert [title for title, _ in contract["sung"]] == ["«Калинка»", "Химера говорит: Доброе утро"]
+    assert {sound for _, sound in contract["sung"]} == {"sound"}
+    assert _turn(contract, "no_such_sound")["said"], "отказ человек слышит"
 
 
 def test_core_code_runs_only_tools_the_station_owns(contract):
