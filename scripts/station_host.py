@@ -1176,9 +1176,12 @@ def number_was_said(number: str, heard) -> bool:
     return bool(tail) and any(tail in "".join(ch for ch in phrase if ch.isdigit()) for phrase in said)
 
 
-def register_tool(name: str, description: str, parameters: dict) -> bool:
-    """Дописать тул модели в каталог ядра при старте (каталог неизменяемый — ``MappingProxyType``): запись,
-    класс ``query`` и «виден всегда». Повторный вызов — ничего не делает."""
+def register_tool(name: str, description: str, parameters: dict, cls: str = "query", whole: str = "") -> bool:
+    """Дописать тул модели в каталог ядра при старте (каталог неизменяемый — ``MappingProxyType``): запись, класс и
+    «виден всегда». Повторный вызов — ничего не делает.
+
+    ``query`` — данные возвращаются модели, и отвечает она вторым кругом. Действие (``action.…``) кругом кончается:
+    человеку звучит поле ``whole`` исхода, а без него удачное действие молчит — его и так слышно."""
     from types import MappingProxyType  # noqa: PLC0415
 
     try:
@@ -1192,8 +1195,12 @@ def register_tool(name: str, description: str, parameters: dict) -> bool:
                                     read_only=False, destructive=False, idempotent=False, skill=(tc.CORE_SKILL,))
         tc.TOOL_CATALOG = tc.TOOL_CATALOG + (entry,)
         tc._BY_NAME = MappingProxyType({**tc._BY_NAME, name: entry})  # noqa: SLF001
-        kn.TOOL_CLASSES = MappingProxyType({**kn.TOOL_CLASSES, name: "query"})
+        kn.TOOL_CLASSES = MappingProxyType({**kn.TOOL_CLASSES, name: cls})
         kn.TOOLS_ALWAYS = tuple(kn.TOOLS_ALWAYS) + (name,)
+        if whole:
+            kn.OUTCOME_OWNER_TEXT = MappingProxyType({**kn.OUTCOME_OWNER_TEXT, name: kn.OwnerText(whole=whole)})
+        elif cls.startswith("action."):
+            kn.SILENT_DONE_TOOLS = tuple(kn.SILENT_DONE_TOOLS) + (name,)
     return True
 
 
@@ -1322,8 +1329,8 @@ def make_stand(args: argparse.Namespace):
         if register_tool(PHONE_TOOL, PHONE_TOOL_DESCRIPTION, PHONE_TOOL_PARAMETERS):
             host_tools.append(PHONE_TOOL)
     singer = station_song.open_singer(BASE, log)
-    for name, description, parameters in station_song.tool_table(singer.songs) if singer else ():
-        if register_tool(name, description, parameters):
+    for name, *tool in station_song.tool_table(singer.songs) if singer else ():
+        if register_tool(name, *tool):
             host_tools.append(name)
     owners = tuple(setup.PROFILE_OWNERS) + ((HOST_OWNER,) if host_tools and adopt_host_tools(host_tools) else ())
     # Профиль продукта колонки (формат ядра 4): его читает сухой стенд (robot_prompt/robot_owners ядра v0.7.2).
@@ -1451,11 +1458,11 @@ def volume_question(text: str) -> bool:
     return about_volume and bool(words & VOLUME_ASK) and words <= VOLUME_ASK | VOLUME_REST
 
 
-async def sing_now(live: "LiveOut", key: str, voice: str, choir: bool) -> None:
+async def sing_now(live: "LiveOut", order: tuple) -> None:
     """Песня по прямой просьбе. Пока колонка говорит, что сейчас споёт, программа уже считает."""
     live.earcon()
     try:
-        title, render = await asyncio.to_thread(live.singer.sing, key, (), voice, choir)
+        title, render = await asyncio.to_thread(live.singer.sing, *order)
     except (OSError, ValueError) as exc:
         log(f"🎵 не возьмусь: {exc}")
         live.say_offline("sing_fail")
@@ -1505,9 +1512,9 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
             restart_self(mic, "обновление", announce=False)
         return True
     singer = getattr(live, "singer", None)
-    ordered = station_song.song_command(rest, singer.songs) if singer else None
-    if ordered:  # «спой ёлочку» — песня из песенника со своими словами: ни модель, ни сеть не нужны
-        await sing_now(live, *ordered)
+    ordered = singer.asked(rest) if singer else None
+    if ordered:  # «спой ёлочку», «что-нибудь новогоднее», «ещё раз» — ни модель, ни сеть не нужны
+        await sing_now(live, ordered)
         return True
     import station_chimera  # noqa: PLC0415
 

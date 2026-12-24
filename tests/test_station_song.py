@@ -9,6 +9,7 @@ import hashlib
 import itertools
 import json
 import os
+import re
 import sys
 import time
 import types
@@ -47,8 +48,11 @@ def test_songbook_is_singable(key):
 
 
 def test_each_name_means_one_song():
-    names = [" ".join(ss._words(name)) for song in SONGS.values() for name in song.names]
-    assert len(names) == len(set(names))
+    """Имя, под которым живут две песни, или имя из одних наполнителей («песня») увело бы просьбу к чужой."""
+    owners: dict = {}
+    for key, song in SONGS.items():
+        for name in map(ss._bare, (song.title, *song.names)):
+            assert name and owners.setdefault(name, key) == key
 
 
 def test_order_takes_other_words_and_voice():
@@ -145,24 +149,148 @@ def test_broken_songbook_is_one_error(tmp_path, text):
         ss.load_songs(tmp_path)
 
 
-@pytest.mark.parametrize("asked, found", [
-    ("спой ёлочку", ("yolochka", "", False)),
-    ("Спой нам, пожалуйста, калинку!", ("kalinka", "", False)),
-    ("а ну-ка спой колыбельную детским голосом", ("lullaby", "child", False)),
-    ("спой химерой песенку про чижика", ("chizhik", "", False)),
-    ("исполни Jingle Bells мужским голосом", ("jingle_bells", "male", False)),
-    ("спой хором ёлочку", ("yolochka", "", True)),
-    ("Спойте калинку хором!", ("kalinka", "", True)),
-    ("спой хором", None),
-    ("спой хором про кота", None),
+@pytest.mark.parametrize("key", SONGS)
+def test_long_words_end_with_a_whole_verse(key):
+    """Сочинённое сверх минуты кончается целым куплетом; то, что помещается, не трогаем."""
+    song, lines = SONGS[key], ("Ля",) * 100
+
+    def seconds(count: int) -> float:
+        return (song._words_end(lines[:count]) + song._canon()) * 60 / song.bpm
+
+    short, verse = song.fitting(lines), len(song.phrases)
+    assert short and len(short) % verse == 0
+    assert seconds(len(short)) <= ss.MAX_S < seconds(len(short) + verse) + 2
+    assert song.fitting(short) == short and song.fitting(song.lines) == song.lines
+
+
+@pytest.mark.parametrize("line, sung", [
+    ("0", "ноль"), ("15", "пятнадцать"), ("20", "двадцать"), ("21", "двадцать один"), ("100", "сто"),
+    ("1000", "тысяча"), ("1999", "тысяча девятьсот девяносто девять"), ("2026", "две тысячи двадцать шесть"),
+    ("007", "семь"),
+    ("12345", "один два три четыре пять"),  # длинный номер — по цифрам
+    ("Коту 5 лет, а псу 12", "Коту пять лет, а псу двенадцать"),
+    ("Ля-ля", "Ля-ля"),
+])
+def test_numbers_are_sung_as_words(line, sung):
+    """На цифры программа отказывает, а второй попытки у модели нет."""
+    assert ss._spelled(line) == sung
+
+
+# ------------------------------------------------------------------ просьба словами
+
+
+class _Song(ss.Render):
+    """Заказ без программы."""
+
+    def __init__(self, seconds: float = 12.0) -> None:
+        self.seconds, self.report, self.stopped = seconds, "посчитала", False
+
+    def stop(self) -> None:
+        self.stopped = True
+
+
+class _Singer(ss.Singer):
+    """Певец без программы: копит, что ей ушло, на ``refusal`` — отказывает."""
+
+    def __init__(self, refusal: str = "") -> None:
+        super().__init__(Path("программы нет"), SONGS)
+        self.refusal, self.started, self.render = refusal, [], _Song()
+
+    def _start(self, words, order):
+        if self.refusal:
+            raise ValueError(self.refusal)
+        self.started.append((words, order))
+        return self.render
+
+
+@pytest.mark.parametrize("text, order", [
+    ("спой ёлочку", ("yolochka", (), "", False)),
+    ("Спой нам, пожалуйста, калинку!", ("kalinka", (), "", False)),
+    ("а ну-ка спой колыбельную детским голосом", ("lullaby", (), "child", False)),
+    ("спой химерой песенку про чижика", ("chizhik", (), "", False)),
+    ("исполни Jingle Bells мужским голосом", ("jingle_bells", (), "male", False)),
+    ("спой хором ёлочку", ("yolochka", (), "", True)),
+    ("Спойте калинку хором!", ("kalinka", (), "", True)),
     ("спой про кота", None),  # слова придумает модель
-    ("спой", None),  # что именно — спросит или решит модель
+    ("спой хором про кота", None),
     ("спой ёлочку и калинку", None),
+    ("спой токкату баха", None),  # нот нет: об этом скажет тул, а чужую песню вместо неё не поём
+    ("спой колыбельную моцарта", None),
+    ("спой гимн российской федерации хором", None),
+    ("спой что-нибудь грустное", None),
     ("включи ёлочку", None),
     ("ёлочку", None),
+    ("повтори калинку", None),  # «повтори» — и о словах, не только о песне
 ])
-def test_song_command(asked, found):
-    assert ss.song_command(asked, SONGS) == found
+def test_song_asked_by_name(text, order):
+    assert _Singer().asked(text) == order
+
+
+@pytest.mark.parametrize("text, mood, choir", [
+    ("спой", "", False),
+    ("спой хором", "", True),
+    ("спой другую песню", "", False),
+    ("спой что-нибудь", "", False),
+    ("спой новогоднюю", "новогодняя", False),
+    ("спой нам что-нибудь новогоднее", "новогодняя", False),
+    ("спой какую-нибудь народную хором", "народная", True),
+])
+def test_song_asked_by_mood(text, mood, choir):
+    """Песню не назвали — подходит любая с таким настроением, кроме поздравления: оно к случаю."""
+    for _ in range(30):
+        key, *rest = _Singer().asked(text)
+        assert mood in SONGS[key].mood and key != "birthday" and rest == [(), "", choir]
+
+
+@pytest.mark.parametrize("mood", ["", "новогодняя", "русская народная"])
+def test_next_song_is_another_one(mood):
+    """24.12: на «новогоднюю» всякий раз звучала «Ёлочка»."""
+    singer, heard = _Singer(), []
+    for _ in range(30):
+        heard.append(singer.pick(mood))
+        singer.sing(heard[-1])
+    assert all(one != other for one, other in zip(heard, heard[1:])) and len(set(heard)) > 2
+
+
+@pytest.mark.parametrize("text, order", [
+    ("спой ещё раз", ("kalinka", ("Кот",), "male", False)),
+    ("спой эту же хором", ("kalinka", ("Кот",), "male", True)),
+    ("повтори песню детским голосом", ("kalinka", ("Кот",), "child", False)),
+    ("спой её ещё раз", ("kalinka", ("Кот",), "male", False)),
+    ("спой ещё раз ёлочку", ("yolochka", (), "", False)),
+])
+def test_once_more(text, order):
+    singer = _Singer()
+    assert singer.asked("спой ещё раз") is None  # повторять нечего
+    singer.sing("kalinka", ["Кот"], "male")
+    assert singer.asked(text) == order
+
+
+@pytest.mark.parametrize("piece, original, by, key", [
+    ("Jingle Bells (Джингл белс)", "", "", "jingle_bells"),
+    ("Калинка — русская народная песня", "", "", "kalinka"),
+    ("Рождественский гимн", "Silent Night", "", "silent_night"),
+    ("Колыбельная", "", "", "lullaby"),
+    ("Колыбельная", "", "Иоганнес Брамс", "lullaby"),
+    ("Колыбельная", "", "Моцарт", ""),
+    ("Токката и фуга ре минор", "Toccata and Fugue in D minor", "Бах", ""),
+    ("Гимн России", "", "Александров", ""),
+    ("Кабы не было зимы", "", "", ""),
+    ("Имперский марш", "The Imperial March", "Джон Уильямс", ""),
+])
+def test_only_the_named_song_is_found(piece, original, by, key):
+    """24.12 вместо токкаты Баха звучали «Коробейники», вместо гимна — «Ода к радости»."""
+    assert _Singer().find(piece, original, by) == key
+
+
+@pytest.mark.parametrize("piece, by, mood", [
+    ("Новогодняя песня", "", "новогодняя"),
+    ("Русская народная", "народная", "народная"),
+])
+def test_kind_of_a_song_instead_of_its_title(piece, by, mood):
+    """«Спой новогоднюю» модель кладёт и в название."""
+    singer = _Singer()
+    assert all(mood in SONGS[singer.choose(piece, by=by)].mood for _ in range(20))
 
 
 # ------------------------------------------------------------------ заказ программе
@@ -256,8 +384,7 @@ def test_singer_refuses_what_it_cannot_sing(tmp_path):
         singer.sing("yolochka")
     with pytest.raises(ValueError, match="такой мелодии нет"):
         singer.sing("katyusha")
-    with pytest.raises(ValueError, match="голоса 'robot' нет"):
-        singer.sing("yolochka", (), "robot")
+    assert singer.last is None and singer.sung == []  # не прозвучало — повторять нечего
 
 
 def _lost(program_file: Path) -> None:
@@ -317,35 +444,6 @@ def test_program_takes_every_song(key):
 # ------------------------------------------------------------------ тулы модели
 
 
-class _Song(ss.Render):
-    """Заказ без программы."""
-
-    def __init__(self, seconds: float = 12.0) -> None:
-        self.seconds, self.report, self.stopped = seconds, "посчитала", False
-
-    def stop(self) -> None:
-        self.stopped = True
-
-
-class _Singer:
-    """Певец без программы: помнит заказы, на ``refusal`` — отказывает."""
-
-    songs = SONGS
-
-    def __init__(self, refusal: str = "") -> None:
-        self.refusal, self.asked, self.render = refusal, [], _Song()
-
-    def sing(self, key, lines=(), voice="", choir=False):
-        self.asked.append((key, list(lines), voice, choir))
-        if self.refusal:
-            raise ValueError(self.refusal)
-        return f"«{SONGS[key].title}»", self.render
-
-    def say(self, text, voice=""):
-        self.asked.append((text, voice))
-        return f"Химера говорит: {text}", self.render
-
-
 class _Stage:
     """Динамик, каким его видят тулы."""
 
@@ -362,57 +460,84 @@ class _Stage:
         self.clips.append(path)
 
 
-def _tools(singer=None, live=True):
+def _tools(singer=None, live=True, log=lambda line: None):
     stand = types.SimpleNamespace(tools=types.SimpleNamespace())
     if live:
         stand.rbx_live = _Stage()
-    ss.install_tools(stand, singer or _Singer(), ROOT, lambda line: None)
+    ss.install_tools(stand, singer or _Singer(), ROOT, log)
     return stand
 
 
 @pytest.mark.parametrize("words, lines", [
-    (None, []),
-    (["Кот наш ходит", " ", "по дорожке"], ["Кот наш ходит", "по дорожке"]),
-    ("Кот наш ходит\n\nпо дорожке", ["Кот наш ходит", "по дорожке"]),
+    (None, ()),
+    (["Кот наш ходит", " ", "по дорожке"], ("Кот наш ходит", "по дорожке")),
+    ("Кот наш ходит\n\nпо дорожке", ("Кот наш ходит", "по дорожке")),
 ])
 def test_sing_tool_starts_the_song(words, lines):
     singer = _Singer()
     stand = _tools(singer)
-    ok, answer = stand.tools._t_sing({"tune": "kalinka", "words": words, "voice": "male"})
-    assert ok and answer["status"] == "started" and answer["seconds"] == 12
-    assert singer.asked == [("kalinka", lines, "male", False)]
+    assert stand.tools._t_sing({"piece": "", "tune": "kalinka", "words": words, "voice": "male"})[0]
+    assert singer.last == ("kalinka", lines, "male", False)
     assert stand.rbx_live.held == ("«Калинка»", singer.render)
 
 
-def test_sing_tool_calls_the_choir():
+@pytest.mark.parametrize("args, said", [
+    ({"piece": "Калинка"}, "«Калинка»."),
+    ({"piece": "Калинка", "choir": True}, "«Калинка», хором."),
+    ({"piece": "песня про кота", "tune": "kalinka", "words": ["Кот"]}, "Мотив — «Калинка», слова мои."),
+    ({"piece": "", "tune": "kalinka", "words": ["Кот"], "choir": True}, "Мотив — «Калинка», слова мои, поём хором."),
+    ({"piece": "С днём рождения", "words": ["С днём рожденья, Маша"]}, "«С днём рождения»."),
+])
+def test_speaker_announces_the_song_itself(args, said):
+    """24.12: песня готова за секунду, а пояснений модели перед ней ждали десять."""
+    ok, answer = _tools().tools._t_sing(args)
+    assert ok and answer["status"] == "done" and answer["say"].endswith(said)
+
+
+@pytest.mark.parametrize("args", [
+    {"piece": "Токката и фуга ре минор", "by": "Бах"},
+    {"piece": "Колыбельная", "by": "Моцарт"},
+    {"piece": "Кабы не было зимы", "mood": "новогодняя"},
+    {"piece": "Новогодняя", "by": "Дискотека Авария"},
+    {"piece": "Come As You Are", "by": "Nirvana", "tune": "kalinka", "words": ["Приходи"]},
+])
+def test_song_without_notes_is_refused_honestly(args):
+    """Нот нет — так и говорим, и зовём спеть то, что есть; похожую песню вместо названной не поём."""
     singer = _Singer()
-    assert _tools(singer).tools._t_sing({"tune": "kalinka", "choir": True})[0]
-    assert singer.asked == [("kalinka", [], "", True)]
+    stand = _tools(singer)
+    moods = {song.title: song.mood for song in SONGS.values()}
+    for _ in range(20):  # предлагаем случайные
+        ok, answer = stand.tools._t_sing(args)
+        refused, *offered = re.findall("«(.+?)»", answer["say"])
+        assert ok and refused == args["piece"] and answer["say"].startswith(f"Нот «{refused}» у меня нет. Есть «")
+        assert len(set(offered)) == 3 and refused not in offered
+        assert all(args.get("mood", "") in moods[title] for title in offered)
+    assert stand.rbx_live.held is None and singer.started == []
 
 
 def test_say_tool_speaks_with_the_same_throat():
     singer = _Singer()
     stand = _tools(singer)
-    assert stand.tools._t_chimera_say({"text": "Привет"})[0]
-    assert singer.asked == [("Привет", "")] and stand.rbx_live.held[1] is singer.render
+    assert stand.tools._t_chimera_say({"text": "Мне 5 лет", "voice": "робот"}) == (True, {"status": "done"})
+    assert singer.started == [(["say", "male"], "Мне пять лет")] and stand.rbx_live.held[1] is singer.render
 
 
 def test_second_song_waits_for_the_first():
     singer = _Singer()
     stand = _tools(singer)
-    stand.tools._t_sing({"tune": "kalinka"})
-    for tool, args in (("sing", {"tune": "birch"}), ("chimera_say", {"text": "Привет"})):
-        ok, answer = getattr(stand.tools, f"_t_{tool}")(args)
-        assert not ok and "уже пою" in answer["detail"]
-    assert len(singer.asked) == 1
+    stand.tools._t_sing({"piece": "Калинка"})
+    assert stand.tools._t_sing({"piece": "Берёза"})[1]["say"].startswith("Вторую песню спою")
+    assert stand.tools._t_chimera_say({"text": "Привет"})[0] is False
+    assert len(singer.started) == 1 and singer.last[0] == "kalinka"
 
 
-def test_model_hears_why_the_song_is_refused():
-    """Причина отказа доходит до модели словами программы: по ней она поправит слова."""
-    stand = _tools(_Singer(refusal="в строке 2 слогов 5, а нот 8"))
-    ok, answer = stand.tools._t_sing({"tune": "birch", "words": ["раз", "два"]})
-    assert not ok and answer == {"status": "rejected", "detail": "в строке 2 слогов 5, а нот 8"}
-    assert stand.rbx_live.held is None
+def test_refused_song_is_not_silence():
+    """Программа отказала: человеку — фраза колонки, в лог — причина словами программы."""
+    lines: list = []
+    stand = _tools(_Singer(refusal="в строке 2 слогов 5, а нот 8"), log=lines.append)
+    ok, answer = stand.tools._t_sing({"piece": "", "tune": "birch", "words": ["раз", "два"]})
+    assert ok and answer == {"status": "done", "say": "Спеть это не получилось. Попроси другими словами."}
+    assert lines == ["🎵 не возьмусь: в строке 2 слогов 5, а нот 8"] and stand.rbx_live.held is None
 
 
 def test_creature_sound_plays_the_clip():
@@ -430,16 +555,19 @@ def test_no_speaker_no_song():
     stand = _tools(singer, live=False)
     for tool in ss.TOOLS:
         assert getattr(stand.tools, f"_t_{tool}")({"tune": "birch", "text": "а", "creature": "слон"})[0] is False
-    assert singer.asked == []
+    assert singer.started == []
 
 
 def test_tool_table_shows_the_songbook():
-    """Модель выбирает мелодию по каталогу: в нём каждая песня с числом слогов в строках."""
-    table = {name: (text, parameters) for name, text, parameters in ss.tool_table(SONGS)}
+    """Модель пишет слова по каталогу мелодий: в нём каждая с числом слогов в строках. А фразу о песне говорит
+    колонка: ``sing`` — действие, второго круга у модели нет."""
+    table = {name: rest for name, *rest in ss.tool_table(SONGS)}
     assert tuple(table) == ss.TOOLS
-    text, parameters = table["sing"]
+    text, parameters, *ends = table["sing"]
+    assert ends == ["action.local", "say"]
     assert parameters["properties"]["tune"]["enum"] == list(SONGS)
     assert "yolochka — «Ёлочка»" in text and "syllables per line 8-6-8-6" in text
+    assert all(map(_Singer().pick, parameters["properties"]["mood"]["enum"]))
     assert table["creature_sound"][1]["properties"]["creature"]["enum"] == list(ss.CREATURES)
 
 
@@ -648,15 +776,15 @@ def _ask(monkeypatch, tmp_path, text, singer):
     return _on_stage(monkeypatch, tmp_path, scenario, singer=singer)
 
 
-@pytest.mark.parametrize("text, asked", [
-    ("спой ёлочку детским голосом", ("yolochka", [], "child", False)),
-    ("спой хором ёлочку", ("yolochka", [], "", True)),
+@pytest.mark.parametrize("text, order", [
+    ("спой ёлочку детским голосом", ("yolochka", (), "child", False)),
+    ("спой хором ёлочку", ("yolochka", (), "", True)),
 ])
-def test_known_song_needs_no_model(monkeypatch, tmp_path, text, asked):
+def test_known_song_needs_no_model(monkeypatch, tmp_path, text, order):
     """«Спой ёлочку» код исполняет сам: фраза «сейчас спою», а за ней песня."""
     singer = _Singer()
     done, heard, _shown = _ask(monkeypatch, tmp_path, text, singer)
-    assert done and singer.asked == [asked]
+    assert done and singer.last == order
     assert heard[0] in station_offline.PHRASES["sing"] and heard[1:] == [singer.render]
 
 
@@ -665,8 +793,9 @@ def test_refused_song_is_told_aloud(monkeypatch, tmp_path):
     assert done and len(heard) == 1 and heard[0] in station_offline.PHRASES["sing_fail"]
 
 
-@pytest.mark.parametrize("text, singer", [("спой про кота", _Singer()), ("спой ёлочку", None)])
+@pytest.mark.parametrize("text, singer", [("спой про кота", _Singer()), ("спой токкату баха", _Singer()),
+                                          ("спой ёлочку", None)])
 def test_other_songs_go_to_the_model(monkeypatch, tmp_path, text, singer):
-    """Слова про кота сочиняет модель; нет программы пения — тоже отвечает она."""
+    """Слова про кота сочиняет модель, незнакомое название узнаёт она же; нет программы пения — тоже отвечает она."""
     done, heard, _shown = _ask(monkeypatch, tmp_path, text, singer)
     assert not done and heard == []

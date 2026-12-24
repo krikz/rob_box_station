@@ -306,9 +306,16 @@ def _fake_core(monkeypatch):
     tc.ToolCatalogEntry, tc.CORE_SKILL = Entry, "core"
     tc.TOOL_CATALOG = (Entry("get_current_time", "time", {}),)
     tc._BY_NAME = MappingProxyType({"get_current_time": tc.TOOL_CATALOG[0]})
+
+    @dataclass(frozen=True)
+    class OwnerText:
+        whole: str = ""
+
     kn = types.ModuleType("rob_box_dialog.knowledge")
     kn.TOOL_CLASSES = MappingProxyType({"get_current_time": "query"})
     kn.TOOLS_ALWAYS = ("speak_text", "get_current_time")
+    kn.OwnerText, kn.OUTCOME_OWNER_TEXT = OwnerText, MappingProxyType({"people_list": OwnerText("summary")})
+    kn.SILENT_DONE_TOOLS = ("play_sound",)
     core, dialog = types.ModuleType("rob_box_core"), types.ModuleType("rob_box_dialog")
     core.tool_catalog, dialog.knowledge = tc, kn
     for name, mod in (
@@ -586,6 +593,20 @@ def test_phone_tool_registered_and_dispatches(monkeypatch):
     ok, data, bad = asyncio.run(run())
     assert ok and data["status"] == "done" and bad[0] is False
     assert asked == ["набери Киру"] and spoken == ["Звоню: Кир."]
+
+
+def test_action_tool_answers_with_its_own_words(monkeypatch):
+    """Действие кругом кончается: человеку — фраза из исхода, а нет её — удача молчит, дело и так слышно."""
+    _tc, kn = _fake_core(monkeypatch)
+    before = dict(kn.OUTCOME_OWNER_TEXT)
+    assert sh.register_tool("sing", "Sing.", {}, "action.local", "say")
+    assert sh.register_tool("creature_sound", "Cry.", {}, "action.local")
+    assert sh.register_tool("lookup", "Look up.", {})
+    assert [kn.TOOL_CLASSES[name] for name in ("sing", "creature_sound", "lookup")] == ["action.local"] * 2 + ["query"]
+    assert kn.OUTCOME_OWNER_TEXT == {**before, "sing": kn.OwnerText(whole="say")}
+    assert kn.SILENT_DONE_TOOLS == ("play_sound", "creature_sound")
+    assert sh.register_tool("sing", "Sing.", {}, "action.local", "say")  # второй раз — ничего
+    assert kn.TOOLS_ALWAYS.count("sing") == 1
 
 
 def _phone_tool(monkeypatch, heard=()):
