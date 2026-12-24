@@ -47,6 +47,11 @@ jobs:
           rust:1.91.1 cargo test --release --locked -p chimera
           --lib --test fast_voice --test golden_voice --test golden_geometry
 
+      - name: Тесты программы движка — с ключом --fast песня та же (её собирает образ робота)
+        run: >-
+          docker run --rm -v "$PWD/tools/chimera_live:/live" -w /live/engine -e CARGO_TARGET_DIR=/live/target/engine
+          rust:1.91.1 cargo test --release --locked -p chimera-cli --test cli render_notes
+
       - name: Тесты программы
         run: docker run --rm -v "$PWD/tools/chimera_live:/live" -w /live rust:1.91.1 cargo test --release --locked
 

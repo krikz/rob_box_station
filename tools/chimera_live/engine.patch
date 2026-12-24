@@ -1,3 +1,223 @@
+diff --git a/crates/chimera-cli/src/compare/tsp.rs b/crates/chimera-cli/src/compare/tsp.rs
+index a5ca6d5221ba5fd1cb917e956737a0a12b37683c..4fb09b5dfa793b1cd1e39378b051926c23e60a1d 100644
+--- a/crates/chimera-cli/src/compare/tsp.rs
++++ b/crates/chimera-cli/src/compare/tsp.rs
+@@ -112,7 +112,7 @@ fn say_all(utts: &[&Utt], jobs: usize) -> Result<BTreeMap<(String, bool), Said>,
+                 loop {
+                     let i = next.fetch_add(1, Ordering::Relaxed);
+                     let Some((sid, female, text)) = want.get(i) else { break };
+-                    match say(&g, text, if *female { "female" } else { "male" }) {
++                    match say(&Ctx::default(), &g, text, if *female { "female" } else { "male" }) {
+                         Ok(sp) => {
+                             let phones = sp
+                                 .plan
+diff --git a/crates/chimera-cli/src/main.rs b/crates/chimera-cli/src/main.rs
+index 6d647f55b215d4ab4d1051571cf9176f1e8a6463..45455a5d46912b1e731be6d0e3c16ec698e722a2 100644
+--- a/crates/chimera-cli/src/main.rs
++++ b/crates/chimera-cli/src/main.rs
+@@ -12,10 +12,11 @@ mod wav;
+ 
+ use chimera::anatomy::human::{BODY_CHILD, BODY_FEMALE, BODY_MALE, BodyMix, HumanBody};
+ use chimera::phonetics::syllables::Lang;
++use chimera::voice::human_voice::HumanVoice;
+ use std::process::ExitCode;
+ 
+ const USAGE: &str = "\
+-usage: chimera <command> [args] [--float]
++usage: chimera <command> [args] [--float] [--fast]
+ 
+   render speech  <out> [\"ipa / ipa\"] [male|female|child]
+   render text    <out> [\"English text.\"] [male|female|child]
+@@ -39,23 +40,40 @@ usage: chimera <command> [args] [--float]
+   calibrate consonants [--out file]
+ 
+ Output names are stems (<out>.wav). --float writes 32-bit float WAVs instead of 16-bit PCM.
++--fast renders a human voice several times cheaper, by ear the same: for machines the full
++arithmetic is too heavy for (`HumanVoice::use_fast`; not in `compare` and `diagnose`).
+ Calibration writes the tables the engine embeds, in crates/chimera/src/phonetics/.";
+ 
+ /// The output rate of every render.
+ pub const FS: f64 = 48000.0;
+ 
++/// `--fast` works the airway's geometry out once in this many internal samples (0.08 ms).
++const STRETCH: usize = 8;
++
+ /// The repository root (data files and the generated tables are found from here).
+ pub fn repo_path(rel: &str) -> String {
+     format!("{}/../../{rel}", env!("CARGO_MANIFEST_DIR"))
+ }
+ 
+ /// Options shared by every command.
++#[derive(Default)]
+ pub struct Ctx {
+     /// write 32-bit float WAVs
+     pub float: bool,
++    /// render human voices by the fast path
++    pub fast: bool,
+ }
+ 
+ impl Ctx {
++    /// The human voice of every render.
++    pub fn voice(&self, body: HumanBody) -> HumanVoice {
++        let mut voice = HumanVoice::new(FS, body, 2);
++        if self.fast {
++            voice.use_fast(STRETCH);
++        }
++        voice
++    }
++
+     pub fn write_wav(&self, path: &str, x: &[f32]) -> Result<(), String> {
+         wav::write(path, x, FS as u32, self.float).map_err(|e| format!("{path}: {e}"))
+     }
+@@ -97,9 +115,9 @@ pub fn arg<'a>(a: &'a [String], i: usize, default: &'a str) -> &'a str {
+ }
+ 
+ fn run(args: Vec<String>) -> Result<(), String> {
+-    let float = args.iter().any(|a| a == "--float");
+-    let args: Vec<String> = args.into_iter().filter(|a| a != "--float").collect();
+-    let ctx = Ctx { float };
++    let has = |flag: &str| args.iter().any(|a| a == flag);
++    let ctx = Ctx { float: has("--float"), fast: has("--fast") };
++    let args: Vec<String> = args.into_iter().filter(|a| a != "--float" && a != "--fast").collect();
+     let cmd: Vec<&str> = args.iter().take(2).map(String::as_str).collect();
+     match cmd.as_slice() {
+         ["render", kind, ..] => {
+diff --git a/crates/chimera-cli/src/render.rs b/crates/chimera-cli/src/render.rs
+index 67fda0587de0ea8c14b0c37fbc889acc0de64136..65a22819effcd42716693b31f09440f28b48887e 100644
+--- a/crates/chimera-cli/src/render.rs
++++ b/crates/chimera-cli/src/render.rs
+@@ -119,7 +119,7 @@ pub fn speech(ctx: &Ctx, a: &[String]) -> Result<(), String> {
+         "child" => 250.0,
+         _ => 110.0,
+     };
+-    let mut voice = HumanVoice::new(FS, b, 2);
++    let mut voice = ctx.voice(b);
+     voice.set_source(&SourcePatch::f0(f0));
+     let mut marks: Vec<(f64, String)> = Vec::new();
+     let mut t0 = 0.05;
+@@ -178,12 +178,12 @@ pub fn text_f0(body_name: &str) -> f64 {
+ 
+ /// Say `text` the way `render text` does: CMUdict G2P, the phrase planner from t0 = 50 ms, the
+ /// body's speaking f0, 300 ms of tail. `chimera compare tsp` measures exactly these renders.
+-pub fn say(g: &EnglishG2P, text: &str, body_name: &str) -> Result<Spoken, String> {
+-    say_phrases(&g.to_phrases(text), body_name)
++pub fn say(ctx: &Ctx, g: &EnglishG2P, text: &str, body_name: &str) -> Result<Spoken, String> {
++    say_phrases(ctx, &g.to_phrases(text), body_name)
+ }
+ 
+ /// Say phrases from any G2P the way `render text` does (see [`say`]).
+-pub fn say_phrases(phrases: &[Phrase], body_name: &str) -> Result<Spoken, String> {
++pub fn say_phrases(ctx: &Ctx, phrases: &[Phrase], body_name: &str) -> Result<Spoken, String> {
+     let b = body(body_name)?;
+     let f0 = text_f0(body_name);
+     let shown: Vec<String> = phrases
+@@ -201,7 +201,7 @@ pub fn say_phrases(phrases: &[Phrase], body_name: &str) -> Result<Spoken, String
+             }
+         })
+         .collect();
+-    let mut voice = HumanVoice::new(FS, b, 2);
++    let mut voice = ctx.voice(b);
+     voice.set_source(&SourcePatch::f0(f0));
+     let inputs: Vec<PhraseInput> = phrases
+         .iter()
+@@ -234,7 +234,7 @@ pub fn text(ctx: &Ctx, a: &[String]) -> Result<(), String> {
+     let body_name = arg(a, 2, "male");
+     let g = g2p()?;
+     let t = Instant::now();
+-    let s = say(&g, text, body_name)?;
++    let s = say(ctx, &g, text, body_name)?;
+     let ms = ms_since(t);
+     println!("{}", s.shown);
+     let file = wav_name(name);
+@@ -253,7 +253,7 @@ pub fn turkish(ctx: &Ctx, a: &[String]) -> Result<(), String> {
+     let name = arg(a, 0, "out/turkish");
+     let text = arg(a, 1, "Merhaba, nasılsın?");
+     let body_name = arg(a, 2, "male");
+-    let s = say_phrases(&turkish::to_phrases(text), body_name)?;
++    let s = say_phrases(ctx, &turkish::to_phrases(text), body_name)?;
+     println!("{}", s.shown);
+     let file = wav_name(name);
+     ctx.write_wav(&file, &s.out)?;
+@@ -292,7 +292,7 @@ pub fn song(ctx: &Ctx, a: &[String]) -> Result<(), String> {
+                 syl: syl[i % syl.len()].clone(),
+             })
+             .collect();
+-        let mut v = HumanVoice::new(FS, b, 2);
++        let mut v = ctx.voice(b);
+         v.set_source(&SourcePatch {
+             f0: Some(midi_to_hz(notes[0].midi)),
+             voiced: Some(true),
+@@ -329,7 +329,7 @@ pub fn song(ctx: &Ctx, a: &[String]) -> Result<(), String> {
+ 
+     // live-style: key presses with gaps and one legato pair, as the keyboard would send them
+     let syl = lyrics_to_syllables("hello there my friend", &g);
+-    let mut v = HumanVoice::new(FS, b, 2);
++    let mut v = ctx.voice(b);
+     v.set_source(&SourcePatch {
+         f0: Some(130.0),
+         voiced: Some(true),
+@@ -584,7 +584,7 @@ pub fn notes(ctx: &Ctx, a: &[String]) -> Result<(), String> {
+     }
+     let t0 = j["t0"].as_f64().unwrap_or(0.3);
+     let beat = 60.0 / bpm;
+-    let mut v = HumanVoice::new(FS, b, 2);
++    let mut v = ctx.voice(b);
+     let first = raw.iter().find(|n| n[0] > 0.0).ok_or("no notes")?;
+     v.set_source(&SourcePatch {
+         f0: Some(midi_to_hz(first[0])),
+@@ -648,7 +648,7 @@ pub fn beatbox(ctx: &Ctx, a: &[String]) -> Result<(), String> {
+     let body_name = arg(a, 2, "male");
+     let b = body(body_name)?;
+     let voice = || {
+-        let mut v = HumanVoice::new(FS, b, 2);
++        let mut v = ctx.voice(b);
+         v.set_articulation(&beat_ready(body_name.into()), None);
+         v.set_source(&SourcePatch {
+             f0: Some(100.0),
+@@ -858,7 +858,7 @@ pub fn vowels(ctx: &Ctx, a: &[String]) -> Result<(), String> {
+         "child" => 260.0,
+         _ => 110.0,
+     };
+-    let mut voice = HumanVoice::new(FS, b, 2);
++    let mut voice = ctx.voice(b);
+     voice.set_source(&SourcePatch::f0(f0));
+     let list = ["i", "e", "ɛ", "æ", "ɑ", "ɔ", "o", "u", "ʌ", "ɝ"];
+     let seg = 0.6;
+diff --git a/crates/chimera-cli/tests/cli.rs b/crates/chimera-cli/tests/cli.rs
+index 5340ef047d9a14ac5fda9220be84548d72f6dee3..19f11e882ff0c9ec4a3741644471ec6ab24a09af 100644
+--- a/crates/chimera-cli/tests/cli.rs
++++ b/crates/chimera-cli/tests/cli.rs
+@@ -389,6 +389,30 @@ fn compare_csd_refuses_an_unmapped_phoneme() {
+     assert!(String::from_utf8_lossy(&out.stderr).contains("unmapped CSD phonemes: qq"));
+ }
+ 
++/// `--fast` sings the same song: as long, and what differs from the full voice is far below it.
++#[test]
++fn render_notes_fast_sings_the_same_song() {
++    let melody = tmp("notes-fast.json");
++    std::fs::write(
++        &melody,
++        r#"{"bpm": 120, "t0": 0, "lyrics": "Take my hand", "notes": [[0, 1], [67, 1], [63, 0.5], [60, 1.5]]}"#,
++    )
++    .unwrap();
++    let samples = |name: &str, flags: &[&str]| -> Vec<f64> {
++        let stem = tmp(name);
++        chimera(&[&["render", "notes", &melody, &stem, "female", "--float"], flags].concat());
++        let wav = std::fs::read(format!("{stem}.wav")).unwrap();
++        wav[44..].chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap()) as f64).collect()
++    };
++    let (full, fast) = (samples("notes-full", &[]), samples("notes-quick", &["--fast"]));
++    assert_eq!(full.len(), fast.len());
++    let power = |x: &mut dyn Iterator<Item = f64>| x.map(|v| v * v).sum::<f64>();
++    let difference = power(&mut full.iter().zip(&fast).map(|(a, b)| a - b));
++    assert!(difference > 0.0, "--fast changed nothing");
++    let apart = 10.0 * (power(&mut full.iter().copied()) / difference).log10();
++    assert!(apart > 12.0, "the fast voice is only {apart:.1} dB from the full one");
++}
++
+ #[test]
+ fn render_notes_artic_tracks_follow_the_sound_without_changing_it() {
+     let melody = tmp("melody.json");
 diff --git a/crates/chimera/src/airway/network.rs b/crates/chimera/src/airway/network.rs
 index e8cc693d5aef3bd95d4e0a5647485d8bc9ec6960..1590bf2939111d193de2dac3115e7f3cbe1fc571 100644
 --- a/crates/chimera/src/airway/network.rs
