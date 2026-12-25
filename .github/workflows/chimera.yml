@@ -1,6 +1,6 @@
 # Программа пения CHIMERA. Она лежит в комплекте готовой (assets/chimera/chimera-live): обновлятор колонки кладёт файлы
 # тега как есть, собрать её на колонке нечем. Здесь проверяется, что лежит ровно то, что собирается из
-# tools/chimera_live, и что настоящая программа берёт каждую песню песенника.
+# tools/chimera_live, и что настоящая программа берёт каждую песню песенника и мелодии библиотеки.
 name: chimera
 
 on:
@@ -9,7 +9,10 @@ on:
       - ".github/workflows/chimera.yml"
       - "assets/**"
       - "scripts/station_song.py"
+      - "scripts/station_tune.py"
+      - "scripts/station_library.py"
       - "tests/test_station_song.py"
+      - "tests/test_station_library.py"
       - "tools/chimera_live/**"
   push:
     branches: [main]
@@ -63,9 +66,9 @@ jobs:
           sha256sum "$BUILT/aarch64-unknown-linux-musl/release/chimera-live" assets/chimera/chimera-live
           cmp "$BUILT/aarch64-unknown-linux-musl/release/chimera-live" assets/chimera/chimera-live
 
-      - name: Песенник настоящей программой
+      - name: Песенник и библиотека настоящей программой
         env:
           CHIMERA_LIVE: ${{ github.workspace }}/tools/chimera_live/target/x86_64-unknown-linux-musl/release/chimera-live
         run: |
           python -m pip install --quiet "pytest>=8,<10"
-          python -m pytest tests/test_station_song.py -q
+          python -m pytest tests/test_station_song.py tests/test_station_library.py -q

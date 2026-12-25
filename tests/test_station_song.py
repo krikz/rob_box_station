@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import station_host as sh  # noqa: E402
 import station_offline  # noqa: E402
 import station_song as ss  # noqa: E402
+import station_tune as st  # noqa: E402
 from singing_kit import ON_LINUX, kit, put_program  # noqa: E402
 
 SONGS = ss.load_songs(ROOT)
@@ -30,10 +31,10 @@ SONGS = ss.load_songs(ROOT)
 
 
 def test_notes_are_read():
-    assert ss.parse_notes("C4 F#5:.5 Bb3:1.5 r:2") == ((60, 1.0), (78, 0.5), (58, 1.5), (0, 2.0))
+    assert st.parse_notes("C4 F#5:.5 Bb3:1.5 r:2") == ((60, 1.0), (78, 0.5), (58, 1.5), (0, 2.0))
     for unreadable in ("H4", "C", "C4:", "c4", "r:x"):
         with pytest.raises(ValueError):
-            ss.parse_notes(unreadable)
+            st.parse_notes(unreadable)
 
 
 @pytest.mark.parametrize("key", SONGS)
@@ -66,8 +67,6 @@ def test_order_takes_other_words_and_voice():
 
 # ------------------------------------------------------------------ хор
 
-#: Где какой голос слышен из маленького динамика, MIDI.
-REACH = {"male": (39, 67), "female": (54, 79), "child": (65, 79)}
 #: Секунды и септимы в полутонах: рядом с солистом они режут слух.
 HARSH = {1, 2, 10, 11}
 
@@ -96,7 +95,7 @@ def test_choir_is_heard_and_does_not_clash(key):
     """Каждый голос — в своём регистре, а второй голос не попадает с солистом ни в секунду, ни в септиму."""
     parts = SONGS[key].order(choir=True)["parts"]
     for part in parts:
-        low, high = REACH[part["body"]]
+        low, high = st.REACH[part["body"]]
         assert all(low <= round(midi) + part["transpose"] <= high for midi, _beats in part.get("notes", ()) if midi)
         if "lines" in part and not part.get("at"):
             pairs = zip(parts[0]["notes"], part["notes"])
@@ -113,15 +112,48 @@ def test_choir_has_its_own_voices():
 @pytest.mark.parametrize("lines, beats", [
     ((), 16),
     (["Раз", "два", "три", "четыре", "пять"], 20),  # пятая строка — с начала мелодии
-    (["Ля-ля-ля"], 4),  # одно слово — одна фраза
-    (["Кот — и пёс"], 12),  # программа раздаёт слова по фразам, тире — не слово
-    (["Раз", "два", "три", "…"], 12),
+    (["Кот — и пёс"], 4),
+    (["Раз", "два", "три", "…"], 12),  # знаки препинания — не строка
+    (["Маленький кот, большой пёс, ещё два кота"], 8),  # тринадцать слогов в одну фразу не поместятся
 ])
 def test_choir_sings_until_the_words_end(lines, beats):
     solo, second, hum, drums = SONGS["yolochka"].order(lines, choir=True)["parts"]
-    assert solo["lines"] == second["lines"] == list(lines or SONGS["yolochka"].lines)
+    assert solo["lines"] == second["lines"]
+    assert " ".join(solo["lines"]) == " ".join(line for line in lines or SONGS["yolochka"].lines if line != "…")
     assert _length(hum["notes"]) == drums["at"] + drums["beats"] == beats
     assert len(hum["lyrics"].split()) == sum(1 for midi, _beats in hum["notes"] if midi)
+
+
+def test_tune_with_rests_inside_its_phrases_starts_over_too():
+    """Фразы программа считает по паузам: у второго куплета свои ноты, иначе оба легли бы на первый."""
+    phrases = (((60, 1), (0, 1), (62, 1), (0, 1)), ((64, 1), (0, 2), (65, 1)))
+    tune = ss.Song(title="", names=(), mood="", bpm=120, voice="male", phrases=phrases, lines=("ла ла",) * 2,
+                   choir=(st.Part(voice="female", notes=((57, 1), (59, 1), (60, 1), (62, 1))),))
+    solo, second = tune.order(["ла ла"] * 3, choir=True)["parts"]
+    assert [midi for midi, _beats in solo["notes"] if midi] == [60, 62, 64, 65, 60, 62]
+    assert [midi for midi, _beats in second["notes"] if midi] == [57, 59, 60, 62, 57, 59]
+    assert _length(solo["notes"]) == 12
+
+
+#: Рифф: фразы по две-четыре беглые ноты, в первой — пауза.
+RIFF = ss.Song(title="Рифф", names=(), mood="", bpm=240, voice="male", lines=("да ба дам", "да ба да ба", "да ба"), phrases=(
+    ((60, 1), (0, 1), (63, 1), (65, 1), (0, 1)), ((60, 1), (63, 1), (66, 1), (65, 1)), ((63, 1), (60, 1))))
+
+
+@pytest.mark.parametrize("lines, sung", [
+    (["Кот ~ наш", "пришёл домой", "сам"], ["Кот ~ наш", "пришёл домой", "сам"]),  # поместились строка в строку
+    (["Кот наш ходит по реке"], ["Кот наш", "ходит по", "реке"]),
+    (["Мы пойдём к реке", "и — в лес с собакой ~"], ["Мы пойдём", "к реке и", "— в лес", "с собакой"]),
+    (["My cat is walking home"], ["My cat is", "walking home"]),
+])
+def test_own_words_find_room_in_any_tune(lines, sung):
+    """Сочинённые слова длиннее фраз идут подряд: слово целиком в одной фразе, предлог — со своим словом, паузу внутри
+    фразы допевает нота перед ней."""
+    order = RIFF.order(lines)
+    assert order["lines"] == sung
+    phrases = "".join("x" if midi else " " for midi, _beats in order["notes"]).split()
+    assert len(phrases) == len(sung)
+    assert _length(order["notes"]) == sum(_length(RIFF.phrases[i % 3]) for i in range(len(sung)))
 
 
 def test_accompaniment_waits_for_the_last_voice_of_the_canon():
@@ -134,7 +166,7 @@ def test_voices_repeat_notes_together_or_not_at_all():
     """Повтор ноты программа сливает, когда слогов мало. Повтор одного голоса — чуть другая нота: не сольётся."""
     rows = [[(60, 1), (60, 1), (64, 1), (64, 1), (64, 1), (0, 0)],
             [(57, 1), (57, 1), (57, 1), (60, 1), (60, 1), (0, 0)]]
-    assert ss._same_steps(rows) == [[(60, 1), (60, 1), (64, 1), (64.01, 1), (64.01, 1), (0, 0)],
+    assert st._same_steps(rows) == [[(60, 1), (60, 1), (64, 1), (64.01, 1), (64.01, 1), (0, 0)],
                                     [(57, 1), (57, 1), (57.01, 1), (60, 1), (60, 1), (0, 0)]]
 
 
@@ -155,7 +187,8 @@ def test_long_words_end_with_a_whole_verse(key):
     song, lines = SONGS[key], ("Ля",) * 100
 
     def seconds(count: int) -> float:
-        return (song._words_end(lines[:count]) + song._canon()) * 60 / song.bpm
+        voices = song.order(lines[:count], choir=True)["parts"]
+        return max(part.get("at", 0) + _length(part["notes"]) for part in voices if "lines" in part) * 60 / song.bpm
 
     short, verse = song.fitting(lines), len(song.phrases)
     assert short and len(short) % verse == 0
