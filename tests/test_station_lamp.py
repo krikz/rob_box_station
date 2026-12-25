@@ -9,6 +9,7 @@
 import contextlib
 import http.server
 import json
+import socket
 import sys
 import threading
 from pathlib import Path
@@ -251,7 +252,60 @@ OWN = "127.0.0.77"
 LAMP = '{"hardwareType": "esp32-c3", "activeEffect": "boot-solid", "activePresetName": "Огонь"}'
 
 
+@pytest.fixture(autouse=True)
+def answer_to_the_name(monkeypatch):
+    """Имя лампы в сети этой машины никому не известно. Вызов заводит того, кто на него откликается с 127.0.0.1:
+    ``answers`` — сколько ответов в пакете. Отдаёт список вопросов."""
+    monkeypatch.setattr(lamp, "NAME_WAIT_S", 0.05)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as door:
+        door.bind(("127.0.0.1", 0))
+        monkeypatch.setattr(lamp, "MDNS", door.getsockname())
+
+        def begin(answers: int = 1) -> list:
+            asked = []
+
+            def listen() -> None:
+                with contextlib.suppress(OSError):  # тест кончился, сокет закрыт
+                    while True:
+                        question, who = door.recvfrom(1500)
+                        asked.append(question)
+                        door.sendto(b"\0\0\x84\0\0\1\0" + bytes([answers]) + bytes(4) + question[12:], who)
+
+            threading.Thread(target=listen, daemon=True).start()
+            return asked
+
+        yield begin
+
+
+#: Отсюда лампу по соседям не найти: она отвечает только на 127.0.0.1, а это другая сеть.
+FAR = "127.0.5.77"
+
+
+def test_lamp_is_called_by_name_first(answer_to_the_name):
+    questions = answer_to_the_name()
+    with _neighbour(LAMP) as (port, asked):
+        assert lamp.find_lamp(FAR, port) == f"http://127.0.0.1:{port}"
+        assert asked == ["/api/status"]
+    # Один вопрос, записанный по правилам DNS: «mylamp», «local», адрес IPv4.
+    assert questions == [b"\0\0\0\0\0\1\0\0\0\0\0\0" b"\6mylamp\5local\0" b"\0\1\0\1"]
+
+
+def test_another_device_under_that_name_is_not_a_lamp(answer_to_the_name):
+    answer_to_the_name()
+    with _neighbour('{"status": "ok"}') as (port, asked):
+        assert lamp.find_lamp(FAR, port, wait=0.5) == ""
+        assert asked == ["/api/status"]
+
+
+def test_empty_answer_to_the_name_is_no_address(answer_to_the_name):
+    questions = answer_to_the_name(answers=0)
+    with _neighbour(LAMP) as (port, asked):
+        assert lamp.find_lamp(FAR, port, wait=0.5) == ""
+        assert asked == [] and len(questions) == lamp.NAME_TRIES
+
+
 def test_lamp_is_found_among_the_neighbours():
+    """Прошивка старая и имени не знает."""
     with _neighbour(LAMP) as (port, asked):
         url = lamp.find_lamp(OWN, port)
         assert url == f"http://127.0.0.1:{port}" and asked == ["/api/status"]

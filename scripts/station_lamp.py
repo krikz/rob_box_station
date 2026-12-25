@@ -12,15 +12,17 @@ https://github.com/GOODWORKRINKZ/mylamp (клон 22.11.2026, ``src/web/LampWebS
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import http.client
 import ipaddress
 import json
 import selectors
 import socket
+import struct
 import time
 import urllib.parse
-from typing import Callable, Optional, Tuple
+from typing import Callable, Iterable, Optional, Tuple
 
 # include/AppConfig.h: kMaxBrightness = 96, kDefaultBrightness = 32.
 # include/settings/AppSettings.h: normalizeBrightness поднимает всё < 1 до 1.
@@ -35,6 +37,11 @@ JSON = "application/json"
 DARK = 'effect "off"\n\nclock {\n  enabled = 0\n}'
 #: include/AppConfig.h, kTimeZone: пояс, пока его не выбрали.
 ZONE_DEFAULT = "UTC0"
+#: include/AppConfig.h, kHostName: имя лампы в домашней сети. Прошивки до 25.12.2026 его не знают.
+NAME = "mylamp.local"
+#: Куда задают вопросы по имени (mDNS), сколько раз и сколько секунд ждут ответа каждый раз.
+MDNS = ("224.0.0.251", 5353)
+NAME_TRIES, NAME_WAIT_S = 3, 0.5
 
 # Транспорт: метод, полный URL, тело (bytes или None), заголовки, таймаут → (статус, тело).
 Transport = Callable[[str, str, Optional[bytes], dict, float], Tuple[int, bytes]]
@@ -101,20 +108,47 @@ def _introduced(heard: bytes) -> bool:
 
 
 def find_lamp(own_ip: str, port: int = 80, wait: float = 2.5) -> str:
-    """Адрес лампы среди соседей колонки (``http://10.1.1.50``) или пусто.
+    """Адрес лампы в сети колонки (``http://10.1.1.50``) или пусто.
 
-    Имени в сети у лампы нет (mDNS прошивка не поднимает), поэтому «кто ты» спрашиваем у всех соседей разом. Запрос
-    уходит вместе с соединением: молчаливое лампа держала бы пять секунд, никому больше не отвечая."""
+    Сначала зовём по имени. Прошивка старая и имени не знает — «кто ты» спрашиваем у всех соседей разом, но так
+    находится не всегда: из длинного залпа вопросов до дремлющей лампы доходит меньше половины."""
     try:
         neighbours = ipaddress.ip_network(f"{own_ip}/24", strict=False).hosts()
     except ValueError:
         return ""
+    named = _called(own_ip)
+    return (named and _lamp_among([named], port, wait)) or _lamp_among(map(str, neighbours), port, wait)
+
+
+def _called(own_ip: str) -> str:
+    """Адрес того, кто откликнулся на :data:`NAME`, или пусто. Вопрос задан не с порта 5353, поэтому отвечают прямо
+    нам (RFC 6762, 5.1) и адрес виден по самому ответу."""
+    name = b"".join(bytes([len(part)]) + part for part in NAME.encode("ascii").split(b"."))
+    ask = struct.pack("!6H", 0, 0, 1, 0, 0, 0) + name + struct.pack("!B2H", 0, 1, 1)
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as link:
+            link.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(own_ip))
+            link.settimeout(NAME_WAIT_S)
+            for _ in range(NAME_TRIES):
+                link.sendto(ask, MDNS)
+                with contextlib.suppress(TimeoutError):
+                    answer, (host, _port) = link.recvfrom(1500)
+                    if any(answer[6:8]):  # ответов в пакете больше нуля
+                        return host
+    except OSError:  # вопрос не ушёл — остаются соседи
+        pass
+    return ""
+
+
+def _lamp_among(hosts: Iterable[str], port: int, wait: float) -> str:
+    """Кто из ``hosts`` — лампа. Запрос уходит вместе с соединением: молчаливое лампа держала бы пять секунд, никому
+    больше не отвечая."""
     ask = b"GET /api/status HTTP/1.1\r\nHost: lamp\r\nConnection: close\r\n\r\n"
     heard: dict = {}
     until = time.monotonic() + wait
     with selectors.DefaultSelector() as ready:
         try:
-            for host in map(str, neighbours):
+            for host in hosts:
                 link = socket.socket()
                 heard[link] = b""
                 link.setblocking(False)
