@@ -43,6 +43,7 @@ class _Lamp:
         self.effects = [["comet", "Комета"], ["noise-fire", "Огонь"], ["rain", "Дождь"]]
         self.lists, self.brightness, self.zone, self.weather, self.broken = [], 32, "UTC0", {}, False
         self.faults = {}  # кусок программы → на что лампа пожалуется
+        self.power = None  # выключатель: {"on": …, "offInSeconds": …}; прошивка постарше его не знает
         self.source, self._past = None, [(0.0, {})]
         self.shows(preset="noise-fire")
 
@@ -50,6 +51,8 @@ class _Lamp:
         self.source, name = source, dict(self.effects).get(preset)
         self._past.append((self.clock(), {
             "activePresetId": preset, "activePresetName": name, "activePlaylistId": playlist}))
+        if self.power:
+            self.power["on"] = source != DARK
 
     @property
     def now(self) -> dict:
@@ -57,7 +60,8 @@ class _Lamp:
 
     def _status(self) -> dict:
         known = [seen for since, seen in self._past if since <= self.clock() - 1 or since == self._past[1][0]]
-        return {"hardwareType": "cylinder", "activeEffect": "live", "version": "1.4", **known[-1], **self.weather}
+        about = {"hardwareType": "cylinder", "activeEffect": "live", "version": "1.4", **known[-1], **self.weather}
+        return {**about, "power": dict(self.power)} if self.power else about
 
     def _frame(self) -> bytes:
         if self.source is None:
@@ -77,9 +81,16 @@ class _Lamp:
         return status, json.dumps(data).encode()
 
     def _do(self, method: str, path: str, body) -> tuple:
-        form = dict(urllib.parse.parse_qsl((body or b"").decode())) if "/settings/" in path else {}
+        form = dict(urllib.parse.parse_qsl((body or b"").decode())) if "/settings/" in path or "/power" in path else {}
         if path == "/api/status":
             return 200, self._status()
+        if path == "/api/power":
+            if not self.power:
+                return 404, {"error": "not found"}
+            minutes = int(form.get("offInMinutes", 0))
+            self.power = {"on": form.get("on") == "1" or minutes > 0 or "on" not in form and self.power["on"],
+                          "offInSeconds": 60 * minutes}
+            return 200, self.power
         if path == "/api/settings/display":
             self.brightness = int(form.get("brightness", self.brightness))
             return 200, {"brightness": self.brightness}
@@ -185,6 +196,55 @@ def test_picture_deleted_from_the_lamp_is_not_a_dead_end(home):
     home.do("off")
     home.lamp.effects.remove(["noise-fire", "Огонь"])
     assert home.do("on") in PHRASES["lamp_on"] and "layer all" in home.lamp.source
+
+
+# ------------------------------------------------------------------ выключатель и таймер новой прошивки
+
+
+@pytest.fixture
+def modern(home) -> _Home:
+    """Лампа с прошивкой, в которой есть /api/power."""
+    home.lamp.power = {"on": True, "offInSeconds": 0}
+    return home
+
+
+def test_the_switch_leaves_the_picture_alone(modern):
+    """Картинку выбрали на странице лампы: колонка о ней не знает и подменять её при «включи» не должна."""
+    modern.lamp.shows(preset="rain")
+    modern.clock.go(5)
+    pictures = len(modern.lamp._past)
+    assert modern.do("off") in PHRASES["lamp_off"] and modern.lamp.power["on"] is False
+    assert modern.do("off") == "Лампа и так не горит." and modern.do("now") == "Лампа не горит."
+    assert modern.do("on") in PHRASES["lamp_on"] and modern.lamp.power["on"] is True
+    assert modern.do("on") == "Лампа уже горит." and modern.do("now") == "На лампе — Дождь."
+    assert len(modern.lamp._past) == pictures, "картинку заново не слали"
+
+
+def test_lamp_put_out_on_its_page_is_seen(modern):
+    modern.do("now")
+    modern.lamp.power["on"] = False
+    assert modern.do("brightness", "50") == "Яркость лампы 50 из ста." and modern.lamp.power["on"] is True
+
+
+@pytest.mark.parametrize("minutes, said", [
+    ("30", "через полчаса"), ("60", "через час"), ("90", "через полтора часа"), ("1", "через 1 минуту"),
+    ("22", "через 22 минуты"), ("130", "через 2 часа 10 минут"), ("720", "через 12 часов")])
+def test_sleep_timer_in_words(modern, minutes, said):
+    assert modern.do("sleep", minutes) == f"Лампа погаснет {said}."
+    assert modern.do("now") == f"На лампе — Огонь. Погаснет {said}."
+
+
+def test_sleep_timer_lights_a_dark_lamp_and_is_called_off(modern):
+    modern.do("off")
+    modern.do("sleep", "15")
+    assert modern.lamp.power == {"on": True, "offInSeconds": 900}
+    assert modern.do("sleep", "0") == "Хорошо, сама лампа не погаснет." and modern.lamp.power["offInSeconds"] == 0
+    for nonsense in ("", "721", "-5", "полчаса"):
+        assert modern.do("sleep", nonsense).startswith("Могу погасить лампу через сколько-то минут")
+
+
+def test_older_lamp_has_no_timer(home):
+    assert home.do("sleep", "30") == "Таймера у лампы пока нет, ей нужна новая прошивка."
 
 
 # ------------------------------------------------------------------ связь

@@ -45,6 +45,7 @@ from station_lamp_ask import Order, asked  # noqa: E402
     ("включи что-нибудь на лампе", "next", ""),
     ("что на лампе", "now", ""),
     ("лампа горит?", "now", ""),
+    ("когда лампа погаснет?", "now", ""),
     ("какой эффект сейчас включён на лампе", "now", ""),
     ("какие есть эффекты", "list", ""),
     ("напиши на лампе с новым годом!", "text", "с новым годом!"),
@@ -65,6 +66,38 @@ from station_lamp_ask import Order, asked  # noqa: E402
 def test_order_for_the_lamp(phrase, do, what):
     assert asked(phrase) == Order(do, what)
     assert asked(phrase, near=True) == Order(do, what)
+
+
+@pytest.mark.parametrize("phrase, minutes", [
+    ("выключи лампу через полчаса", 30),
+    ("Погаси свет через двадцать пять минут.", 25),
+    ("погаси через час", 60),
+    ("через полтора часа выключи лампу", 90),
+    ("потуши лампу минут через двадцать", 20),
+    ("выключи свет через минут 15", 15),
+    ("погаси лампу часа через два", 120),
+    ("выключи лампу через 2 часа 10 минут", 130),
+    ("выключи лампу через час двадцать", 80),
+    ("поставь таймер сна на сорок минут", 40),
+    ("таймер на лампу на пол часа", 30),
+    ("отмени таймер сна", 0),
+    ("Убери, пожалуйста, таймер на лампе", 0),
+])
+def test_go_out_later(phrase, minutes):
+    assert asked(phrase) == asked(phrase, near=True) == Order("sleep", str(minutes))
+
+
+def test_a_timer_right_after_the_lamp_is_about_the_lamp():
+    for phrase, minutes in (("выключи через час", "60"), ("таймер на 5 минут", "5"), ("отмени таймер", "0")):
+        assert asked(phrase) != Order("sleep", minutes) == asked(phrase, near=True)
+
+
+@pytest.mark.parametrize("phrase", [
+    "выключи лампу через двадцать", "погаси свет через сто часов", "погаси лампу через неделю",
+    "выключи музыку через полчаса", "разбуди меня через час", "отмени таймер для пиццы на лампе"])
+def test_not_every_later_is_a_timer_of_the_lamp(phrase):
+    order = asked(phrase, near=True)
+    assert order is None or order.do != "sleep"
 
 
 @pytest.mark.parametrize("phrase, do, what", [

@@ -61,10 +61,29 @@ def test_brightness_outside_firmware_range_is_not_sent():
     assert net.calls == []
 
 
-def test_turn_off_runs_an_effect_with_nothing_in_it():
-    """Выключателя у прошивки нет, а яркость ниже единицы она не опускает."""
-    net = _Net(body=b'{"ok":true,"errors":[]}')
+def test_the_switch_puts_the_lamp_out_and_keeps_the_picture():
+    net = _Net(body=b'{"on":false,"offInSeconds":0}')
     _lamp(net).turn_off()
+    ((method, url, body, headers, _timeout),) = net.calls
+    assert (method, url, body) == ("POST", f"{BASE}/api/power", b"on=0") and headers["Content-Type"] == lamp.FORM
+    with pytest.raises(lamp.LampError):  # просили зажечь, а она отвечает, что погашена
+        _lamp(net).switch(True)
+
+
+def test_sleep_timer_is_said_only_when_the_lamp_confirms_it():
+    net = _Net(body=b'{"on":true,"offInSeconds":1800}')
+    assert _lamp(net).sleep_in(30) is True and net.calls[0][2] == b"offInMinutes=30"
+    with pytest.raises(lamp.LampError):  # отбой, а таймер идёт
+        _lamp(net).sleep_in(0)
+    assert _lamp(_Net(status=404, body=b"Not found")).sleep_in(30) is False
+
+
+def test_older_firmware_is_put_out_by_an_effect_with_nothing_in_it():
+    """Выключателя у неё нет, а яркость ниже единицы она не опускает."""
+    net = _Net(body=b'{"ok":true,"errors":[]}')
+    older = _lamp(net)
+    older.transport = lambda method, url, *rest: (404, b"Not found") if "/power" in url else net(method, url, *rest)
+    older.turn_off()
     method, url, body, _headers, _timeout = net.calls[0]
     source = json.loads(body)["source"]
     assert (method, url) == ("POST", f"{BASE}/api/live/run")
