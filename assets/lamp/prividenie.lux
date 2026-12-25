@@ -1,0 +1,61 @@
+// Привидение | привидения, призрак, призраки, приведение, хэллоуин, хеллоуин
+effect "Привидение"
+
+clock {
+  enabled = 0
+}
+
+palette sheet {
+  W = rgb(130, 145, 190)
+  B = rgb(20, 60, 255)
+}
+
+sprite ghost palette sheet {
+  frame one {
+    bitmap """
+    ...WWWWW...
+    ..WWWWWWW..
+    .WWWWWWWWW.
+    .W...W...W.
+    .W.B.W.B.W.
+    .W...W...W.
+    .WWWWWWWWW.
+    WWWWW.WWWWW
+    WWWW...WWWW
+    .WWWW.WWWW.
+    .WWWWWWWWW.
+    .WWWWWWWWW.
+    .WW.WWW.WW.
+    .W...W...W.
+    """
+  }
+  frame two {
+    bitmap """
+    ...WWWWW...
+    ..WWWWWWW..
+    .WWWWWWWWW.
+    .W...W...W.
+    .WB..WB..W.
+    .W...W...W.
+    .WWWWWWWWW.
+    .WWWW.WWWW.
+    WWWW...WWWW
+    WWWWW.WWWWW
+    .WWWWWWWWW.
+    .WWWWWWWWW.
+    .W.WW.WW.W.
+    ....W..W...
+    """
+  }
+}
+
+for k = 2; k <= 18; k = k + 16 {
+  layer ghosts {
+    use ghost
+    x = k + 2 * sin(t * 0.5)
+    y = 1.5 + 1.2 * sin(t * 1.4 + k)
+    alpha = 0.7 + 0.3 * sin(t * 0.9)
+    frame = step(0.5, fract(t * 0.7))
+    smooth = 1
+  }
+}

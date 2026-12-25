@@ -10,6 +10,7 @@ on:
       - "assets/**"
       - "scripts/station_song.py"
       - "scripts/station_tune.py"
+      - "scripts/station_words.py"
       - "scripts/station_library.py"
       - "tests/test_station_song.py"
       - "tests/test_station_library.py"

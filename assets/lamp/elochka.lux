@@ -1,0 +1,123 @@
+// Ёлочка | ёлка, новогодняя ёлка, ёлочку, новый год, рождество
+effect "Ёлочка"
+
+clock {
+  enabled = 0
+}
+
+palette fir {
+  G = rgb(0, 110, 20)
+  D = rgb(0, 70, 14)
+  T = rgb(90, 40, 8)
+}
+
+sprite tree palette fir {
+  bitmap """
+  .....G.....
+  ....GGG....
+  ...GGGGG...
+  ....DGD....
+  ...GGGGG...
+  ..GGGGGGG..
+  ...DGGGD...
+  ..GGGGGGG..
+  .GGGGGGGGG.
+  GGGGGGGGGGG
+  .....T.....
+  .....T.....
+  """
+}
+
+sprite star {
+  bitmap """
+  .#.
+  ###
+  .#.
+  """
+}
+
+sprite toysA {
+  bitmap """
+  .....#.....
+  ...........
+  ...#.......
+  .......#...
+  ...........
+  ..#...#....
+  ...........
+  ........#..
+  """
+}
+
+sprite toysB {
+  bitmap """
+  ......#....
+  ...........
+  ......#....
+  ...........
+  .....#.....
+  ........#..
+  ...........
+  ...#.......
+  """
+}
+
+sprite snowdrift {
+  bitmap """
+  ################################
+  """
+}
+
+sprite flake {
+  bitmap """
+  #
+  """
+}
+
+for k = 0; k < 14; k = k + 1 {
+  layer snow {
+    use flake
+    color rgb(120, 140, 170)
+    x = k * 7 + sin(t * 0.6 + k) * 1.5
+    y = fmod(t * (1.6 + k % 3 * 0.5) + k * 5, 18) - 1
+    smooth = 1
+    alpha = 0.6
+  }
+}
+
+for k = 2; k <= 18; k = k + 16 {
+  layer trees {
+    use tree
+    x = k
+    y = 3
+    z = 2
+  }
+  layer stars {
+    use star
+    color hsv(48, 0.85, 0.65 + 0.35 * sin(t * 3))
+    x = k + 4
+    y = 0
+    z = 4
+  }
+  layer red {
+    use toysA
+    color hsv(if(fract(t * 0.25) < 0.5, 0, 210), 1, 0.35 + 0.65 * step(0.5, fract(t * 0.8)))
+    x = k
+    y = 5
+    z = 3
+  }
+  layer gold {
+    use toysB
+    color hsv(if(fract(t * 0.25) < 0.5, 45, 310), 1, 0.35 + 0.65 * step(fract(t * 0.8), 0.5))
+    x = k
+    y = 5
+    z = 3
+  }
+}
+
+layer ground {
+  use snowdrift
+  color rgb(110, 125, 150)
+  y = 15
+  z = 1
+}

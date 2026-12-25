@@ -1,12 +1,16 @@
-"""Адаптер лампы mylamp: что ушло на лампу и что колонка имеет право сказать. Сети нет — транспорт фейковый.
+"""Адаптер лампы mylamp: что ушло на лампу и что колонка имеет право сказать. Транспорт фейковый, а поиск в сети
+ищет среди адресов этой же машины.
 
 Эндпоинты сняты с исходников GOODWORKRINKZ/mylamp (22.11.2026):
 ``src/web/LampWebServer.cpp:178,185-186,193``, ``src/live/LiveRequestJson.cpp:36-61``,
 ``include/AppConfig.h:34-35``, ``frontend/src/main.ts:570-584,2472-2475``.
 """
 
+import contextlib
+import http.server
 import json
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -56,12 +60,14 @@ def test_brightness_outside_firmware_range_is_not_sent():
     assert net.calls == []
 
 
-def test_turn_off_refuses_instead_of_inventing_an_endpoint():
-    net = _Net()
-    with pytest.raises(lamp.LampError) as caught:
-        _lamp(net).turn_off()
-    assert caught.value.kind == "rejected" and "выключател" in caught.value.detail
-    assert net.calls == []
+def test_turn_off_runs_an_effect_with_nothing_in_it():
+    """Выключателя у прошивки нет, а яркость ниже единицы она не опускает."""
+    net = _Net(body=b'{"ok":true,"errors":[]}')
+    _lamp(net).turn_off()
+    method, url, body, _headers, _timeout = net.calls[0]
+    source = json.loads(body)["source"]
+    assert (method, url) == ("POST", f"{BASE}/api/live/run")
+    assert source.startswith("effect ") and "layer" not in source and "enabled = 0" in source
 
 
 def test_brightness_read_from_display_settings():
@@ -96,6 +102,7 @@ def test_lamp_rejection_is_not_success():
         _lamp(net).run('effect "x"')
     assert caught.value.kind == "rejected"
     assert "ожидался effect" in caught.value.detail
+    assert caught.value.faults == ({"line": 1, "column": 1, "message": "ожидался effect"},)
 
 
 def test_display_error_body_is_a_rejection():
@@ -137,3 +144,138 @@ def test_base_url_trailing_slash_is_folded():
 def test_empty_base_url_is_refused():
     with pytest.raises(ValueError):
         lamp.Lamp("  ", _Net())
+
+
+# ---------------------------------------------------------------- сохранённые эффекты
+
+
+class _Book:
+    """Отвечает по адресам: ``{"GET /api/presets": {...}}``; остальное — ``{"ok": true}``."""
+
+    def __init__(self) -> None:
+        self.answers, self.calls = {}, []
+
+    def __call__(self, method, url, body, headers, timeout):
+        call = f"{method} {url[len(BASE):]}"
+        self.calls.append((call, json.loads(body) if body else None))
+        return 200, json.dumps(self.answers.get(call, {"ok": True})).encode("utf-8")
+
+
+def test_presets_and_playlists_are_pairs_of_id_and_name():
+    book = _Book()
+    book.answers = {"GET /api/presets": {"items": [{"id": "aurora", "name": "Северное сияние"}, {"id": "rain"}, {}]},
+                    "GET /api/playlists": {"items": None}}
+    got = lamp.Lamp(BASE, book)
+    assert got.presets() == [["aurora", "Северное сияние"], ["rain", "rain"]]
+    assert got.playlists() == []
+
+
+def test_activate_stops_the_playlist_first_and_checks_what_lit_up():
+    book = _Book()
+    book.answers = {"POST /api/presets/rain/activate": {"activePresetId": "rain"},
+                    "POST /api/presets/snow/activate": {"activePresetId": "rain"}}
+    lamp.Lamp(BASE, book).activate("rain")
+    assert [call for call, _ in book.calls] == ["POST /api/playlists/stop", "POST /api/presets/rain/activate"]
+    with pytest.raises(lamp.LampError) as caught:
+        lamp.Lamp(BASE, book).activate("snow")
+    assert caught.value.kind == "rejected" and "snow" in caught.value.detail
+
+
+def test_playlist_is_saved_and_started():
+    book = _Book()
+    book.answers = {"POST /api/playlists/igor-cycle/start": {"activePlaylistId": "igor-cycle"}}
+    got = lamp.Lamp(BASE, book)
+    got.save_playlist("igor-cycle", "По очереди", ["rain", "aurora"], 60)
+    got.start_playlist("igor-cycle")
+    assert book.calls == [
+        ("PUT /api/playlists/igor-cycle", {"name": "По очереди", "repeat": True, "entries": [
+            {"presetId": "rain", "durationSec": 60, "enabled": True},
+            {"presetId": "aurora", "durationSec": 60, "enabled": True}]}),
+        ("POST /api/playlists/igor-cycle/start", None)]
+    with pytest.raises(lamp.LampError):
+        got.start_playlist("igor-other")
+
+
+def test_lamp_whose_timezone_nobody_chose_takes_the_speakers():
+    """С завода часы лампы идут по Гринвичу: в Москве она показывала бы на три часа меньше."""
+    net = _Net(body=b'{"timezone":"UTC0"}')
+    _lamp(net).adopt_timezone("MSK-3")
+    assert [call[:3] for call in net.calls] == [("GET", f"{BASE}/api/settings/time", None),
+                                                ("POST", f"{BASE}/api/settings/time", b"timezone=MSK-3")]
+    assert net.calls[1][3]["Content-Type"] == lamp.FORM
+
+
+@pytest.mark.parametrize("own, zone, asked", [("CET-1CEST,M3.5.0,M10.5.0/3", "MSK-3", ["GET"]), ("UTC0", "", []),
+                                              ("UTC0", "UTC0", [])])
+def test_timezone_is_left_alone(own, zone, asked):
+    """Хозяин выбрал пояс сам — не спорим. Колонке предложить нечего — не о чем и спрашивать."""
+    net = _Net(body=json.dumps({"timezone": own}).encode("utf-8"))
+    _lamp(net).adopt_timezone(zone)
+    assert [call[0] for call in net.calls] == asked
+
+
+def test_frame_is_what_the_diodes_show_and_older_firmware_has_none():
+    assert _lamp(_Net(body=bytes(1536))).frame() == bytes(1536)
+    assert _lamp(_Net(status=404, body=b"Not found")).frame() == b""
+
+
+# ---------------------------------------------------------------- поиск в сети
+
+
+@contextlib.contextmanager
+def _neighbour(answer: str, code: int = 200):
+    """Устройство на этой же машине: на любой вопрос отвечает одним и тем же. Отдаёт порт и список вопросов."""
+    asked = []
+
+    class Device(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            asked.append(self.path)
+            self.send_response(code)
+            self.end_headers()
+            self.wfile.write(answer.encode("utf-8"))
+
+        def log_message(self, *_args) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Device)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield server.server_port, asked
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+#: Колонка — тоже эта машина, только под другим адресом: вся сеть 127.0.0.0/24 — она сама.
+OWN = "127.0.0.77"
+LAMP = '{"hardwareType": "esp32-c3", "activeEffect": "boot-solid", "activePresetName": "Огонь"}'
+
+
+def test_lamp_is_found_among_the_neighbours():
+    with _neighbour(LAMP) as (port, asked):
+        url = lamp.find_lamp(OWN, port)
+        assert url == f"http://127.0.0.1:{port}" and asked == ["/api/status"]
+        assert lamp.is_lamp(lamp.Lamp(url, lamp.lan_transport).status())
+
+
+@pytest.mark.parametrize("answer, code", [("<html>router</html>", 200), ('{"status": "ok"}', 200), ("[1]", 200),
+                                          (LAMP, 404)])
+def test_another_device_is_not_taken_for_a_lamp(answer, code):
+    with _neighbour(answer, code) as (port, asked):
+        assert lamp.find_lamp(OWN, port) == ""
+        assert asked
+
+
+def test_nobody_answers_and_no_network():
+    with _neighbour(LAMP) as (port, _asked):
+        pass  # устройство выключили
+    assert lamp.find_lamp(OWN, port, wait=0.3) == ""
+    assert lamp.find_lamp("") == ""
+
+
+def test_dead_lamp_is_offline():
+    with _neighbour(LAMP) as (port, _asked):
+        pass
+    with pytest.raises(lamp.LampError) as caught:
+        lamp.Lamp(f"http://127.0.0.1:{port}", lamp.lan_transport, timeout=0.5).status()
+    assert caught.value.kind == "offline"

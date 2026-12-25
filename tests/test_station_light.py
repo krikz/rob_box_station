@@ -1,0 +1,602 @@
+"""Лампа целиком: просьба → что загорелось → что услышал человек. Лампа здесь — та же, что и дома, только из списков."""
+
+import json
+import re
+import shutil
+import sys
+import threading
+import urllib.parse
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import station_light  # noqa: E402
+import station_lux as lux  # noqa: E402
+from station_lamp import DARK  # noqa: E402
+from station_light import Light, install_tool, open_light, tool_row  # noqa: E402
+from station_offline import PHRASES  # noqa: E402
+
+GIRAFFE = 'effect "Жираф ест листья"\nlayer hero {\n  use fig_giraffe\n}'
+FAULT = {"line": 3, "column": 7, "message": "unknown function: tan"}
+
+
+class _Clock:
+    """Время, которое идёт, только когда его просят."""
+
+    now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def go(self, seconds: float) -> None:
+        self.now += seconds
+
+
+class _Lamp:
+    """mylamp по её HTTP-API. О новой картинке её статус узнаёт через секунду, как у настоящей."""
+
+    def __init__(self, clock: _Clock) -> None:
+        self.clock, self.url, self.there = clock, "http://10.1.1.50", True
+        self.effects = [["comet", "Комета"], ["noise-fire", "Огонь"], ["rain", "Дождь"]]
+        self.lists, self.brightness, self.zone, self.weather, self.broken = [], 32, "UTC0", {}, False
+        self.faults = {}  # кусок программы → на что лампа пожалуется
+        self.source, self._past = None, [(0.0, {})]
+        self.shows(preset="noise-fire")
+
+    def shows(self, source=None, preset=None, playlist=None) -> None:
+        self.source, name = source, dict(self.effects).get(preset)
+        self._past.append((self.clock(), {
+            "activePresetId": preset, "activePresetName": name, "activePlaylistId": playlist}))
+
+    @property
+    def now(self) -> dict:
+        return self._past[-1][1]
+
+    def _status(self) -> dict:
+        known = [seen for since, seen in self._past if since <= self.clock() - 1 or since == self._past[1][0]]
+        return {"hardwareType": "cylinder", "activeEffect": "live", "version": "1.4", **known[-1], **self.weather}
+
+    def _frame(self) -> bytes:
+        if self.source is None:
+            return bytes([40]) * 1536
+        lit = "layer" in self.source and "НЕ ВИДНО" not in self.source
+        blinding = "СЛЕПИТ" in self.source and "igor_limit" not in self.source
+        return bytes([255 if blinding else 40 if lit else 0]) * 1536
+
+    def __call__(self, method, url, body, _headers, _timeout) -> tuple:
+        if not self.there or not url.startswith(self.url + "/"):
+            raise OSError("no route to host")
+        path = url[len(self.url):]
+        if path == "/api/frame":
+            return 200, self._frame()
+        broken = self.broken and path != "/api/status"
+        status, data = (500, {"error": "oops"}) if broken else self._do(method, path, body)
+        return status, json.dumps(data).encode()
+
+    def _do(self, method: str, path: str, body) -> tuple:
+        form = dict(urllib.parse.parse_qsl((body or b"").decode())) if "/settings/" in path else {}
+        if path == "/api/status":
+            return 200, self._status()
+        if path == "/api/settings/display":
+            self.brightness = int(form.get("brightness", self.brightness))
+            return 200, {"brightness": self.brightness}
+        if path == "/api/settings/time":
+            self.zone = form.get("timezone", self.zone)
+            return 200, {"timezone": self.zone}
+        if path == "/api/live/run":
+            source = json.loads(body)["source"]
+            faults = [fault for piece, fault in self.faults.items() if piece in source]
+            if not faults:
+                self.shows(source=source)
+            return (400, {"ok": False, "errors": faults}) if faults else (200, {"ok": True})
+        if path in ("/api/presets", "/api/playlists"):
+            items = self.effects if path == "/api/presets" else self.lists
+            return 200, {"items": [{"id": key, "name": name} for key, name in items]}
+        if path == "/api/playlists/stop":
+            return 200, {"ok": True}
+        _, _, kind, key = path.split("/")[:4]
+        if method == "PUT":
+            self.lists.append([key, json.loads(body)])
+            return 200, {"ok": True}
+        if key not in dict(self.effects if kind == "presets" else self.lists):
+            return 404, {"error": "not found"}
+        self.shows(**{kind[:-1]: key})
+        return 200, {"activePresetId" if kind == "presets" else "activePlaylistId": key}
+
+
+class _AtOnce:
+    """Вместо потока: рисунок готов, пока тест ждёт."""
+
+    def __init__(self, target, args, daemon) -> None:
+        self.start = lambda: target(*args)
+
+
+class _Home:
+    """Колонка и лампа в одной сети."""
+
+    def __init__(self, base: Path) -> None:
+        shutil.copytree(ROOT / "assets" / "lamp", base / "assets" / "lamp")
+        self.base, self.clock = base, _Clock()
+        self.lamp = _Lamp(self.clock)
+        self.answers, self.questions, self.told, self.log, self.searches = [], [], [], [], 0
+        self.light = self.restarted()
+
+    def restarted(self, **other) -> Light:
+        how = {"model": self._model, "transport": self.lamp, "find": self._find, "clock": self.clock,
+               "pause": self.clock.go, **other}
+        self.light = Light(self.base, self.log.append, lambda: "10.1.1.13", **how)
+        self.light.tell = self.told.append
+        return self.light
+
+    def _find(self, own_ip: str) -> str:
+        assert own_ip == "10.1.1.13"
+        self.searches += 1
+        return self.lamp.url if self.lamp.there else ""
+
+    def _model(self, question: str) -> str:
+        self.questions.append(question)
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer() if callable(answer) else answer
+
+    def do(self, deed: str, what: str = "") -> str:
+        return self.light.do(station_light.Order(deed, what))
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch) -> _Home:
+    monkeypatch.setattr(station_light, "threading", SimpleNamespace(Thread=_AtOnce, RLock=threading.RLock))
+    monkeypatch.delenv("TZ", raising=False)
+    return _Home(tmp_path)
+
+
+# ------------------------------------------------------------------ включить и выключить
+
+
+def test_after_off_the_same_picture_comes_back(home):
+    assert home.do("on") == "Лампа уже горит."
+    assert home.do("off") in PHRASES["lamp_off"] and home.lamp.source == DARK
+    assert home.do("off") == home.do("dimmer") == "Лампа и так не горит."
+    home.clock.go(60)
+    assert home.do("on") in PHRASES["lamp_on"] and home.lamp.now["activePresetId"] == "noise-fire"
+
+
+def test_picture_the_speaker_sent_comes_back_too(home):
+    home.do("color", "зелёный")
+    green = home.lamp.source
+    home.do("off")
+    home.restarted()  # колонку выдернули из розетки
+    home.clock.go(3600)
+    assert home.do("on") in PHRASES["lamp_on"] and home.lamp.source == green
+
+
+def test_lamp_somebody_else_put_out_lights_warm_white(home):
+    home.lamp.shows(source=DARK)
+    home.clock.go(5)
+    assert home.do("brighter") in PHRASES["lamp_on"]
+    assert home.lamp.source == lux.fill((255, 150, 60)).strip()
+
+
+def test_picture_deleted_from_the_lamp_is_not_a_dead_end(home):
+    home.do("off")
+    home.lamp.effects.remove(["noise-fire", "Огонь"])
+    assert home.do("on") in PHRASES["lamp_on"] and "layer all" in home.lamp.source
+
+
+# ------------------------------------------------------------------ связь
+
+
+@pytest.mark.parametrize("deed", list(station_light._DEEDS))
+def test_no_lamp_no_promises(home, deed):
+    home.lamp.there = False
+    assert home.do(deed, "красный") in PHRASES["lamp_lost"]
+
+
+def test_lamp_is_searched_for_once(home):
+    for _ in range(3):
+        home.do("now")
+    assert home.searches == 1
+    home.restarted().do(station_light.Order("now", ""))
+    assert home.searches == 1
+
+
+def test_router_gave_the_lamp_another_address(home):
+    home.do("now")
+    home.lamp.url = "http://10.1.1.77"
+    assert home.do("now") == "На лампе — Огонь." and home.searches == 2
+    home.do("now")
+    assert home.searches == 2
+
+
+def test_stranger_at_the_old_address_is_not_the_lamp(home):
+    home.do("now")
+    lamp = home.lamp
+    lamp.url = "http://10.1.1.77"
+    home.restarted(transport=lambda method, url, *rest: (200, b'{"model": "printer"}') if "10.1.1.50" in url
+                   else lamp(method, url, *rest))
+    assert home.do("now") == "На лампе — Огонь." and home.searches == 2
+
+
+@pytest.mark.parametrize("ours, was, now", [
+    ("MSK-3", "UTC0", "MSK-3"), ("MSK-3", "EET-2EEST,M3.5.0/3,M10.5.0/4", "EET-2EEST,M3.5.0/3,M10.5.0/4"),
+    ("", "UTC0", "UTC0"),
+])
+def test_found_lamp_gets_our_timezone_unless_the_owner_chose_one(home, monkeypatch, ours, was, now):
+    monkeypatch.setenv("TZ", ours)
+    home.lamp.zone = was
+    home.do("now")
+    assert home.lamp.zone == now
+
+
+def test_lamp_that_fails_is_not_reported_as_done(home):
+    home.do("now")
+    home.lamp.broken = True
+    assert home.do("color", "красный") == "Лампа не послушалась. Попробуй ещё раз."
+    assert home.do("brighter") == "Лампа не послушалась. Попробуй ещё раз."
+
+
+def test_spoiled_book_is_a_new_book(home):
+    (home.base / "lamp.json").write_text("[1, 2", encoding="utf-8")
+    assert home.restarted().do(station_light.Order("now", "")) == "На лампе — Огонь."
+    (home.base / "lamp.json").write_text("[1, 2]", encoding="utf-8")
+    assert home.restarted().do(station_light.Order("now", "")) == "На лампе — Огонь."
+
+
+def test_no_room_for_the_book_is_not_a_reason_to_refuse(home):
+    (home.base / "lamp.tmp").mkdir()
+    assert home.do("color", "красный") == "Лампа горит красным."
+    assert home.do("now") == "Лампа горит красным."
+    assert any("lamp.json не записан" in line for line in home.log)
+
+
+# ------------------------------------------------------------------ что горит
+
+
+def test_answer_does_not_lag_behind_the_picture(home):
+    """Сразу после «сделай красной» лампа ещё говорит о прежнем эффекте."""
+    home.do("now")
+    home.do("color", "красный")
+    assert home.do("now") == "Лампа горит красным."
+    home.do("effect", "дождь")
+    assert home.do("now") == "На лампе — Дождь."
+    home.do("off")
+    assert home.do("now") == "Лампа не горит."
+    home.clock.go(10)
+    home.lamp.shows(preset="comet")  # включили с телефона
+    home.clock.go(10)
+    assert home.do("now") == "На лампе — Комета."
+
+
+def test_picture_nobody_told_us_about(home):
+    home.lamp.shows(source='effect "?"\nlayer a {\n}')
+    home.clock.go(5)
+    assert home.do("now") == "Лампа горит, а что на ней, я не знаю."
+
+
+# ------------------------------------------------------------------ яркость
+
+
+@pytest.mark.parametrize("was, deed, now, said", [
+    (32, "brighter", 48, PHRASES["lamp_brighter"]), (33, "brighter", 48, PHRASES["lamp_brighter"]),
+    (96, "brighter", 96, ["Ярче некуда."]), (32, "dimmer", 16, PHRASES["lamp_dimmer"]),
+    (1, "dimmer", 1, ["Темнее некуда, могу только выключить."]),
+])
+def test_steps_of_brightness(home, was, deed, now, said):
+    home.lamp.brightness = was
+    assert home.do(deed) in said and home.lamp.brightness == now
+
+
+@pytest.mark.parametrize("what, now, percent", [
+    ("", 32, 33), ("50", 48, 50), ("50%", 48, 50), ("+20", 51, 53), ("-20", 12, 13), ("- 20", 12, 13), ("100", 96, 100),
+    ("500", 96, 100), ("1", 1, 1),
+])
+def test_brightness_in_percent(home, what, now, percent):
+    assert home.do("brightness", what) == f"Яркость лампы {percent} из ста."
+    assert home.lamp.brightness == now
+
+
+def test_brightness_zero_means_off_and_any_other_means_on(home):
+    assert home.do("brightness", "0") in PHRASES["lamp_off"] and home.lamp.source == DARK
+    assert home.lamp.brightness == 32
+    assert home.do("brightness", "80") == "Яркость лампы 80 из ста."
+    assert home.lamp.brightness == 77 and home.lamp.now["activePresetId"] == "noise-fire"
+
+
+# ------------------------------------------------------------------ цвет, надпись, готовые картинки
+
+
+def test_colour_and_words(home):
+    assert home.do("color", "тёмно-синий") == "Лампа горит тёмно-синим." and "rgb(0, 0, 89)" in home.lamp.source
+    assert home.do("text", "С новым годом!") == "На лампе надпись: С новым годом!"
+    assert home.lamp.source.startswith('effect "text"')
+    assert home.do("text", "ура") == "На лампе надпись: ура."
+    assert home.do("text", "🎄") == "Такими буквами лампа писать не умеет."
+    assert "УРА" in home.lamp.source
+
+
+@pytest.mark.parametrize("what, preset", [("огонь", "noise-fire"), ("огня", "noise-fire"), ("камин", "noise-fire"),
+                                          ("дождик", None), ("ливень", "rain"), ("комету", "comet")])
+def test_effect_of_the_lamp_by_name(home, what, preset):
+    home.lamp.shows(source=DARK)
+    home.answers = [GIRAFFE]
+    home.do("effect", what)
+    assert home.lamp.now["activePresetId"] == preset
+
+
+def test_ready_picture_of_the_speaker(home):
+    assert home.do("draw", "снеговика") == "На лампе — Снеговик."
+    assert 'effect "' in home.lamp.source and not home.questions
+
+
+def test_effect_that_appeared_in_the_lamp_yesterday(home):
+    home.do("now")
+    home.lamp.effects.append(["my-sea", "Закат над заливом"])
+    assert home.do("effect", "закат над заливом") == "На лампе — Закат над заливом."
+    assert home.lamp.now["activePresetId"] == "my-sea"
+
+
+def test_figure_from_the_set_needs_no_model(home):
+    assert home.do("draw", "единорога") == "На лампе — Единорог."
+    assert "sprite fig_unicorn " in home.lamp.source and not home.questions
+
+
+def test_next_goes_round_all_pictures(home):
+    assert home.light.names()[0] == "Часы"  # лампу ещё не видели
+    home.do("now")
+    names, shown = home.light.names(), []
+    assert names[:4] == ["Комета", "Огонь", "Дождь", "Часы"]
+    for _ in range(len(names) + 2):
+        shown.append(home.do("next"))
+        home.clock.go(5)
+    assert shown[0] == "На лампе — Дождь."  # горел огонь
+    assert shown[:2] == shown[len(names):] and len(set(shown)) == len(names)
+
+
+def test_draw_anything_is_something_else(home):
+    for _ in range(30):
+        assert home.do("draw") != "На лампе — Огонь."
+        home.lamp.shows(preset="noise-fire")
+        home.clock.go(5)
+
+
+def test_list_tells_how_many(home):
+    told = home.do("list")
+    assert re.fullmatch(r"Есть ([^,]+, ){5}[^,]+ и другие, всего 21\. А могу нарисовать, что попросишь\.", told)
+
+
+def test_pictures_in_turn(home):
+    assert home.do("cycle") == "Картинки на лампе теперь сменяют друг друга."
+    key, sent = home.lamp.lists[0]
+    assert key == home.lamp.now["activePlaylistId"] == "igor-cycle"
+    assert [entry["presetId"] for entry in sent["entries"]] == ["comet", "noise-fire", "rain"]
+    home.lamp.now["activePresetName"] = "Комета"
+    home.clock.go(5)
+    assert home.do("now") == "Картинки на лампе сменяют друг друга, сейчас — Комета."
+
+
+def test_pictures_in_turn_from_the_owners_own_list(home):
+    home.lamp.lists = [["evening", "Вечер"]]
+    home.do("cycle")
+    assert home.lamp.now["activePlaylistId"] == "evening" and len(home.lamp.lists) == 1
+
+
+@pytest.mark.parametrize("weather, said", [
+    ({}, "У лампы нет датчика температуры."),
+    ({"temperatureC": 21.4}, "Датчик в лампе показывает 21 градус."),
+    ({"temperatureC": 22.6, "humidityPercent": 42.0}, "Датчик в лампе показывает 23 градуса, влажность 42 процента."),
+    ({"temperatureC": 11.0, "humidityPercent": 31.0}, "Датчик в лампе показывает 11 градусов, влажность 31 процент."),
+    ({"temperatureC": 0.2}, "Датчик в лампе показывает 0 градусов."),
+])
+def test_climate(home, weather, said):
+    home.lamp.weather = weather
+    assert home.do("climate") == said
+
+
+# ------------------------------------------------------------------ рисует модель
+
+
+def test_model_draws_what_is_not_ready(home):
+    home.answers = ["Вот:\n```\n" + GIRAFFE + "\n```"]
+    assert home.do("draw", "как жираф ест листья") in PHRASES["lamp_draw"]
+    assert home.told and home.told[0] in PHRASES["lamp_drawn"] and len(home.told) == 1
+    assert "fig_giraffe, 9×10" in home.questions[0]  # подсказали готовую фигурку
+    assert "sprite fig_giraffe " in home.lamp.source  # и положили её в программу
+    assert home.do("now") == "На лампе — Жираф ест листья."
+
+
+def test_colour_that_is_not_a_colour_is_a_drawing(home):
+    home.answers = [GIRAFFE]
+    assert home.do("color", "красный с синим") in PHRASES["lamp_draw"]
+
+
+def test_lamp_faults_go_back_to_the_model(home):
+    home.lamp.faults = {"tan(": FAULT}
+    wrong = GIRAFFE.replace("use", "x = tan(1)\n  use")
+    home.answers = [wrong, "Извини, не знаю.", GIRAFFE]
+    home.do("draw", "как жираф ест листья")
+    assert len(home.questions) == 3 and home.told[0] in PHRASES["lamp_drawn"]
+    assert "строка 3, столбец 7: unknown function: tan" in home.questions[1] and wrong in home.questions[1]
+    assert "нет программы" in home.questions[2]
+
+
+def test_black_screen_is_not_a_drawing(home):
+    home.do("color", "красный")
+    red = home.lamp.source
+    dark = GIRAFFE + "\n// НЕ ВИДНО"
+    home.answers = [dark, dark, lambda: (home.told.append(home.lamp.source), GIRAFFE)[1]]
+    home.do("draw", "как жираф ест листья")
+    assert "ничего не видно" in home.questions[1]
+    assert home.told[0] == red  # пока переделывает, горит прежнее
+    assert home.told[1] in PHRASES["lamp_drawn"]
+
+
+def test_blinding_drawing_is_dimmed(home):
+    home.answers = [GIRAFFE + "\n// СЛЕПИТ"]
+    home.do("draw", "как жираф ест листья")
+    assert "layer igor_limit0" in home.lamp.source and home.told[0] in PHRASES["lamp_drawn"]
+    home.do("off")
+    home.do("on")
+    assert home.lamp.source.count("layer igor_limit") == 1
+
+
+def test_three_bad_drawings_are_enough(home):
+    home.answers = ["Не умею."] * 5
+    home.do("draw", "как жираф ест листья")
+    assert len(home.questions) == station_light.TRIES
+    assert home.told == ["Нарисовать это не получилось. Попроси другими словами."]
+    assert home.lamp.now["activePresetId"] == "noise-fire"
+
+
+def test_model_is_out_of_reach(home):
+    home.answers = [ConnectionError("no route"), GIRAFFE]
+    home.do("draw", "как жираф ест листья")
+    assert len(home.questions) == 1 and home.told == ["Нарисовать это не получилось. Попроси другими словами."]
+
+
+def test_lamp_was_unplugged_while_the_model_was_drawing(home):
+    def unplug() -> str:
+        home.lamp.there = False
+        return GIRAFFE
+
+    home.answers = [unplug]
+    home.do("draw", "как жираф ест листья")
+    assert len(home.told) == 1 and home.told[0] in PHRASES["lamp_lost"]
+
+
+def test_no_model_no_new_drawings(home):
+    home.restarted(model=None)
+    assert "нужен ключ DeepSeek" in home.do("draw", "как жираф ест листья")
+
+
+@pytest.mark.parametrize("deed, what", [("color", "синий"), ("off", ""), ("effect", "дождь"), ("next", "")])
+def test_drawing_does_not_replace_what_was_asked_for_later(home, deed, what):
+    def changed_mind() -> str:
+        home.do(deed, what)
+        home.told.append(dict(home.lamp.now, source=home.lamp.source))
+        return GIRAFFE
+
+    home.answers = [changed_mind]
+    home.do("draw", "как жираф ест листья")
+    assert home.told == [dict(home.lamp.now, source=home.lamp.source)]
+
+
+def test_lamp_obeys_while_the_model_is_drawing(home, monkeypatch):
+    threads, may_finish = [], threading.Event()
+
+    def thread(**how) -> threading.Thread:
+        threads.append(threading.Thread(**how))
+        return threads[-1]
+
+    monkeypatch.setattr(station_light, "threading", SimpleNamespace(Thread=thread, RLock=threading.RLock))
+    home.answers = [lambda: may_finish.wait(10) and GIRAFFE]
+    assert home.do("draw", "как жираф ест листья") in PHRASES["lamp_draw"]
+    assert home.do("brighter") in PHRASES["lamp_brighter"] and home.do("now") == "На лампе — Огонь."
+    may_finish.set()
+    threads[0].join(10)
+    assert home.told[0] in PHRASES["lamp_drawn"] and home.do("now") == "На лампе — Жираф ест листья."
+
+
+# ------------------------------------------------------------------ запомнить
+
+
+def test_drawing_is_kept_and_found_by_the_beginning_of_its_name(home):
+    home.answers = [GIRAFFE]
+    home.do("draw", "как жираф ест листья")
+    assert home.do("save") == "Запомнил: Жираф ест листья."
+    assert home.do("save") == "Такая картинка у меня уже есть."
+    home.do("color", "красный")
+    home.restarted()
+    assert home.do("draw", "жирафа") == "На лампе — Жираф ест листья." and len(home.questions) == 1
+    assert "sprite fig_giraffe " in home.lamp.source
+    assert home.light.names()[0] == "Жираф ест листья"
+
+
+def test_picture_is_kept_under_the_name_the_person_gave(home):
+    assert home.do("save") == "Такая картинка у меня уже есть."  # горит эффект самой лампы
+    home.do("color", "красный")
+    assert home.do("save") == "Скажи, как её назвать."
+    assert home.do("save", "вечерний закат") == "Запомнил: Вечерний закат."
+    home.do("off")
+    assert home.do("effect", "вечерний закат") == "На лампе — Вечерний закат." and "rgb(204, 0, 0)" in home.lamp.source
+
+
+def test_drawing_the_model_did_not_name_in_russian(home):
+    home.answers = [GIRAFFE.replace("Жираф ест листья", "Giraffe")]
+    home.do("draw", "как жираф ест листья")
+    assert home.do("now") == "На лампе то, что попросили нарисовать: как жираф ест листья."
+    assert home.do("save") == "Запомнил: Как жираф ест листья."
+
+
+# ------------------------------------------------------------------ чья это просьба
+
+
+def test_after_a_word_about_the_lamp_the_next_is_about_it_too(home):
+    light = home.light
+    assert light.asked("выключи") is None
+    assert light.asked("включи лампу").do == "on"
+    home.clock.go(100)
+    assert light.asked("выключи").do == "off"
+    home.clock.go(121)
+    assert light.asked("выключи") is None
+    assert light.asked("включи лампу") and light.asked("сколько времени") is None
+    assert light.asked("выключи") is None  # уже говорили о другом
+
+
+def test_picture_without_the_word_lamp_needs_a_lamp_and_a_picture(home):
+    assert home.light.asked("включи огонь") is None
+    home.do("now")
+    assert home.light.asked("включи огонь") == station_light.Order("effect", "огонь", True)
+    home.clock.go(200)
+    assert home.light.asked("включи жирафа") is None  # такой картинки нет: пусть решает модель
+    assert home.light.asked("включи огонь").what == "огонь"
+
+
+# ------------------------------------------------------------------ тул модели
+
+
+def _tool(light: Light):
+    stand = SimpleNamespace(tools=SimpleNamespace())
+    install_tool(stand, light)
+    return stand.tools._t_lamp
+
+
+def test_tool_does_and_says_itself(home):
+    lamp = _tool(home.light)
+    assert lamp({"do": "color", "what": "тёплый белый"}) == (
+        True, {"status": "done", "say": "Лампа горит тёплым белым."})
+    assert lamp({"do": "now"}) == (True, {"status": "done", "say": "Лампа горит тёплым белым."})
+    assert home.light.asked("выключи").do == "off"  # модель только что говорила с лампой
+    done, answer = lamp({"do": "explode"})
+    assert not done and answer["status"] == "rejected"
+    assert not lamp({})[0]
+
+
+def test_model_does_not_wait_for_a_long_search(home, monkeypatch):
+    monkeypatch.setattr(station_light, "PATIENCE_S", 0.05)
+    found, told = threading.Event(), threading.Event()
+    home.restarted(find=lambda _ip: found.wait(10) and home.lamp.url)
+    home.light.tell = lambda line: (home.told.append(line), told.set())
+    assert _tool(home.light)({"do": "color", "what": "синий"})[1]["say"] == "Ищу лампу, сейчас скажу."
+    assert not home.told
+    found.set()
+    assert told.wait(10) and home.told == ["Лампа горит синим."]
+
+
+def test_model_is_offered_only_what_the_lamp_can(home):
+    home.do("now")
+    name, text, schema, _, _ = tool_row(home.light)
+    deeds = schema["properties"]["do"]["enum"]
+    assert name == "lamp" and all(callable(getattr(home.light, f"_{deed}")) for deed in deeds)
+    assert "Комета, Огонь, Дождь, Часы, Ёлочка" in text
+
+
+def test_release_without_pictures_has_no_lamp(tmp_path):
+    log = []
+    assert open_light(tmp_path, log.append, lambda: "") is None and len(log) == 1
+    shutil.copytree(ROOT / "assets" / "lamp", tmp_path / "assets" / "lamp")
+    assert open_light(tmp_path, log.append, lambda: "").names()[:2] == ["Часы", "Ёлочка"]
+    assert lux.load_pictures(tmp_path / "lamp_pictures") == []

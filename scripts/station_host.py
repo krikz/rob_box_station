@@ -67,6 +67,7 @@ for pkg in ("rob_box_core", "rob_box_dialog", "rob_box_dialog_host", "rob_box_ha
     sys.path.insert(0, str(CORE / "src" / pkg))
 
 import station_kws  # noqa: E402  (живые примеры вейка и промахи облака)
+import station_light  # noqa: E402  (лампа mylamp в домашней сети)
 import station_offline  # noqa: E402  (фразы заранее — звучат без сети)
 import station_song  # noqa: E402  (пение CHIMERA — тоже без сети)
 import station_stt  # noqa: E402  (STT: MiniMax → Яндекс, хедж)
@@ -932,6 +933,8 @@ def device_facts(offered=()) -> str:
                  "«набираю» — 09.11 you said «Звоню Киру» and nothing was dialled.\n")
     state = STATE_FACT if STATUS_TOOL in offered else ""
     singing = station_song.SINGING_FACTS if station_song.SING_TOOL in offered else ""
+    lamp = station_light.LAMP_FACTS if station_light.LAMP_TOOL in offered else ""
+    not_here = NOT_HERE.replace(OTHER_DEVICES, "home devices other than the lamp") if lamp else NOT_HERE
     return (f"- Wi-Fi network: {net['ssid'] or 'none'}; IP address: {net['ip'] or 'none'}.\n" + state +
             f"- Settings page (keys, prompt, Wi-Fi, voice): {page}. Saving needs the Alice button press first.\n"
             "- Say an IP address by its number groups, as people read it aloud (10.1.1.13 → «десять, один, один, "
@@ -939,7 +942,7 @@ def device_facts(offered=()) -> str:
             "- Your code (not you) handles these phrases; if asked, tell the person the exact words: «Игорёк, проверь "
             "обновление» (tells what is new), «Игорёк, обновись» (installs it), «Игорёк, включи блютуз» (music from a "
             "phone).\n"
-            + report + phone + NOT_HERE + singing + JOKE_RULES)
+            + report + phone + not_here + lamp + singing + JOKE_RULES)
 
 
 #: Состояние колонки по просьбе: в каталоге ядра тул описан как «батарея и датчики робота», о громкости там ни слова.
@@ -951,9 +954,10 @@ STATE_FACT = (
 
 #: Чего нет ни у модели, ни у кода колонки. 23.12 на «включи музыку» модель в двух ходах из четырёх говорила
 #: «Включаю», на «включи радио» обещала «музыку из библиотеки» и выдумывала слова «Игорёк, включи радио».
+OTHER_DEVICES = "lights or other devices"
 NOT_HERE = (
     "- What this speaker does NOT have, neither you nor your code: a music player or library, radio, timers, alarms, "
-    "control of lights or other devices. Asked for any of these, say plainly that you cannot; never say «включаю», "
+    f"control of {OTHER_DEVICES}. Asked for any of these, say plainly that you cannot; never say «включаю», "
     "«ставлю» or «запускаю» — 23.12 you said «Включаю» to a request for music and nothing played. Music comes only "
     "from the person's phone: tell them to say «Игорёк, включи блютуз» and start the song on the phone. Quote only "
     "the phrases written in these facts, never make up another one for your code.\n")
@@ -1329,7 +1333,9 @@ def make_stand(args: argparse.Namespace):
         if register_tool(PHONE_TOOL, PHONE_TOOL_DESCRIPTION, PHONE_TOOL_PARAMETERS):
             host_tools.append(PHONE_TOOL)
     singer = station_song.open_singer(BASE, log)
-    for name, *tool in station_song.tool_table(singer.songs, singer.library) if singer else ():
+    light = station_light.open_light(BASE, log, lambda: wifi_now()["ip"])
+    rows = station_song.tool_table(singer.songs, singer.library) if singer else ()
+    for name, *tool in (*rows, *([station_light.tool_row(light)] if light else ())):
         if register_tool(name, *tool):
             host_tools.append(name)
     owners = tuple(setup.PROFILE_OWNERS) + ((HOST_OWNER,) if host_tools and adopt_host_tools(host_tools) else ())
@@ -1351,7 +1357,7 @@ def make_stand(args: argparse.Namespace):
     t0 = time.time()
     # что из тулов хоста модель реально увидит: по этому факты устройства и говорят «вызови тул» или «скажи слова»
     offered = offered_tools(owners)
-    own = sorted({REPORT_TOOL, PHONE_TOOL, *station_song.TOOLS} & offered)
+    own = sorted({REPORT_TOOL, PHONE_TOOL, station_light.LAMP_TOOL, *station_song.TOOLS} & offered)
     log(f"🧰 тулы хоста у модели: {', '.join(own) if own else 'нет — жалобу и звонок делает код по словам'}")
     # Как chat.build_stand, но с нашей правкой системного промпта (дополнение + факты устройства): у консоли шов
     # system_patch, PROMPT_DIR в ядре v0.7.2 выпилен.
@@ -1378,6 +1384,9 @@ def make_stand(args: argparse.Namespace):
     stand.rbx_singer = singer
     if singer:
         station_song.install_tools(stand, singer, BASE, log)
+    stand.rbx_light = light
+    if light:
+        station_light.install_tool(stand, light)
     log(f"ядро готово за {time.time() - t0:.1f} с (вейк: {', '.join(WAKE_WORDS)})")
     return chat, stand
 
@@ -1472,15 +1481,29 @@ async def sing_now(live: "LiveOut", order: tuple) -> None:
     await live.drain()
 
 
+async def reply_of(live: "LiveOut", work, *args) -> None:
+    """Дело, которое ждёт сети: кольцо «думаю», ``work`` в своём потоке, его ответ — в динамик."""
+    live.earcon()
+    if live._ring:  # noqa: SLF001
+        live._ring.set("think")  # noqa: SLF001
+    live.speak(await asyncio.to_thread(work, *args))
+    await live.drain()
+
+
 async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: Mic, hfp=None) -> bool:
-    """Команды, которые решает код (ADR-0148), — после вейка: громкость, обновление, песня, жалоба, звонок, Bluetooth.
-    Выполнил — ``True``."""
+    """Команды, которые решает код (ADR-0148), — после вейка: лампа, громкость, обновление, песня, жалоба, звонок,
+    Bluetooth. Выполнил — ``True``."""
     import station_report  # noqa: PLC0415
     import station_update  # noqa: PLC0415
 
     rest = without_wake(text)
     if rest is None:
         return False
+    light = getattr(live, "light", None)
+    wish = light.asked(rest) if light else None
+    if wish:  # «включи лампу», «нарисуй на лампе кота», следом «а ярче» — модель не нужна
+        await reply_of(live, light.do, wish)
+        return True
     if volume_question(rest):
         live.earcon()
         live.speak(f"Громкость {volume_percent(STATION_STATE['volume'])} из ста.")
@@ -1537,11 +1560,7 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         return True
     action, complaint = station_report.report_command(rest)
     if action:  # жалоба по фразе: быстрее и надёжнее модели; иначе — тул модели report_issue
-        live.earcon()
-        if live._ring:  # noqa: SLF001
-            live._ring.set("think")  # noqa: SLF001
-        live.speak(await asyncio.to_thread(reporter.file, complaint, action == "file"))
-        await live.drain()
+        await reply_of(live, reporter.file, complaint, action == "file")
         return True
     if hfp is not None:
         reply = await hfp.handle(rest)
@@ -1936,6 +1955,10 @@ class LiveOut:
 
         self._voice, self._mic, self._ring = voice, mic, ring
         self.singer = getattr(stand, "rbx_singer", None)  # нет программы пения — нет и команды «спой»
+        self.light = getattr(stand, "rbx_light", None)
+        if self.light:  # «рисунок готов» — через секунды после ответа и из своего потока
+            loop = asyncio.get_running_loop()
+            self.light.tell = lambda line: loop.call_soon_threadsafe(self.speak, line)
         self._queue: asyncio.Queue = asyncio.Queue()  # (текст, голос, офлайн-ключ | Path клипа | Render песни)
         self._stand = stand
         self._t1 = 0.0

@@ -1,17 +1,24 @@
 """Адаптер лампы mylamp (Lux) для колонки: что слать и что считать успехом решает код, не модель (ADR-0148).
 
-Знание об HTTP-API живёт только здесь. Снято с исходников https://github.com/GOODWORKRINKZ/mylamp
-(клон 22.11.2026, ``src/web/LampWebServer.cpp``, ``src/live/LiveRequestJson.cpp``,
-``include/AppConfig.h``, ``frontend/src/main.ts``). Выключателя в прошивке нет: яркость 1..96,
-ниже единицы прошивка поднимает до 1. «Выключить» — честный отказ, а не выдуманная ручка.
+Знание об HTTP-API и о поиске лампы в сети живёт только здесь. Снято с исходников
+https://github.com/GOODWORKRINKZ/mylamp (клон 22.11.2026, ``src/web/LampWebServer.cpp``,
+``src/live/LiveRequestJson.cpp``, ``include/AppConfig.h``, ``frontend/src/main.ts``) и проверено на той же прошивке,
+собранной на компьютере (25.12.2026). Выключателя в ней нет: яркость 1..96, ниже единицы прошивка поднимает до 1.
+Погасить лампу — запустить эффект, в котором ничего не нарисовано (:data:`DARK`).
 
-Транспорт инжектируется: ``(method, url, body, headers, timeout) -> (status, body)``. Сеть и
-устройство этот модуль сам не открывает.
+Транспорт инжектируется: ``(method, url, body, headers, timeout) -> (status, body)``. По умолчанию у колонки —
+:func:`lan_transport`.
 """
 
 from __future__ import annotations
 
+import errno
+import http.client
+import ipaddress
 import json
+import selectors
+import socket
+import time
 import urllib.parse
 from typing import Callable, Optional, Tuple
 
@@ -24,17 +31,24 @@ BRIGHTNESS_DEFAULT = 32
 FORM = "application/x-www-form-urlencoded; charset=UTF-8"
 JSON = "application/json"
 
+#: Ни одного слоя, и часы спрятаны — все диоды погашены.
+DARK = 'effect "off"\n\nclock {\n  enabled = 0\n}'
+#: include/AppConfig.h, kTimeZone: пояс, пока его не выбрали.
+ZONE_DEFAULT = "UTC0"
+
 # Транспорт: метод, полный URL, тело (bytes или None), заголовки, таймаут → (статус, тело).
 Transport = Callable[[str, str, Optional[bytes], dict, float], Tuple[int, bytes]]
 
 
 class LampError(Exception):
     """Лампа не сделала то, что просили. ``kind``: ``offline`` (сеть), ``rejected`` (лампа отказала),
-    ``error`` (ответ не разобрать). Фразу «сделано» из этого класса строить нельзя."""
+    ``error`` (ответ не разобрать). Фразу «сделано» из этого класса строить нельзя.
 
-    def __init__(self, kind: str, detail: str = "") -> None:
+    ``faults`` — на что лампа пожаловалась в эффекте: ``{"line": …, "column": …, "message": …}``."""
+
+    def __init__(self, kind: str, detail: str = "", faults: tuple = ()) -> None:
         super().__init__(f"{kind}: {detail}" if detail else kind)
-        self.kind, self.detail = kind, detail
+        self.kind, self.detail, self.faults = kind, detail, faults
 
 
 def _join(base: str, path: str) -> str:
@@ -55,6 +69,82 @@ def _loads(body: bytes) -> dict:
     return data
 
 
+# ------------------------------------------------------------------ домашняя сеть
+
+
+def lan_transport(method: str, url: str, body: Optional[bytes], headers: dict, timeout: float) -> Tuple[int, bytes]:
+    """Один запрос — одно соединение: сервер лампы обслуживает их по очереди, и открытое держало бы остальных."""
+    address = urllib.parse.urlsplit(url)
+    link = http.client.HTTPConnection(address.hostname, address.port, timeout=timeout)
+    try:
+        link.request(method, address.path, body, {**headers, "Connection": "close"})
+        answer = link.getresponse()
+        return answer.status, answer.read()
+    except http.client.HTTPException as exc:
+        raise OSError(f"{type(exc).__name__}: {exc}") from exc
+    finally:
+        link.close()
+
+
+def is_lamp(status: dict) -> bool:
+    """Так о себе отвечает только mylamp."""
+    return "hardwareType" in status and "activeEffect" in status
+
+
+def _introduced(heard: bytes) -> bool:
+    """Ответ пришёл целиком, и это лампа."""
+    head, _, body = heard.partition(b"\r\n\r\n")
+    try:
+        return b" 200 " in head[:13] and is_lamp(json.loads(body))
+    except (TypeError, ValueError):
+        return False
+
+
+def find_lamp(own_ip: str, port: int = 80, wait: float = 2.5) -> str:
+    """Адрес лампы среди соседей колонки (``http://10.1.1.50``) или пусто.
+
+    Имени в сети у лампы нет (mDNS прошивка не поднимает), поэтому «кто ты» спрашиваем у всех соседей разом. Запрос
+    уходит вместе с соединением: молчаливое лампа держала бы пять секунд, никому больше не отвечая."""
+    try:
+        neighbours = ipaddress.ip_network(f"{own_ip}/24", strict=False).hosts()
+    except ValueError:
+        return ""
+    ask = b"GET /api/status HTTP/1.1\r\nHost: lamp\r\nConnection: close\r\n\r\n"
+    heard: dict = {}
+    until = time.monotonic() + wait
+    with selectors.DefaultSelector() as ready:
+        try:
+            for host in map(str, neighbours):
+                link = socket.socket()
+                heard[link] = b""
+                link.setblocking(False)
+                if link.connect_ex((host, port)) in (0, errno.EINPROGRESS, errno.EWOULDBLOCK):
+                    ready.register(link, selectors.EVENT_WRITE, host)
+            while ready.get_map() and time.monotonic() < until:
+                for key, _ in ready.select(until - time.monotonic()):
+                    link = key.fileobj
+                    try:
+                        if key.events == selectors.EVENT_WRITE:
+                            link.sendall(ask)
+                            ready.modify(link, selectors.EVENT_READ, key.data)
+                            continue
+                        piece = link.recv(4096)
+                    except OSError:  # соседа нет или порт закрыт
+                        piece = b""
+                    heard[link] += piece
+                    if _introduced(heard[link]):
+                        return f"http://{key.data}" + f":{port}" * (port != 80)
+                    if not piece or len(heard[link]) > 16384:
+                        ready.unregister(link)
+        finally:
+            for link in heard:
+                link.close()
+    return ""
+
+
+# ------------------------------------------------------------------ сама лампа
+
+
 class Lamp:
     """Одна лампа mylamp по базовому URL (``http://10.1.1.50``). Без сети: ходит только через ``transport``."""
 
@@ -65,29 +155,46 @@ class Lamp:
         self.transport = transport
         self.timeout = timeout
 
-    def _call(self, method: str, path: str, body: Optional[bytes], headers: dict) -> dict:
-        url = _join(self.base_url, path)
+    def _ask(self, method: str, path: str, body: Optional[bytes] = None, kind: str = "") -> Tuple[int, bytes]:
         try:
-            status, raw = self.transport(method, url, body, headers, self.timeout)
+            return self.transport(method, _join(self.base_url, path), body, {"Content-Type": kind} if kind else {},
+                                  self.timeout)
         except (OSError, TimeoutError) as exc:
             raise LampError("offline", f"{type(exc).__name__}: {exc}") from exc
+
+    def _call(self, method: str, path: str, body: Optional[bytes] = None, kind: str = "") -> dict:
+        status, raw = self._ask(method, path, body, kind)
         data = _loads(raw)
         if status != 200 or data.get("ok") is False:
             detail = str(data.get("error") or "")
             errors = data.get("errors")
-            if not detail and isinstance(errors, list) and errors:
+            errors = errors if isinstance(errors, list) else []
+            if not detail and errors:
                 first = errors[0]
                 detail = str(first.get("message") if isinstance(first, dict) else first)
-            raise LampError("rejected", f"HTTP {status} {detail}".strip())
+            raise LampError("rejected", f"HTTP {status} {detail}".strip(),
+                            tuple(fault for fault in errors if isinstance(fault, dict)))
         return data
 
+    def _send(self, method: str, path: str, data: dict) -> dict:
+        return self._call(method, path, json.dumps(data).encode("utf-8"), JSON)
+
     def status(self) -> dict:
-        """``GET /api/status``: словарь как прислала лампа (``activeEffect``, ``fps``, …)."""
-        return self._call("GET", "/api/status", None, {})
+        """``GET /api/status``: словарь как прислала лампа (``activePresetName``, ``temperatureC``, …).
+
+        ``activeEffect`` там всегда один и тот же: что горит на самом деле, он не говорит."""
+        return self._call("GET", "/api/status")
+
+    def frame(self) -> bytes:
+        """``GET /api/frame``: что сейчас на диодах, три байта на каждый. Прошивка постарше не умеет — пусто."""
+        status, raw = self._ask("GET", "/api/frame")
+        return raw if status == 200 else b""
+
+    # ---------------------------------------------------------------- яркость
 
     def brightness(self) -> int:
         """``GET /api/settings/display`` → яркость, которую лампа подтвердила."""
-        data = self._call("GET", "/api/settings/display", None, {})
+        data = self._call("GET", "/api/settings/display")
         try:
             return int(data["brightness"])
         except (KeyError, TypeError, ValueError) as exc:
@@ -100,7 +207,7 @@ class Lamp:
         """
         if isinstance(value, bool) or not isinstance(value, int) or not BRIGHTNESS_MIN <= value <= BRIGHTNESS_MAX:
             raise LampError("rejected", f"яркость {value}: у лампы только {BRIGHTNESS_MIN}..{BRIGHTNESS_MAX}")
-        data = self._call("POST", "/api/settings/display", _form({"brightness": str(value)}), {"Content-Type": FORM})
+        data = self._call("POST", "/api/settings/display", _form({"brightness": str(value)}), FORM)
         try:
             confirmed = int(data["brightness"])
         except (KeyError, TypeError, ValueError) as exc:
@@ -109,16 +216,53 @@ class Lamp:
             raise LampError("rejected", f"просила {value}, лампа подтвердила {confirmed}")
         return confirmed
 
+    # ---------------------------------------------------------------- часы
+
+    def adopt_timezone(self, zone: str) -> None:
+        """``/api/settings/time``: лампе, в которой пояс не выбрали, — ``zone``, строкой POSIX (``MSK-3``). Своих у
+        прошивки шесть, другого она не примет."""
+        if zone and zone != ZONE_DEFAULT == self._call("GET", "/api/settings/time").get("timezone"):
+            self._call("POST", "/api/settings/time", _form({"timezone": zone}), FORM)
+
+    # ---------------------------------------------------------------- что горит
+
     def run(self, source: str) -> None:
         """``POST /api/live/run`` телом ``{"source": "<Lux>"}``. Успех — только ``{"ok": true}``.
 
-        Эффект временный: прошивка зовёт ``runTemporary`` и пресет не сохраняет.
+        Эффект временный: прошивка зовёт ``runTemporary`` и пресет не сохраняет. Не разобрала — горит прежний.
         """
         text = (source or "").strip()
         if not text:
             raise LampError("rejected", "пустой эффект")
-        self._call("POST", "/api/live/run", json.dumps({"source": text}).encode("utf-8"), {"Content-Type": JSON})
+        self._send("POST", "/api/live/run", {"source": text})
 
     def turn_off(self) -> None:
-        """Выключателя в API mylamp нет. Не шлём яркость 0: прошивка поднимет её до 1 и лампа останется гореть."""
-        raise LampError("rejected", "у лампы mylamp нет выключателя: яркость только 1..96")
+        """Погасить. Яркость 0 не поможет: прошивка поднимет её до 1, и лампа останется гореть."""
+        self.run(DARK)
+
+    def presets(self) -> list:
+        """Сохранённые в лампе эффекты: ``[[id, имя], …]``."""
+        return self._items("/api/presets")
+
+    def playlists(self) -> list:
+        return self._items("/api/playlists")
+
+    def _items(self, path: str) -> list:
+        items = self._call("GET", path).get("items")
+        return [[str(item["id"]), str(item.get("name") or item["id"])] for item in items or () if item.get("id")]
+
+    def activate(self, preset: str) -> None:
+        """Зажечь сохранённый эффект. Список эффектов прежде остановить: сам он очередь не уступит."""
+        self._call("POST", "/api/playlists/stop")
+        lit = self._call("POST", f"/api/presets/{preset}/activate").get("activePresetId")
+        if lit != preset:
+            raise LampError("rejected", f"просила {preset}, лампа подтвердила {lit}")
+
+    def start_playlist(self, playlist: str) -> None:
+        lit = self._call("POST", f"/api/playlists/{playlist}/start").get("activePlaylistId")
+        if lit != playlist:
+            raise LampError("rejected", f"просила список {playlist}, лампа подтвердила {lit}")
+
+    def save_playlist(self, playlist: str, name: str, presets: list, seconds: int) -> None:
+        entries = [{"presetId": preset, "durationSec": seconds, "enabled": True} for preset in presets]
+        self._send("PUT", f"/api/playlists/{playlist}", {"name": name, "repeat": True, "entries": entries})
