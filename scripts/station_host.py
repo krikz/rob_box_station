@@ -1329,7 +1329,7 @@ def make_stand(args: argparse.Namespace):
         if register_tool(PHONE_TOOL, PHONE_TOOL_DESCRIPTION, PHONE_TOOL_PARAMETERS):
             host_tools.append(PHONE_TOOL)
     singer = station_song.open_singer(BASE, log)
-    for name, *tool in station_song.tool_table(singer.songs) if singer else ():
+    for name, *tool in station_song.tool_table(singer.songs, singer.library) if singer else ():
         if register_tool(name, *tool):
             host_tools.append(name)
     owners = tuple(setup.PROFILE_OWNERS) + ((HOST_OWNER,) if host_tools and adopt_host_tools(host_tools) else ())
