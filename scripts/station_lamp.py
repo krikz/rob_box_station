@@ -3,8 +3,9 @@
 Знание об HTTP-API и о поиске лампы в сети живёт только здесь. Снято с исходников
 https://github.com/GOODWORKRINKZ/mylamp (клон 22.11.2026, ``src/web/LampWebServer.cpp``,
 ``src/live/LiveRequestJson.cpp``, ``include/AppConfig.h``, ``frontend/src/main.ts``) и проверено на той же прошивке,
-собранной на компьютере (25.12.2026). Выключателя в ней нет: яркость 1..96, ниже единицы прошивка поднимает до 1.
-Погасить лампу — запустить эффект, в котором ничего не нарисовано (:data:`DARK`).
+собранной на компьютере (25.12.2026). Выключатель и таймер сна (``/api/power``) есть в прошивках с 26.12.2026. У той,
+что постарше, яркость 1..96, а ниже единицы она поднимает до 1: погасить её — запустить эффект, в котором ничего не
+нарисовано (:data:`DARK`).
 
 Транспорт инжектируется: ``(method, url, body, headers, timeout) -> (status, body)``. По умолчанию у колонки —
 :func:`lan_transport`.
@@ -32,6 +33,9 @@ BRIGHTNESS_DEFAULT = 32
 
 FORM = "application/x-www-form-urlencoded; charset=UTF-8"
 JSON = "application/json"
+
+#: include/web/PowerApi.h, kMaxOffInMinutes: дольше таймер сна не заводится.
+SLEEP_MAX_MIN = 720
 
 #: Ни одного слоя, и часы спрятаны — все диоды погашены.
 DARK = 'effect "off"\n\nclock {\n  enabled = 0\n}'
@@ -197,7 +201,11 @@ class Lamp:
             raise LampError("offline", f"{type(exc).__name__}: {exc}") from exc
 
     def _call(self, method: str, path: str, body: Optional[bytes] = None, kind: str = "") -> dict:
-        status, raw = self._ask(method, path, body, kind)
+        return self._done(*self._ask(method, path, body, kind))
+
+    @staticmethod
+    def _done(status: int, raw: bytes) -> dict:
+        """Ответ лампы, если она сделала, что просили."""
         data = _loads(raw)
         if status != 200 or data.get("ok") is False:
             detail = str(data.get("error") or "")
@@ -223,6 +231,33 @@ class Lamp:
         """``GET /api/frame``: что сейчас на диодах, три байта на каждый. Прошивка постарше не умеет — пусто."""
         status, raw = self._ask("GET", "/api/frame")
         return raw if status == 200 else b""
+
+    # ---------------------------------------------------------------- выключатель
+
+    def _power(self, **fields: int) -> Optional[dict]:
+        """``POST /api/power``: ``{"on": …, "offInSeconds": …}`` из ответа. ``None`` — в прошивке этого ещё нет."""
+        status, raw = self._ask("POST", "/api/power", _form(fields), FORM)
+        return None if status == 404 else self._done(status, raw)
+
+    def switch(self, on: bool) -> bool:
+        """Погасить или зажечь плавно; картинка остаётся той же. ``False`` — выключателя у лампы нет."""
+        power = self._power(on=int(on))
+        if power is not None and power.get("on") is not on:
+            raise LampError("rejected", "лампа не подтвердила, что переключилась")
+        return power is not None
+
+    def turn_off(self) -> None:
+        """Погасить. Без выключателя — картинкой, в которой пусто: яркость 0 прошивка поднимет до 1."""
+        if not self.switch(False):
+            self.run(DARK)
+
+    def sleep_in(self, minutes: int) -> bool:
+        """Погаснуть самой через ``minutes``; погашенная от этого зажигается, 0 — отбой. ``False`` — таймера у лампы
+        нет."""
+        power = self._power(offInMinutes=minutes)
+        if power is not None and bool(power.get("offInSeconds")) != bool(minutes):
+            raise LampError("rejected", "лампа не подтвердила таймер")
+        return power is not None
 
     # ---------------------------------------------------------------- яркость
 
@@ -269,10 +304,6 @@ class Lamp:
         if not text:
             raise LampError("rejected", "пустой эффект")
         self._send("POST", "/api/live/run", {"source": text})
-
-    def turn_off(self) -> None:
-        """Погасить. Яркость 0 не поможет: прошивка поднимет её до 1, и лампа останется гореть."""
-        self.run(DARK)
 
     def presets(self) -> list:
         """Сохранённые в лампе эффекты: ``[[id, имя], …]``."""

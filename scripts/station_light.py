@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
 import re
@@ -16,7 +17,7 @@ from typing import Callable, Iterator, Optional
 
 import station_deepseek
 import station_lux as lux
-from station_lamp import BRIGHTNESS_MAX, DARK, Lamp, LampError, find_lamp, is_lamp, lan_transport
+from station_lamp import BRIGHTNESS_MAX, DARK, SLEEP_MAX_MIN, Lamp, LampError, find_lamp, is_lamp, lan_transport
 from station_lamp_ask import Order, asked
 from station_offline import PHRASES
 from station_words import alike, words_of
@@ -79,6 +80,14 @@ def _counted(number: int, one: str, few: str, many: str) -> str:
     last, tens = abs(number) % 10, abs(number) % 100
     word = many if 10 < tens < 20 or last > 4 or not last else one if last == 1 else few
     return f"{number} {word}"
+
+
+def _in(minutes: int) -> str:
+    """«через полчаса», «через 2 часа 10 минут»."""
+    hours, rest = divmod(minutes, 60)
+    whole = [_counted(hours, "час", "часа", "часов")] if hours else []
+    part = [_counted(rest, "минуту", "минуты", "минут")] if rest else []
+    return "через " + {30: "полчаса", 60: "час", 90: "полтора часа"}.get(minutes, " ".join(whole + part))
 
 
 class Light:
@@ -264,7 +273,9 @@ class Light:
         return _on_air(seen) or (shown if "source" in shown and not self._book.get("dark") else None)
 
     def _dark(self, lamp: Lamp, seen: dict) -> bool:
-        """Погашена ли. Выключателя у лампы нет: погашенная она горит картинкой, в которой пусто."""
+        """Погашена ли. Прошивка без выключателя об этом не скажет: погашенная она горит картинкой, в которой пусто."""
+        if "power" in seen:
+            return not seen["power"]["on"]
         return not _on_air(seen) and self._book.get("dark", True) and not any(lamp.frame())
 
     # ---------------------------------------------------------------- что умеет: лампа, её состояние, слова → ответ
@@ -272,6 +283,9 @@ class Light:
     def _on(self, lamp: Lamp, seen: dict, _what: str) -> str:
         if not self._dark(lamp, seen):
             return "Лампа уже горит."
+        if "power" in seen and lamp.switch(True):  # какая картинка была, лампа помнит сама
+            self._keep(dark=False)
+            return self._phrase("lamp_on")
         try:
             self._show(lamp, self._book.get("shown") or _WARM)
         except LampError as exc:
@@ -287,6 +301,18 @@ class Light:
         lamp.turn_off()
         self._remember(self._burning(seen) or self._book.get("shown"), dark=True)
         return self._phrase("lamp_off")
+
+    def _sleep(self, lamp: Lamp, _seen: dict, what: str) -> str:
+        """Погаснуть через ``what`` минут; «0» — передумали."""
+        minutes = int(what) if what.isdigit() else -1
+        if not 0 <= minutes <= SLEEP_MAX_MIN:
+            return "Могу погасить лампу через сколько-то минут, но не позже чем через двенадцать часов."
+        if not lamp.sleep_in(minutes):
+            return "Таймера у лампы пока нет, ей нужна новая прошивка."
+        if not minutes:
+            return "Хорошо, сама лампа не погаснет."
+        self._keep(dark=False)
+        return f"Лампа погаснет {_in(minutes)}."
 
     def _brighter(self, lamp: Lamp, seen: dict, _what: str) -> str:
         if self._dark(lamp, seen):
@@ -371,7 +397,9 @@ class Light:
     def _now(self, lamp: Lamp, seen: dict, _what: str) -> str:
         if self._dark(lamp, seen):
             return "Лампа не горит."
-        return (self._burning(seen) or {"line": "Лампа горит, а что на ней, я не знаю."})["line"]
+        line = (self._burning(seen) or {"line": "Лампа горит, а что на ней, я не знаю."})["line"]
+        left = seen.get("power", {}).get("offInSeconds")
+        return f"{line} Погаснет {_in(math.ceil(left / 60))}." if left else line
 
     def _save(self, _lamp: Lamp, seen: dict, what: str) -> str:
         """Запомнить рисунок у себя. Лампе его не отдать: её список эффектов обрывается на третьем десятке."""
@@ -454,6 +482,7 @@ LAMP_TOOL = "lamp"
 #: Что тул умеет и что ему для этого передать в ``what``.
 _DEEDS = {
     "on": "", "off": "", "brighter": "", "dimmer": "",
+    "sleep": f"in how many minutes the lamp goes out by itself, 1 to {SLEEP_MAX_MIN}; 0 — call that off",
     "brightness": "percent, 1 to 100, or a change, +20 or -20; empty — tell how bright it is",
     "color": "one colour in Russian («тёплый белый», «тёмно-синий») or RRGGBB",
     "draw": "what to show, in Russian, with the details the person gave («дракон над замком ночью»); empty — anything",
@@ -476,7 +505,7 @@ def tool_row(light: Light) -> tuple:
         "The lamp at this home: a glowing cylinder of 32×16 coloured dots. Call it whenever the person wants something "
         "of the lamp or of the light in the room, however they put it («сделай уютно», «мне темно», «порадуй ребёнка "
         "лампой», «напиши на ней, как меня зовут»), and say nothing yourself: the speaker does it and answers. It acts "
-        "at once: the lamp has no timers and no schedule. `draw` shows a ready picture by its name ("
+        "at once; the only timer it has is `sleep`, to go out later. `draw` shows a ready picture by its name ("
         + ", ".join(light.names()) + ") and draws anything else anew in some ten seconds: any creature, thing, scene "
         "or pattern. `next` — the next ready picture, `cycle` — all of them in turn, `list` — which there are, `now` — "
         "what is on the lamp, `save` — remember the present picture, to show it by its name later, `climate` — "
