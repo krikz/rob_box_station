@@ -34,9 +34,10 @@ PIN = (ROOT / "scripts" / "core_ref.txt").read_text(encoding="utf-8").split()[0]
 #: Тулы, без которых колонка не колонка: время, поиск, память, громкость, свой статус.
 REQUIRED_TOOLS = {"get_current_time", "search_web", "memory_save", "memory_search", "set_volume", "get_robot_status",
                   "get_battery_level"}
-#: Тулы хоста: жалоба и звонок — всегда, пение — если комплект цел (на Windows подмена программы не запускается).
-HOST_TOOLS = ["phone_call", "report_issue"] if os.name == "nt" else [
-    "chimera_say", "creature_sound", "phone_call", "report_issue", "sing"]
+#: Тулы хоста: лампа, жалоба и звонок — всегда, пение — если комплект цел (на Windows подмена программы не
+#: запускается).
+HOST_TOOLS = ["lamp", "phone_call", "report_issue"] if os.name == "nt" else [
+    "chimera_say", "creature_sound", "lamp", "phone_call", "report_issue", "sing"]
 #: Движение, лицо, камера, музыка — владельцев у колонки нет (ADR-0160 §8 К3): модель этих тулов видеть не должна.
 FORBIDDEN_TOOLS = {"navigate_to_waypoint", "move_direction", "stop_navigation", "play_animation", "people_list",
                    "get_perception_context", "request_music", "dj_set", "play_sound"}
@@ -114,6 +115,7 @@ class Live:
 phone, live = Phone(), Live()
 stand.rbx_live = live
 sh.install_phone_tool(stand, phone, live)
+stand.rbx_light.answer = lambda order: f"{order.do}: {order.what}"  # лампа-заглушка: что её попросили сделать
 
 
 async def turn(text, steps):
@@ -153,8 +155,13 @@ async def turns():
         ToolCall("c1", "command", {"speech": "Поставь драйвер."})])
     out["show_word"] = await turn("Игорёк, расскажи анекдот и покажи анимацию", [
         ToolCall("c1", "command", {"speech": "Колобок повесился."})])
+    # Второго круга у модели нет: о лампе и о песне говорит колонка.
+    out["lamp"] = await turn("Игорёк, сделай уютно", [
+        ToolCall("c1", "lamp", {"do": "color", "what": "тёплый белый"})])
+    out["no_such_deed"] = await turn("Игорёк, пусть лампа споёт", [
+        ToolCall("c1", "lamp", {"do": "sing"}),
+        ToolCall("c2", "command", {"speech": "Петь лампа не умеет."})])
     if stand.rbx_singer:
-        # Второго круга у модели нет: о песне говорит колонка.
         out["song"] = await turn("Игорёк, спой про кота", [
             ToolCall("c1", "sing", {"piece": "", "tune": "kalinka", "words": ["Кот наш ходит по дорожке"]})])
         out["foreign_song"] = await turn("Игорёк, спой токкату Баха", [
@@ -172,7 +179,7 @@ from rob_box_core import tool_catalog as tc
 
 owners = stand.session.snapshot.owners
 offered = sorted(sh.offered_tools(owners))
-host_tools = (sh.REPORT_TOOL, sh.PHONE_TOOL, *sh.station_song.TOOLS)
+host_tools = (sh.REPORT_TOOL, sh.PHONE_TOOL, sh.station_light.LAMP_TOOL, *sh.station_song.TOOLS)
 source = dict(line.split(" ", 1) for line in (base / "core" / "SOURCE").read_text(encoding="utf-8").splitlines())
 report = {
     "core_ref": source.get("ref"),
@@ -280,7 +287,7 @@ def test_host_tools_reach_the_model(contract):
 def test_device_facts_promise_only_tools_the_model_gets(contract):
     """Факты устройства велят вызвать тул, только если ядро отдаёт его модели."""
     offered, facts = set(contract["offered"]), contract["facts"]
-    for tool in ("report_issue", "phone_call"):
+    for tool in ("report_issue", "phone_call", "lamp"):
         assert (f"`{tool}` tool" in facts) == (tool in offered), tool
     assert ("You have no tool for it" in facts) == (not {"report_issue", "phone_call"} <= offered)
     assert ("a music player" in facts) == (not {"request_music", "dj_set"} & offered)  # даст ядро музыку — убрать
@@ -314,6 +321,16 @@ def test_model_can_dial_a_contact_and_a_number_the_person_said(contract):
     _turn(contract, "dial_said_number")
     assert contract["phone_asked"][:2] == ["набери Киру", "набери +7 916 111-22-33"]
     assert contract["phone_said"][:2] == ["Звоню: Кир.", "Звоню: Кир."]
+
+
+def test_model_can_control_the_lamp(contract):
+    """«Сделай уютно» разбирает модель, а делает и отвечает колонка: заказ доходит до лампы, второго круга нет
+    (#5119)."""
+    turn = _turn(contract, "lamp")
+    assert "lamp" in turn["offered"] and turn["model_calls"] == 1
+    assert turn["said"] == ["color: тёплый белый"]
+    assert "MYLAMP" in contract["facts"]
+    assert _turn(contract, "no_such_deed")["said"] == ["Петь лампа не умеет."]  # чего нет в схеме, ядро вернёт
 
 
 @ON_LINUX

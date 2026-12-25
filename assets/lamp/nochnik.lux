@@ -1,0 +1,19 @@
+// Ночник | ночной свет, свет на ночь, мягкий свет, спокойный свет, уютный свет
+effect "Ночник"
+
+clock {
+  enabled = 0
+}
+
+sprite dot {
+  bitmap """
+  #
+  """
+}
+
+layer glow {
+  use dot
+  color rgb(60, 20, 2)
+  scale = 32
+  alpha = 0.85 + 0.15 * sin(t * 0.5)
+}

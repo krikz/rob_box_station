@@ -1,0 +1,89 @@
+// Снеговик | снеговика, снежная баба, снеговики
+effect "Снеговик"
+
+clock {
+  enabled = 0
+}
+
+palette man {
+  H = rgb(20, 60, 200)
+  W = rgb(150, 165, 190)
+  N = rgb(255, 80, 0)
+  S = rgb(220, 10, 20)
+  A = rgb(110, 50, 10)
+}
+
+sprite snowman palette man {
+  frame looks {
+    bitmap """
+    ....HHH....
+    ....HHH....
+    ...HHHHH...
+    ....WWW....
+    ...W.W.W...
+    ...WWNNN...
+    ....WWW....
+    A..SSSSS..A
+    .A.WWWSW.A.
+    ..AWW.WWA..
+    ...WWWWW...
+    ..WWWWWWW..
+    ..WWW.WWW..
+    ..WWWWWWW..
+    ...WWWWW...
+    """
+  }
+  frame blinks {
+    bitmap """
+    ....HHH....
+    ....HHH....
+    ...HHHHH...
+    ....WWW....
+    ...WWWWW...
+    ...WWNNN...
+    ....WWW....
+    ...SSSSS...
+    A..WWWSW..A
+    .AAWW.WWAA.
+    ...WWWWW...
+    ..WWWWWWW..
+    ..WWW.WWW..
+    ..WWWWWWW..
+    ...WWWWW...
+    """
+  }
+}
+
+sprite flake {
+  bitmap """
+  #
+  """
+}
+
+for k = 0; k < 12; k = k + 1 {
+  layer snow {
+    use flake
+    color rgb(120, 140, 170)
+    x = k * 11 + sin(t * 0.6 + k) * 1.5
+    y = fmod(t * (1.6 + k % 3 * 0.5) + k * 5, 18) - 1
+    smooth = 1
+    alpha = 0.6
+  }
+}
+
+for k = 2; k <= 18; k = k + 16 {
+  layer men {
+    use snowman
+    x = k
+    y = 0
+    z = 2
+    frame = step(0.88, fract(t * 0.35 + k * 0.03))
+  }
+}
+
+layer ground {
+  use flake
+  color rgb(90, 105, 130)
+  scale = 32
+  alpha = step(15, y)
+}

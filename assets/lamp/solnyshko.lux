@@ -1,0 +1,57 @@
+// Солнышко | солнце, солнца, солнышка, лето
+effect "Солнышко"
+
+clock {
+  enabled = 0
+}
+
+sprite disc {
+  bitmap """
+  ..###..
+  .#####.
+  #.###.#
+  #######
+  #.###.#
+  .#...#.
+  ..###..
+  """
+}
+
+sprite ray {
+  bitmap """
+  #
+  """
+}
+
+sprite dot {
+  bitmap """
+  #
+  """
+}
+
+layer sky {
+  use dot
+  color rgb(0, 14, 50)
+  scale = 32
+}
+
+for k = 0; k < 2; k = k + 1 {
+  layer suns {
+    use disc
+    color rgb(255, 170, 0)
+    x = 4 + k * 16
+    y = 4
+    z = 2
+  }
+}
+
+for k = 0; k < 32; k = k + 1 {
+  layer rays {
+    use ray
+    color rgb(255, 150, 10)
+    x = 7 + floor(k / 16) * 16 + cos(k % 8 * pi / 4 + t * 0.4) * (5.2 + floor(k % 16 / 8) * (1.2 + 0.6 * sin(t * 2)))
+    y = 7 + sin(k % 8 * pi / 4 + t * 0.4) * (5.2 + floor(k % 16 / 8) * (1.2 + 0.6 * sin(t * 2)))
+    smooth = 1
+    z = 1
+  }
+}

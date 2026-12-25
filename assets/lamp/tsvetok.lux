@@ -1,0 +1,100 @@
+// Цветок | цветы, цветочек, цветка, ромашка, ромашку, ромашки, букет
+effect "Цветок"
+
+clock {
+  enabled = 0
+}
+
+palette garden {
+  W = rgb(210, 190, 220)
+  Y = rgb(255, 170, 0)
+  G = rgb(0, 120, 20)
+}
+
+sprite daisy palette garden {
+  frame left {
+    bitmap """
+    ...WW.WW...
+    ...WW.WW...
+    .WW.WWW.WW.
+    .WWWYYYWWW.
+    ...WYYYW...
+    .WWWYYYWWW.
+    .WW.WWW.WW.
+    ...WW.WW...
+    ...WWGWW...
+    .....G.....
+    .GG..G.....
+    ..GGGG.GG..
+    .....GGG...
+    .....G.....
+    """
+  }
+  frame right {
+    bitmap """
+    ....WWW....
+    .WW.WWW.WW.
+    .WWW.W.WWW.
+    ..WWYYYWW..
+    WWW.YYY.WWW
+    ..WWYYYWW..
+    .WWW.W.WWW.
+    .WW.WWW.WW.
+    ....WWW....
+    .....G.....
+    .GG..G.....
+    ..GGGG.GG..
+    .....GGG...
+    .....G.....
+    """
+  }
+}
+
+sprite dot {
+  bitmap """
+  #
+  """
+}
+
+sprite butterfly {
+  frame open {
+    bitmap """
+    #.#
+    ###
+    #.#
+    """
+  }
+  frame closed {
+    bitmap """
+    .#.
+    .#.
+    .#.
+    """
+  }
+}
+
+for k = 2; k <= 18; k = k + 16 {
+  layer flowers {
+    use daisy
+    x = k
+    y = 1
+    frame = step(0.5, fract(t * 0.5))
+  }
+}
+
+layer visitor {
+  use butterfly
+  color rgb(60, 140, 255)
+  x = t * 3
+  y = 4 + sin(t * 1.7) * 3
+  frame = t * 6
+  smooth = 1
+  z = 2
+}
+
+layer grass {
+  use dot
+  color rgb(0, 70, 12)
+  scale = 32
+  alpha = step(15, y)
+}

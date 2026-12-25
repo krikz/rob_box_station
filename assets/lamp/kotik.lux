@@ -1,0 +1,74 @@
+// Котик | кот, кота, котика, кошка, кошку, кошечка, котёнок, котёнка, киса
+effect "Котик"
+
+clock {
+  enabled = 0
+}
+
+palette fur {
+  O = rgb(230, 95, 10)
+  D = rgb(140, 45, 0)
+  P = rgb(255, 80, 110)
+  G = rgb(60, 255, 60)
+  W = rgb(200, 180, 160)
+}
+
+sprite cat palette fur {
+  frame looks {
+    bitmap """
+    O..........O
+    OO........OO
+    OPO......OPO
+    OOOODDDDOOOO
+    OOOOODDOOOOO
+    OG.OOOOOOG.O
+    OG.OOOOOOG.O
+    OOOOWPPWOOOO
+    DDOWWPPWWODD
+    OOOW.WW.WOOO
+    .OOWW..WWOO.
+    ..OOOOOOOO..
+    """
+  }
+  frame blinks {
+    bitmap """
+    O..........O
+    OO........OO
+    OPO......OPO
+    OOOODDDDOOOO
+    OOOOODDOOOOO
+    OOOOOOOOOOOO
+    O..OOOOOO..O
+    OOOOWPPWOOOO
+    DDOWWPPWWODD
+    OOOW.WW.WOOO
+    .OOWW..WWOO.
+    ..OOOOOOOO..
+    """
+  }
+  frame squints {
+    bitmap """
+    ............
+    O..........O
+    OO........OO
+    OPODDDDDDOPO
+    OOOOODDOOOOO
+    O.GOOOOOO.GO
+    O.GOOOOOO.GO
+    OOOOWPPWOOOO
+    DDOWWPPWWODD
+    OOOW.WW.WOOO
+    .OOWW..WWOO.
+    ..OOOOOOOO..
+    """
+  }
+}
+
+for k = 2; k <= 18; k = k + 16 {
+  layer cats {
+    use cat
+    x = k
+    y = 2
+    frame = if(fract(t * 0.23) > 0.94, 1, if(fract(t * 0.11) > 0.7, 2, 0))
+  }
+}

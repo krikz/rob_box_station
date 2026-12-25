@@ -23,6 +23,8 @@ import urllib.request
 from pathlib import Path
 from typing import Callable, List, Optional, Sequence, Tuple
 
+import station_deepseek
+
 REPO = os.environ.get("RBX_REPORT_REPO", "krikz/rob_box_station")
 #: Та же жалоба второй раз в это окно не уходит («пожалуйся, пожалуйся, пожалуйся» — один issue).
 COOLDOWN_S = float(os.environ.get("RBX_REPORT_COOLDOWN_S", "600"))
@@ -161,33 +163,14 @@ def _draft_problem(title: str, body: str, complaint: str, facts: str) -> str:
 
 
 def deepseek_formatter(log: Callable[[str], None]) -> Optional[Callable[[str], str]]:
-    """Оформление issue моделью: синхронный вызов DeepSeek ключом колонки (``DEEPSEEK_API_KEY``).
-
-    ``None`` — ключа нет (или пакет ``rob_box_llm`` не в сборке): тогда Reporter оформит шаблоном кодом.
-    """
-    key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
-    if not key:
+    """Оформление issue моделью. ``None`` — ключа DeepSeek нет: тогда Reporter оформит шаблоном кодом."""
+    ask = station_deepseek.asker(ISSUE_PROMPT, timeout=25.0, temperature=0.2, max_tokens=900)
+    if ask is None:
         return None
 
     def call(facts: str) -> str:
-        import asyncio  # noqa: PLC0415
-
-        from rob_box_llm.provider import LLMMessage, LLMSettings  # noqa: PLC0415
-        from rob_box_llm.providers.deepseek import DeepSeekProvider  # noqa: PLC0415
-
-        async def run() -> str:
-            provider = DeepSeekProvider(api_key=key, timeout=25.0)
-            try:
-                response = await provider.complete(
-                    [LLMMessage(role="system", content=ISSUE_PROMPT), LLMMessage(role="user", content=facts)],
-                    settings=LLMSettings(temperature=0.2, max_tokens=900),
-                )
-            finally:
-                await provider.aclose()
-            return response.content
-
         log("📮 оформляю issue моделью")
-        return asyncio.run(run())
+        return ask(facts)
 
     return call
 

@@ -16,12 +16,12 @@ import re
 import subprocess
 import textwrap
 import threading
-from os.path import commonprefix
 from pathlib import Path
 
 import station_chimera
 from station_library import Library, open_library
 from station_tune import MAX_S, VOICES, Song, load_songs
+from station_words import TENS, UNITS, akin, words_of
 
 #: Частота звука программы.
 RATE = 16000
@@ -45,13 +45,9 @@ _GENRES = {"колыбельная", "колыбельную", "lullaby"}
 _OCCASION = "поздравительная"
 
 
-def _words(text: str) -> list:
-    return re.findall(r"\w+", text.lower().replace("ё", "е"))
-
-
 def _bare(text: str) -> str:
     """Название без наполнителей по краям: «ну-ка песню про Ёлочку!» → «про елочку»."""
-    words = _words(text)
+    words = words_of(text)
     while words and words[0] in _AROUND:
         del words[0]
     while words and words[-1] in _AROUND:
@@ -66,18 +62,10 @@ def _spellings(text: str) -> set:
     return {_bare(part) for part in parts + heads} - {""}
 
 
-def _akin(one: str, other: str) -> bool:
-    """Одно слово в разных формах: «новогоднюю» и «новогодняя»."""
-    return one == other or len(commonprefix((one, other))) >= max(3, max(len(one), len(other)) - 2)
-
-
 def _related(one: str, other: str) -> bool:
-    return any(_akin(word, near) for word in _words(one) for near in _words(other))
+    return any(akin(word, near) for word in words_of(one) for near in words_of(other))
 
 
-_UNITS = ("ноль один два три четыре пять шесть семь восемь девять десять одиннадцать двенадцать тринадцать "
-          "четырнадцать пятнадцать шестнадцать семнадцать восемнадцать девятнадцать").split()
-_TENS = "двадцать тридцать сорок пятьдесят шестьдесят семьдесят восемьдесят девяносто".split()
 _HUNDREDS = "сто двести триста четыреста пятьсот шестьсот семьсот восемьсот девятьсот".split()
 _THOUSANDS = ("тысяча, две тысячи, три тысячи, четыре тысячи, пять тысяч, шесть тысяч, семь тысяч, восемь тысяч, "
               "девять тысяч").split(", ")
@@ -86,17 +74,17 @@ _THOUSANDS = ("тысяча, две тысячи, три тысячи, четы�
 def _in_words(number: str) -> str:
     """«1999» → «тысяча девятьсот девяносто девять». Длиннее четырёх цифр — по одной."""
     if len(number) > 4:
-        return " ".join(_UNITS[int(digit)] for digit in number)
+        return " ".join(UNITS[int(digit)] for digit in number)
     left, words = int(number), []
     for size, names in ((1000, _THOUSANDS), (100, _HUNDREDS)):
         if left >= size:
             words.append(names[left // size - 1])
             left %= size
     if left >= 20:
-        words.append(_TENS[left // 10 - 2])
+        words.append(TENS[left // 10 - 2])
         left %= 10
     if left or not words:
-        words.append(_UNITS[left])
+        words.append(UNITS[left])
     return " ".join(words)
 
 
@@ -202,7 +190,7 @@ class Singer:
         def suits(words: str) -> bool:
             if not asked:
                 return _OCCASION not in words
-            return all(any(_akin(word, one) for one in _words(words)) for word in asked)
+            return all(any(akin(word, one) for one in words_of(words)) for word in asked)
 
         own = [key for key, song in self.songs.items() if suits(song.mood) and (not by or _related(by, song.author))]
         if self.library is None:
@@ -235,7 +223,7 @@ class Singer:
     def asked(self, text: str) -> "tuple | None":
         """Просьба, понятная без модели: «спой ёлочку хором», «что-нибудь новогоднее», «ещё раз» → заказ для
         :meth:`sing`. Остальное («спой про кота») решает модель: слова ей придётся сочинить."""
-        said = " ".join(_words(text))
+        said = " ".join(words_of(text))
         words = set(said.split())
         if not (words & _VERBS or words & {"повтори", "повторите"} and words & {"песню", "песенку"}):
             return None

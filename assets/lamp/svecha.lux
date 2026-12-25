@@ -1,0 +1,92 @@
+// Свеча | свечка, свечи, свечки, огонёк свечи
+effect "Свеча"
+
+clock {
+  enabled = 0
+}
+
+palette wax {
+  C = rgb(130, 105, 70)
+  D = rgb(80, 60, 36)
+  K = rgb(60, 24, 4)
+}
+
+palette fire {
+  R = rgb(220, 50, 0)
+  O = rgb(255, 120, 5)
+  Y = rgb(255, 210, 60)
+}
+
+sprite candle palette wax {
+  bitmap """
+  ..K..
+  CCCCC
+  CCCCD
+  CDCCD
+  CCCCD
+  CCCCD
+  CCCCD
+  """
+}
+
+sprite flame palette fire {
+  frame straight {
+    bitmap """
+    ..R..
+    ..O..
+    .OYO.
+    .OYO.
+    .OYO.
+    ..O..
+    """
+  }
+  frame left {
+    bitmap """
+    .R...
+    .OO..
+    .OYO.
+    .OYO.
+    .OYO.
+    ..O..
+    """
+  }
+  frame right {
+    bitmap """
+    ...R.
+    ..OO.
+    .OYO.
+    .OYO.
+    .OYO.
+    ..O..
+    """
+  }
+}
+
+sprite dot {
+  bitmap """
+  #
+  """
+}
+
+layer glow {
+  use dot
+  color rgb(70, 24, 3)
+  scale = 32
+  alpha = clamp(1 - dist(fmod(x, 16), y, 7.5, 5) / 8, 0, 1) * (0.75 + 0.35 * noise(t * 5))
+}
+
+for k = 5; k <= 21; k = k + 16 {
+  layer candles {
+    use candle
+    x = k
+    y = 9
+    z = 2
+  }
+  layer flames {
+    use flame
+    x = k
+    y = 3
+    z = 3
+    frame = floor(noise(t * 4 + k * 9) * 5) * step(0.45, noise(t * 2 + k))
+  }
+}

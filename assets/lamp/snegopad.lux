@@ -1,0 +1,51 @@
+// Снегопад | снег, снежок, снежинки, метель, зима, вьюга
+effect "Снегопад"
+
+clock {
+  enabled = 0
+}
+
+sprite flake {
+  bitmap """
+  #
+  """
+}
+
+sprite big {
+  bitmap """
+  .#.
+  ###
+  .#.
+  """
+}
+
+for k = 0; k < 24; k = k + 1 {
+  layer far {
+    use flake
+    color rgb(150, 175, 220)
+    x = k * 7 + sin(t * 0.7 + k) * 1.6
+    y = fmod(t * (1.5 + k % 4 * 0.7) + k * 5.3, 18) - 1
+    smooth = 1
+    alpha = 0.3 + 0.2 * (k % 4)
+  }
+}
+
+for k = 0; k < 5; k = k + 1 {
+  layer near {
+    use big
+    color rgb(190, 210, 255)
+    x = k * 13 + sin(t * 0.5 + k * 2) * 2.5
+    y = fmod(t * (3 + k % 2) + k * 4.6, 21) - 3
+    smooth = 1
+    alpha = 0.8
+    z = 2
+  }
+}
+
+layer drift {
+  use flake
+  color rgb(120, 140, 175)
+  scale = 32
+  alpha = step(13.6 + 1.1 * sin(nx * 2 * pi * 2 + 1) + 0.6 * sin(nx * 2 * pi * 3), y)
+  z = 3
+}

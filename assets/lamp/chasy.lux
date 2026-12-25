@@ -1,0 +1,33 @@
+// Часы | время, часики, который час
+effect "Часы"
+
+canvas {
+  fade = 0.9
+}
+
+clock {
+  enabled = 1
+  z = 5
+}
+
+sprite dot {
+  bitmap """
+  #
+  """
+}
+
+// Под часами круг за минуту обходит огонёк
+layer seconds {
+  use dot
+  color rgb(255, 120, 20)
+  x = t * 32 / 60
+  y = 11
+  smooth = 1
+}
+
+layer line {
+  use dot
+  color rgb(30, 14, 2)
+  scale = 32
+  alpha = step(10.5, y) * step(y, 11.5) * 0.12
+}

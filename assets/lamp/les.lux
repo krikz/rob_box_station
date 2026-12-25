@@ -1,0 +1,66 @@
+// Заяц в лесу | зимний лес, лес
+effect "Заяц в лесу"
+
+clock {
+  enabled = 0
+}
+
+sprite dot {
+  bitmap """
+  #
+  """
+}
+
+layer sky {
+  use dot
+  scale = 32
+  color rgb(3, 5, 26)
+  z = -9
+}
+
+for k = 0; k < 8; k = k + 1 {
+  layer star {
+    use dot
+    x = fmod(k * 11 + 3, 32)
+    y = fmod(k * 5, 8)
+    color rgb(150, 150, 170)
+    alpha = 0.2 + 0.6 * abs(sin(t * 0.7 + k * 1.9))
+    z = -8
+  }
+}
+
+layer ground {
+  use dot
+  scale = 32
+  y = 14
+  color rgb(60, 75, 100)
+  z = -5
+}
+
+for k = 0; k < 2; k = k + 1 {
+  layer tree {
+    use fig_evergreen_tree
+    x = 4 + k * 16
+    y = 5
+    z = 1
+  }
+}
+
+for k = 0; k < 2; k = k + 1 {
+  layer hare {
+    use fig_rabbit
+    x = 11 + k * 16 - t * 2
+    y = 6 - abs(sin(t * 3)) * 3
+    z = 2
+  }
+}
+
+for k = 0; k < 10; k = k + 1 {
+  layer snowflake {
+    use dot
+    x = fmod(k * 7 + sin(t * 0.6 + k) * 2 + 32, 32)
+    y = fmod(k * 5 + t * 2.5, 16)
+    color rgb(140, 150, 175)
+    z = 3
+  }
+}

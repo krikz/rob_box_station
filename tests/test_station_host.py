@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import types
 from pathlib import Path
@@ -248,6 +249,16 @@ def test_device_facts_say_what_the_speaker_does_not_have(monkeypatch):
     for missing in ("music player", "radio", "timers", "alarms", "lights"):
         assert missing in sh.NOT_HERE
     assert "never say «включаю»" in sh.NOT_HERE and "«Игорёк, включи блютуз»" in sh.NOT_HERE
+
+
+def test_device_facts_give_the_lamp_only_to_a_model_that_has_its_tool(monkeypatch):
+    """Иначе факты спорили бы с собой: «лампа — твоя» и тут же «светом ты не управляешь»."""
+    monkeypatch.setattr(sh, "wifi_now", lambda: {"ssid": "net", "ip": "10.1.1.13"})
+    able, unable = sh.device_facts({"lamp"}), sh.device_facts({"search_web"})
+
+    assert sh.station_light.LAMP_FACTS in able and "control of home devices other than the lamp" in able
+    assert sh.OTHER_DEVICES not in able
+    assert "lamp" not in unable and sh.OTHER_DEVICES in unable
 
 
 def test_offered_tools_reads_the_slice_from_core(monkeypatch):
@@ -818,6 +829,70 @@ def test_volume_question_is_answered_by_code(monkeypatch):
     done = asyncio.run(sh.code_command(f"{sh.WAKE_WORDS[0]}, какая у тебя громкость?", live, None, None, None, None))
 
     assert done and live.said == ["Громкость 87 из ста."]
+
+
+class _Slow:
+    """Лампа и жалобщик разом: оба отвечают человеку через сеть. Запоминает, чьим потоком их ждали."""
+
+    def __init__(self) -> None:
+        self.heard, self.work, self.threads = [], [], set()
+
+    def asked(self, rest):
+        self.heard.append(rest)
+        return "просьба" if "ламп" in rest else None
+
+    def _slowly(self, *work):
+        self.work.append(work)
+        self.threads.add(threading.get_ident())
+        return "Сделано."
+
+    do = file = _slowly
+
+
+def _code(phrase, light, reporter=None) -> tuple:
+    """Фраза до модели: выполнил ли её код, и что было с динамиком и кольцом."""
+    live = _Live()
+    live.light, live._ring = light, _Ring()
+    return asyncio.run(sh.code_command(phrase, live, None, reporter, None, None)), live
+
+
+@pytest.mark.parametrize("phrase, work", [
+    ("Игорёк, включи лампу", ("просьба",)),
+    ("Игорёк, пожалуйся, что не поёшь", ("что не поёшь", True)),
+])
+def test_slow_work_does_not_hold_the_speaker(phrase, work):
+    """Лампа и GitHub отвечают не сразу: кольцо показывает «думаю», а микрофон и кнопки тем временем живы."""
+    slow = _Slow()
+    done, live = _code(phrase, slow, slow)
+    assert done and live.said == ["Сделано."] and live._ring.states == ["think"]
+    assert slow.work == [work] and threading.get_ident() not in slow.threads
+
+
+def test_lamp_hears_every_phrase_said_to_the_speaker(monkeypatch):
+    """После разговора о лампе «выключи» — тоже ей, а заговорили о другом — уже нет: для этого ей нужны и чужие фразы.
+    Сказанного не колонке она не слышит."""
+    monkeypatch.setitem(sh.STATION_STATE, "volume", 230)
+    light = _Slow()
+    assert _code("Игорёк, какая у тебя громкость?", light)[1].said == ["Громкость 87 из ста."]
+    assert _code("включи лампу", light)[0] is False
+    assert light.heard == ["какая у тебя громкость"] and light.work == []
+
+
+def test_what_the_lamp_says_later_is_said_in_the_event_loop(monkeypatch):
+    """Рисунок готов через секунды после ответа и в своём потоке, а очередь динамика живёт в цикле событий: из чужого
+    потока её трогать нельзя."""
+    light, said = types.SimpleNamespace(tell=None), []
+    monkeypatch.setattr(sh.LiveOut, "speak", lambda _self, line: said.append((line, threading.get_ident())))
+    stand = types.SimpleNamespace(rbx_light=light, ports=types.SimpleNamespace(stage=lambda *_: None),
+                                  speech=types.SimpleNamespace(say=lambda *_: None))
+
+    async def later() -> None:
+        live = sh.LiveOut(stand, None, None)
+        await asyncio.to_thread(light.tell, "Нарисовал.")
+        live.close()
+
+    asyncio.run(later())
+    assert said == [("Нарисовал.", threading.get_ident())]
 
 
 class _Proc:
