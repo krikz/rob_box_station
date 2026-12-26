@@ -1286,6 +1286,34 @@ def widen_window(stand) -> None:
         log_._max_tokens = max(int(log_._max_tokens), WINDOW_TOKENS)  # noqa: SLF001
 
 
+def drop_face() -> None:
+    """Лица у колонки нет, а модель описывала его в каждом ответе: глаза, рот, взгляд — треть всего, что она пишет.
+    Поле уходит из схемы команды, какой её видит модель, и из её же прошлых вызовов в цикле тулов.
+
+    Напишет его по привычке — ход не сорвётся: разбор команды (``rob_box_dialog.command``) прочёл полную схему, когда
+    импортировался, и лишним поле не считает. О лице говорят ещё основа промпта и персона — это убирает
+    ``station_setup.Prompts.system_patch``."""
+    import functools  # noqa: PLC0415
+
+    from rob_box_dialog import knowledge  # noqa: PLC0415
+    from rob_box_dialog_host import command_bridge  # noqa: PLC0415  (с ним импортируется и разбор — до подмены)
+
+    full, spoken = knowledge.command_schema, command_bridge.to_args
+
+    @functools.wraps(full)
+    def faceless(mode: str = "json"):
+        schema = full(mode)
+        fields = (schema if mode == "json" else schema["function"]["parameters"])["properties"]
+        fields.pop("expression", None)
+        fields.get("perform", {}).get("properties", {}).pop("expression_per_segment", None)
+        return schema
+
+    @functools.wraps(spoken)
+    def plainly(command):
+        return {name: value for name, value in spoken(command).items() if name != "expression"}
+
+    knowledge.command_schema, command_bridge.to_args = faceless, plainly
+
 
 def llm_chain() -> list:
     """Цепочка мозгов колонки: DeepSeek основной, MiniMax — фолбек.
@@ -1366,6 +1394,7 @@ def make_stand(args: argparse.Namespace):
     log(f"промпт: персона {'своя' if prompts.is_own() else 'заводская колонки'}"
         f"{', дополнение ' + str(len(prompts.extra().strip())) + ' знаков' if prompts.extra().strip() else ''}")
     t0 = time.time()
+    drop_face()
     # что из тулов хоста модель реально увидит: по этому факты устройства и говорят «вызови тул» или «скажи слова»
     offered = offered_tools(owners)
     own = sorted({REPORT_TOOL, PHONE_TOOL, station_alarm.ALARM_TOOL, station_light.LAMP_TOOL, *station_song.TOOLS}

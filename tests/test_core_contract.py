@@ -48,6 +48,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -67,11 +68,12 @@ import rob_box_harness.core.assembly as assembly
 from rob_box_llm.provider import LLMResponse, ProviderCapabilities, ToolCall
 from rob_box_llm.providers.fake import FakeLLMProvider
 
-asked, script = [], []
+asked, script, about_face = [], [], []
 
 
 async def on_complete(msgs, tools, settings):
     asked.append([tool["function"]["name"] for tool in tools])
+    about_face.extend(re.findall(".{0,80}expression.{0,40}", str([msgs, tools])))
     if not script:
         raise AssertionError("модель позвали больше раз, чем в сценарии")
     return LLMResponse(content="", tool_calls=(script.pop(0),), finish_reason="tool_calls")
@@ -154,6 +156,8 @@ async def turns():
     # Обычные вопросы, в которых есть слово-название звука («принтер») и просьба показать: модель отвечает словами.
     out["sound_word"] = await turn("Игорёк, как подключить принтер к ноутбуку?", [
         ToolCall("c1", "command", {"speech": "Поставь драйвер."})])
+    out["face"] = await turn("Игорёк, как настроение?", [
+        ToolCall("c1", "command", {"speech": "Бодрое.", "expression": {"emotion": "happy"}})])
     out["show_word"] = await turn("Игорёк, расскажи анекдот и покажи анимацию", [
         ToolCall("c1", "command", {"speech": "Колобок повесился."})])
     # Второго круга у модели нет: о лампе и о песне говорит колонка.
@@ -213,6 +217,7 @@ report = {
     "facts": sh.device_facts(offered),
     "log": list(lines),
     "turns": asyncio.run(turns()),
+    "about_face": about_face,
     "phone_asked": phone.asked,
     "phone_said": live.said,
     "sung": live.sung,
@@ -314,6 +319,14 @@ def test_dry_turn_goes_through_the_real_bridge(contract):
     turn = _turn(contract, "time")
     assert turn["model_calls"] == 2 and turn["said"] == ["Сейчас полдень."]
     assert "get_current_time" in turn["offered"] and "command" in turn["offered"]
+
+
+def test_model_is_not_asked_for_a_face(contract):
+    """Лица у колонки нет, и описывать его модель не просят: в запросе о нём ни слова. Напишет по привычке — ответ
+    всё равно прозвучит."""
+    assert contract["about_face"] == []
+    turn = _turn(contract, "face")
+    assert turn["model_calls"] == 1 and turn["said"] == ["Бодрое."]
 
 
 def test_model_can_file_a_complaint(contract):

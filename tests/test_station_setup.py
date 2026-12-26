@@ -153,6 +153,16 @@ def test_prompts_own_copy_and_reset(tmp_path):
     assert not p.is_own() and p.persona() == "You are Игорёк.\n\nХарактер.\n"
 
 
+def test_prompt_does_not_ask_for_a_face(tmp_path):
+    """Лица у колонки нет: из основы ядра и из персоны уходит ровно предложение о нём, соседние остаются."""
+    base = ("- A performance goes in `perform`. Emotions and gestures go in the same command\n"
+            "  (`expression`). A sound is an action.\n" + ss.DEFAULT_PERSONA)
+    patched = ss.Prompts(tmp_path).system_patch()(base)
+    assert "expression" not in patched
+    assert patched.startswith("- A performance goes in `perform`. A sound is an action.\n")
+    assert "call yourself «Игорёк».\n- Roleplay" in patched
+
+
 def test_prompt_equal_to_factory_keeps_no_copy(tmp_path):
     p = ss.Prompts(tmp_path / "own", default_persona="base\n\ncharacter\n")
     p.save("base\n\ncharacter\n", "", reset=False)
