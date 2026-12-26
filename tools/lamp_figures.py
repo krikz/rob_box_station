@@ -1,27 +1,36 @@
 #!/usr/bin/env python3
 """Набор фигурок лампы — ``assets/lamp/figures.txt`` (#5119 в rob_box_project).
 
-Рисунки — эмодзи SerenityOS: рисованы от руки, 10 точек в высоту, лицензия BSD-2-Clause (каталог ``Base/res/emoji`` из
-https://github.com/SerenityOS/serenity). Русские имена — Unicode CLDR (``common`` из
-https://github.com/unicode-org/cldr, release-46), порядок и группы —
+Рисунки — Fluent Emoji Flat (Microsoft, лицензия MIT), пакет ``@iconify-json/fluent-emoji-flat``: ``icons.json`` и
+``chars.json``. Каждый переведён в точки в четырёх размерах: от крошки до рисунка во всю лампу. Чего там нет — флаги
+стран — эмодзи SerenityOS: рисованы от руки, 10 точек в высоту, лицензия BSD-2-Clause (каталог ``Base/res/emoji`` из
+https://github.com/SerenityOS/serenity). Кого эмодзи не удались, нарисованы здесь же (:data:`DRAWN`). Русские имена —
+Unicode CLDR (``common`` из https://github.com/unicode-org/cldr, release-46), порядок и группы —
 https://unicode.org/Public/emoji/16.0/emoji-test.txt; лицензия обоих — Unicode-3.0.
 
-    python tools/lamp_figures.py serenity/Base/res/emoji cldr/common emoji-test.txt assets/lamp/figures.txt
+    python tools/lamp_figures.py fluent-emoji-flat serenity/Base/res/emoji cldr/common emoji-test.txt \\
+        assets/lamp/figures.txt
 
-Строка набора: ``dragon|дракон,огнедышащий|0a8c1e ffd200|..AA../.ABBA.`` — имя для модели, имена для человека, цвета
-A, B, … и ряды точек. Нужен Pillow; колонке — нет.
+Строка набора: ``dragon|дракон,огнедышащий|0a8c1e ffd200|..AA../.AoBA.|0a8c1e|...`` — имя для модели, имена для
+человека, цвета A, B, … и ряды точек самого мелкого рисунка, потом то же для тех, что крупнее. ``.`` — пусто, ``o`` —
+глаз: он тёмный и умеет закрываться, ``x`` — прорезь: рот, окно. Нужны numpy, Pillow и resvg-py; колонке — нет.
 """
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 import unicodedata
 import xml.etree.ElementTree as ElementTree
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
+from typing import Optional
 
 from PIL import Image
+
+from lamp_pixels import Dots, traced
 
 #: Группы, которых лампе не нужно: буквы и цифры в рамках (есть надписи), кнопки, знаки в аэропорту, причёски.
 SKIPPED_GROUPS = {"alphanum", "keycap", "av-symbol", "transport-sign", "hair-style", "gender", "currency", "zodiac",
@@ -65,6 +74,17 @@ NAMES = {
     "🇬🇧": "флаг Великобритании, британский флаг, английский флаг, флаг Англии", "🇨🇳": "китайский флаг",
     "🇫🇷": "французский флаг", "🇩🇪": "немецкий флаг", "🇮🇹": "итальянский флаг", "🇯🇵": "японский флаг",
     "🇪🇸": "испанский флаг", "🇹🇷": "турецкий флаг", "🇧🇾": "белорусский флаг",
+    "🦛": "бегемот, гиппопотам", "🦏": "носорог", "🌽": "кукуруза", "🧃": "сок", "🥕": "морковь, морковка",
+    "🥒": "огурец, огурчик", "🍅": "помидор, помидорка", "🍉": "арбуз", "🌳": "дерево, дуб",
+    "🤖": "робот, роботик", "🚀": "ракета", "🚜": "трактор", "🏍": "мотоцикл, мотик", "🏎": "гоночная машина, болид",
+    "🚒": "пожарная машина, пожарка", "🚓": "полицейская машина", "🚑": "скорая помощь, скорая", "🚌": "автобус",
+    "🚚": "грузовик", "🚁": "вертолёт", "🏰": "замок", "👸": "принцесса, королева", "🤴": "принц, король",
+    "🤶": "Снегурочка", "🧚": "фея", "🧜": "русалка, русалочка", "🧛": "вампир, Дракула", "🧝": "эльф", "🧞": "джинн",
+    "🥷": "ниндзя", "💀": "череп, скелет", "😈": "чертёнок, чёртик, чёрт", "🪆": "матрёшка", "🤡": "клоун",
+    "👮": "полицейский", "👷": "строитель", "🏂": "сноубордист", "⛷": "лыжник, горнолыжник",
+    "🏄": "сёрфер, сёрфингист", "🏊": "пловец", "🚴": "велосипедист", "🕺": "танцор", "💃": "танцовщица",
+    "🧗": "альпинист, скалолаз", "🏋": "штангист", "🤸": "акробат, гимнаст", "🤹": "жонглёр",
+    "🤺": "фехтовальщик, мушкетёр", "🪗": "аккордеон, баян, гармошка",
 }
 #: Слова CLDR, по которым фигурку не попросят: «легковой», «смеяться», «под».
 IDLE = re.compile("(?:ый|ий|ой|ая|яя|ое|ее|ые|ие|ться|[аеиоуыязс]ть|ти)$")
@@ -75,6 +95,166 @@ DOES = set("бежит беспокоится болит боится бьетс
            "краснеет кровоточит мерзнет мутит обнимает пишет плачет плывет подмигивает подсматривает показывает "
            "пульсирует размышляет сердится скучает следует смеется спит страдает стучат тает тошнит узнает улыбается "
            "умоляет учет ухмыляется целует чихает закончится плавится приземляется садится стесняется".split())
+
+#: Во сколько точек рисунок, в высоту и в ширину: крошка в сценку, двое рядом, один на своём месте, один во всю лампу.
+#: С чёрной каймой, которую добавит колонка, самых крупных по кругу встаёт ровно два.
+SIZES = ((6, 7), (9, 10), (11, 12), (14, 14))
+#: У кого бывают глаза. Остальные дырочки — окна, розетки и кнопки: моргать им незачем.
+ALIVE = ("animal", "face", "cat-face", "monkey-face", "person")
+
+#: Кто в наборе смотрит вправо. На лампе влево смотрят все, а повернуть умеет колонка.
+RIGHTWARDS = set("🚀✈🛩")
+
+#: Эмодзи, которых в точках не узнать, нарисованы здесь: мелко и крупно, ``o`` — глаз.
+DRAWN = {
+    "🏂": ({"R": "ff140a", "B": "005aff", "S": "ff964b", "Y": "ffaa00", "W": "a5aab9", "G": "28c83c"}, """
+.RRR..
+.SoSRY
+.SSSY.
+SBBBS.
+.WWW..
+GGGGGG
+""", """
+..RRR....
+.RRRRR...
+.SoSoR.YY
+..SSSYYY.
+.BBBBB...
+SBBBBBBS.
+..WWWW...
+.WW..WW..
+GGGGGGGGG
+""", """
+...RRRR....
+..RRRRRR...
+..SoSoSR.YY
+..SSSSS.YYY
+...SSSYYYY.
+.BBBBBBBB..
+SS.BBBBB.SS
+...BBBBB...
+...WWWWW...
+.GWWW.WWWG.
+GGGGGGGGGGG
+""", """
+....RRRRR.....
+...RRRRRRR....
+...RRRRRRRR...
+...SoSSoSRR.YY
+...SSSSSSS.YYY
+....SSSSSYYYY.
+..BBBBBBBYY...
+.BBBBBBBBBBB..
+SS.BBBBBBB.BSS
+...BBBBBBB....
+...WWWWWWW....
+..WWW..WWWW...
+.GWW.....WWGG.
+GGGGGGGGGGGGGG
+"""),
+    "⛷": ({"R": "ff140a", "B": "005aff", "S": "ff964b", "Y": "ffaa00", "W": "a5aab9", "P": "5a5f6e"}, """
+.BBB...
+.SoB..P
+.RRR.P.
+SRRRSP.
+.WWWP..
+YYYYYYY
+""", """
+..BBB.....
+.BBBBB....
+.SoSB....P
+..SSS...P.
+SRRRRRRSP.
+..RRRR.P..
+..WWWWP...
+.WW..WWP..
+YYYYYYYYYY
+""", """
+...BBBB....
+..BBBBBB...
+..SoSSBB...
+..SSSS....P
+.RRRRR...P.
+SRRRRRR.P..
+S.RRRRSSP..
+..RRRR.P...
+..WWWWP....
+YWWW.WW....
+.YYYYYYYYYY
+""", """
+.....BBBB.....
+....BBBBBB....
+....SoSSBB....
+....SSSSS....P
+...RRRRRR...P.
+..RRRRRRRR.P..
+SSRRRRRRSSP...
+...RRRRR.P....
+...RRRRRP.....
+...WWWWP......
+..WWWWW.......
+.WWW.WWW......
+YWW..YWWYYYY..
+.YYYYYYYYYYYYY
+"""),
+    "🛹": ({"P": "ff28aa", "W": "a5aab9"}, """
+P.....P
+.PPPPP.
+.W...W.
+""", """
+P........P
+.PPPPPPPP.
+..W....W..
+""", """
+PP........PP
+.PPPPPPPPPP.
+..WW....WW..
+""", """
+PP..........PP
+.PPPPPPPPPPPP.
+..WW......WW..
+"""),
+    "🦈": ({"B": "3c6ebe", "D": "1e3c82", "W": "a5aab9", "R": "ff140a"}, """
+...B...
+.BBBB.B
+BoBBBBB
+WRRBBB.
+.WWW.BB
+""", """
+....BB....
+..BBBB...B
+.BBBBBB.BB
+BoBBBBBBB.
+WRRBBBBBB.
+.WWWWW..BB
+...WW....B
+""", """
+.....BB.....
+....BBB....B
+..BBBBBB..BB
+.BBBBBBBB.BB
+BoBBBDBBBBB.
+BBBBDBDBBBB.
+WWRRRBBBB.BB
+.WWWWWWB...B
+...WWW......
+....WB......
+""", """
+.......B......
+......BB......
+.....BBB.....B
+...BBBBBB...BB
+..BBBBBBBB.BB.
+.BBBBBBBBBBBB.
+BBoBBBDBBBBBB.
+BBBBBDBDBBBBB.
+WWRRRRBBBBB.BB
+.WWWWWWWBB...B
+...WWWWW......
+.....WBB......
+......BB......
+"""),
+}
 
 GAMMA = 1.8        #: у светодиодов её нет: цвет с экрана компьютера на лампе вышел бы блёклым
 DARK = 60          #: темнее — чёрный контур
@@ -111,8 +291,8 @@ def groups(emoji_test: Path) -> dict:
     return found
 
 
-def dots(picture: Image.Image) -> list:
-    """Точки рисунка цветами светодиодов, ряд за рядом; пустые — ``None``.
+def by_hand(picture: Image.Image) -> Dots:
+    """Точки готового пиксельного рисунка цветами светодиодов.
 
     Чёрное на лампе не горит: глаза и рот так и остаются прорезями, а контур, который держит силуэт, — тёмно-синий."""
     width, height = picture.size
@@ -143,7 +323,49 @@ def dots(picture: Image.Image) -> list:
     drawn = [(x, y) for x, y in seen if shine((x, y))]
     left, top = (min(place[axis] for place in drawn) for axis in (0, 1))
     right, bottom = (max(place[axis] for place in drawn) + 1 for axis in (0, 1))
-    return [[shine((x, y)) for x in range(left, right)] for y in range(top, bottom)]
+    rows = [[shine((x, y)) for x in range(left, right)] for y in range(top, bottom)]
+    colours = list(dict.fromkeys(dot for row in rows for dot in row if dot))
+    letters = {None: ".", **{colour: chr(65 + place) for place, colour in enumerate(colours)}}
+    return Dots(colours, ["".join(letters[dot] for dot in row) for row in rows])
+
+
+def vectors(pack: Path) -> dict:
+    """Знак → рисунок SVG из пакета iconify."""
+    icons = json.loads((pack / "icons.json").read_text(encoding="utf-8"))
+    names = json.loads((pack / "chars.json").read_text(encoding="utf-8"))
+    found = {}
+    for code, name in names.items():
+        icon = icons["icons"].get(name)
+        if icon:
+            size = f"{icon.get('width', icons['width'])} {icon.get('height', icons['height'])}"
+            found.setdefault(mark_of(code.split("-")), (
+                '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+                f'viewBox="0 0 {size}">{icon["body"]}</svg>'))
+    return found
+
+
+def ours(mark: str) -> list:
+    """Рисунки из :data:`DRAWN`, от мелкого к крупному."""
+    paints, *arts = DRAWN[mark]
+    letters = {letter: chr(65 + place) for place, letter in enumerate(paints)}
+    return [Dots([tuple(bytes.fromhex(paint)) for paint in paints.values()],
+                 ["".join(letters.get(dot, dot) for dot in row) for row in art.split()]) for art in arts]
+
+
+def drawings(mark: str, group: str, trace: str, hand: Optional[Path]) -> list:
+    """Рисунки знака точками, от мелкого к крупному; сделанный от руки — один. Не вышло ни одного — пусто."""
+    if mark in DRAWN:
+        return ours(mark)
+    if trace:
+        made = traced(trace, SIZES, alive=group.startswith(ALIVE))
+        if mark in RIGHTWARDS:
+            made = [dots._replace(rows=[row[::-1] for row in dots.rows]) for dots in made]
+    else:
+        with Image.open(hand) as picture:
+            made = [by_hand(picture.convert("RGBA"))]
+    fit = [dots for dots in made if dots and len(dots.colours) <= COLOURS and len(dots.rows) <= 14
+           and len(dots.rows[0]) <= 16]
+    return sorted(fit, key=lambda dots: len(dots.rows) * len(dots.rows[0]))
 
 
 def slug_of(mark: str, english: str) -> str:
@@ -155,41 +377,43 @@ def slug_of(mark: str, english: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", plain).strip("_")
 
 
-def figures(emoji: Path, cldr: Path, emoji_test: Path) -> list:
+def figures(pack: Path, emoji: Path, cldr: Path, emoji_test: Path) -> list:
     russian, english = notes(cldr, "ru"), notes(cldr, "en")
-    drawn = {mark_of(re.findall(r"U\+([0-9A-Fa-f]+)", path.stem)): path for path in sorted(emoji.glob("*.png"))}
-    marks = [mark for mark, group in groups(emoji_test).items()
-             if mark in drawn and russian.get(mark, [""])[0] and group not in SKIPPED_GROUPS and mark not in SKIPPED
+    hands = {mark_of(re.findall(r"U\+([0-9A-Fa-f]+)", path.stem)): path for path in sorted(emoji.glob("*.png"))}
+    traces, group_of = vectors(pack), groups(emoji_test)
+    marks = [mark for mark, group in group_of.items()
+             if (mark in traces or mark in hands) and russian.get(mark, [""])[0]
+             and group not in SKIPPED_GROUPS and mark not in SKIPPED
              and ("\u200d" not in mark or mark in JOINED) and not re.search("[\U0001F3FB-\U0001F3FF]", mark)]
-    ours = {mark: names.split(", ") for mark, names in NAMES.items()}
-    owner = {name.lower(): mark for mark, own in ours.items() for name in own}
+    at_home = {mark: names.split(", ") for mark, names in NAMES.items()}
+    owner = {name.lower(): mark for mark, own in at_home.items() for name in own}
 
     def called(tts: str) -> str:
         """Имя из CLDR так, как его скажут: «флаг: Россия» — «флаг Россия», «спит» — «смайлик спит»."""
         return ("смайлик " if tts in DOES else "") + tts.replace("флаг: ", "флаг ").replace(",", "")
 
-    names = {mark: ours.get(mark, []) + [tts for tts in [called(russian[mark][0])]
-                                         if owner.get(tts.lower(), mark) == mark and tts not in ours.get(mark, [])]
+    names = {mark: list(dict.fromkeys(at_home.get(mark, []) + [tts for tts in [called(russian[mark][0])]
+                                                               if owner.get(tts.lower(), mark) == mark]))
              for mark in marks}
     known = {name.lower() for own in names.values() for name in own}
     words = {mark: [word.strip() for word in russian[mark][1].split("|") if len(word.strip()) > 2 and "," not in word
                     and (" " in word.strip() or not (IDLE.search(word.strip()) or word.strip() in IDLE_WORDS | DOES))]
              for mark in marks}
     owners = Counter(word.lower() for own in words.values() for word in set(own))
+    with ProcessPoolExecutor() as crew:
+        drawn = crew.map(drawings, marks, [group_of[mark] for mark in marks], [traces.get(mark, "") for mark in marks],
+                         [hands.get(mark) for mark in marks], chunksize=16)
+        drawn = dict(zip(marks, drawn))
     lines = []
     for mark in marks:
-        with Image.open(drawn[mark]) as picture:
-            rows = dots(picture.convert("RGBA"))
-        colours = list(dict.fromkeys(dot for row in rows for dot in row if dot))
-        if not 0 < len(colours) <= COLOURS or len(rows) > 12 or len(rows[0]) > 16:
+        made = drawn[mark]
+        if not made or not names[mark]:
             continue
         # Слово, которое есть у одной фигурки, — ещё одно её имя: «сакура» — это цветок вишни
         own = [word for word in words[mark] if owners[word.lower()] == 1 and word.lower() not in known]
-        letters = {None: ".", **{colour: chr(65 + place) for place, colour in enumerate(colours)}}
-        lines.append("|".join((slug_of(mark, english[mark][0]),
-                               ",".join([*names[mark], *own]),
-                               " ".join(bytes(colour).hex() for colour in colours),
-                               "/".join("".join(letters[dot] for dot in row) for row in rows))))
+        lines.append("|".join((slug_of(mark, english[mark][0]), ",".join([*names[mark], *own]), *(
+            part for dots in made for part in (" ".join(bytes(paint).hex() for paint in dots.colours),
+                                               "/".join(dots.rows))))))
     return lines
 
 
@@ -197,10 +421,10 @@ def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    for name in ("emoji", "cldr", "emoji_test", "out"):
+    for name in ("pack", "emoji", "cldr", "emoji_test", "out"):
         ap.add_argument(name, type=Path)
     args = ap.parse_args()
-    lines = figures(args.emoji, args.cldr, args.emoji_test)
+    lines = figures(args.pack, args.emoji, args.cldr, args.emoji_test)
     slugs = Counter(line.partition("|")[0] for line in lines)
     if len(slugs) != len(lines):
         raise SystemExit(f"одинаковые имена: {[slug for slug, times in slugs.items() if times > 1]}")

@@ -1,0 +1,292 @@
+"""Сценка для лампы: лист модели → программа, которую лампа примет, и герой на ней виден."""
+
+import itertools
+import json
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import station_lux as lux  # noqa: E402
+import station_scene as scene  # noqa: E402
+import station_stage as stage  # noqa: E402
+
+KIT = ROOT / "assets" / "lamp"
+BOOK = KIT / "figures.txt"
+DIRECTOR = (KIT / "director.txt").read_text(encoding="utf-8")
+ROBOT = {"paints": {"R": "ff2000", "W": "#a8aab8"}, "rows": [".RRR.", "RoRoR", "RRRRR", ".W.W."]}
+
+#: Что умеет язык лампы: docs/LUX.md прошивки mylamp.
+WORDS = set("t x y nx ny pi k sin cos abs min max clamp mix smoothstep floor fract sqrt pow fmod step tri noise dist if "
+            "rgb hsv".split())
+KEYS = set("use color x y scale rotation alpha smooth blend z frame visible enabled fade".split())
+
+
+def _checked(program: str) -> str:
+    """Программа, к которой у лампы не будет вопросов: всё, что нужно слоям, нарисовано, скобки закрыты, чужих слов нет."""
+    assert program.count("(") == program.count(")") and program.count("{") == program.count("}")
+    assert re.match(r'effect "[^"\n]+"\n', program)
+    drawn = set(re.findall(r"^\s*(?:sprite|text) (\w+)", program, re.M))
+    for used in re.findall(r"^\s*use (\w+)$", program, re.M):
+        assert used in drawn, used
+    for name, paints, body in re.findall(r"^sprite (\w+) palette (\w+) \{\n(.*?)^\}", program, re.M | re.S):
+        palette = re.search(rf"^palette {paints} \{{\n(.*?)^\}}", program, re.M | re.S)[1]
+        frames = [frame.split() for frame in re.findall(r'bitmap """\n(.*?)"""', body, re.S)]
+        assert len({(len(rows), len(row)) for rows in frames for row in rows}) == 1, name
+        assert set("".join(itertools.chain(*frames))) <= set(re.findall(r"^  (\w) =", palette, re.M)) | {"."}, name
+    layers_only = re.sub(r"(?m)^text .*$", "", re.sub(r"(?ms)^(?:sprite|palette) .*?^\}", "", program))
+    for key, value in re.findall(r"^ +(\w+)(?: = | )(.*)$", layers_only, re.M):
+        if key in ("use", "blend"):
+            continue
+        assert key in KEYS, f"{key} {value}"
+        words = set(re.findall(r"[a-z]\w*", value))
+        assert words <= WORDS, f"{key} = {value}"
+    layers = 0
+    for times, body in re.findall(r"^for k = 0; k < (\d+); k = k \+ \d+ \{\n(.*?)^\}$", program, re.M | re.S):
+        step = int(re.search(rf"k < {times}; k = k \+ (\d+)", program[:program.index(body)].rsplit("for ", 1)[1])[1])
+        layers += -(-int(times) // step) * body.count("layer ")
+    single = re.sub(r"(?ms)^for k = .*?^\}$", "", program)
+    assert layers + single.count("layer ") <= stage.LAYERS
+    return program
+
+
+def _played(**sheet) -> str:
+    return _checked(scene.compose({"name": "Проба", **sheet}, BOOK))
+
+
+# ------------------------------------------------------------------ всё, что можно попросить
+
+
+@pytest.mark.parametrize("place", stage.PLACES)
+def test_every_place_with_a_hero_and_without(place):
+    assert "sprite hero" in _played(who="собака", does="run", place=place, look="right")
+    for light in stage.LIGHTS:
+        assert "layer" in _played(place=place, light=light, weather="snow")
+
+
+@pytest.mark.parametrize("does", scene.DOES)
+def test_every_deed(does):
+    for look in ("left", "right"):
+        assert "sprite hero" in _played(who="кошка", does=does, look=look)
+        _played(who="кошка", does=does, look=look, second="рыба", place="field")
+        _played(who="робот", does=does, look=look, art=ROBOT)
+
+
+@pytest.mark.parametrize("gives", scene.GIVES)
+def test_everything_a_hero_gives_off(gives):
+    for look in ("left", "right"):
+        _played(who="дракон", gives=gives, look=look)
+        _played(who="дракон", gives=gives, look=look, second="замок", place="forest", weather="stars")
+
+
+@pytest.mark.parametrize("weather", stage.WEATHER)
+def test_every_weather(weather):
+    _played(who="дом", place="field", weather=weather)
+
+
+@pytest.mark.parametrize("show", stage.SHOWS)
+def test_every_light_show(show):
+    for paints in (None, ["blue"], ["red", "white", "gold"], "white blue red"):
+        assert "layer" in _played(show=show, paints=paints)
+
+
+@pytest.mark.parametrize("what", stage.SKY)
+def test_everything_in_the_sky(what):
+    assert "sprite prop_" in _played(place="mountains", sky=what)
+
+
+@pytest.mark.parametrize("where", scene.WHERE)
+def test_every_place_of_the_second(where):
+    for look in ("left", "right"):
+        assert "sprite second" in _played(who="кошка", second="дом", where=where, look=look)
+
+
+def test_the_richest_sheet_fits_the_lamp():
+    """Гроза, луна, надпись, двое и искры: искрам — сколько слоёв осталось."""
+    for gives, place in [("fire", place) for place in stage.PLACES] + [(gives, "underwater") for gives in scene.GIVES]:
+        _played(who="дракон", does="dance", gives=gives, second="замок", place=place, weather="storm", sky="moon",
+                light="night", text="ура")
+
+
+# ------------------------------------------------------------------ расстановка
+
+
+def _boxes(program: str, moment: str = "0") -> dict:
+    """Где кто стоит, когда ничего не движется: имя → (слева, сверху, ширина, высота)."""
+    found = {}
+    for body in re.findall(r"layer \w+ \{\n(.*?)\n\}", program, re.S):
+        name = re.search(r"use (\w+)", body)[1]
+        rows = re.search(rf'sprite {name} palette.*?"""\n(.*?)"""', program, re.S)
+        if rows:
+            left, top = (re.search(rf"^  {axis} = (?:k \+ )?(-?[\d.]+)", body, re.M) for axis in "xy")
+            lines = rows[1].split()
+            if left and top:
+                found[name.replace("_right", "")] = float(left[1]), float(top[1]), len(lines[0]), len(lines)
+    return found
+
+
+@pytest.mark.parametrize("look, first", [("right", "hero"), ("left", "second")])
+def test_two_stand_side_by_side(look, first):
+    """Рыба не закрывает кота: видимые точки двоих не пересекаются и помещаются с одной стороны лампы."""
+    boxes = _boxes(_played(who="кошка", second="рыба", look=look))
+    left, right = (boxes[name] for name in (first, "second" if first == "hero" else "hero"))
+    assert left[0] + left[2] - 1 <= right[0] + 1  # кайма у каждого — по точке
+    assert left[0] + 1 >= 0 and right[0] + right[2] - 1 <= stage.WIDE
+
+
+def test_hero_rides_on_top():
+    boxes = _boxes(_played(who="кошка", does="ride", second="скейтборд", where="on", place="road"))
+    hero, board = boxes["hero"], boxes["second"]
+    assert hero[1] >= 0 and hero[1] + hero[3] <= board[1] + 3 and board[1] + board[3] == 13
+
+
+def test_tall_one_stands_behind_the_board():
+    tall = {"paints": {"R": "ff2000"}, "rows": ["RRRRR"] * 13}
+    program = _played(who="пират", art=tall, second="корабль", where="on", place="sea")
+    depth = {name: float(re.search(rf"use {name}\n.*?z = ([\d.]+)", program, re.S)[1]) for name in ("hero", "second")}
+    assert _boxes(program)["hero"][1] == 0 and depth["second"] > depth["hero"]
+
+
+def test_alone_on_black_the_hero_is_large():
+    alone, busy = (_boxes(_played(who="робот", **rest))["hero"] for rest in (
+        {}, {"second": "гитара", "place": "disco"}))
+    assert alone[3] >= 14 > busy[3] + 3
+    assert alone[1] >= 0 and alone[1] + alone[3] <= stage.TALL
+
+
+@pytest.mark.parametrize("count", [2, 3, 4, 5])
+def test_as_many_as_asked(count):
+    program = _played(who="слон", count=count, paint="pink", place="field")
+    hero = re.search(r"for k = 0; k < (\d+); k = k \+ 1 \{\nlayer \w+ \{\n  use hero\n  x = k \* ([\d.]+)", program)
+    assert int(hero[1]) == count and float(hero[2]) * count == pytest.approx(stage.ROUND, abs=0.1)
+
+
+def test_words_stand_on_black():
+    short, long = _played(who="сердце", text="мама"), _played(place="garden", text="С восьмым марта, бабушка!")
+    assert 'text words "МАМА"' in short and "x = k + 0\n  y = 11" in short
+    assert 'text words "С ВОСЬМЫМ МАРТА, БАБУШКА"' in long and "x = 16 - fmod(t * 7" in long
+    assert "color rgb(0, 0, 0)\n  alpha = step(10, y)\n  z = 8.5" in long
+    assert _boxes(short)["hero"][1] + _boxes(short)["hero"][3] <= 10
+    assert "text" not in _played(who="сердце", text="你好")
+
+
+def test_flag_is_not_mirrored():
+    assert "sprite flag " in _played(who="флаг США", look="right")
+
+
+def test_jump_with_a_flip_brings_its_own_ramp():
+    program = _played(who="сноубордист", does="flip", look="right", place="beach")
+    assert "use ramp" in program and "prop_palm" not in program and "rotation = 2 * pi" in program
+    assert "rotation = -2 * pi" in _played(who="сноубордист", does="flip", look="left")
+
+
+def test_sun_is_only_one():
+    program = _played(place="mountains", light="sunset", sky="sun")
+    assert "use disc" in program and "prop_sun" not in program
+
+
+# ------------------------------------------------------------------ лист
+
+
+@pytest.mark.parametrize("answer", ['{"who": "кот"}', 'Вот:\n```json\n{"who": "кот"}\n```\nГотово', ' {"who": "кот"} '])
+def test_sheet_in_the_answer(answer):
+    assert scene.read(answer) == {"who": "кот"}
+
+
+@pytest.mark.parametrize("answer", ["", "Не могу.", "{who: кот}", "[1, 2]", '{"who": "кот"'])
+def test_no_sheet_in_the_answer(answer):
+    with pytest.raises(scene.SheetError):
+        scene.read(answer)
+
+
+def test_words_the_code_does_not_know_are_skipped():
+    program = _played(who="кошка", does="телепортируется", place="night", weather=None, gives=7, light="", sky=["moon"],
+                      count="много", paint="серо-буро-малиновый", where="там")
+    assert program == _played(who="кошка")
+
+
+@pytest.mark.parametrize("sheet, trouble", [
+    ({}, "Лист пустой"),
+    ({"who": "хоккеист"}, "Фигурки «хоккеист» нет"),
+    ({"who": "кошка", "second": "квадратура"}, "Фигурки «квадратура» нет"),
+    ({"who": "кто-то", "art": {"paints": {}, "rows": ["AA"]}}, "от 4 до 15 рядов"),
+    ({"who": "кто-то", "art": {"paints": {"A": "red"}, "rows": ["AAAA"] * 5}}, "Краска «A»"),
+    ({"who": "кто-то", "art": {"paints": {"A": "ff0000"}, "rows": ["AABB"] * 5}}, "нет краски для букв: B"),
+])
+def test_sheet_that_cannot_be_played(sheet, trouble):
+    with pytest.raises(scene.SheetError, match=re.escape(trouble)):
+        scene.compose(sheet, BOOK)
+
+
+def test_own_drawing_is_repaired_where_it_is_clear():
+    """Ряды разной длины, решётка перед цветом, пробел вместо точки — это не повод рисовать заново."""
+    drawing = {"paints": {"R": "#ff2000", "o": "000000"}, "rows": [".RRR", "RoRoR", "R RRR", ".R.R", ""]}
+    program = _played(who="Робот", art=drawing)
+    assert "A = rgb(255, 32, 0)" in program and "frame shut" in program
+
+
+def test_name_is_safe_for_the_program():
+    assert scene.compose({"name": 'Кот "Барсик"\n}', "who": "кошка"}, BOOK).startswith("effect \"Кот  Барсик  }\"\n")
+
+
+# ------------------------------------------------------------------ поправка к прошлой картинке
+
+
+def test_order_tells_what_is_on_the_lamp():
+    assert scene.order_for("кота") == "Нарисуй: кота."
+    before = {"asked": "сноубордиста", "sheet": {"name": "Сноубордист", "who": "сноубордист"}}
+    order = scene.order_for("так чтобы он прыгал с трамплина", before)
+    assert "по просьбе «сноубордиста»" in order and '"who": "сноубордист"' in order
+    assert order.endswith("Нарисуй: так чтобы он прыгал с трамплина.")
+    assert "готовая картинка «Снеговик»" in scene.order_for("добавь снег", {"name": "Снеговик", "preset": "snowman"})
+
+
+def test_own_drawing_is_not_sent_back_but_stays():
+    before = {"asked": "робота", "sheet": {"name": "Робот", "who": "Робот", "art": ROBOT}}
+    assert '"rows"' not in scene.order_for("пусть танцует", before)
+    assert scene.kept({"who": "Робот", "does": "dance"}, before) == {"who": "Робот", "does": "dance", "art": ROBOT}
+    assert "art" not in scene.kept({"who": "кошка"}, before)
+    fixed = {"who": "Робот", "art": {"rows": []}}
+    assert scene.kept(fixed, before) == fixed and scene.kept({"who": "кошка"}, None) == {"who": "кошка"}
+
+
+# ------------------------------------------------------------------ указания режиссёру
+
+
+def _told(field: str) -> str:
+    """Что в указаниях сказано о поле листа."""
+    return re.search(rf"^{field}(?:, \w+)? — (.*?)(?=^\w+(?:, \w+)? — |^[А-Я]{{3}})", DIRECTOR, re.M | re.S)[1]
+
+
+@pytest.mark.parametrize("field, known", [
+    ("does", scene.DOES), ("gives", scene.GIVES), ("where", scene.WHERE), ("place", stage.PLACES),
+    ("light", stage.LIGHTS), ("weather", stage.WEATHER), ("sky", stage.SKY), ("show", stage.SHOWS),
+    ("paint", lux.PAINTS),
+])
+def test_director_is_told_every_word_the_code_knows(field, known):
+    words = set(re.findall(r"[a-z_]+", _told(field)))
+    assert set(known) <= words, set(known) - words
+    assert words - set(known) <= {"paints", "paint", "second"}, words - set(known)
+
+
+def test_every_figure_the_director_is_offered_is_there():
+    offered = DIRECTOR[DIRECTOR.index("ФИГУРКИ\n"):DIRECTOR.index("ПРИМЕРЫ\n")].partition("\n")[2]
+    names = [name.strip(" .\n") for line in re.split(r"(?m)^[А-ЯЁ][^:\n]*: ", offered) for name in line.replace(
+        "\n", " ").split(",")]
+    names = [name for name in names if name and not name.startswith("флаг России и")]
+    assert len(names) > 300 and len(names) == len(set(names))
+    for letter in {name[0].lower() for name in names}:  # по букве за раз: сличать все со всеми — двадцать секунд
+        same = [name for name in names if name[0].lower() == letter]
+        found = lux.figures_called(BOOK, [lux.words_of(name) for name in same])
+        assert [name for number, name in enumerate(same) if number not in found] == []
+
+
+def test_examples_can_be_played():
+    told = DIRECTOR[DIRECTOR.index("ПРИМЕРЫ\n"):].splitlines()
+    examples = [json.loads(line) for line in told if line.startswith("{")]
+    assert len(examples) >= 7
+    for sheet in examples:
+        _checked(scene.compose(sheet, BOOK))

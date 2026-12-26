@@ -1,0 +1,44 @@
+// Дракон дышит огнём | огнедышащий дракон, дракон с огнём
+effect "Дракон дышит огнём"
+
+clock {
+  enabled = 0
+}
+
+sprite dot {
+  bitmap """
+  #
+  """
+}
+
+layer glow {
+  use dot
+  scale = 32
+  color rgb(120, 40, 0)
+  alpha = 0.5 * max(0, 1 - dist(x, y, 3, 7) / 6) + 0.5 * max(0, 1 - dist(x, y, 19, 7) / 6)
+  visible = step(0.4, fract(t * 0.3))
+  z = -5
+}
+
+for k = 0; k < 32; k = k + 16 {
+  layer dragon {
+    use fig_dragon
+    x = k + 6
+    y = 5 + 0.6 * sin(t * 2)
+    z = 3
+  }
+}
+
+for k = 0; k < 28; k = k + 1 {
+  layer fire {
+    use dot
+    color hsv(48 - 44 * fract(t * 1.1 + k * 0.072), 1, 1)
+    x = floor(k / 14) * 16 + 6 - 7 * fract(t * 1.1 + k * 0.072)
+    y = 7 + 4 * fract(t * 1.1 + k * 0.072) * sin(k * 2.4)
+    alpha = 1.2 - fract(t * 1.1 + k * 0.072)
+    smooth = 1
+    blend = add
+    visible = step(0.4, fract(t * 0.3))
+    z = 4
+  }
+}

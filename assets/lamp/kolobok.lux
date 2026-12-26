@@ -1,0 +1,81 @@
+// Колобок катится по лесу | колобок катится, колобок в лесу
+effect "Колобок катится по лесу"
+
+clock {
+  enabled = 0
+}
+
+palette bun {
+  Y = rgb(255, 160, 20)
+  O = rgb(225, 95, 0)
+  R = rgb(255, 40, 60)
+  W = rgb(170, 175, 190)
+  k = rgb(0, 0, 0)
+}
+
+sprite bun palette bun {
+  frame looks {
+    bitmap """
+    ...YYYYY...
+    ..YYYYYYY..
+    .YYYYYYYYY.
+    YYWWYYYWWYY
+    YYWkYYYWkYY
+    YYYYYYYYYYY
+    YRYYYYYYYRY
+    YYkYYYYYkYO
+    .YYkkkkkYO.
+    ..YYRRRYO..
+    ...OOOOO...
+    """
+  }
+  frame blinks {
+    bitmap """
+    ...YYYYY...
+    ..YYYYYYY..
+    .YYYYYYYYY.
+    YYYYYYYYYYY
+    YYkkYYYkkYY
+    YYYYYYYYYYY
+    YRYYYYYYYRY
+    YYkYYYYYkYO
+    .YYkkkkkYO.
+    ..YYRRRYO..
+    ...OOOOO...
+    """
+  }
+}
+
+sprite dot {
+  bitmap """
+  #
+  """
+}
+
+for k = 0; k < 4; k = k + 1 {
+  layer trees {
+    use fig_evergreen_tree
+    x = k * 8 - t * 3
+    y = 5
+    alpha = 0.4
+    z = -3
+  }
+}
+
+layer ground {
+  use dot
+  scale = 32
+  y = 14
+  color rgb(20, 70, 10)
+  z = -2
+}
+
+for k = 0; k < 32; k = k + 16 {
+  layer buns {
+    use bun
+    x = k + 2
+    y = 3 - 3 * abs(sin(t * 3))
+    frame = step(0.9, fract(t * 0.3))
+    z = 3
+  }
+}

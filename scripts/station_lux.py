@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import hashlib
 import re
+from functools import lru_cache
 from pathlib import Path
-from typing import NamedTuple, Optional, Tuple
+from typing import Iterator, NamedTuple, Optional, Tuple
 
 from station_words import alike, stem, words_of
 
@@ -18,8 +19,9 @@ Colour = Tuple[int, int, int]
 #: весь экран втрое прожорливее самого яркого из её собственных эффектов (замер 25.12: «Нян Кот» 0,82, белый 3,0).
 LOAD_MAX = 0.8
 
-_NO_CLOCK = "clock {\n  enabled = 0\n}\n"
+NO_CLOCK = "clock {\n  enabled = 0\n}\n"
 _DOT = 'sprite {name} {{\n  bitmap """\n  #\n  """\n}}\n'
+DOT = _DOT.format(name="dot")
 
 
 def load(frame: bytes) -> float:
@@ -27,23 +29,28 @@ def load(frame: bytes) -> float:
     return 3 * sum(frame) / (255 * len(frame)) if frame else 0.0
 
 
-def _layer(name: str, use: str, *lines: str) -> str:
+def layer(name: str, use: str, *lines: str) -> str:
     return "\n  ".join((f"layer {name} {{", f"use {use}", *lines)) + "\n}\n"
+
+
+def sprite(name: str, *rows: str) -> str:
+    """Форма без палитры: ``#`` красит цвет слоя."""
+    return f'sprite {name} {{\n  bitmap """\n' + "".join(f"  {row}\n" for row in rows) + '  """\n}\n'
 
 
 def fill(rgb: Colour) -> str:
     """Весь экран одним цветом. Слишком прожорливый цвет — тусклее, но тот же."""
     share = min(1.0, LOAD_MAX * 255 / max(1, sum(rgb)))
     red, green, blue = (round(part * share) for part in rgb)
-    return (f'effect "colour"\n\n{_NO_CLOCK}\n' + _DOT.format(name="dot")
-            + _layer("all", "dot", f"color rgb({red}, {green}, {blue})", "scale = 32"))
+    return (f'effect "colour"\n\n{NO_CLOCK}\n' + _DOT.format(name="dot")
+            + layer("all", "dot", f"color rgb({red}, {green}, {blue})", "scale = 32"))
 
 
 def limited(source: str, share: float) -> str:
     """Та же картинка, приглушённая: ``share`` от прежней яркости. Приглушённую можно приглушить ещё раз."""
     grey, name = round(255 * share), f"igor_limit{source.count('layer igor_limit')}"
     return (source.rstrip() + "\n\n" + _DOT.format(name=name)
-            + _layer(name, name, f"color rgb({grey}, {grey}, {grey})", "scale = 32", "blend = multiply", "z = 99"))
+            + layer(name, name, f"color rgb({grey}, {grey}, {grey})", "scale = 32", "blend = multiply", "z = 99"))
 
 
 # ------------------------------------------------------------------ надпись
@@ -56,14 +63,18 @@ ROUND, TEXT_MAX = 8, 48
 _INK = "color rgb(255, 120, 20)"
 
 
+def lettered(text: str) -> str:
+    """Те же слова буквами лампы; чего в её шрифте нет — пропущено."""
+    return " ".join("".join(sign for sign in text.upper().translate(_ALIKE) if sign in _SIGNS).split())
+
+
 def ticker(text: str) -> str:
     """Надпись вокруг лампы. Короткая медленно поворачивается вся, длинная бежит. Писать нечего — пусто."""
-    known = "".join(sign for sign in text.upper().translate(_ALIKE) if sign in _SIGNS)
-    line = " ".join(known.split())[:TEXT_MAX].rstrip()
-    head = f'effect "text"\n\n{_NO_CLOCK}\n'
+    line = lettered(text)[:TEXT_MAX].rstrip()
+    head = f'effect "text"\n\n{NO_CLOCK}\n'
     if len(line) <= ROUND:
         big = 2 if len(line) <= ROUND // 2 else 1
-        return line and head + f'text words "{line}"\n' + _layer("words", "words", _INK, "x = -t * 6",
+        return line and head + f'text words "{line}"\n' + layer("words", "words", _INK, "x = -t * 6",
                                                                  f"y = {8 - 3 * big}", f"scale = {big}")
     # Лампа круглая: целиком длинная строка налезла бы сама на себя. Буквы идут по одной и видны только на круге
     letters = {sign: f"sign{number}" for number, sign in enumerate(sorted(set(line) - {" "}))}
@@ -72,7 +83,7 @@ def ticker(text: str) -> str:
     for place, sign in enumerate(line):
         if sign != " ":
             where = f"32 + {4 * place} - fmod(t * 7, {around})"
-            parts.append(_layer(f"at{place}", letters[sign], _INK, f"x = {where}", "y = 5",
+            parts.append(layer(f"at{place}", letters[sign], _INK, f"x = {where}", "y = 5",
                                 f"visible = step(0, {where}) * step({where}, 28)"))
     return head + "".join(parts)
 
@@ -161,18 +172,49 @@ def keep_picture(folder: Path, name: str, asked: str, source: str) -> None:
 # ------------------------------------------------------------------ фигурки
 
 
-class Figure(NamedTuple):
-    """Строка ``assets/lamp/figures.txt``: имя для модели, имена для человека, цвета букв A, B, … и ряды точек."""
+class Drawing(NamedTuple):
+    """Рисунок точками: цвета букв A, B, … и ряды. ``.`` — пусто, ``o`` — глаз, ``x`` — прорезь: рот, окно."""
 
-    slug: str
-    names: list
     colours: list
     rows: list
 
 
+class Figure(NamedTuple):
+    """Строка ``assets/lamp/figures.txt``: имя для модели, имена для человека и рисунки от мелкого к крупному. У флагов
+    рисунок один."""
+
+    slug: str
+    names: list
+    sizes: list
+
+    @property
+    def small(self) -> Drawing:
+        """Для сценки: двое таких умещаются с одной стороны лампы."""
+        return self.sizes[1 if len(self.sizes) > 2 else 0]
+
+    @property
+    def big(self) -> Drawing:
+        return self.sizes[-1]
+
+
 def _figure(line: str) -> Figure:
-    slug, names, colours, rows = line.rstrip("\n").split("|")
-    return Figure(slug, names.split(","), [tuple(bytes.fromhex(colour)) for colour in colours.split()], rows.split("/"))
+    slug, names, *drawings = line.rstrip("\n").split("|")
+    return Figure(slug, names.split(","), [
+        Drawing([tuple(bytes.fromhex(colour)) for colour in colours.split()], rows.split("/"))
+        for colours, rows in zip(drawings[::2], drawings[1::2])])
+
+
+@lru_cache(maxsize=32)
+def figure_by_slug(book: Path, slug: str) -> Optional[Figure]:
+    """Фигурка по имени для модели."""
+    with book.open(encoding="utf-8") as lines:
+        return next((_figure(line) for line in lines if line.startswith(f"{slug}|")), None)
+
+
+def fitting(figure: Figure, width: int, height: int) -> Drawing:
+    """Самый крупный рисунок, который вместе с каймой умещается; не умещается ни один — самый мелкий."""
+    return next((drawing for drawing in reversed(figure.sizes)
+                 if len(drawing.rows[0]) + 2 <= width + 1 and len(drawing.rows) + 1 <= height), figure.sizes[0])
 
 
 def figures(book: Path):
@@ -184,7 +226,7 @@ def figures(book: Path):
 #: О какой картинке речь, эти слова не говорят: «большого дракона», «две красивые ракеты», «картинку с морем».
 _NOT_NAMES = {stem(word) for word in words_of(
     "большой маленький огромный красивый милый смешной забавный веселый мне нам один два две три много с со про "
-    "картинка эффект анимация рисунок рисунка")}
+    "картинка эффект анимация рисунок рисунка так там тут чтобы чтоб который это он она они его ее их")}
 
 
 def _bare(what: str) -> list:
@@ -240,51 +282,191 @@ def figures_in(book: Path, what: str) -> list:
     return [named[first] for first in sorted(named)]
 
 
-def _declared(figure: Figure) -> str:
-    """Палитра и рисунок фигурки на языке лампы. Для модели она ``fig_dragon``."""
-    colours = "".join(f"  {chr(65 + place)} = rgb({red}, {green}, {blue})\n"
-                      for place, (red, green, blue) in enumerate(figure.colours))
-    name, dots = f"fig_{figure.slug}", "".join(f"  {row}\n" for row in figure.rows)
-    return f'palette {name} {{\n{colours}}}\nsprite {name} palette {name} {{\n  bitmap """\n{dots}  """\n}}\n'
+#: Каким цветом фигурку можно попросить: слово в её имени для модели и сам цвет на диодах.
+PAINTS = {
+    "red": (255, 0, 0), "orange": (255, 80, 0), "yellow": (255, 170, 0), "gold": (255, 130, 10),
+    "green": (0, 200, 20), "cyan": (0, 190, 170), "blue": (0, 70, 255), "purple": (130, 0, 255),
+    "pink": (255, 50, 120), "brown": (120, 50, 10), "white": (165, 170, 185), "gray": (80, 85, 100),
+    "black": (30, 38, 90),
+}
+#: Фигурка в программе: ``use fig_cat`` — мелкая, ``use big_cat`` — крупная.
+_USED = re.compile(r"\buse[ \t]+((fig|big)_(\w+))")
+_LAYER = re.compile(r"\blayer\s+\w+\s*\{[^}]*\}")
+#: Живые моргают сами: раз в четыре секунды, на пятую долю секунды.
+BLINK = "frame = step(0.95, fract(t * 0.23))"
+
+
+def _repainted(drawing: Drawing, paint: Colour) -> Drawing:
+    """Та же фигурка другого цвета: меняется тот, которого в ней больше всего, с его оттенками. Синему трактору колёса и
+    стёкла остаются прежние."""
+    dots = "".join(drawing.rows)
+    kinds = [_hue(colour) for colour in drawing.colours]
+    amount: dict = {}
+    for place, kind in enumerate(kinds):
+        amount[kind] = amount.get(kind, 0) + dots.count(chr(65 + place))
+    # Соседние оттенки — один цвет: рыжий кот написан и оранжевым, и жёлтым
+    main = max(amount, key=lambda kind: sum(count for other, count in amount.items() if _akin(kind, other)))
+    top = max(max(colour) for colour, kind in zip(drawing.colours, kinds) if _akin(main, kind))
+    return drawing._replace(colours=[
+        tuple(round(part * max(colour) / top) for part in paint) if _akin(main, kind) else colour
+        for colour, kind in zip(drawing.colours, kinds)])
+
+
+def _hue(colour: Colour) -> Optional[int]:
+    """Оттенок по кругу, 0–11; у серого и белого его нет."""
+    most, least = max(colour), min(colour)
+    if most - least < 0.3 * most or not most:
+        return None
+    red, green, blue = colour
+    turn = ((green - blue) / (most - least) % 6 if most == red else (blue - red) / (most - least) + 2 if most == green
+            else (red - green) / (most - least) + 4)
+    return round(2 * turn) % 12
+
+
+def _akin(one: Optional[int], other: Optional[int]) -> bool:
+    if one is None or other is None:
+        return one is other
+    return min((one - other) % 12, (other - one) % 12) <= 1
+
+
+def _rimmed(rows: list) -> list:
+    """Чёрная кайма вокруг рисунка, чтобы с фоном он не сливался. Снизу её нет: на земле фигурка стоит вплотную."""
+    wide = ["." * (len(rows[0]) + 2), *(f".{row}." for row in rows)]
+
+    def rim(top: int, left: int) -> bool:
+        return any(dot != "." for row in wide[max(0, top - 1):top + 2] for dot in row[max(0, left - 1):left + 2])
+
+    return ["".join("x" if dot == "." and rim(top, left) else dot for left, dot in enumerate(row))
+            for top, row in enumerate(wide)]
+
+
+def smaller(drawing: Drawing) -> Drawing:
+    """Тот же рисунок без крайних точек: на точку меньше с каждой стороны."""
+    wide = ["." * (len(drawing.rows[0]) + 2), *(f".{row}." for row in drawing.rows), "." * (len(drawing.rows[0]) + 2)]
+
+    def edge(top: int, left: int) -> bool:
+        return "." in (wide[top - 1][left], wide[top + 1][left], wide[top][left - 1], wide[top][left + 1])
+
+    inner = ["".join("." if edge(top, left) else wide[top][left] for left in range(1, len(wide[0]) - 1))
+             for top in range(1, len(wide) - 1)]
+    rows = [row for row in inner if set(row) != {"."}]
+    if not rows:
+        return drawing
+    left = min(len(row) - len(row.lstrip(".")) for row in rows)
+    right = max(len(row.rstrip(".")) for row in rows)
+    return drawing._replace(rows=[row[left:right] for row in rows])
+
+
+def shine(drawing: Drawing, paint: str = "") -> str:
+    """Каким цветом светится рисунок: «255, 120, 0». Самый сочный из заметных."""
+    if paint:
+        return ", ".join(map(str, PAINTS[paint]))
+    dots = "".join(drawing.rows)
+    seen = {colour: dots.count(chr(65 + place)) for place, colour in enumerate(drawing.colours)}
+    return ", ".join(map(str, max(seen, key=lambda colour: (max(colour) - min(colour) + 1) * seen[colour])))
+
+
+def _closed(rows: list) -> list:
+    """Тот же рисунок с закрытыми глазами: на их месте — то, что вокруг."""
+    def lid(top: int, left: int) -> str:
+        near = "".join(row[max(0, left - 1):left + 2] for row in rows[max(0, top - 1):top + 2])
+        skin = [dot for dot in near if dot.isupper()]
+        return max(skin, key=skin.count) if skin else "x"
+
+    return ["".join(lid(top, left) if dot == "o" else dot for left, dot in enumerate(row))
+            for top, row in enumerate(rows)]
+
+
+def declared(name: str, drawing: Drawing, right: bool = False, paint: str = "") -> str:
+    """Палитра и рисунок фигурки на языке лампы. ``right`` — лицом вправо: нарисованы все лицом влево."""
+    drawing = _repainted(drawing, PAINTS[paint]) if paint else drawing
+    rows = _rimmed([row[::-1] for row in drawing.rows] if right else drawing.rows)
+    colours = [(chr(65 + place), colour) for place, colour in enumerate(drawing.colours)]
+    colours += [(dot, (0, 0, 0)) for dot in "ox" if any(dot in row for row in rows)]
+    palette = "".join(f"  {letter} = rgb({red}, {green}, {blue})\n" for letter, (red, green, blue) in colours)
+
+    def bitmap(dots: list) -> str:
+        return 'bitmap """\n' + "".join(f"  {row}\n" for row in dots) + '  """\n'
+
+    drawn = bitmap(rows)
+    if any("o" in row for row in rows):
+        drawn = f"frame open {{\n  {drawn}  }}\n  frame shut {{\n  {bitmap(_closed(rows))}  }}\n"
+    return f"palette {name} {{\n{palette}}}\nsprite {name} palette {name} {{\n  {drawn}}}\n"
+
+
+def _ways(size: str, rest: str) -> Iterator[tuple]:
+    """Как прочесть имя фигурки из программы: ``big_cat_blue_right`` → (cat, крупная, лицом вправо, blue). Сначала —
+    целиком: есть и ``backhand_index_pointing_right``."""
+    for right in (False, True):
+        slug = rest[:-len("_right")] if right else rest
+        if right and not rest.endswith("_right"):
+            return
+        yield slug, size == "big", right, ""
+        plain, _, paint = slug.rpartition("_")
+        if plain and paint in PAINTS:
+            yield plain, size == "big", right, paint
 
 
 def equipped(source: str, book: Path) -> str:
-    """Программа модели вместе с фигурками, которые она взяла из набора."""
-    wanted = {name for name in re.findall(r"\buse\s+fig_(\w+)", source) if f"sprite fig_{name} " not in source}
-    ready = (_declared(figure) for figure in figures(book) if figure.slug in wanted) if wanted else ()
-    return "\n".join([source, *ready])
+    """Программа модели вместе с фигурками, которые она взяла из набора. Живые в ней моргают."""
+    wanted = {name: list(_ways(size, rest)) for name, size, rest in _USED.findall(source)
+              if f"sprite {name} " not in source}
+    slugs = {slug for ways in wanted.values() for slug, *_ in ways}
+    found = {figure.slug: figure for figure in figures(book) if figure.slug in slugs} if slugs else {}
+    ready = {}
+    for name, ways in wanted.items():
+        way = next((way for way in ways if way[0] in found), None)
+        if way:
+            slug, big, right, paint = way
+            ready[name] = declared(name, found[slug].big if big else found[slug].small, right, paint)
+    alive = {name for name, text in ready.items() if "frame shut" in text}
+
+    def awake(layer: re.Match) -> str:
+        used = _USED.search(layer[0])
+        if not used or used[1] not in alive or re.search(r"^\s*frame\s*=", layer[0], re.M):
+            return layer[0]
+        return layer[0].replace(used[0], f"{used[0]}\n  {BLINK}", 1)
+
+    return "\n".join([_LAYER.sub(awake, source), *ready.values()])
+
+
+def boxed(drawing: Drawing) -> str:
+    """Размер фигурки вместе с каймой, как его видит модель: «16×15»."""
+    return f"{len(drawing.rows[0]) + 2}×{len(drawing.rows) + 1}"
 
 
 def figure_show(figure: Figure) -> str:
     """Фигурка на лампе: ходит по кругу, покачивается, вокруг — свет её цвета и искры."""
-    width, height = len(figure.rows[0]), len(figure.rows)
-    big = 2 if height <= 8 and width <= 10 else 1
-    copies = 2 if big * width <= 14 else 1
-    dots = "".join(figure.rows)
-    used = {rgb: dots.count(chr(65 + place)) for place, rgb in enumerate(figure.colours)}
+    drawing, name = figure.big, f"big_{figure.slug}"
+    width, height = len(drawing.rows[0]) + 2, len(drawing.rows) + 1
+    dots = "".join(drawing.rows)
+    used = {rgb: dots.count(chr(65 + place)) for place, rgb in enumerate(drawing.colours)}
     colour = max(used, key=lambda rgb: (max(rgb) - min(rgb) + 1) * used[rgb])
     glow = ", ".join(str(part // 5) for part in colour)
     spark = ", ".join(str(min(255, part + 60)) for part in colour)
+    copies = 2 if width <= 16 else 1
     middle = 16 // copies
-    left, top = middle - big * width / 2, 8 - big * height / 2
-    return (f'effect "figure"\n\n{_NO_CLOCK}\n' + _declared(figure) + _DOT.format(name="dot")
-            + _layer("glow", "dot", "scale = 32", f"color rgb({glow})", "z = -2",
+    left, top = middle - width / 2, max(0.0, (16 - height) / 2)
+    sway = min(0.8, top) if top else 0
+    alive = f"\n  {BLINK}" if "o" in dots else ""
+    return (f'effect "figure"\n\n{NO_CLOCK}\n' + declared(name, drawing) + _DOT.format(name="dot")
+            + layer("glow", "dot", "scale = 32", f"color rgb({glow})", "z = -2",
                      f"alpha = clamp(0.2 + 0.4 * cos((x - {middle} + t * 1.5) / 16 * pi * {copies})"
                      " + 0.3 * noise(nx * 6, ny * 3, t * 0.4), 0, 1)")
             + "for k = 0; k < 8; k = k + 1 {\n"
-            + _layer("spark", "dot", "x = fmod(k * 13 + 5, 32)", "y = fmod(k * 7 + 2, 16)", f"color rgb({spark})",
+            + layer("spark", "dot", "x = fmod(k * 13 + 5, 32)", "y = fmod(k * 7 + 2, 16)", f"color rgb({spark})",
                      "alpha = pow(max(0, sin(t * 1.3 + k * 2.1)), 6)", "z = -1")
             + f"}}\nfor k = 0; k < {copies}; k = k + 1 {{\n"
-            + _layer("figure", f"fig_{figure.slug}", f"scale = {big}", f"x = {left:g} + k * 16 - t * 1.5",
-                     f"y = {top:g} + sin(t * 1.6 + k * 2) * 0.8")
+            + layer("figure", name + alive, f"x = {left:g} + k * 16 - t * 1.5",
+                     f"y = {top:g} + sin(t * 1.6 + k * 2) * {sway:g}")
             + "}\n")
 
 
 # ------------------------------------------------------------------ картинка от модели
 
 
-#: Картинки из комплекта — образцы: герой с кадрами, сценка по кругу и сценка из готовых фигурок.
-_SAMPLES = ("kotik.lux", "more.lux", "les.lux")
+#: Картинки из комплекта — образцы: действие, бой светом, сценка, вид без фигурок и свой герой.
+_SAMPLES = ("tramplin.lux", "drakon.lux", "zakat.lux", "groza.lux", "kolobok.lux")
 
 
 def painter(folder: Path) -> str:
@@ -293,10 +475,9 @@ def painter(folder: Path) -> str:
     return "\n\n".join([(folder / "painter.txt").read_text(encoding="utf-8").strip(), *samples])
 
 
-def order_for(what: str, ready: list) -> str:
-    """Просьба модели вместе с фигурками, которые к ней подходят."""
-    hints = [f"{figure.names[0]} — fig_{figure.slug}, {len(figure.rows[0])}×{len(figure.rows)}" for figure in ready]
-    return f"Нарисуй: {what}." + (f"\nГотовые фигурки к этой просьбе: {'; '.join(hints)}. Рисуй ими." if ready else "")
+def order_for(what: str) -> str:
+    """Просьба художнику."""
+    return f"Нарисуй: {what}."
 
 
 def code_of(answer: str) -> str:
@@ -316,4 +497,4 @@ def title_in(source: str) -> str:
 def complaint(faults) -> str:
     """Жалобы лампы — модели, чтобы исправила."""
     places = [f"строка {fault.get('line')}, столбец {fault.get('column')}: {fault.get('message')}" for fault in faults]
-    return "Лампа не приняла программу. " + "; ".join(places) + ". Исправь и верни программу целиком."
+    return "Лампа не приняла программу. " + "; ".join(places) + "."
