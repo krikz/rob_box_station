@@ -425,7 +425,8 @@ def render_alarms(alarms) -> str:
         listed = '<p class="note">Звонит! <button name="say" value="стоп">Стоп</button></p>' + listed
     return f"""<h2>Таймеры, будильники, напоминания</h2><form method="post" action="/alarm">{listed}</form>
 <form method="post" action="/alarm"><label>Поставить <small>как сказал бы вслух: «разбуди по будням в семь тридцать»,
-«таймер на десять минут», «напомни завтра в три позвонить маме». Кнопку на колонке нажимать не надо</small>
+«разбуди в восемь калинкой», «таймер на десять минут», «напомни завтра в три позвонить маме». Кнопку на колонке нажимать
+не надо</small>
 <input name="say" autocomplete="off"></label><button type="submit">Поставить</button></form>"""
 
 

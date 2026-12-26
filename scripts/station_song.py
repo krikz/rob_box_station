@@ -21,7 +21,7 @@ from pathlib import Path
 import station_chimera
 from station_library import Library, open_library
 from station_tune import MAX_S, VOICES, Song, load_songs
-from station_words import TENS, UNITS, akin, words_of
+from station_words import TENS, UNITS, akin, alike, words_of
 
 #: Частота звука программы.
 RATE = 16000
@@ -43,6 +43,8 @@ _ANY = re.compile(r"\b(?:что|чего|какую|какое) (?:нибудь|
 _GENRES = {"колыбельная", "колыбельную", "lullaby"}
 #: Такая песня — к случаю: сама собой не выпадает.
 _OCCASION = "поздравительная"
+#: Какой песней будить, если её не назвали, и за сколько секунд она набирает полную громкость.
+_WAKING, RISE_S = "весёлая", 15.0
 
 
 def _bare(text: str) -> str:
@@ -105,6 +107,8 @@ class Render:
     def __init__(self, argv: list, order: str) -> None:
         #: последние слова программы: отчёт о счёте или причина сбоя
         self.report = ""
+        #: громкость сейчас: растёт до полной, если песню попросили начать тише (:meth:`rise`)
+        self._gain = 1.0
         self._proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         said: queue.Queue = queue.Queue()
         self._listener = threading.Thread(target=self._listen, args=(said,), daemon=True)
@@ -138,7 +142,22 @@ class Render:
         data = self._proc.stdout.read1(65536)
         if not data:
             self._listener.join(1.0)  # последние слова программы уже в трубе, а в ``report`` ещё могли не лечь
-        return data
+        return data if self._gain == 1.0 else self._quieter(data)
+
+    def rise(self, gain: float) -> None:
+        """Начать с этой громкости и прибавлять, пока не станет полной: песня будит, а не пугает."""
+        self._gain, self._step = gain, (1.0 - gain) / (2 * RATE * RISE_S)
+
+    def _quieter(self, data: bytes) -> bytes:
+        import audioop  # noqa: PLC0415  (в 3.12 ещё есть, как и в station_host)
+
+        data += self._proc.stdout.read(len(data) % 2)  # отсчёт мог прийти половиной
+        out = []
+        for start in range(0, len(data), RATE // 10):  # шаг — 50 мс: ступенек не слышно
+            piece = data[start:start + RATE // 10]
+            out.append(audioop.mul(piece, 2, self._gain))
+            self._gain = min(1.0, self._gain + len(piece) * self._step)
+        return b"".join(out)
 
     def stop(self) -> None:
         if self._proc.poll() is not None:
@@ -219,6 +238,25 @@ class Singer:
         if by and not own:  # «что-нибудь из Нирваны»
             return self.pick(mood, by) or self.pick("", by)
         return tune if tune in self.songs else self.pick(mood) or self.pick()
+
+    def meant(self, named: str) -> str:
+        """Песня по словам в любом падеже: «калинкой», «тихой ночью» — своя, «новогодней» — любая такая. Не понятно —
+        «»."""
+        words = words_of(named)
+        own = (key for key, song in self.songs.items()
+               if any(alike(words, words_of(name)) for name in (song.title, *song.names)))
+        return next(own, "") or self.pick(named)
+
+    def wake(self, key: str, gain: float) -> "tuple[str, Render]":
+        """Начать считать песню, которая будит: хором, с громкости ``gain`` и всё громче. Не назвали какую или её больше
+        нет (библиотеку сменили) — весёлая, и всякий раз другая."""
+        try:
+            self.song(key)
+        except ValueError:
+            key = self.pick(_WAKING) or self.pick()
+        title, render = self.sing(key, choir=True)
+        render.rise(gain)
+        return title, render
 
     def asked(self, text: str) -> "tuple | None":
         """Просьба, понятная без модели: «спой ёлочку хором», «что-нибудь новогоднее», «ещё раз» → заказ для

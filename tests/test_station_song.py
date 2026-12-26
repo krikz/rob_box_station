@@ -4,8 +4,10 @@
 в ``CHIMERA_LIVE``, в CI её собирает задача ``chimera-live``.
 """
 
+import array
 import asyncio
 import hashlib
+import io
 import itertools
 import json
 import os
@@ -283,6 +285,47 @@ def test_next_song_is_another_one(mood):
         heard.append(singer.pick(mood))
         singer.sing(heard[-1])
     assert all(one != other for one, other in zip(heard, heard[1:])) and len(set(heard)) > 2
+
+
+# ------------------------------------------------------------------ песня вместо будильника
+
+
+@pytest.mark.parametrize("named, key", [
+    ("калинкой", "kalinka"), ("ёлочкой", "yolochka"), ("коробейниками", "korobeiniki"), ("берёзой", "birch"),
+    ("чижиком-пыжиком", "chizhik"), ("братцем Яковом", "brother_jacob"), ("одой к радости", "ode_to_joy"),
+    ("Jingle Bells", "jingle_bells"), ("Катю", ""), ("на работу", ""), ("громко", "")])
+def test_song_named_in_any_case(named, key):
+    assert _Singer().meant(named) == key
+
+
+def test_song_that_wakes():
+    """Названная — она сама, хором и с тихого. Не назвали, или номера уже нет в новой библиотеке, — весёлая, и всякий
+    раз другая."""
+    singer = _Singer()
+    title, render = singer.wake("kalinka", 0.2)
+    assert title == "«Калинка» хором" and render._gain == 0.2
+    assert json.loads(singer.started[-1][1]) == json.loads(json.dumps(SONGS["kalinka"].order(choir=True)))
+    for key in ("*", "777"):
+        heard = [singer.wake(key, 0.5) and singer.last[0] for _ in range(20)]
+        assert all("весёлая" in SONGS[one].mood for one in heard) and len(set(heard)) > 1
+
+
+def test_song_that_wakes_grows_louder():
+    """Плавно и до полной громкости; кусок звука, порванный посреди отсчёта, её не ломает."""
+    pipe = io.BytesIO(array.array("h", [10000] * ss.RATE * 20).tobytes())
+    song = _Song()
+    stdout = types.SimpleNamespace(read1=lambda size: pipe.read(4001), read=pipe.read)
+    song._proc = types.SimpleNamespace(stdout=stdout)
+    song._listener = types.SimpleNamespace(join=lambda seconds: None)
+    song.rise(0.2)
+    wave = array.array("h", b"".join(iter(song.read, b"")))
+    assert len(wave) == ss.RATE * 20 and wave[0] == 2000
+    assert abs(wave[int(ss.RATE * ss.RISE_S / 2)] - 6000) < 100
+    assert set(wave[int(ss.RATE * (ss.RISE_S + 0.1)):]) == {10000}
+    assert max(later - sooner for sooner, later in zip(wave, wave[1:])) < 60  # ступеньки не слышно
+
+
+# ------------------------------------------------------------------ ещё раз
 
 
 @pytest.mark.parametrize("text, order", [

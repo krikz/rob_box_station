@@ -1513,7 +1513,7 @@ def make_stand(args: argparse.Namespace):
     stand.rbx_light = light
     if light:
         station_light.install_tool(stand, light)
-    stand.rbx_alarms = station_alarm.Alarms(BASE, log, lamp=light.known if light else lambda: False)
+    stand.rbx_alarms = station_alarm.Alarms(BASE, log, lamp=light.known if light else lambda: False, singer=singer)
     station_alarm.install_tool(stand, stand.rbx_alarms)
     log(f"ядро готово за {time.time() - t0:.1f} с (вейк: {', '.join(WAKE_WORDS)})")
     return chat, stand
@@ -2020,11 +2020,12 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     live.refresh_offline(delay=8.0)  # пока сеть есть — досинтезировать фразы на случай, когда её не будет
     alarms = getattr(live, "alarms", None)
     if alarms:
-        light = getattr(live, "light", None)
+        light, singer = getattr(live, "light", None), getattr(live, "singer", None)
         bell = station_bell.Bell(
             alarms, live, BASE / "alarm_lines", log, synth=voice.synth_pcm, loud=ring_volume,
             heard=lambda: not vad.idle, calling=lambda: bool(hfp and hfp.in_call),
-            dawn=lambda seconds: light and light.do(station_light.Order("dawn", str(seconds))))
+            dawn=lambda seconds: light and light.do(station_light.Order("dawn", str(seconds))),
+            sing=singer and singer.wake)
         asyncio.ensure_future(bell.run())
     try:
         while True:
