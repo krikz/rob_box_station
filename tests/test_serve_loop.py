@@ -289,6 +289,22 @@ def test_request_after_noise_is_heard(room):
     assert room.heard == ["Игорёк, который час?"]
 
 
+def test_breath_after_the_name_does_not_split_the_request(room):
+    """«Игорёк… включи музыку» с паузой в полсекунды: облако спрошено уже в ней, но верен ответ на целую фразу."""
+    room.hears = {"igorek": 0.97}
+    room.recognise = [("Игорёк", _nothing), ("Игорёк, включи музыку", _nothing)]
+    room.turn = [(["Включаю."], _nothing)]
+    room.mic.record(1.0, QUIET)
+    room.mic.record(0.6, LOUD)
+    room.mic.record(0.5, QUIET)
+    room.mic.phrase(1.2)
+
+    _serve(room)
+
+    assert room.heard == ["Игорёк, включи музыку"] and room.rushed == [True, True]
+    assert room.phrases[0] < 2 < room.phrases[1]  # с секундой тишины до имени
+
+
 def test_own_voice_after_an_answer_is_not_heard(room):
     """Ход со словами: в очереди микрофона голос самой колонки — он не фраза и в распознавание не идёт."""
     room.recognise = [("Игорёк, который час?", _nothing)]
@@ -335,7 +351,7 @@ def test_short_request_under_the_click_is_not_lost(room):
     _serve(room)
 
     assert room.heard == ["Игорёк", "Игорёк, Включи музыку"]
-    assert room.phrases[1] == pytest.approx(1.26, abs=0.04)  # та самая длина: щелчок длился бы 1,11 с
+    assert room.phrases[1] == pytest.approx(1.26 - 0.5, abs=0.04)  # та самая фраза; спрошена ещё в паузе
 
 
 @pytest.mark.parametrize("error, answer", [("", "heard"), ("offline", "no_net")])
