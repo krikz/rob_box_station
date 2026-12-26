@@ -1,22 +1,28 @@
-# Своё ухо колонки. Программа и веса лежат в комплекте готовыми (assets/kws): обновлятор кладёт файлы тега как есть,
-# собрать их на колонке нечем. Здесь проверяется, что лежит ровно то, что собирается из training/kws/kws_run.c, и что
-# настоящая программа с настоящими весами слышит имя чужими голосами и не слышит его в прочих звуках.
+# Своё ухо колонки. Программы и веса лежат в комплекте готовыми (assets/kws, assets/echo): обновлятор кладёт файлы тега
+# как есть, собрать их на колонке нечем. Здесь проверяется, что лежит ровно то, что собирается из исходников, что
+# настоящая программа с настоящими весами слышит имя чужими голосами и не слышит его в прочих звуках и что эхо своего
+# динамика вычитается, а голос человека остаётся.
 name: kws
 
 on:
   pull_request:
     paths:
       - ".github/workflows/kws.yml"
+      - "assets/echo/**"
       - "assets/kws/**"
       - "scripts/station_ear.py"
       - "scripts/station_name.py"
       - "tests/data/**"
+      - "tests/test_echo_program.py"
       - "tests/test_station_ear.py"
+      - "tools/echo/**"
       - "training/kws/**"
   push:
     branches: [main]
     paths:
+      - "assets/echo/**"
       - "assets/kws/**"
+      - "tools/echo/**"
       - "training/kws/**"
   workflow_dispatch:
 
@@ -39,16 +45,20 @@ jobs:
           python-version: "3.12"
 
       - name: Сборка для колонки и для этой машины
-        run: bash training/kws/build_kws.sh
-
-      - name: В комплекте — эта же программа
         run: |
-          sha256sum training/kws/out/kws_run.aarch64 assets/kws/kws_run
-          cmp training/kws/out/kws_run.aarch64 assets/kws/kws_run
+          bash training/kws/build_kws.sh
+          bash tools/echo/build.sh
 
-      - name: Имя и шум настоящей программой
+      - name: В комплекте — эти же программы
+        run: |
+          sha256sum training/kws/out/kws_run.aarch64 assets/kws/kws_run tools/echo/out/echo.aarch64 assets/echo/echo
+          cmp training/kws/out/kws_run.aarch64 assets/kws/kws_run
+          cmp tools/echo/out/echo.aarch64 assets/echo/echo
+
+      - name: Имя, шум и своё эхо настоящими программами
         env:
           KWS_RUN: ${{ github.workspace }}/training/kws/out/kws_run.x86_64
+          ECHO_RUN: ${{ github.workspace }}/tools/echo/out/echo.x86_64
         run: |
           python -m pip install --quiet "pytest>=8,<10"
-          python -m pytest tests/test_station_ear.py -q -rs
+          python -m pytest tests/test_station_ear.py tests/test_echo_program.py -q -rs
