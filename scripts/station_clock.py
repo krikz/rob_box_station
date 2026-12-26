@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import random
+import time
 from datetime import datetime, timedelta
 
 from station_alarm import YEAR
@@ -30,6 +31,34 @@ _DAY = ("{0} {1}.", "{0} — {1}.")
 _WAS = ("был", "был", "была", "был", "была", "была", "было")
 _UNKNOWN = ("Не знаю: время я сверяю по интернету, а он ещё не ответил.",
             "Часы у меня ещё не сверены: жду интернета.")
+
+
+class TalkClock:
+    """Часы беседы для ядра: когда звучала фраза, знает микрофон.
+
+    У стенда ядра часы марафона: фраза и пауза двигают их, а час тишины — нет. На колонке они стояли, пока с ней не
+    говорят (26.12): сказанное рядом восемь минут назад было «полторы минуты назад», и на голое «Игорёк» она отвечала
+    на него; разговор, законченный вечером, утром продолжался с того же места."""
+
+    def __init__(self) -> None:
+        self._now, self._ended = time.time(), None
+
+    def now(self) -> float:
+        return self._now
+
+    def wall(self) -> datetime:
+        return datetime.now().astimezone()
+
+    def phrase(self, began: float, ended: float) -> None:
+        """Следующая фраза звучала с ``began`` до ``ended``."""
+        self._now, self._ended = began, ended
+
+    def advance(self, seconds: float) -> float:
+        """Шаг модели времени ядра. Первый после :meth:`phrase` — сама фраза, и когда она кончилась, уже известно."""
+        if seconds > 0:
+            self._now = self._now + seconds if self._ended is None else self._ended
+            self._ended = None
+        return self._now
 
 
 class Clock:

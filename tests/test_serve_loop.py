@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_alarm  # noqa: E402
 import station_bell  # noqa: E402
 import station_bt  # noqa: E402
+import station_clock  # noqa: E402
 import station_ear  # noqa: E402
 import station_hearing  # noqa: E402
 import station_host as sh  # noqa: E402
@@ -29,6 +30,7 @@ import station_update  # noqa: E402
 QUIET, LOUD = 20, 3000  # уровень кадра: комната и голос рядом с колонкой
 NOISE = 340  # шум, который VAD ещё берёт за фразу: медиана пика у 65 ложных «имён» на записях колонки 23.12 — 344
 CLICK = (1070, 324, 63, 598, 270, 202)  # свой щелчок «услышал», каким его пишет микрофон колонки: замер 23.12
+NOT_TO_US: list = []  # итог хода над фразой без имени
 
 
 class _TapeOver(Exception):
@@ -202,6 +204,8 @@ class _Room:
         self.phrases: list = []  # длина каждой фразы, ушедшей в распознавание, с
         self.rushed: list = []  # какие из них колонке спешно: спросить оба облака сразу
         self.heard: list = []  # текст каждого хода
+        self.times: list = []  # когда звучала фраза каждого хода: начало и конец
+        self.forgotten: list = []  # до какого времени сказанное не колонке — уже не просьба
 
     def hear(self, pcm: bytes, rush: bool) -> station_stt.Heard:
         self.phrases.append(len(pcm) / 2 / sh.RATE)
@@ -210,11 +214,12 @@ class _Room:
         meanwhile()
         return station_stt.Heard(text, "yandex", self.error)
 
-    async def take_turn(self, text: str, voice: str, source: str) -> types.SimpleNamespace:
+    async def take_turn(self, text: str, voice: str, source: str, gap_s: float) -> types.SimpleNamespace:
         self.heard.append(text)
+        self.times.append((self.stand.clock.advance(gap_s), self.stand.clock.advance(len(text) / 14)))
         said, meanwhile = self.turn.pop(0)
         meanwhile()
-        return types.SimpleNamespace(addressed=True, said=said, reason="", log="")
+        return types.SimpleNamespace(addressed=said is not NOT_TO_US, said=said, reason="no_wake", log="")
 
 
 def _nothing() -> None:
@@ -257,7 +262,8 @@ def room(monkeypatch, tmp_path) -> _Room:
     log = types.SimpleNamespace(window=lambda: [], tokens=lambda: 0)
     room.alarms = station_alarm.Alarms(tmp_path, _nothing_said)
     stand = types.SimpleNamespace(rbx_reporter=None, rbx_alarms=room.alarms, engine=types.SimpleNamespace(log=log),
-                                  hear=room.take_turn, close=_nothing, rbx_lines=[])
+                                  hear=room.take_turn, close=_nothing, rbx_lines=[], clock=station_clock.TalkClock(),
+                                  backlog=types.SimpleNamespace(note_addressed=room.forgotten.append))
     room.stand = stand
     chat = types.SimpleNamespace(CONSOLE_VOICE="console", SOURCE_VOICE="voice")
 
@@ -321,6 +327,49 @@ def test_request_that_outlasts_the_nameless_turn_is_not_cut(room):
 
     assert room.heard == ["Игорёк", "Игорёк, Мой любимый цвет зелёный"]
     assert room.phrases[1] >= 2.4
+
+
+@pytest.mark.parametrize("silence, before", [(1.2, False), (30.0, True)], ids=["говорят дальше", "замолчали"])
+def test_name_after_a_talk_waits_for_the_request(room, monkeypatch, silence, before):
+    """Рядом говорили, потом «Игорёк…». Скажут дальше — просьба это, а не обрывок разговора (26.12 на него колонка и
+    отвечала, а подкаст, о котором её попросили, пропал). Замолчали — просьбу сказали до имени."""
+    monkeypatch.setattr(sh, "NAME_PAUSE_S", 0.3)
+
+    def name() -> None:
+        room.mic.record(silence, QUIET)
+        if not before:
+            room.mic.phrase(1.8)
+
+    room.recognise = [("Который час", _nothing), ("Игорёк", name), ("Включи подкаст", _nothing)]
+    room.turn = [(NOT_TO_US, _nothing), ([], _nothing), (["Включаю."], _nothing)]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.5)
+    called = room.mic.phrase(0.6) + sh.END_SILENCE_S
+
+    _serve(room)
+
+    assert room.heard == ["Который час", "Игорёк"] + ([] if before else ["Игорёк, Включи подкаст"])
+    assert room.forgotten == [pytest.approx(called - (sh.BEFORE_NAME_S if before else 0), abs=0.1)]
+
+
+def test_name_long_after_a_talk_is_only_a_name(room, monkeypatch):
+    """Говорили минуту назад — не о том и речь: просьбы ждём сразу, без паузы."""
+    monkeypatch.setattr(sh, "NAME_PAUSE_S", 60.0)  # ждал бы — лента встала бы
+    room.recognise = [("Купи молока", _nothing), ("Игорёк", _nothing), ("Включи музыку", _nothing)]
+    room.turn = [(NOT_TO_US, _nothing), ([], _nothing), (["Включаю."], _nothing)]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.5)
+    room.mic.record(60.0, QUIET)
+    called = room.mic.phrase(0.6) + sh.END_SILENCE_S
+    asked = room.mic.record(1.5, LOUD)
+    room.mic.record(1.0, QUIET)
+
+    _serve(room)
+
+    assert room.heard == ["Купи молока", "Игорёк", "Игорёк, Включи музыку"]
+    assert room.forgotten == [pytest.approx(called, abs=0.1)]
+    began, ended = room.times[2]  # ядру — когда просьба звучала на самом деле
+    assert ended == pytest.approx(asked + sh.END_SILENCE_S, abs=0.1) and began == pytest.approx(asked - 1.5, abs=0.2)
 
 
 def test_request_after_noise_is_heard(room):

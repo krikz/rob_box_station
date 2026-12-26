@@ -39,9 +39,10 @@ def loudest(heard: dict) -> str:
     return f"{word} {heard[word]:.2f}" if word else ""
 
 
-def loud(pcm: bytes) -> bool:
-    """Начало фразы громче шума комнаты (:data:`LOUD_PEAK`): верить своему уху, когда облако слов не нашло."""
-    return audioop.max(pcm[: int(RATE * HEAD_S) * 2], 2) >= LOUD_PEAK
+def loud(pcm: bytes, peak: int = LOUD_PEAK) -> bool:
+    """Начало фразы громче шума комнаты: верить своему уху, когда облако слов не нашло. ``peak`` — пик, тише которого
+    шум: после заводской обработки он другой (``station_hearing.Levels``)."""
+    return audioop.max(pcm[: int(RATE * HEAD_S) * 2], 2) >= peak
 
 
 def words_of(text: str) -> list:
@@ -57,6 +58,12 @@ def in_text(text: str, wake_words: Iterable[str]) -> str:
     if words[0] in wake:
         return "start"
     return "inside" if set(words) & wake else "none"
+
+
+def alone(text: str, wake_words: Iterable[str]) -> bool:
+    """В тексте одно имя, хоть и не раз: «Игорёк, Игорёк»."""
+    words = words_of(text)
+    return bool(words) and set(words) <= set(wake_words)
 
 
 def called(text: str, wake_words: list, name: float, log: Callable[[str], None]) -> str:

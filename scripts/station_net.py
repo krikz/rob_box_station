@@ -2,16 +2,89 @@
 
 Вопрос колонке — три облака подряд: распознавание, модель, голос. Новое соединение с каждым — имя, TCP, TLS — стоит
 0,13–0,18 с (замер 26.12 на колонке), а библиотеки рвут его через пять секунд тишины: платил каждый вопрос.
+Адрес облака помнится (:class:`Names`): перестал роутер отвечать на имена — разговор не кончается.
 """
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
+import socket
+import threading
 import time
-from typing import Iterable
+from typing import Callable, Iterable
 
 #: Столько соединение живёт без дела, с. Сами облака не рвут его и дольше: Яндекс — где-то между 100 и 150 с,
 #: DeepSeek и MiniMax держали все 150 (замер 26.12).
 KEEP_S = 100.0
+#: Столько ждём, по какому адресу облако сейчас, если прежний адрес известен, с. Обычно ответ — за 0,02 с.
+ASK_S = 1.5
+
+
+class Names:
+    """Адреса по именам: молчат или отвечают отказом — годится прежний адрес.
+
+    26.12 в 19:17–19:22 роутер то и дело не отвечал, где ``api.minimax.io``: каждый такой вопрос ждал десять секунд,
+    колонка сдалась на 45-й и сказала «нет интернета». Сами облака всё это время работали."""
+
+    def __init__(self, ask: Callable, log: Callable[[str], None]) -> None:
+        """``ask`` — настоящий ``socket.getaddrinfo``."""
+        self._ask, self._log = ask, log
+        self._known: dict = {}
+        self._asking: dict = {}  # о ком спросили и ещё ждём: второй раз о том же не спрашиваем
+        self._silent: set = set()  # о ком не отвечают
+
+    def __call__(self, host, port, family=0, type=0, proto=0, flags=0) -> list:  # noqa: A002  (имена — как у socket)
+        what = (host, port, family, type, proto, flags)
+        if what not in self._known:
+            self._known[what] = self._ask(*what)
+        elif what not in self._asking:
+            asked = self._asking[what] = threading.Event()
+            threading.Thread(target=self._refresh, args=(what, asked), daemon=True).start()
+            if not asked.wait(ASK_S):
+                self._note(host, silent=True)
+        return self._known[what]
+
+    def _refresh(self, what: tuple, asked: threading.Event) -> None:
+        try:
+            self._known[what] = self._ask(*what)
+            self._note(what[0], silent=False)
+        except OSError:
+            self._note(what[0], silent=True)
+        finally:
+            self._asking.pop(what, None)
+            asked.set()
+
+    def _note(self, host, silent: bool) -> None:
+        """В журнал — когда об имени перестали отвечать и когда ответили снова, а не о каждом вопросе."""
+        if silent != (host in self._silent):
+            (self._silent.add if silent else self._silent.discard)(host)
+            self._log(f"🌐 {host}: " + ("адрес не говорят — беру прежний" if silent else "адрес снова говорят"))
+
+
+def remember_names(log: Callable[[str], None]) -> None:
+    """Всё, что открывает соединения в этом процессе, узнаёт адреса через :class:`Names`."""
+    if not isinstance(socket.getaddrinfo, Names):
+        socket.getaddrinfo = Names(socket.getaddrinfo, log)
+
+
+def online(clouds: Iterable[tuple] = (("stt.api.cloud.yandex.net", 443), ("api.deepseek.com", 443)),
+           within: float = 2.0) -> bool:
+    """Есть ли интернет: хоть одно облако берёт трубку. Об именах роутер отвечает и без интернета — из памяти."""
+    def reached(cloud: tuple) -> bool:
+        try:
+            socket.create_connection(cloud, within).close()
+            return True
+        except OSError:
+            return False
+
+    pool = concurrent.futures.ThreadPoolExecutor(thread_name_prefix="online")
+    try:
+        calls = [pool.submit(reached, cloud) for cloud in clouds]
+        return any(call.result() for call in concurrent.futures.as_completed(calls, within))
+    except concurrent.futures.TimeoutError:
+        return False
+    finally:
+        pool.shutdown(wait=False)
 
 
 def steady(kind: str, timeout):

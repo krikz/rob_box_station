@@ -50,6 +50,7 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 base = Path(os.environ["RBX_BASE"])
@@ -122,18 +123,19 @@ stand.rbx_light.answer = lambda order: f"{order.do}: {order.what}"  # лампа
 stand.rbx_player.answer = lambda order: f"{order.do} {order.kind}: {order.what}"  # и проигрыватель
 
 
-async def turn(text, steps):
-    # Одна реплика человека и ответы модели по шагам; возвращает то, что видно снаружи.
+async def turn(text, steps, ended=0.0):
+    # Одна реплика человека (кончилась в ``ended``) и ответы модели по шагам; возвращает то, что видно снаружи.
     script[:] = steps
     del asked[:]
     before, stand.rbx_asked = len(lines), False
     del stand.tools.calls[:]  # журнал исполненных тулов стенда — с чистого листа, чтобы видеть только этот ход
     sh.remember_heard(text)  # как цикл serve перед ходом
-    result = await stand.hear(text, chat.CONSOLE_VOICE, source=chat.SOURCE_VOICE)
+    result = await sh.take_turn(stand, chat, text, ended, 1.0)
     await asyncio.sleep(0.05)  # фоновая задача звонка
     return {"addressed": bool(result.addressed), "said": list(result.said or ()), "model_calls": len(asked),
             "asks": stand.rbx_asked or stand.rbx_alarms.asking(),
             "offered": sorted(set(asked[0])) if asked else [], "unused_steps": len(script),
+            "window": len(stand.engine.log.window()), "asked": shown[-1] if asked else "",
             "executed": [name for name, _args in stand.tools.calls],  # кто бы ни позвал: модель или код ядра
             "host_log": lines[before:], "core_log": result.log}
 
@@ -191,6 +193,16 @@ async def turns():
             clip.unlink()  # комплект без одного клипа
         out["no_such_sound"] = await turn("Игорёк, изобрази слона", [
             ToolCall("c1", "creature_sound", {"creature": "слон"})])
+    # Час спустя: сказанное не колонке, потом одно имя — сразу, через четыре минуты и с просьбой вслед.
+    later = time.time() + 3600
+    heard = [ToolCall("c1", "command", {"speech": "Полдень."})]
+    out["aside"] = await turn("Который час в Токио", [], later)
+    out["name_after"] = await turn("Игорёк", list(heard), later + 3)
+    out["aside_again"] = await turn("Который час в Лондоне", [], later + 60)
+    out["name_much_later"] = await turn("Игорёк", [], later + 300)
+    out["aside_at_last"] = await turn("Который час в Риме", [], later + 400)
+    stand.backlog.note_addressed(later + 403)  # после имени говорят дальше — host.name_alone
+    out["name_before_request"] = await turn("Игорёк", [], later + 403)
     return out
 
 
@@ -225,6 +237,7 @@ report = {
         "session.snapshot.voice.applied": hasattr(stand.session.snapshot.voice, "applied"),
         "stand.hear": callable(getattr(stand, "hear", None)),
         "stand.tools.calls": isinstance(getattr(stand.tools, "calls", None), list),
+        "stand.clock": isinstance(stand.clock, sh.station_clock.TalkClock),
         "chat.CONSOLE_VOICE/SOURCE_VOICE": hasattr(chat, "CONSOLE_VOICE") and hasattr(chat, "SOURCE_VOICE"),
         "wake": list(stand.wake) == list(sh.WAKE_WORDS),
         "соединение модели открывается заранее": [url.rstrip("/") for _client, url in stand.rbx_lines]
@@ -351,6 +364,18 @@ def test_model_knows_what_the_code_has_answered(contract):
     question, answer, now = turn["shown"]
     assert question.endswith("который час") and answer == "Сейчас полдень." and now.endswith("а в Лондоне?")
     assert turn["said"] == ["Девять утра."]
+
+
+def test_talk_goes_by_real_time(contract):
+    """Часы стенда идут по модели марафона, и на колонке время стояло, пока с ней не говорят (26.12): голое имя отвечало
+    на сказанное рядом когда угодно, а вчерашний разговор продолжался утром."""
+    turns = contract["turns"]
+    assert not turns["aside"]["addressed"]
+    asked = _turn(contract, "name_after")
+    assert asked["model_calls"] == 1 and asked["said"] == ["Полдень."] and "Который час в Токио" in asked["asked"]
+    assert asked["window"] == 2  # прошлый разговор — час назад: окно начато заново
+    for name in ("name_much_later", "name_before_request"):
+        assert _turn(contract, name)["model_calls"] == 0 and turns[name]["said"] == [], name
 
 
 def test_model_is_not_asked_for_a_face(contract):

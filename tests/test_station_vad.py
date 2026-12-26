@@ -1,4 +1,5 @@
-"""Когда колонка начинает слушать фразу: на громкий голос — вместе с началом слова, на имя — и вполголоса.
+"""Когда колонка начинает слушать фразу и когда та кончилась: на громкий голос — вместе с началом слова, на имя — и
+вполголоса, и с другого конца комнаты.
 
 26.12, записи ``10.1.1.13``: голос хозяина — 150–300 RMS при пороге 150. Из 47 его обращений, сказанных на пятую часть
 тише, порог не заметил бы 13, а у четырёх из семи, которые облако не разобрало, начало записи срезано: «Чек», «Кошелёк».
@@ -10,6 +11,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import station_hearing  # noqa: E402
 import station_host as sh  # noqa: E402
 
 ROOM, QUIET, LOUD = 25, 110, 300  # комната, голос вполголоса (порог — 150) и обычный
@@ -22,9 +24,11 @@ class _Over(Exception):
 class _Tape:
     """Микрофон и ухо с одной ленты: куски ровной громкости; в куске «имя» ухо его слышит, как только оно сказано."""
 
-    def __init__(self, *parts) -> None:
+    levels = station_hearing.RAW
+
+    def __init__(self, *parts, before: tuple = (ROOM, 4.0)) -> None:
         self.frames, self.said, self.at = [], [], 0
-        for level, seconds, *name in ((ROOM, 4.0), *parts):  # порог опускается к шуму комнаты за секунды
+        for level, seconds, *name in (before, *parts):  # порог опускается к шуму комнаты за секунды
             self.frames += [level] * round(seconds / sh.FRAME_S)
             self.said += [len(self.frames)] if name else []
 
@@ -148,3 +152,38 @@ def test_name_after_the_beginning_does_not_vouch_for_the_first_word():
     """Имя нашлось далеко от начала — первое слово фразы им не было: исправлять в тексте нечего."""
     phrase, _ = _phrase(_Tape((LOUD, 3.0), (LOUD, 0.6, "имя"), (ROOM, 2.0)))
     assert phrase.named and phrase.heard["igorek"] == 0.01
+
+
+@pytest.mark.parametrize("parts, talking", [
+    ([(ROOM, 1.0)], False), ([(ROOM, 0.5), (QUIET, 0.3)], True), ([(LOUD, 0.03), (ROOM, 1.0)], False), ([], False)],
+    ids=["тишина", "вполголоса", "щелчок", "ничего"])
+def test_station_knows_that_someone_is_talking_on(parts, talking):
+    vad = sh.Vad()
+    vad.noise = ROOM
+    frames = [array.array("h", [level] * (sh.FRAME_IN // 2)).tobytes()
+              for level, seconds in parts for _ in range(round(seconds / sh.FRAME_S))]
+    assert vad.talking(frames) is talking
+
+
+def _far_away(*parts) -> _Tape:
+    """Тот же микрофон после заводской обработки: комната — 3, голос издалека — 10–50."""
+    tape = _Tape(*parts, before=(3, 15.0))
+    tape.levels = station_hearing.CLEAN
+    return tape
+
+
+def test_weak_voice_is_heard_to_the_end():
+    """26.12: из девяти просьб с другого конца комнаты пять обрывались через 0,8 с после имени, вполголоса — все."""
+    phrase, levels = _phrase(_far_away((30, 0.6, "имя"), (4, 0.5), (50, 0.3), (14, 1.2), (30, 0.6), (3, 3.0)))
+    assert phrase.named and [levels.count(level) for level in (30, 50, 14)] == [40, 10, 40]
+    assert phrase.seconds == pytest.approx(3.2 + 0.8, abs=0.5)  # и кончилась, как только замолчали
+
+
+def test_weak_answer_is_heard_when_the_station_waits_for_it():
+    phrase, levels = _phrase(_far_away((25, 1.2), (3, 3.0)), expects=lambda: True)
+    assert levels.count(25) == 40
+
+
+def test_talk_behind_the_wall_does_not_prolong_a_request():
+    phrase, _ = _phrase(_Tape((LOUD, 0.6, "имя"), (LOUD, 1.5), (60, 6.0)))
+    assert phrase.seconds == pytest.approx(2.1 + 0.8, abs=0.5)
