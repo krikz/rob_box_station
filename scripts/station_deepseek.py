@@ -24,7 +24,8 @@ def asker(system: str, *, timeout: float, temperature: float, max_tokens: int) -
                 settings=LLMSettings(temperature=temperature, max_tokens=max_tokens),
             )
         finally:
-            await provider.aclose()
+            # provider.aclose() из ядра v0.7.13 ничего не закрывает: is_closed у клиента — метод, а не признак
+            await provider._client.close()  # noqa: SLF001
         return response.content
 
     return lambda question: asyncio.run(answer(question))
