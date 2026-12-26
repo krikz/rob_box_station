@@ -1,14 +1,17 @@
 """Офлайн-фразы колонки: синтезируются заранее, пока сеть есть, и звучат, когда облака нет (Шифу 09.11).
 
 Без них колонка при сбое сети, STT или модели просто молчала, и было непонятно, работает она или нет. Фразы
-синтезирует тот же MiniMax тем же голосом, что говорит колонка, и кладёт в ``BASE/offline/<ключ>.raw`` (s16le 24 кГц
-моно); ``index.json`` помнит текст и голос каждого файла — сменился голос или текст, фраза пересинтезируется в фоне,
-старая звучит до замены. Каталог не в ``assets/``: его не трогает обновление.
+синтезирует тот же MiniMax тем же голосом, что говорит колонка, и кладёт в ``BASE/offline/<ключ>.ima`` (24 кГц моно,
+IMA ADPCM: вчетверо меньше ``.raw``, а места на колонке восемь мегабайт); ``index.json`` помнит текст и голос каждого
+файла — сменился голос или текст, фраза пересинтезируется в фоне, старая звучит до замены. Каталог не в ``assets/``: его
+не трогает обновление.
 
 Тоны (:func:`tone`) считает код — они звучат даже на чистой колонке, где ни одной фразы ещё нет.
 """
 from __future__ import annotations
 
+import asyncio
+import audioop  # в 3.12 ещё есть (удалён в 3.13), как и в station_host
 import hashlib
 import json
 import math
@@ -22,7 +25,7 @@ RATE = 24000
 
 #: Ключ → варианты. Короткие: звучат, когда что-то не так, и не должны мешать. Шифу 09.11: «делай вариации, чтоб
 #: было несколько, а не однотипно каждый раз» — колонка берёт случайный вариант, не повторяя прошлый подряд.
-#: Нулевой вариант — прежний текст: его файл ``<ключ>.raw`` уже синтезирован и переиспользуется.
+#: Нулевой вариант — прежний текст: его файл ``<ключ>`` уже синтезирован и переиспользуется.
 PHRASES: Dict[str, List[str]] = {
     "started": ["Игорёк на связи, слушаю.", "Я снова тут. Зовите, если что.", "Игорёк проснулся и готов помогать."],
     "heard": ["Слушаю.", "Да?", "Я весь внимание."],
@@ -89,8 +92,13 @@ def _digest(text: str, voice: str) -> str:
 
 
 def _variant_id(key: str, i: int) -> str:
-    """Имя варианта: нулевой — сам ключ (файл прежней версии ``<ключ>.raw``), дальше ``<ключ>.<i>``."""
+    """Имя варианта: нулевой — сам ключ (как звался файл прежней версии), дальше ``<ключ>.<i>``."""
     return key if i == 0 else f"{key}.{i}"
+
+
+def packed(pcm: bytes) -> bytes:
+    """Речь вчетверо меньше: четыре бита на отсчёт. Шум на 29–34 дБ тише голоса (замер 26.12 на фразах MiniMax)."""
+    return audioop.lin2adpcm(pcm[:len(pcm) // 4 * 4], 2, None)[0]
 
 
 class OfflinePhrases:
@@ -121,7 +129,7 @@ class OfflinePhrases:
         ids = self._ids(key)
         if not ids:
             return "", ""
-        ready = [v for v in ids if self._file(v).exists()] or ids
+        ready = [v for v in ids if self._sound(v)] or ids
         choices = [v for v in ready if v != self._last.get(key)] or ready
         vid = random.choice(choices)
         self._last[key] = vid
@@ -154,7 +162,27 @@ class OfflinePhrases:
     # ------------------------------------------------------------------ файлы
 
     def _file(self, vid: str) -> Path:
-        return self.folder / f"{vid}.raw"
+        return self.folder / f"{vid}.ima"
+
+    def _sound(self, vid: str) -> Optional[Path]:
+        """Где лежит звук варианта. Несжатый — от версии до 26.12, пока до него не дошёл :meth:`_shrink`."""
+        return next((path for path in (self._file(vid), self.folder / f"{vid}.raw") if path.exists()), None)
+
+    def _shrink(self) -> None:
+        """Сжать то, что озвучила прежняя версия: синтезировать заново незачем."""
+        freed = 0
+        for path in self.folder.glob("*.raw"):
+            pcm = path.read_bytes()
+            self._put(path.stem, packed(pcm))
+            path.unlink()
+            freed += len(pcm) - self._file(path.stem).stat().st_size
+        if freed:
+            self.log(f"📦 офлайн-фразы сжаты, свободного места больше на {freed / 2 ** 20:.1f} МБ")
+
+    def _put(self, vid: str, small: bytes) -> None:
+        spare = self.folder / f"{vid}.ima.tmp"
+        spare.write_bytes(small)
+        os.replace(spare, self._file(vid))
 
     def _index(self) -> dict:
         try:
@@ -171,19 +199,20 @@ class OfflinePhrases:
         """Звук варианта (``started.2``) или случайного готового варианта ключа (``started``); старый голос лучше
         тишины. Нет ни одного файла — ``None``."""
         if key_or_vid in self.phrases:  # ключ — любой готовый вариант
-            ready = [v for v in self._ids(key_or_vid) if self._file(v).exists()]
+            ready = [v for v in self._ids(key_or_vid) if self._sound(v)]
             if not ready:
                 return None
             key_or_vid = random.choice(ready)
+        path = self._sound(key_or_vid)
         try:
-            data = self._file(key_or_vid).read_bytes()
+            data = path.read_bytes() if path else b""
         except OSError:
             return None
-        return data or None
+        return (audioop.adpcm2lin(data, 2, None)[0] if data and path.suffix == ".ima" else data) or None
 
     def fresh(self, vid: str, voice: str) -> bool:
         entry = self._index().get(vid) or {}
-        return entry.get("sha") == _digest(self.variants().get(vid, ""), voice) and self._file(vid).exists()
+        return entry.get("sha") == _digest(self.variants().get(vid, ""), voice) and self._sound(vid) is not None
 
     def missing(self, voice: str) -> list:
         return [vid for vid in self.variants() if not self.fresh(vid, voice)]
@@ -194,7 +223,8 @@ class OfflinePhrases:
         stale = [vid for vid in index if vid not in known]
         if stale:
             for vid in stale:
-                self._file(vid).unlink(missing_ok=True)
+                while path := self._sound(vid):
+                    path.unlink()
                 del index[vid]
             self._save_index(index)
 
@@ -203,6 +233,10 @@ class OfflinePhrases:
 
         Сбой синтеза (сети нет) — не ошибка: останется старый файл, попытка — при следующем старте или смене голоса.
         """
+        try:
+            await asyncio.to_thread(self._shrink)
+        except OSError as exc:  # места нет — прежние файлы звучат и несжатыми
+            self.log(f"📦 офлайн-фразы не сжаты: {exc}")
         todo = self.missing(voice)
         if not todo:
             return 0
@@ -221,12 +255,11 @@ class OfflinePhrases:
                 break
             if not pcm:
                 continue
-            tmp = self.folder / f"{vid}.raw.tmp"
+            small = packed(pcm)
             try:
-                tmp.write_bytes(pcm)
-                os.replace(tmp, self._file(vid))
+                self._put(vid, small)
                 index = self._index()
-                index[vid] = {"sha": _digest(text, voice), "voice": voice, "text": text, "bytes": len(pcm)}
+                index[vid] = {"sha": _digest(text, voice), "voice": voice, "text": text, "bytes": len(small)}
                 self._save_index(index)
                 done += 1
             except OSError as exc:

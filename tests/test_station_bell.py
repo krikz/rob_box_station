@@ -54,7 +54,7 @@ class _Room:
     # динамик колонки
     def sound(self, pcm: bytes, what: str) -> None:
         chime = max(map(abs, array.array("h", pcm[:48000])))
-        self.sounds.append((self.at, round(chime / station_bell._PEAK, 1), pcm.endswith(WORD)))
+        self.sounds.append((self.at, round(chime / station_bell._PEAK, 1), len(pcm) > 48000))  # мелодия здесь — секунда
         self.left = len(pcm) / 2 / station_bell.RATE
 
     async def played(self) -> None:
@@ -117,7 +117,7 @@ def test_words_are_voiced_in_advance_and_need_no_internet(room, tmp_path):
     assert room.sounds[0][2] and room.voiced == ["Напоминаю: выключить суп."]
     assert "rings_reminder" not in room.said
     room.live(70)
-    assert not list((tmp_path / "lines").glob("*.raw"))  # сказано — убрано
+    assert not list((tmp_path / "lines").glob("*.ima"))  # сказано — убрано
 
 
 def test_words_that_could_not_be_voiced_are_common_ones(room):

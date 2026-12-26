@@ -1,5 +1,7 @@
 """Офлайн-фразы: синтез заранее, пересинтез при смене голоса, сбой синтеза не роняет и не стирает старое."""
+import array
 import asyncio
+import math
 import sys
 from pathlib import Path
 
@@ -7,12 +9,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_offline as so  # noqa: E402
 
 
+def _speech(voice: str, text: str) -> bytes:
+    """Вместо речи — свой тон у каждого голоса и текста, пятая доля секунды."""
+    turn = 2 * math.pi * (200 + sum(map(ord, voice + text)) % 400) / so.RATE
+    return array.array("h", (round(8000 * math.sin(turn * at)) for at in range(4800))).tobytes()
+
+
+def _sounds_like(heard: bytes, voice: str, text: str) -> bool:
+    """Тот же звук, с потерями сжатия: ошибка не больше десятой доли сигнала."""
+    got, want = array.array("h", heard), array.array("h", _speech(voice, text))
+    return len(got) == len(want) and sum(abs(a - b) for a, b in zip(got, want)) < 0.1 * sum(map(abs, want))
+
+
 def _synth(log: list, fail_after: int = 99):
     async def synth(text: str, voice: str) -> bytes:
         if len(log) >= fail_after:
             raise OSError("нет сети")
         log.append((text, voice))
-        return f"{voice}:{text}".encode()
+        return _speech(voice, text)
     return synth
 
 
@@ -21,7 +35,7 @@ def test_refresh_synthesizes_missing_once(tmp_path):
     cache = so.OfflinePhrases(tmp_path, print, {"a": "Раз.", "b": "Два."})
 
     assert asyncio.run(cache.refresh(_synth(calls), "V1")) == 2
-    assert cache.pcm("a") == "V1:Раз.".encode()
+    assert _sounds_like(cache.pcm("a"), "V1", "Раз.") and not _sounds_like(cache.pcm("b"), "V1", "Раз.")
     assert asyncio.run(cache.refresh(_synth(calls), "V1")) == 0
     assert len(calls) == 2
 
@@ -33,8 +47,8 @@ def test_voice_change_resynthesizes_and_keeps_old_until_done(tmp_path):
 
     assert cache.missing("V2") == ["a", "b"]
     asyncio.run(cache.refresh(_synth(calls, fail_after=3), "V2"))  # «a» новым голосом, на «b» сеть пропала
-    assert cache.pcm("a") == "V2:Раз.".encode()
-    assert cache.pcm("b") == "V1:Два.".encode()  # старым голосом лучше, чем тишина
+    assert _sounds_like(cache.pcm("a"), "V2", "Раз.")
+    assert _sounds_like(cache.pcm("b"), "V1", "Два.")  # старым голосом лучше, чем тишина
     assert cache.missing("V2") == ["b"]
 
 
@@ -44,6 +58,44 @@ def test_text_change_resynthesizes(tmp_path):
     cache = so.OfflinePhrases(tmp_path, print, {"a": "Один."})
 
     assert cache.missing("V") == ["a"]
+
+
+def _older(folder: Path, phrases: dict) -> None:
+    """Каталог, каким его оставила версия до 26.12: те же фразы, несжатые."""
+    asyncio.run(so.OfflinePhrases(folder, print, phrases).refresh(_synth([]), "V"))
+    for path in folder.glob("*.ima"):
+        path.with_suffix(".raw").write_bytes(_speech("V", phrases[path.stem]))
+        path.unlink()
+
+
+def test_phrases_take_a_quarter_of_the_room(tmp_path):
+    """26.12 на колонке из 87 МБ свободны восемь, а фразы занимали шесть с половиной."""
+    phrases, log = {"a": "Раз.", "b": "Два."}, []
+    _older(tmp_path, phrases)
+    before = sum(path.stat().st_size for path in tmp_path.glob("*.raw"))
+    cache = so.OfflinePhrases(tmp_path, log.append, phrases)
+    assert _sounds_like(cache.pcm("a"), "V", "Раз.") and cache.missing("V") == []  # звучат и до сжатия
+
+    calls: list = []
+    assert asyncio.run(cache.refresh(_synth(calls), "V")) == 0 and calls == []  # синтез не нужен
+    assert not list(tmp_path.glob("*.raw")) and len(log) == 1
+    assert sum(path.stat().st_size for path in tmp_path.glob("*.ima")) * 4 == before
+    assert _sounds_like(cache.pcm("a"), "V", "Раз.") and _sounds_like(cache.pcm("b"), "V", "Два.")
+
+
+def test_phrases_that_are_gone_free_the_room(tmp_path):
+    _older(tmp_path, {"a": "Раз.", "b": "Два."})
+    cache = so.OfflinePhrases(tmp_path, print, {"a": "Раз."})
+    cache.prune()
+    assert [path.name for path in tmp_path.glob("*.raw")] == ["a.raw"] and cache.pcm("b") is None
+
+
+def test_no_room_to_shrink_is_not_silence(tmp_path):
+    _older(tmp_path, {"a": "Раз."})
+    (tmp_path / "a.ima.tmp").mkdir()  # записать негде
+    cache = so.OfflinePhrases(tmp_path, print, {"a": "Раз."})
+    asyncio.run(cache.refresh(_synth([]), "V"))
+    assert _sounds_like(cache.pcm("a"), "V", "Раз.")
 
 
 def test_key_for_and_missing_file(tmp_path):
@@ -74,7 +126,7 @@ def test_variants_rotate_without_immediate_repeat(tmp_path):
     picked = [cache.pick("hi") for _ in range(30)]
     assert all(a[0] != b[0] for a, b in zip(picked, picked[1:]))  # подряд — не тот же
     assert {vid for vid, _ in picked} == {"hi", "hi.1", "hi.2"}
-    assert cache.pcm("hi.2") == "V:Хай.".encode() and cache.pcm("hi") is not None
+    assert _sounds_like(cache.pcm("hi.2"), "V", "Хай.") and cache.pcm("hi") is not None
 
 
 def test_first_variant_reuses_old_single_file(tmp_path):
