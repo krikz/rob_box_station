@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta
-from typing import NamedTuple, Optional
+from typing import Callable, NamedTuple, Optional
 
 from station_when import HOUR, MINUTE, Moment, Phrase, Span, moment, spans
 
@@ -15,7 +15,7 @@ from station_when import HOUR, MINUTE, Moment, Phrase, Span, moment, spans
 class Order(NamedTuple):
     """Что сделать: поставить ``timer``, ``alarm`` или ``reminder``, ``cancel`` или ``list``, а звонящему — ``stop``
     или ``snooze``. ``kind`` — что снять или назвать (пусто — всё), ``every`` — снять все такие, ``dawn`` — будить ещё и
-    светом."""
+    светом, ``song`` — и песней: её ключ у певца или :data:`ANY`."""
 
     do: str
     when: Optional[Moment] = None
@@ -23,6 +23,7 @@ class Order(NamedTuple):
     kind: str = ""
     every: bool = False
     dawn: bool = False
+    song: str = ""
 
 
 NOUNS = {"timer": r"таймер\w*", "alarm": r"будильник\w*", "reminder": r"напоминани\w+|напоминалк\w+"}
@@ -74,16 +75,34 @@ def _hours_and_minutes(line: str) -> Optional[Span]:
 
 
 _DAWN = r"(?:и )?(?:(?:со? )?(?:рассветом|светом|лампой)|(?:включи|зажги)(?:те)? (?:лампу|свет))(?: на лампе)?"
+#: Любая песня: какой будить, не сказали.
+ANY = "*"
+#: «Песней», «хором» — и слова рядом с ними, которые песни не называют.
+_SONG = r"песн(?:ей|ею|ю|и|я)|песенк(?:ой|у|и|а)|хор(?:ом|а)?"
+_SOME_SONG = rf"{_SONG}|с|со|под|как(?:ой|ую|ая)|нибудь|угодно|хочешь|люб(?:ой|ую|ая)"
 
 
-def _alarm(phrase: Phrase, now: datetime) -> Optional[Order]:
-    """«разбуди меня завтра в семь», «будильник по будням на полвосьмого», «подними меня через час с рассветом»."""
+def song_named(words: list) -> str:
+    """Как назвали песню, которой будить: «песней калинкой» — «калинкой», просто «песней» — пусто."""
+    return " ".join(word for word in words if not re.fullmatch(_SOME_SONG, word))
+
+
+def _alarm(phrase: Phrase, now: datetime, song: Callable[[str], str]) -> Optional[Order]:
+    """«разбуди меня завтра в семь», «будильник по будням на полвосьмого», «подними меня через час с рассветом»,
+    «разбуди в семь калинкой»."""
     if not _has(phrase.line, f"{NOUNS['alarm']}|{_WAKE}"):
         return None
     dawn = _has(phrase.line, _DAWN)
     when, rest = moment(phrase.cut(*dawn.span()) if dawn else phrase, now, waking=True)
-    clear = when and _only(rest.line, _SET, _WAKE, NOUNS["alarm"], _FILL)
-    return Order("alarm", when, dawn=bool(dawn)) if clear else None
+    if not when:
+        return None
+    known = "|".join((_SET, _WAKE, NOUNS["alarm"], _FILL))
+    words = [word.said for word in rest.words if not re.fullmatch(known, word.said)]
+    if not words:
+        return Order("alarm", when, dawn=bool(dawn))
+    named = song_named(words)
+    tune = song(named) if named else ANY if _has(rest.line, _SONG) else ""
+    return Order("alarm", when, dawn=bool(dawn), song=tune) if tune else None
 
 
 _ABOUT_WHAT = re.compile(rf"(?<!\S)(?:(?:{_SET}) )?(?:{_REMIND}|{NOUNS['reminder']})(?: (?:{_FILL}))*(?!\S)")
@@ -173,14 +192,15 @@ def _list(phrase: Phrase) -> Optional[Order]:
     return Order("list", kind=kinds[0] if len(kinds) == 1 else "") if kinds else None
 
 
-def asked(text: str, now: datetime) -> Optional[Order]:
-    """Фраза без имени колонки → просьба или ``None``: решит модель."""
+def asked(text: str, now: datetime, song: Callable[[str], str] = lambda named: "") -> Optional[Order]:
+    """Фраза без имени колонки → просьба или ``None``: решит модель. ``song`` — найти песню, которую назвали: ключ или
+    пусто."""
     phrase = Phrase(text)
     phrase = Phrase(text, [word for word in phrase.words if word.said != "пожалуйста"])
     if _LAMP.search(phrase.line) and _has(phrase.line, NOUNS["timer"]):
         return None
     return (_cancel(phrase, now) or _list(phrase) or _timer(phrase, now) or _reminder(phrase, now)
-            or _alarm(phrase, now))
+            or _alarm(phrase, now, song))
 
 
 # ------------------------------------------------------------------ пока звонит

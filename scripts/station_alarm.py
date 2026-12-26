@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
-from station_alarm_ask import Order, asked, hushed
+from station_alarm_ask import ANY, Order, asked, hushed, song_named
 from station_when import DAY, HOUR, MINUTE, Moment, Phrase, hour_words, moment, moment_words, span_words, spans
 from station_words import plural, quoted, same, spelled, words_of
 
@@ -33,7 +33,8 @@ YEAR = 2026
 class Alarm(NamedTuple):
     """Один звонок. ``due`` — его секунда, если сказали «через»; ``at`` — местное время, если назвали час: сменился
     пояс колонки, а будильник на семь остался на семь. ``span`` — на сколько таймер, ``days`` — дни недели повтора,
-    ``dawn`` — будить и светом, ``lit`` — к какому звонку лампа уже светает."""
+    ``dawn`` — будить и светом, ``lit`` — к какому звонку лампа уже светает, ``song`` — будить и песней: ключ певца
+    или ``ANY``."""
 
     kind: str
     text: str = ""
@@ -43,6 +44,7 @@ class Alarm(NamedTuple):
     span: int = 0
     dawn: bool = False
     lit: float = 0.0
+    song: str = ""
 
     def when(self) -> float:
         return datetime.fromisoformat(self.at).timestamp() if self.at else self.due
@@ -87,8 +89,9 @@ class Alarms:
     """Что поставлено. ``ringing`` — кто звонит сейчас: пусто — никто, так звонок и останавливают."""
 
     def __init__(self, base: Path, log: Callable[[str], None], *, lamp: Callable[[], bool] = lambda: False,
-                 clock=time.time, steady=time.monotonic) -> None:
+                 singer=None, clock=time.time, steady=time.monotonic) -> None:
         self.log, self._lamp, self._clock, self._steady = log, lamp, clock, steady
+        self.singer = singer  # station_song.Singer; без него будим мелодией
         self._path = base / "alarms.json"
         self.items: list = self._read()
         self.ringing: tuple = ()
@@ -104,7 +107,8 @@ class Alarms:
     def asked(self, text: str) -> Optional[Order]:
         """Фраза человека → просьба или ``None``: решит модель. Пока звонит — ещё и ответ звонку."""
         now = self._now()
-        order = (hushed(text, now) if self.ringing else None) or asked(text, now)
+        song = self.singer.meant if self.singer else lambda named: ""
+        order = (hushed(text, now) if self.ringing else None) or asked(text, now, song)
         if order and order.do in ("cancel", "list") and order.kind == "timer" and not self._of("timer"):
             return None  # таймер есть и у лампы, а «сколько осталось» бывает о чём угодно
         return order
@@ -190,7 +194,7 @@ class Alarms:
         absolute = not when.after or when.after >= DAY
         alarm = Alarm(order.do, order.text, days=when.days, at=when.at.isoformat() if absolute else "",
                       due=0.0 if absolute else self._clock() + when.after,
-                      span=when.after if order.do == "timer" else 0, dawn=order.dawn)
+                      span=when.after if order.do == "timer" else 0, dawn=order.dawn, song=order.song)
         # такой же уже стоит — второго не нужно; был без рассвета, а теперь просят с ним — останется новый
         others = [old for old in self.items if not absolute or self._title(old) != self._title(alarm)]
         if len(others) >= MOST:
@@ -207,7 +211,13 @@ class Alarms:
     def _alarm(self, order: Order) -> str:
         dawn = ", с рассветом на лампе" if order.dawn else ""
         lost = " Только самой лампы в сети я ещё не видел." if order.dawn and not self._lamp() else ""
-        return self._set(order, f"Будильник поставил: {moment_words(order.when, self._now())}{dawn}.{lost}")
+        sung = ""
+        if order.song and not self.singer:
+            order, sung = order._replace(song=""), " Петь я сейчас не могу, разбужу мелодией."
+        elif order.song:
+            named = "" if order.song == ANY else f": «{self.singer.song(order.song).title}»"
+            sung = f" Будить будет хор{named}."
+        return self._set(order, f"Будильник поставил: {moment_words(order.when, self._now())}{dawn}.{sung}{lost}")
 
     def _reminder(self, order: Order) -> str:
         how = "Буду напоминать" if order.when.days else "Напомню"
@@ -276,8 +286,8 @@ class Alarms:
             what = alarm.text if _FOR.match(alarm.text) else f"«{alarm.text}»" if alarm.text else ""
             name = f"таймер {what or 'на ' + span_words(alarm.span)}"
             return f"{name}: ещё {self._left(alarm)}" if left else name
-        dawn = " с рассветом" if left and alarm.dawn else ""
-        return f"{_NAMES[alarm.kind][0]} {self._on(alarm)}{dawn}{_about(alarm.text)}"
+        more = [word for word, on in (("с рассветом", alarm.dawn), ("с песней", alarm.song)) if left and on]
+        return " ".join((_NAMES[alarm.kind][0], self._on(alarm), ", ".join(more))).strip() + _about(alarm.text)
 
     def _left(self, alarm: Alarm) -> str:
         """Сколько осталось — с той точностью, с какой это говорят."""
@@ -378,6 +388,12 @@ def tool_row() -> tuple:
         "dawn": {"type": "boolean", "description": (
             "For `alarm`: true — the lamp also rises like the sun for ten minutes before it. Only if the person asks "
             "for light or a sunrise.")},
+        "sing": {"type": "boolean", "description": (
+            "For `alarm`: true — it also wakes with a song, which you sing as a whole choir. Only if the person asks "
+            "for a song or a choir.")},
+        "song": {"type": "string", "description": (
+            "For `alarm`: that song, if named: its real title («Калинка», «Bohemian Rhapsody»), its author or its "
+            "kind («новогодняя»).")},
     }}, "action.local", "say"
 
 
@@ -394,6 +410,17 @@ def order_of(args: dict, now: datetime) -> Optional[Order]:
     else:
         when = _moment(said, now, sort == "alarm")
     return Order(do, when, text, kind, dawn=do == "alarm" and args.get("dawn") is True) if when else None
+
+
+def _song_of(args: dict, singer) -> tuple:
+    """Какой песней будить и чего не нашлось: ``(ключ, что об этом сказать)``. Без песни ключ пустой."""
+    name = str(args.get("song") or "").strip(" .«»")
+    if args.get("do") != "alarm" or not (name or args.get("sing") is True):
+        return "", ""
+    if not singer or not song_named(words_of(name)):
+        return ANY, ""
+    key = singer.meant(name) or singer.choose(piece=name) or singer.choose(by=name)
+    return (key, "") if key else (ANY, f" Нот «{name}» у меня нет, спою другую.")
 
 
 def _moment(said: str, now: datetime, waking: bool) -> Optional[Moment]:
@@ -415,7 +442,8 @@ def install_tool(stand, alarms: Alarms) -> None:
             return False, {"status": "rejected", "detail": f"будильник не умеет «{args.get('do')}»"}
         order = order_of(args, alarms._now())  # noqa: SLF001
         if order:
-            return True, {"status": "done", "say": alarms.do(order)}
+            song, missing = _song_of(args, alarms.singer)
+            return True, {"status": "done", "say": alarms.do(order._replace(song=song)) + missing}
         alarms.log(f"⏰ время не разобрано: {quoted(str(args))}")  # отказ тула ядро произнесло бы как «Не вышло.»
         if "кажд" in str(args.get("when")).lower():
             question = "Повторять умею по дням: каждый день, по будням, по средам. В какие дни и во сколько?"

@@ -302,7 +302,10 @@ class Library:
         return closing(sqlite3.connect(self._uri, uri=True))
 
     def _read(self, db, number: int) -> tuple:
-        mood, data = db.execute("SELECT mood, data FROM songs WHERE id = ?", (number,)).fetchone()
+        row = db.execute("SELECT mood, data FROM songs WHERE id = ?", (number,)).fetchone()
+        if row is None:
+            raise ValueError(f"мелодии с номером {number} в библиотеке нет")
+        mood, data = row
         text = zlib.decompressobj(-15, zdict=self._dictionary).decompress(data).decode("utf-8")
         return text, self.moods[mood]
 

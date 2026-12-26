@@ -31,13 +31,17 @@ class _Room:
         self.net = self.idle = True
         self.call = self.song = False
         self.answers: dict = {}
+        self.left = 0.0
+        self.sung: list = []  # (секунда, песня, с какой громкости)
+        self.stopped: list = []  # песни, которые оборвали, не начав
+        self.singer = types.SimpleNamespace(meant=lambda named: "")
         self.alarms = station_alarm.Alarms(folder, self.log.append, clock=lambda: NIGHT.timestamp() + self.at,
-                                           steady=lambda: self.at)
+                                           steady=lambda: self.at, singer=self.singer)
         self.offline = types.SimpleNamespace(pcm=lambda key: self.said.append(key) or WORD)
         self.bell = station_bell.Bell(
             self.alarms, self, folder / "lines", self.log.append, synth=self.synth, heard=lambda: not self.idle,
             calling=lambda: self.call, loud=self.volume.append, dawn=self.dawns.append,
-            clock=lambda: self.at, pause=self.pause)
+            sing=lambda *order: self.sing(*order), clock=lambda: self.at, pause=self.pause)
 
     async def synth(self, text: str, voice: str) -> bytes:
         if not self.net:
@@ -58,7 +62,18 @@ class _Room:
         self.left = len(pcm) / 2 / station_bell.RATE
 
     async def played(self) -> None:
-        await self.pause(self.left)
+        left, self.left = self.left, 0.0
+        await self.pause(left)
+
+    def sing(self, key: str, gain: float) -> tuple:
+        """Песня, которую начали считать: двадцать секунд."""
+        return key, types.SimpleNamespace(gain=gain, stop=lambda: self.stopped.append(key))
+
+    def hold(self, title: str, render) -> None:
+        self.sung.append((round(self.at + self.left), title, render.gain))
+        self.left += 20.0
+
+    drain = played
 
     def speak(self, text: str) -> None:
         self.said.append(text)
@@ -184,6 +199,34 @@ def test_lamp_rises_before_the_bell(room):
     assert room.dawns == []
     room.live(600)
     assert room.dawns == [600] and room.sounds == []
+
+
+def test_song_follows_the_words(room):
+    """Сначала тихая мелодия, потом слова и песня; не проснулся — ещё раз и громче."""
+    room.say("разбуди меня через минуту песней")
+    room.answers = {110: lambda: room.say("стоп")}
+    room.live(300)
+    assert [(round(at), gain, words) for at, gain, words in room.sounds] == [
+        (60, 0.1, False), (65, 0.2, True), (90, 0.4, False), (95, 0.7, True)]
+    assert room.sung == [(66, "*", 0.2), (97, "*", 0.7)]
+    assert room.volume == [True, False] and not room.stopped
+
+
+def test_stop_said_before_the_first_note_is_enough(room):
+    room.say("разбуди меня через минуту песней")
+    begin = room.sing
+    room.sing = lambda *order: room.say("стоп") or begin(*order)
+    room.live(200)
+    assert room.sung == [] and room.stopped == ["*"] and len(room.sounds) == 2
+
+
+def test_no_song_is_no_reason_to_oversleep(room):
+    """Программа пения отказала — будит мелодия, как и без песни."""
+    room.say("разбуди меня через минуту песней")
+    room.sing = lambda *order: 1 / 0
+    room.live(100)
+    assert [gain for _, gain, _ in room.sounds[:5]] == [0.1, 0.2, 0.4, 0.7, 1.0]
+    assert any("песни не будет: ZeroDivisionError" in line for line in room.log)
 
 
 def test_missed_reminder_is_told_and_does_not_ring(room, tmp_path):

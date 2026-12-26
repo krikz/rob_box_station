@@ -84,15 +84,18 @@ def _key(line: str) -> str:
 class Bell:
     """Звонит по списку ``alarms`` через динамик ``live``. ``synth`` — озвучить слова, ``heard`` — человек говорит или
     его слова ещё разбираются, ``calling`` — идёт разговор по телефону, ``loud`` — звонок начался или кончился,
-    ``dawn`` — пусть лампа светает столько секунд (ждёт сети, поэтому в своём потоке)."""
+    ``dawn`` — пусть лампа светает столько секунд (ждёт сети, поэтому в своём потоке), ``sing`` — начать песню,
+    которая будит: ключ и громкость → название и песня."""
 
     def __init__(self, alarms: Alarms, live, folder: Path, log: Callable[[str], None], *,
                  synth: Callable[[str, str], Awaitable[bytes]], heard: Callable[[], bool] = lambda: False,
                  calling: Callable[[], bool] = lambda: False, loud: Callable[[bool], None] = lambda on: None,
                  dawn: Callable[[int], object] = lambda seconds: None,
+                 sing: Optional[Callable[[str, float], tuple]] = None,
                  clock: Callable[[], float] = time.monotonic, pause=asyncio.sleep) -> None:
         self._alarms, self._live, self._log = alarms, live, log
         self._synth, self._heard, self._calling, self._loud, self._dawn = synth, heard, calling, loud, dawn
+        self._sing = sing
         self._clock, self._pause = clock, pause
         self._spoken = OfflinePhrases(folder, log, {})
         self._chimes: dict = {}
@@ -165,6 +168,8 @@ class Bell:
                 first, every = manner.says
                 says = turn >= first and (turn - first) % every == 0
                 self._live.sound(_louder(chimes[kind], gain) + (self._words() if says else b""), "звонок")
+                if says:
+                    await self._song(gain)
                 await self._live.played()
                 await self._listen(manner.pause)
                 turn += 1
@@ -174,6 +179,23 @@ class Bell:
         finally:
             self._alarms.ringing = ()
             self._loud(False)
+
+    async def _song(self, gain: float) -> None:
+        """Просили будить песней — вот она, следом за словами. Не вышло спеть — будит мелодия."""
+        asked = next((alarm.song for alarm in self._alarms.ringing if alarm.song), "")
+        if not (asked and self._sing):
+            return
+        try:
+            title, render = await asyncio.to_thread(self._sing, asked, gain)
+        except Exception as exc:  # noqa: BLE001 — что бы ни случилось с песней, человека надо разбудить
+            self._log(f"⏰ песни не будет: {type(exc).__name__}: {exc}")
+            return
+        if not self._alarms.ringing:  # «стоп» сказали раньше первой ноты
+            render.stop()
+            return
+        self._log(f"⏰ бужу песней: {title}")
+        self._live.hold(title, render)
+        await self._live.drain()
 
     def _words(self) -> bytes:
         """Слова всех, кто звонит. Не озвучены (сети не было) — общие слова колонки."""

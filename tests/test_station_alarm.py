@@ -11,8 +11,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_alarm  # noqa: E402
+import station_song  # noqa: E402
+import station_tune  # noqa: E402
 
 NOON = datetime(2026, 12, 25, 12, 5)  # пятница
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class _Home:
@@ -21,12 +24,14 @@ class _Home:
     def __init__(self, folder: Path, now: datetime = NOON) -> None:
         self.folder, self.now, self.steady, self.log = folder, now.timestamp(), 1000.0, []
         self.lamp = True
+        self.singer = station_song.Singer(folder / "chimera-live", station_tune.load_songs(ROOT))
         self.start()
 
     def start(self) -> None:
         """Включить; второй раз — перезапуск."""
         self.alarms = station_alarm.Alarms(
-            self.folder, self.log.append, lamp=lambda: self.lamp, clock=lambda: self.now, steady=lambda: self.steady)
+            self.folder, self.log.append, lamp=lambda: self.lamp, singer=self.singer, clock=lambda: self.now,
+            steady=lambda: self.steady)
 
     def wait(self, seconds: float) -> None:
         self.now, self.steady = self.now + seconds, self.steady + seconds
@@ -206,7 +211,7 @@ def test_spoilt_file_is_an_empty_list(tmp_path, content):
 
 def test_list_of_a_newer_version_is_read(tmp_path):
     """Обновление откатили, а в списке уже есть поле, которого прежняя версия не знает."""
-    row = {"kind": "alarm", "at": "2026-12-26T07:00:00", "song": "ёлочка"}
+    row = {"kind": "alarm", "at": "2026-12-26T07:00:00", "smell": "кофе"}
     (tmp_path / "alarms.json").write_text(json.dumps([row]), encoding="utf-8")
     assert _Home(tmp_path).say("какие будильники стоят") == "Будильник завтра в семь утра."
 
@@ -279,6 +284,39 @@ def test_no_lamp_no_promise_of_a_dawn(home):
     assert home.say("разбуди меня завтра в 8") == "Будильник поставил: завтра в восемь утра."
 
 
+# ------------------------------------------------------------------ песня
+
+
+def test_choir_wakes(home):
+    """Шифу 26.12 на «чем будить — мелодией или песней»: «было бы круто песню заказать хором»."""
+    set_for = "Будильник поставил: каждый день в час дня"
+    assert home.say("разбуди меня каждый день в 13:00 калинкой хором") == f"{set_for}. Будить будет хор: «Калинка»."
+    home.start()
+    assert home.say("какие будильники стоят") == "Будильник каждый день в час дня с песней."
+    home.rings(55 * 60)
+    assert [alarm.song for alarm in home.alarms.ringing] == ["kalinka"]
+    home.say("ещё пять минут")
+    home.rings(300)
+    assert [alarm.song for alarm in (*home.alarms.ringing, *home.alarms.items)] == ["kalinka"] * 2
+    assert home.say("буди меня каждый день в 13:00 с рассветом и песней") == (
+        f"{set_for}, с рассветом на лампе. Будить будет хор.")
+    assert home.say("какие будильники стоят") == "Будильник каждый день в час дня с рассветом, с песней."
+    assert [alarm.song for alarm in home.alarms.items] == [station_alarm.ANY]
+
+
+def test_song_by_its_kind_is_chosen_at_once(home):
+    assert home.say("разбуди меня завтра в 7 новогодней песней").split("хор: ")[1] in (
+        "«Ёлочка».", "«Jingle Bells».", "«Тихая ночь».")
+
+
+def test_no_program_no_promise_of_a_song(home):
+    home.singer = None
+    home.start()
+    assert home.say("разбуди меня завтра в 7 песней") == (
+        "Будильник поставил: завтра в семь утра. Петь я сейчас не могу, разбужу мелодией.")
+    assert home.say("какие будильники стоят") == "Будильник завтра в семь утра."
+
+
 # ------------------------------------------------------------------ тул модели
 
 
@@ -303,6 +341,16 @@ _NOTHING = "Ни таймеров, ни будильников, ни напом�
     ({"do": "alarm", "when": "7:30", "dawn": True},
      "Будильник поставил: завтра в семь тридцать утра, с рассветом на лампе."),
     ({"do": "alarm", "when": "2026-12-27 08:00"}, "Будильник поставил: послезавтра в восемь утра."),
+    ({"do": "alarm", "when": "завтра в 7", "sing": True}, "Будильник поставил: завтра в семь утра. Будить будет хор."),
+    ({"do": "alarm", "when": "завтра в 7", "sing": True, "song": "любая песня"},
+     "Будильник поставил: завтра в семь утра. Будить будет хор."),
+    ({"do": "alarm", "when": "завтра в 7", "song": "Калинка"},
+     "Будильник поставил: завтра в семь утра. Будить будет хор: «Калинка»."),
+    ({"do": "alarm", "when": "завтра в 7", "song": "Бетховен", "dawn": True},
+     "Будильник поставил: завтра в семь утра, с рассветом на лампе. Будить будет хор: «Ода к радости»."),
+    ({"do": "alarm", "when": "завтра в 7", "sing": True, "song": "Кукушка"},
+     "Будильник поставил: завтра в семь утра. Будить будет хор. Нот «Кукушка» у меня нет, спою другую."),
+    ({"do": "timer", "when": "10 минут", "sing": True, "song": "Калинка"}, "Таймер на десять минут поставил."),
     ({"do": "reminder", "when": "20 минут", "text": "пицца в духовке."},
      "Напомню через двадцать минут: пицца в духовке."),
     ({"do": "reminder", "when": "по будням в 18:30", "text": "про таблетки"},
