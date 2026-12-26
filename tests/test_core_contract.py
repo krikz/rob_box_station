@@ -188,8 +188,14 @@ async def turns():
 
 
 from rob_box_core import tool_catalog as tc
+from openai import AsyncOpenAI
+from rob_box_harness.health import is_quota_exhausted
+from rob_box_llm.errors import ProviderError
+from rob_box_llm.providers.minimax_tts import MiniMaxTTSProvider
 
 owners = stand.session.snapshot.owners
+chain = assembly.AgentSpec(name="p", provider_chain=("deepseek", "minimax"))
+assembly.build_provider("deepseek")  # настоящую цепочку подменила заглушка, а соединение замечают при её сборке
 offered = sorted(sh.offered_tools(owners))
 host_tools = (sh.REPORT_TOOL, sh.PHONE_TOOL, sh.station_alarm.ALARM_TOOL, sh.station_light.LAMP_TOOL,
               *sh.station_song.TOOLS)
@@ -213,6 +219,13 @@ report = {
         "stand.tools.calls": isinstance(getattr(stand.tools, "calls", None), list),
         "chat.CONSOLE_VOICE/SOURCE_VOICE": hasattr(chat, "CONSOLE_VOICE") and hasattr(chat, "SOURCE_VOICE"),
         "wake": list(stand.wake) == list(sh.WAKE_WORDS),
+        "соединение модели открывается заранее": [url.rstrip("/") for _client, url in stand.rbx_lines]
+        == ["https://api.deepseek.com"],
+        "и живёт долго": AsyncOpenAI(api_key="x")._client._transport._pool._keepalive_expiry == sh.station_net.KEEP_S,
+        "остаток на счёте перед вопросом не спрашивают": assembly._default_balance_checkers(chain) == {},
+        "денег нет — это видно из ответа": is_quota_exhausted(ProviderError("402: Insufficient Balance")),
+        "соединения распознавания и голоса": [url for _client, url in sh.Voice().lines()] == [
+            "https://api.minimax.io", MiniMaxTTSProvider.DEFAULT_BASE_URL + "/v1/t2a_v2"],
     },
     "facts": sh.device_facts(offered),
     "log": list(lines),

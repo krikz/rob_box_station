@@ -211,7 +211,7 @@ def room(monkeypatch, tmp_path) -> _Room:
     log = types.SimpleNamespace(window=lambda: [], tokens=lambda: 0)
     room.alarms = station_alarm.Alarms(tmp_path, _nothing_said)
     stand = types.SimpleNamespace(rbx_reporter=None, rbx_alarms=room.alarms, engine=types.SimpleNamespace(log=log),
-                                  hear=room.take_turn, close=_nothing)
+                                  hear=room.take_turn, close=_nothing, rbx_lines=[])
     room.stand = stand
     chat = types.SimpleNamespace(CONSOLE_VOICE="console", SOURCE_VOICE="voice")
 
@@ -241,7 +241,7 @@ def room(monkeypatch, tmp_path) -> _Room:
 
 def _serve(room: _Room) -> None:
     """Прокрутить цикл до конца ленты."""
-    voice = types.SimpleNamespace(hear=room.hear, synth_pcm=None)
+    voice = types.SimpleNamespace(hear=room.hear, synth_pcm=None, lines=lambda: [])
     with pytest.raises(_TapeOver):
         asyncio.run(asyncio.wait_for(sh.serve(voice, None), 20))
     assert room.mic.closed

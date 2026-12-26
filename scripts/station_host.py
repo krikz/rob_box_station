@@ -74,6 +74,7 @@ import station_ear  # noqa: E402  (своё ухо: имя и «стоп» бе�
 import station_kws  # noqa: E402  (записи обращений — учить свою модель)
 import station_light  # noqa: E402  (лампа mylamp в домашней сети)
 import station_name  # noqa: E402  (звали ли колонку: имя в тексте и в звуке)
+import station_net  # noqa: E402  (соединения с облаками — заранее и надолго)
 import station_offline  # noqa: E402  (фразы заранее — звучат без сети)
 import station_song  # noqa: E402  (пение CHIMERA — тоже без сети)
 import station_stt  # noqa: E402  (STT: MiniMax → Яндекс, хедж)
@@ -501,7 +502,8 @@ class Voice:
     def __init__(self) -> None:
         from rob_box_llm.providers.minimax_tts import MiniMaxTTSProvider  # noqa: PLC0415
 
-        self.tts = MiniMaxTTSProvider()
+        self.tts = MiniMaxTTSProvider(
+            client=station_net.steady("AsyncClient", MiniMaxTTSProvider.DEFAULT_TIMEOUT))
         self.stt = station_stt.SttChain.from_env()
         if not self.stt.providers:
             raise SystemExit("нет ключа STT (MINIMAX_API_KEY или YANDEX_API_KEY)")
@@ -511,6 +513,10 @@ class Voice:
         self.limited = False
         self.proc: subprocess.Popen | None = None  # текущий aplay речи и клипа — его глушит кнопка
         self.cut = False
+
+    def lines(self) -> list:
+        """Клиенты и адреса распознавания и голоса — открыть соединения заранее (``station_net.Ready``)."""
+        return [*self.stt.lines(), (self.tts._client, f"{self.tts._base_url}/v1/t2a_v2")]  # noqa: SLF001
 
     async def synth_pcm(self, text: str, voice: str | None = None) -> bytes:
         """Синтез целиком в PCM 24 кГц (офлайн-фразы заранее)."""
@@ -1402,7 +1408,7 @@ def make_stand(args: argparse.Namespace):
     log(f"🧰 тулы хоста у модели: {', '.join(own) if own else 'нет — жалобу и звонок делает код по словам'}")
     # Как chat.build_stand, но с нашей правкой системного промпта (дополнение + факты устройства): у консоли шов
     # system_patch, PROMPT_DIR в ядре v0.7.2 выпилен.
-    providers = llm_chain()
+    providers, lines = llm_chain(), station_net.steady_brains()
     memory = Path(args.db).expanduser().resolve() if args.db else None
     try:
         stand = chat.dm.build_real_stand(providers, Path(args.workdir), None, variant="A", memory_path=memory,
@@ -1413,6 +1419,7 @@ def make_stand(args: argparse.Namespace):
     except RuntimeError as exc:
         raise SystemExit(f"{exc}\nПроверь ключи в {CORE / 'scripts' / 'dialogue' / '.env'}.") from exc
     stand.wake = list(WAKE_WORDS)  # вейк из профиля колонки; поле стенда — для цепочки понимания
+    stand.rbx_lines = lines
     widen_window(stand)
     watch_questions(stand)
     install_station_tools(stand)
@@ -1855,9 +1862,12 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     ring = Ring(mic)
     ring.idle()
     loop = asyncio.get_running_loop()
+    ready = station_net.Ready([*voice.lines(), *stand.rbx_lines])
 
     def on_name() -> None:
-        """Имя прозвучало — кольцо слушает сразу, а не после фразы: человек видит, что его услышали."""
+        """Имя прозвучало — кольцо слушает сразу, а не после фразы: человек видит, что его услышали. И облака — на
+        связи, пока он договаривает."""
+        ready.open()
         if ring.state == "off":
             ring.set("listen")
 
