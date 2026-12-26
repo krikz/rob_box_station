@@ -4,9 +4,8 @@
 Ход строит тот же стенд, что консоль (``scripts/dialogue/chat.py``): настоящие адресация (вейк «Робот»), Tier-1, цепочка
 LLM с мостом команд и исполнитель; владельцы, кроме речи, фейковые. Ядро грузится один раз, дальше процесс слушает.
 
-Звук — штатные ``arecord``/``aplay`` колонки: микрофон ``plughw:0,1`` (PDM, ALSA отдаёт 16 кГц моно), громкость —
-``amixer sset Master`` при старте. Эхоподавления нет, поэтому полудуплекс: пока колонка говорит, микрофон
-не слушается. VAD — по энергии с плавающим порогом шума.
+Звук — штатные ``arecord``/``aplay`` колонки, громкость — ``amixer sset Master`` при старте. Пока колонка звучит,
+фраз она не слушает, только своё имя: свой звук вычитает из микрофона программа ``echo`` (``station_over``).
 
     python3.12 -X utf8 station_host.py                 # слушать и отвечать
     python3.12 -X utf8 station_host.py --say "текст"   # только синтез в динамик (проверка TTS)
@@ -981,6 +980,7 @@ def device_facts(offered=()) -> str:
     alarms = station_alarm.ALARM_FACTS if station_alarm.ALARM_TOOL in offered else ""
     not_here = NOT_HERE.replace(OTHER_DEVICES, "home devices other than the lamp") if lamp else NOT_HERE
     not_here = not_here.replace(ALARMS, "") if alarms else not_here
+    hears = station_name.in_sound({station_name.NAME: 1.0}, WAKE_WORDS) and station_over.program(BASE)
     return (f"- Wi-Fi network: {net['ssid'] or 'none'}; IP address: {net['ip'] or 'none'}.\n" + state +
             f"- Settings page (keys, prompt, Wi-Fi, voice): {page}. Saving needs the Alice button press first.\n"
             "- Say an IP address by its number groups, as people read it aloud (10.1.1.13 → «десять, один, один, "
@@ -988,7 +988,8 @@ def device_facts(offered=()) -> str:
             "- Your code (not you) handles these phrases; if asked, tell the person the exact words: «Игорёк, проверь "
             "обновление» (tells what is new), «Игорёк, обновись» (installs it), «Игорёк, включи блютуз» (music from a "
             "phone).\n"
-            + report + phone + not_here + alarms + lamp + singing + JOKE_RULES)
+            + (HUSH_FACT if hears else BUTTON_FACT) + report + phone + not_here + alarms + lamp + singing
+            + JOKE_RULES)
 
 
 #: Состояние колонки по просьбе: в каталоге ядра тул описан как «батарея и датчики робота», о громкости там ни слова.
@@ -996,6 +997,13 @@ STATUS_TOOL = "get_robot_status"
 STATE_FACT = (
     "- Your voice volume (percent, the same scale as `set_volume`), microphone and uptime right now are in the "
     f"`{STATUS_TOOL}` tool: asked about them, call it and say what it returned; never say you cannot know them.\n")
+
+
+#: Как её остановить, пока она звучит. Своё ухо знает одного «Игорька»: зовут колонку иначе — слышит только кнопку.
+HUSH_FACT = (
+    "- You can be interrupted while you speak, sing or ring: your name alone stops you and you listen, «Игорёк, "
+    "хватит» stops you too, and so does the button on top.\n")
+BUTTON_FACT = "- While you speak or sing you hear nobody: only the button on top stops you.\n"
 
 
 #: Чего нет ни у модели, ни у кода колонки. 23.12 на «включи музыку» модель в двух ходах из четырёх говорила
