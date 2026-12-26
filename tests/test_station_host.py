@@ -289,7 +289,7 @@ def _fake_core(monkeypatch):
 
     kn = types.ModuleType("rob_box_dialog.knowledge")
     kn.TOOL_CLASSES = MappingProxyType({"get_current_time": "query"})
-    kn.TOOLS_ALWAYS = ("speak_text", "get_current_time")
+    kn.TOOLS_ALWAYS, kn.TOOLS_VISIBLE_MAX = ("speak_text", "get_current_time"), 12
     kn.OwnerText, kn.OUTCOME_OWNER_TEXT = OwnerText, MappingProxyType({"people_list": OwnerText("summary")})
     kn.SILENT_DONE_TOOLS = ("play_sound",)
     core, dialog = types.ModuleType("rob_box_core"), types.ModuleType("rob_box_dialog")
@@ -402,7 +402,7 @@ def test_report_tool_registered_once(monkeypatch):
     assert [e.name for e in tc.TOOL_CATALOG].count("report_issue") == 1
     assert tc._BY_NAME["report_issue"].parameters["required"] == ["complaint"]
     assert kn.TOOL_CLASSES["report_issue"] == "query"
-    assert kn.TOOLS_ALWAYS.count("report_issue") == 1
+    assert kn.TOOLS_ALWAYS.count("report_issue") == 1 and kn.TOOLS_VISIBLE_MAX == 13  # своим местом, а не чужим
 
 
 def test_report_tool_handler_files_issue(monkeypatch):

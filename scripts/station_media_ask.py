@@ -1,0 +1,121 @@
+"""Просьба о подкасте, радио или книге словами: то, что понятно без модели (ADR-0148). Остальное решает модель — у неё
+есть тул."""
+from __future__ import annotations
+
+import re
+from typing import NamedTuple, Optional
+
+from station_media import BOOK, PODCAST, RADIO, TALE
+from station_when import Phrase, spans
+from station_words import words_of
+
+#: На столько мотаем, когда не сказано, на сколько, и столько спят под радио самое большее.
+STEP_S, SLEEP_MAX_S = 30, 6 * 3600
+
+
+class Order(NamedTuple):
+    """Что сделать. ``what`` — имя или тема, ``topic`` — «про что-то», ``guess`` — радио не назвали («включи джаз»):
+    слушаться, только если такой жанр или станция есть в списке."""
+
+    do: str
+    kind: str = ""
+    what: str = ""
+    topic: bool = False
+    seconds: int = 0
+    guess: bool = False
+
+
+_START = (r"(?:включи(?:те|ть)?|включай|поставь(?:те)?|запусти(?:те)?|заведи(?:те)?|вруби|врубай|найди(?:те)?|открой"
+          r"|(?:я )?хочу (?:послушать|слушать)|(?:давай )?послушаем|давай|проиграй|воспроизведи|почитай(?:те)?"
+          r"|прочитай(?:те)?|можешь включить|можно(?: включить)?)")
+_ANY = (r"(?:(?:мне|нам|пожалуйста|ка тогда|тогда|еще|(?:какой|какую|какое|какие|что) нибудь|любой|любую|любое"
+        r"|самый|самую|хороший|хорошую|интересный|интересную|интересное) )*")
+_FRESH = r"(?:(?:свежий|последний|новый|крайний|сегодняшний|свежую|последнюю|новую) )?"
+_SHOWS = r"подкаст(?:а|ы|ик|ов)?|передач[уи]"
+_ABOUT = r"(?:про|о|об|обо|на тему|по теме)"
+_RULES = [(kind, re.compile(rf"{_START} {_ANY}{rule}")) for kind, rule in (
+    (PODCAST, rf"{_FRESH}(?:выпуск|эпизод|серию) (?:(?:{_SHOWS}) )?(?P<what>.+)"),
+    (PODCAST, rf"{_FRESH}(?:{_SHOWS})(?: (?P<about>{_ABOUT}))?(?: (?P<what>.+))?"),
+    (BOOK, r"(?:аудио ?)?книг[уи](?: (?P<about>про|о|об))?(?: (?P<what>.+))?"),
+    (TALE, r"(?:аудио ?)?сказк[уи](?: (?P<about>про|о|об))?(?: (?P<what>.+))?"),
+    (RADIO, r"(?:радио ?станцию|радио)(?: (?P<what>.+))?"),
+    (RADIO, r"(?P<what>\S+(?: \S+)?) радио"),
+    (RADIO, r"(?:(?P<what>\S+(?: \S+){0,2}) )?музыку(?: (?P<more>\S+(?: \S+)?))?"),
+    (RADIO, r"(?P<what>\S+) песни"),
+)]
+_GUESS = re.compile(rf"{_START} {_ANY}(?P<what>\S+(?: \S+){{0,2}})")
+
+_THING = (r"(?:(?:этот|эту|это|наш|нашу|мой|мою) )?(?:подкаст|передачу|выпуск|радио|станцию|книгу|аудиокнигу|главу"
+          r"|сказку|музыку|воспроизведение|звук|слушать|играть|читать)")
+#: О чём спрашивают: «что это за станция».
+_IS = "(?:подкаст|передача|выпуск|станция|радио|книга|сказка|песня|музыка)"
+#: Пульт. ``free`` — слова называют передачу, и понятно это всегда; остальные — пока что-то играет или стоит на паузе.
+_CONTROLS = [(Order(do, seconds=seconds), re.compile(rule), free) for do, seconds, rule, free in (
+    ("pause", 0, rf"(?:поставь )?(?:на )?пауз[ау](?: {_THING})?|приостанови(?: {_THING})?|останови(?:сь)?", False),
+    ("stop", 0, rf"(?:выключи|останови|заверши|убери|закрой) {_THING}|хватит {_THING}", True),
+    ("stop", 0, "выключи(?:сь)?|выключай|отключи(?:сь)?", False),
+    ("resume", 0, rf"(?:продолжи(?:ть|м)?|продолжай|возобнови|верни|включи дальше|включи обратно) {_THING}"
+                  rf"(?: дальше)?|(?:читай|играй|слушаем) дальше|сними с паузы", True),
+    ("resume", 0, "продолжи(?:ть|м)?|продолжай|включи дальше|играй|верни|включи(?: обратно)?", False),
+    ("next", 0, r"(?:включи |давай |поставь )?следующ\w+(?: (?:выпуск|глав[уа]|часть|серию|эпизод|рассказ|сказк[уа]))?"
+                r"|дальше|листай|переключи|пропусти(?: выпуск| главу)?", False),
+    ("other", 0, r"(?:включи |давай |поставь |переключи на |найди )?(?:друг\w+|следующ\w+)"
+                 r"(?: (?:подкаст|передач[уа]|радио|станци[юя]|радиостанци[юя]|книг[уа]))?", False),
+    ("previous", 0, r"(?:включи |давай |верни )?предыдущ\w+(?: (?:выпуск|глав[уа]|часть|серию|эпизод))?", False),
+    ("back", STEP_S, "(?:перемотай |отмотай |промотай )?(?:немного |чуть )?назад", False),
+    ("ahead", STEP_S, "(?:перемотай |промотай )?(?:немного |чуть )?вперед", False),
+    ("again", 0, rf"(?:включи |начни |давай )?(?:{_THING} )?(?:с начала|сначала|заново)", False),
+    ("now", 0, rf"что (?:это )?(?:сейчас )?(?:играет|звучит|включено)|что (?:это )?за {_IS}(?: играет)?"
+               rf"|как (?:это )?называется(?: (?:этот |эта |это )?{_IS})?|(?:какой|какая|какое) это {_IS}"
+               r"|сколько осталось(?: слушать)?", False),
+)]
+
+
+#: Что продолжить: «продолжи книгу».
+_KINDS = {PODCAST: "подкаст|передачу|выпуск", BOOK: "книгу|аудиокнигу|главу", TALE: "сказку",
+          RADIO: "радио|станцию|музыку"}
+
+
+def _kind_in(line: str) -> str:
+    return next((kind for kind, words in _KINDS.items() if re.search(rf"\b(?:{words})\b", line)), "")
+
+
+def _clean(text: str) -> str:
+    """Слова просьбы в одном виде: без знаков, «ё» и вежливости в конце."""
+    line = re.sub(r"^(?:ну |а |и |так |слушай |давай ка |ка )+", "", " ".join(words_of(text)))
+    return re.sub(r"(?: пожалуйста| будь добра?)+$", "", line)
+
+
+def _timed(text: str, near: bool) -> Optional[Order]:
+    """«Перемотай на минуту назад», «выключи радио через полчаса»."""
+    phrase = Phrase(text)
+    span = next(iter(spans(phrase.line)), None)
+    if not span:
+        return None
+    rest = _clean(phrase.cut(span.start, span.end).line)
+    if span.link == "через":
+        off = re.fullmatch(rf"(?:выключи|останови) (?:{_THING})|(?:выключись|выключи|остановись)", rest)
+        about = off and (near or rest not in ("выключись", "выключи", "остановись"))
+        return Order("sleep", seconds=span.seconds) if about and 0 < span.seconds <= SLEEP_MAX_S else None
+    move = re.fullmatch(r"(?:перемотай|отмотай|промотай|мотай)?(?: на)? ?(назад|вперед)", rest)
+    return Order("back" if move[1] == "назад" else "ahead", seconds=span.seconds) if near and move else None
+
+
+def asked(text: str, near: bool = False) -> Optional[Order]:
+    """Фраза без имени колонки → просьба или ``None``: решит модель. ``near`` — что-то играет или стоит на паузе:
+    «дальше» и «выключи» — об этом."""
+    line = _clean(text)
+    timed = _timed(text, near)
+    if timed:
+        return timed
+    for order, rule, free in _CONTROLS:
+        if (near or free) and rule.fullmatch(line):
+            return order._replace(kind=_kind_in(line)) if order.do == "resume" else order
+    for kind, rule in _RULES:
+        match = rule.fullmatch(line)
+        if match:
+            named = match.groupdict()
+            what = " ".join(filter(None, (named.get("what"), named.get("more"))))
+            return Order("start", kind, what, bool(named.get("about")))
+    match = _GUESS.fullmatch(line)
+    return Order("start", RADIO, match["what"], guess=True) if match else None

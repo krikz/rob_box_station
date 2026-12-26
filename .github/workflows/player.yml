@@ -1,0 +1,52 @@
+# Программа, которая играет подкасты и радио, лежит в комплекте готовой (assets/player/player): обновлятор кладёт файлы
+# тега как есть, собрать её на колонке нечем. Здесь проверяется, что лежит ровно то, что собирается из исходника, и что
+# она верно играет MP3.
+name: player
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/player.yml"
+      - "assets/player/player"
+      - "tests/data/tone.mp3"
+      - "tests/test_player_program.py"
+      - "tools/player/**"
+  push:
+    branches: [main]
+    paths:
+      - "assets/player/player"
+      - "tools/player/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: player-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  player:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Сборка для колонки и для этой машины
+        run: bash tools/player/build.sh
+
+      - name: В комплекте — эта же программа
+        run: |
+          sha256sum tools/player/out/player.aarch64 assets/player/player
+          cmp tools/player/out/player.aarch64 assets/player/player
+
+      - name: Настоящий MP3
+        env:
+          PLAYER_RUN: ${{ github.workspace }}/tools/player/out/player.x86_64
+        run: |
+          python -m pip install --quiet "pytest>=8,<10"
+          python -m pytest tests/test_player_program.py -q -rs

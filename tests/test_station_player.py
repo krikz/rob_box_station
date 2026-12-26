@@ -1,0 +1,392 @@
+"""Проигрыватель: когда звучит, когда молчит и с какого слова идёт дальше."""
+import json
+import sys
+import threading
+import time
+import types
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import station_media  # noqa: E402
+import station_player  # noqa: E402
+from station_media import BOOK, PODCAST, RADIO, TALE, Item, Show  # noqa: E402
+from station_media_ask import Order  # noqa: E402
+
+BYTES = 1600  # столько байт потока в куске: 128 кбит/с
+SHOW, OTHER = Show(PODCAST, "Запуск завтра", "https://feed/1"), Show(PODCAST, "Синтетик", "https://feed/2")
+FM, JAZZ = Show(RADIO, "Наше Радио", "http://nashe"), Show(RADIO, "Джаз", "http://jazz")
+NUTS, TALES = Show(BOOK, "Щелкунчик", "nuts"), Show(TALE, "Папины сказки", "https://feed/3")
+
+
+def _items(show: Show, count: int = 3, seconds: int = 60) -> list:
+    return [Item(f"{show.title}, часть {number}", f"{show.link}/{number}.mp3", f"{show.link}#{number}", seconds)
+            for number in range(1, count + 1)]
+
+
+class _Catalogue:
+    """Каталог без сети. ``down`` — сети нет."""
+
+    def __init__(self) -> None:
+        self.down, self.fetched = False, 0
+        self.shows = {show.link: _items(show) for show in (SHOW, OTHER, NUTS, TALES)}
+
+    def items(self, show):
+        self.fetched += 1
+        if self.down:
+            raise station_media.Offline("нет сети")
+        yield from ([Item(show.title, show.link, show.link)] if show.kind == RADIO else self.shows[show.link])
+
+    def known_podcasts(self, folder, words, topic=False):
+        return [] if words == "вязание" else [SHOW, OTHER]
+
+    def podcasts(self, words, topic=False):
+        return []
+
+    def radios(self, folder, words):
+        return [JAZZ] if words == "джаз" else [FM, JAZZ]
+
+    def books(self, folder, words):
+        return [NUTS]
+
+    def tales(self, folder, words):
+        return [(TALES, self.shows[TALES.link][1])] if words else [(TALES, None)]
+
+    def known_radio(self, folder, words):
+        return words == "джаз"
+
+
+class _Stream:
+    """Поток без сети: ``length`` кусков, место в каждом. ``breaks`` — на каком куске оборвётся, ``trouble`` — чем."""
+
+    opened: list = []
+    length, breaks, ends = 600, 10**9, ""
+
+    def __init__(self, program, url, start, endless, log) -> None:
+        self.start, self.at, self.trouble, self.closed = start, start, "", False
+        self.size = 0 if endless else self.length * BYTES
+        _Stream.opened.append((url, start))
+
+    def read(self, wait=0.25):
+        if self.closed or self.at >= min(self.length, self.breaks) * BYTES:
+            self.trouble = self.ends if self.at >= self.breaks * BYTES else ""
+            return b""
+        self.at += BYTES
+        return (self.at - self.start).to_bytes(8, "little") + bytes(9600)
+
+    def place(self, block) -> int:
+        return self.start + int.from_bytes(block[:8], "little")
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _Speaker:
+    """Вместо ``aplay``: берёт кусок за кусок, снятый — рвёт трубу. Дальше ``limit`` кусков ждёт, чтобы тест успел."""
+
+    all: list = []
+    limit = 10**9
+
+    def __init__(self, command, stdin=None, bufsize=0) -> None:
+        self.taken, self.dead, self.finished = 0, False, False
+        self.stdin = types.SimpleNamespace(write=self._write, close=self._close, fileno=lambda: -1)
+        _Speaker.all.append(self)
+
+    def _write(self, data) -> None:
+        while sum(speaker.taken for speaker in _Speaker.all) >= _Speaker.limit and not self.dead:
+            time.sleep(0.001)
+        if self.dead:
+            raise BrokenPipeError
+        self.taken += 1
+
+    def _close(self) -> None:
+        self.finished = not self.dead
+
+    def poll(self):
+        return 0 if self.dead else None
+
+    def terminate(self) -> None:
+        self.dead = True
+
+    def wait(self, timeout=None) -> int:
+        return 0
+
+
+class _Mic:
+    def __init__(self) -> None:
+        self.media, self.flushed = False, 0
+
+    def flush(self) -> None:
+        self.flushed += 1
+
+
+class _Stand:
+    """Проигрыватель со всем подставным. ``quiet`` — тихо ли вокруг, ``told`` — что колонка сказала сама."""
+
+    def __init__(self, base: Path) -> None:
+        self.base, self.quiet, self.told, self.catalogue, self.mic = base, True, [], _Catalogue(), _Mic()
+        self.log: list = []
+        self.start()
+
+    def start(self) -> None:
+        self.player = station_player.Player(self.base, self.log.append, ["aplay"], catalogue=self.catalogue,
+                                            stream=_Stream, nap=lambda seconds: time.sleep(0.001))
+        self.player.mic, self.player.quiet, self.player.tell = self.mic, lambda: self.quiet, self.told.append
+
+    def do(self, deed: str, kind: str = "", what: str = "", **given) -> str:
+        return self.player.do(Order(deed, kind, what, **given))
+
+    def until(self, condition, seconds: float = 5.0) -> bool:
+        deadline = time.time() + seconds
+        while not condition() and time.time() < deadline:
+            time.sleep(0.002)
+        return bool(condition())
+
+    def heard(self, blocks: int) -> None:
+        """Дать прозвучать ровно стольким кускам сверх того, что уже прозвучало."""
+        _Speaker.limit = sum(speaker.taken for speaker in _Speaker.all) + blocks
+        assert self.until(lambda: sum(speaker.taken for speaker in _Speaker.all) >= _Speaker.limit), self.log
+
+    def book(self) -> dict:
+        return json.loads((self.base / "player.json").read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+def stand(tmp_path, monkeypatch) -> _Stand:
+    _Stream.opened, _Stream.length, _Stream.breaks, _Stream.ends = [], 600, 10**9, ""
+    _Speaker.all, _Speaker.limit = [], 0
+    monkeypatch.setattr(station_player.subprocess, "Popen", _Speaker)
+    monkeypatch.setattr(station_player, "SETTLE_S", 0.01)
+    monkeypatch.setattr(station_player, "pipe_size", lambda pipe, size: None)
+    stand = _Stand(tmp_path)
+    yield stand
+    stand.player.pause()
+    _Speaker.limit = 10**9
+
+
+def test_plays_and_closes_the_microphone(stand):
+    assert stand.do("start", PODCAST, "запуск завтра") == "Включаю подкаст «Запуск завтра»: «Запуск завтра, часть 1»."
+    stand.heard(30)
+    assert stand.mic.media and stand.player.sounding and _Stream.opened == [("https://feed/1/1.mp3", 0)]
+
+
+def test_waits_for_the_speaker_to_finish_but_loads_meanwhile(stand):
+    stand.quiet = False  # колонка говорит «Включаю…»
+    stand.do("start", PODCAST)
+    assert stand.until(lambda: _Stream.opened) and not _Speaker.all
+    stand.quiet = True
+    stand.heard(5)
+
+
+def test_after_the_name_goes_on_with_the_last_words_again(stand):
+    """Назвали — замолчала сразу, микрофон открыт; ответила — идёт дальше, последние две секунды ещё раз."""
+    stand.do("start", PODCAST)
+    stand.heard(100)
+    stand.quiet = False
+    stand.player.hold()
+    assert _Speaker.all[0].dead and stand.until(lambda: not stand.mic.media) and stand.mic.flushed == 1
+    at = stand.player._at
+    stand.quiet = True
+    stand.heard(1)
+    assert len(_Speaker.all) == 2 and at - stand.player._at == (station_player.AGAIN - 1) * BYTES
+    assert len(_Stream.opened) == 1  # поток тот же: ждать сети не пришлось
+
+
+def test_does_not_start_over_a_word_said_at_the_last_moment(stand):
+    stand.do("start", PODCAST)
+    stand.heard(30)
+    stand.player.hold()
+    assert stand.until(lambda: not stand.player.sounding)
+    stand.quiet = False
+    count = len(_Speaker.all)
+    _Speaker.limit += 1000
+    time.sleep(0.05)
+    assert len(_Speaker.all) <= count + 1 and not stand.player._heard
+
+
+def test_pause_lasts_until_asked(stand):
+    stand.do("start", PODCAST)
+    stand.heard(200)
+    assert stand.do("pause") == "" and stand.until(lambda: not stand.mic.media)
+    taken = _Speaker.all[0].taken
+    _Speaker.limit += 1000
+    time.sleep(0.05)
+    assert len(_Speaker.all) == 1 and _Speaker.all[0].taken == taken and stand.player.near()
+    _Speaker.limit = taken
+    assert stand.do("resume") == "Продолжаю."
+    stand.heard(1)
+
+
+def test_long_pause_closes_the_stream_and_goes_back_a_little(stand, monkeypatch):
+    monkeypatch.setattr(station_player, "KEEP_S", 0.01)
+    stand.do("start", PODCAST)
+    stand.heard(200)
+    at = stand.player._at
+    stand.do("pause")
+    assert stand.until(lambda: stand.player._source is None)
+    stand.do("resume")
+    stand.heard(1)
+    assert _Stream.opened[1] == ("https://feed/1/1.mp3", at - station_player.BACK_S * 16000)
+
+
+def test_place_survives_a_restart(stand):
+    stand.do("start", PODCAST, "запуск завтра")
+    stand.heard(300)
+    stand.do("pause")
+    stand.start()
+    assert not stand.player.near()
+    assert stand.do("resume") == "Продолжаю подкаст «Запуск завтра»: «Запуск завтра, часть 1»."
+    stand.heard(1)
+    assert _Stream.opened[-1] == ("https://feed/1/1.mp3", (300 - 50) * BYTES)
+    assert stand.do("start", PODCAST).startswith("Продолжаю подкаст «Запуск завтра»")  # «включи подкаст»
+
+
+def test_heard_episode_is_not_offered_again(stand):
+    _Stream.length = 40
+    stand.do("start", PODCAST, "запуск завтра")
+    stand.heard(40 + 40 + 5)
+    assert stand.told == ["Дальше — «Запуск завтра, часть 2».", "Дальше — «Запуск завтра, часть 3»."]
+    assert stand.catalogue.fetched == 1  # список выпусков уже был
+    stand.do("pause")
+    stand.start()
+    assert "часть 3" in stand.do("start", PODCAST, "запуск завтра")
+    assert stand.book()["places"]["https://feed/1#1"] == {"done": True}
+
+
+def test_after_the_last_part_it_is_silent(stand):
+    _Stream.length = 30
+    stand.do("start", BOOK, "щелкунчик")
+    stand.heard(90)
+    assert stand.until(lambda: not stand.player.playing) and stand.until(lambda: not stand.mic.media) and not stand.told
+    assert all(speaker.finished for speaker in _Speaker.all)  # последние слова не оборваны
+    assert stand.do("next") == "Дальше ничего нет: это последнее."
+
+
+def test_tale_ends_with_silence(stand):
+    """После сказки следующая не начинается: могли и уснуть."""
+    _Stream.length = 30
+    assert stand.do("start", TALE, "мороз иванович") == "Включаю сказку «Папины сказки, часть 2»."
+    stand.heard(30)
+    assert stand.until(lambda: not stand.player.playing) and len(_Stream.opened) == 1
+    assert stand.do("next") == "«Папины сказки, часть 3»."
+
+
+def test_next_previous_and_other(stand):
+    stand.do("start", PODCAST, "запуск завтра")
+    assert stand.do("previous") == "Раньше ничего нет: это первое."
+    assert stand.do("next") == "«Запуск завтра, часть 2»." and stand.do("previous") == "«Запуск завтра, часть 1»."
+    assert stand.do("other").startswith("Включаю подкаст «Синтетик»")
+    assert stand.do("other").startswith("Включаю подкаст «Запуск завтра»")
+
+
+def test_radio(stand):
+    assert stand.do("start", RADIO, "джаз") == "Включаю радио «Джаз»."
+    stand.heard(20)
+    assert stand.do("back", seconds=30).startswith("Радио идёт в эфире") and stand.do("now") == "Радио «Джаз»."
+    assert stand.do("next") == "Включаю «Наше Радио»."  # других джазовых нет — дальше по списку
+    stand.heard(1)
+    stand.start()
+    assert stand.do("start", RADIO) == "Включаю «Наше Радио»."  # «включи радио» — то, что слушали
+    assert stand.book()["places"] == {}
+
+
+def test_rewind_by_the_pace_of_this_episode(stand):
+    stand.do("start", PODCAST)
+    stand.heard(300)
+    assert stand.do("back", seconds=10) == ""
+    stand.heard(1)
+    assert _Stream.opened[-1][1] == pytest.approx(200 * BYTES, rel=0.02)
+    assert stand.do("ahead", seconds=3600) == "До конца осталось меньше." and stand.do("again") == ""
+    stand.heard(1)
+    assert _Stream.opened[-1][1] == 0
+
+
+def test_what_is_playing(stand):
+    assert stand.do("now") == station_player.IDLE == stand.do("next") == stand.do("back", seconds=5)
+    stand.do("start", PODCAST)
+    stand.heard(1)
+    assert stand.do("now") == "Подкаст «Запуск завтра», «Запуск завтра, часть 1». До конца — минута."
+
+
+def test_falls_silent_at_the_time_asked(stand):
+    passed = [0.0]
+    stand.player._clock = lambda: time.monotonic() + passed[0]
+    stand.do("start", RADIO)
+    stand.heard(5)
+    assert stand.do("sleep", seconds=1800) == "Хорошо, замолчу через полчаса."
+    stand.heard(5)
+    _Speaker.limit += 10**6
+    passed[0] = 1900.0
+    assert stand.until(lambda: not stand.player.playing) and stand.until(lambda: not stand.mic.media)
+
+
+@pytest.mark.parametrize("ends, said", [("offline", "Интернет пропал"), ("format", "Этот звук я играть не умею")])
+def test_trouble_is_told_and_the_place_is_kept(stand, ends, said):
+    _Stream.breaks, _Stream.ends = 100, ends
+    stand.do("start", PODCAST)
+    stand.heard(100)
+    assert stand.until(lambda: stand.told) and stand.told[0].startswith(said) and not stand.player.playing
+    assert stand.book()["places"]["https://feed/1#1"] == {"at": 50 * BYTES}
+
+
+def test_no_network_while_searching(stand):
+    stand.catalogue.down = True
+    assert stand.do("start", PODCAST, "космос", topic=True) == "Интернет не отвечает. Попробуй чуть позже."
+    assert not stand.player.playing and stand.do("resume").startswith("Продолжать пока нечего")
+
+
+def test_nothing_found(stand):
+    assert stand.do("start", PODCAST, "вязание", topic=True) == "Такого подкаста я не нашёл."
+
+
+def test_radio_is_recognised_without_the_word(stand):
+    assert stand.player.asked("включи джаз").what == "джаз" and stand.player.asked("включи огонь") is None
+    assert stand.player.asked("дальше") is None
+    stand.do("start", RADIO)
+    assert stand.player.asked("дальше").do == "next"
+
+
+def test_model_does_not_wait_for_a_long_search(stand, monkeypatch):
+    monkeypatch.setattr(station_player, "PATIENCE_S", 0.02)
+    gate = threading.Event()
+    monkeypatch.setattr(stand.catalogue, "known_podcasts", lambda *args: gate.wait(5) and [SHOW])
+    assert stand.player.answer(Order("start", PODCAST, "запуск завтра")) == "Ищу, сейчас включу."
+    gate.set()
+    assert stand.until(lambda: stand.told) and stand.told[0].startswith("Включаю подкаст")
+    assert stand.player.answer(Order("pause")) == "Хорошо."
+
+
+def test_tool_of_the_model(stand):
+    table = types.SimpleNamespace(tools=types.SimpleNamespace())
+    station_player.install_tool(table, stand.player)
+    play = getattr(table.tools, f"_t_{station_player.PLAY_TOOL}")
+    done, outcome = play({"do": "start", "kind": "radio", "what": "джаз"})
+    assert done and outcome == {"status": "done", "say": "Включаю радио «Джаз»."}
+    for nonsense in ({}, {"do": "dance"}, {"do": "start", "kind": "video"}, {"do": "back", "seconds": "много"}):
+        assert play(nonsense)[0] is False
+
+
+def test_spoiled_book_is_a_new_book(stand):
+    for text in ("[1, 2]", "{", '{"places": 5, "last": []}'):
+        (stand.base / "player.json").write_text(text, encoding="utf-8")
+        stand.start()
+        assert stand.do("resume").startswith("Продолжать пока нечего")
+
+
+@pytest.mark.parametrize("title, said", [
+    ('Сказка "Мороз Иванович" (Владимир Одоевский) | Аудиокнига', "Мороз Иванович"),
+    ("Золушка. Шарль Перро", "Золушка. Шарль Перро"), ("(без названия)", "(без названия)"),
+    ("На чём держится безопасность в интернете? Разбираемся в криптографии",
+     "На чём держится безопасность в интернете?"),
+    ("Podlodka #508 – Карьерные кризисы в IT", "Podlodka номер 508 – Карьерные кризисы в IT"),
+    ("«Виват История»: История шампанского.", "Виват История»: История шампанского")])
+def test_title_as_it_is_said(title, said):
+    assert station_player.spoken(title) == said
+
+
+def test_player_is_only_where_its_program_is(tmp_path):
+    assert station_player.open_player(tmp_path, print, []) is None
+    (tmp_path / "assets/player").mkdir(parents=True)
+    (tmp_path / station_player.PROGRAM).write_text("")
+    assert station_player.open_player(tmp_path, print, []) is not None

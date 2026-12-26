@@ -131,6 +131,20 @@ def test_without_the_program_own_voice_is_not_listened_to(mic, fronts, listens):
     assert bool(heard) is listens and mic.q.empty()
 
 
+def test_podcast_is_heard_through_like_own_voice(mic):
+    """Передача глушит микрофон сама по себе: реплика колонки кончилась — а он всё ещё заглушён, и ухо не глухо."""
+    over, calls = _over(deaf=True)
+    mic.over, mic.media, mic.muted = over, True, True
+    mic.muted = False
+    assert mic.muted and over.deaf is False and over.fresh
+    mic._take(HUM, 0.0)
+    mic._take(NAME, 1.0)
+    assert [word for word, _ in calls] == ["igorek"] and mic.q.empty()
+    mic.media = False
+    mic._take(HUM, 2.0)
+    assert not mic.muted and _queued(mic) == [(2.0, HUM)]
+
+
 def _three(*channels) -> bytes:
     """Кадр, где каналы идут вперемешку."""
     return b"".join(struct.pack("<3h", *channels) for _ in range(sh.FRAME_IN // 2))

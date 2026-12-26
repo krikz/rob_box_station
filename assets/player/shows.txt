@@ -1,0 +1,33 @@
+# Подкасты на ходовые темы, проверены с колонки 26.12.2026: выпуски выходят, звук — MP3. Имена через запятую | лента |
+# темы. На одну тему — по порядку. Чего здесь нет, ищется у Apple.
+Запуск завтра|https://feeds.transistor.fm/5f1e0bb2-458b-4ac4-8d85-f464a505f813|технологии технология интернет
+Синтетик|https://podcasts.exrector.com/sintetic/feed.xml|искусственный интеллект ии нейросети нейросеть
+Подлодка, Podlodka|https://feeds.soundcloud.com/users/soundcloud:users:291337106/sounds.rss|программирование разработка айти it
+Радио-Т|https://feeds.feedburner.com/Radio-t|айти it гаджеты техника
+Технологии и жизнь|https://techlifepodcast.com/podcast-feed.xml|технологии
+Радио РБК. Технологии и тренды|https://cloud.mave.digital/66112|технологии бизнес
+Организованное программирование|https://cloud.mave.digital/71068|программирование
+Истовый инженер|https://cloud.mave.digital/48268|инженеры инженерия робототехника роботы
+Инженерный подкаст|https://cloud.mave.digital/39226|инженеры наука
+Космос|https://redbarn.ru/feed/feed-podcasts/space/|космос астрономия
+Просто космос|https://cloud.mave.digital/36070|космос звезды
+Теория всего|https://redbasset.tech/_api/rest/podcast_rss/apple/867|наука физика
+Виват история|https://podster.fm/rss.xml?pid=778|история
+Радио РБК. Главное|https://cloud.mave.digital/36152|новости
+Экономика на слух|https://cloud.mave.digital/35610|экономика
+Простая экономика|https://podster.fm/rss.xml?pid=100844|деньги финансы экономика
+Психология с Александрой Яковлевой|https://cloud.mave.digital/43611|психология отношения
+Сперва роди|https://feeds.transistor.fm/83b3f46b-761e-4903-b5ac-9d5d84f2a7ec|дети воспитание родители
+Кино Огонь|https://cloud.mave.digital/35138|кино фильмы сериалы
+Игра Talk, Игратолк|https://cloud.mave.digital/45829|игры видеоигры
+Не просто футбол|https://cloud.mave.digital/68478|футбол спорт
+Мой автомобиль|https://cloud.mave.digital/36088|автомобили машины авто
+Hobby Talks, Хобби токс|https://hobbytalks.org/rss.xml|хобби
+Путешествие с удовольствием|https://redbasset.tech/_api/rest/podcast_rss/772|путешествия
+Еда за десять минут|https://www.radiorecord.ru/rss/43078.xml|еда рецепты кулинария
+Кудрявые сказки|https://cloud.mave.digital/54225|сказки
+Сказка на ночь|https://cloud.mave.digital/34830|сказки
+Папины сказки|https://cloud.mave.digital/63034|сказки
+Русские народные сказки|http://rss.castbox.fm/everest/c423f7b3f28340c7b3ba05d8680aedc4.xml|сказки
+Сказки народов мира|http://rss.castbox.fm/everest/da9e520e0a604a979a5cc143db787795.xml|сказки
+Хрум или Сказочный детектив|http://rss.castbox.fm/everest/0f192a35999b4164a423036c7bd82639.xml|сказки

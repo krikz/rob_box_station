@@ -1,0 +1,603 @@
+"""Подкасты, радио, книги и сказки: играет поток из интернета, пока колонка молчит.
+
+* Колонку назвали, она заговорила, звонит будильник — передача замолкает (:meth:`Player.hold`) и сама идёт дальше, когда
+  снова тихо: с того же слова. «Пауза» и «хватит» — до «продолжи».
+* Место в каждом выпуске — в ``player.json``: ни перезапуск колонки, ни её обновление его не теряют.
+
+Что играть, ищет ``station_media``, звук даёт ``station_stream``, просьбы словами разбирает ``station_media_ask``.
+"""
+from __future__ import annotations
+
+import collections
+import itertools
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as Slow
+from pathlib import Path
+from typing import Callable, Optional
+
+import station_media as media
+from station_media import BOOK, PODCAST, RADIO, TALE, Item, Offline, Show
+from station_media_ask import Order, asked
+from station_stream import HEAD, RATE, SOUND, Stream, pipe_size
+from station_when import span_words
+from station_words import quoted
+
+__all__ = ["RATE", "Player", "open_player"]
+PROGRAM = "assets/player/player"
+#: Куски по 0,1 с. Столько копим, прежде чем зазвучать: сеть заминается; столько повторяем после паузы, чтобы не
+#: потерять оборванное слово.
+START, AGAIN = 10, 20
+#: Столько колонка должна молчать, прежде чем передача пойдёт дальше.
+SETTLE_S = 0.8
+#: Дольше этого поток на паузе не держим: сервер всё равно его закроет.
+KEEP_S = 90.0
+#: Столько после паузы «дальше» и «выключи» — ещё о передаче.
+NEAR_S = 600.0
+#: Дослушано, если осталось меньше этой доли; к начатому возвращаемся на столько секунд раньше.
+DONE_SHARE, BACK_S = 0.97, 5
+#: Место пишем не чаще: память у колонки — флеш. И помним о стольких выпусках.
+SAVE_S, REMEMBER = 60.0, 80
+#: Столько выпусков от начала смотрим в поисках недослушанного.
+LOOK = 12
+#: 128 кбит/с: пока темп этого выпуска не измерен.
+USUAL_PACE = 16000.0
+#: Модель ждёт ответа тула недолго: ищется дольше — итог колонка скажет, когда он будет.
+PATIENCE_S = 3.0
+
+_WHAT = {PODCAST: "подкаст", BOOK: "книгу", TALE: "сказку"}
+_NONE = {PODCAST: "Такого подкаста я не нашёл.", RADIO: "Такого радио я не нашёл.", BOOK: "Такой книги я не нашёл.",
+         TALE: "Такой сказки я не нашёл."}
+IDLE = "Сейчас ничего не играет."
+
+
+class Player:
+    """Одна передача за раз. Просьбы (:meth:`do`) ждут сети — звать не из цикла событий; :meth:`hold`, :meth:`pause` и
+    :meth:`near` — откуда угодно."""
+
+    #: Пока звучим, микрофон заглушён (``media``); ``quiet`` — никто не говорит, и колонке сказать нечего; ``tell`` —
+    #: сказать человеку то, что выяснилось уже после ответа. Даёт их хост, когда начал слушать.
+    mic = None
+    quiet: Callable[[], bool] = staticmethod(lambda: True)
+    tell: Callable[[str], object] = staticmethod(lambda said: None)
+
+    def __init__(self, base: Path, log: Callable[[str], None], command: list, *, catalogue=media, stream=Stream,
+                 clock=time.monotonic, nap=time.sleep) -> None:
+        """``command`` — чем играть звук: s16le моно 48 кГц."""
+        self.log, self._command = log, command
+        self._folder, self._catalogue, self._stream = base / "assets" / "player", catalogue, stream
+        self._program, self._path = str(base / PROGRAM), base / "player.json"
+        self._clock, self._nap = clock, nap
+        self._book = self._read()
+        self._lock, self._wake = threading.RLock(), threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._hand = ThreadPoolExecutor(1)
+        self._deeds = {"start": self._start, "pause": self._stop, "stop": self._stop, "resume": self._resume,
+                       "next": self._next, "previous": self._previous, "other": self._other, "back": self._back,
+                       "ahead": self._ahead, "again": self._from_start, "now": self._now, "sleep": self._sleep}
+        #: Что включено: передача и выпуск.
+        self.show: Optional[Show] = None
+        self.item: Optional[Item] = None
+        #: Человек хочет слушать; ``_held`` — но сейчас говорят, ``_holds`` — сколько раз просили помолчать.
+        self.playing = self._held = False
+        self._holds = 0
+        #: Что ещё нашлось на ту же просьбу — «другой подкаст», «другая станция»: передача и выпуск или ``None``.
+        self._others: list = []
+        #: Выпуски этой передачи, которые уже видели: «следующий» сети не ждёт.
+        self._items: list = []
+        self._source: Optional[Stream] = None
+        self._out: Optional[subprocess.Popen] = None
+        #: Куски, которые ждут динамика, и последние прозвучавшие; ``_over`` — новых не будет.
+        self._ready: collections.deque = collections.deque()
+        self._heard: collections.deque = collections.deque(maxlen=AGAIN)
+        self._over = False
+        #: Место в потоке, темп — байт в секунде — и по чему он измерен: первое место и сколько кусков сыграно.
+        self._at, self._pace, self._first, self._played = 0, 0.0, 0, 0
+        self._saved = self._since = 0.0
+        self._off_at = 0.0  # когда замолчать самой: «выключи через полчаса»
+
+    # ---------------------------------------------------------------- состояние
+
+    @property
+    def sounding(self) -> bool:
+        return self._out is not None
+
+    def near(self) -> bool:
+        """Передача играет или недавно стоит на паузе: «дальше» и «выключи» — о ней."""
+        return self.playing or self.show is not None and self._clock() - self._since < NEAR_S
+
+    def asked(self, text: str) -> Optional[Order]:
+        """Фраза человека → просьба или ``None``. Радио не назвали («включи джаз») — слушаемся, только если такое
+        есть."""
+        order = asked(text, self.near())
+        if order and order.guess and not self._catalogue.known_radio(self._folder, order.what):
+            return None
+        return order
+
+    def hold(self) -> None:
+        """Замолчать сейчас же: колонку назвали или она сама заговорит. Дальше пойдёт сама, когда станет тихо."""
+        self._held, self._holds = True, self._holds + 1
+        self._cut()
+
+    def pause(self) -> None:
+        """Замолчать до «продолжи»."""
+        with self._lock:
+            if self.playing:
+                self.playing, self._since, self._off_at = False, self._clock(), 0.0
+                self._save()
+                self.log(f"📻 пауза: {self._line()}")
+        self._cut()
+        self._wake.set()
+
+    def _cut(self) -> None:
+        out = self._out
+        if out is not None and out.poll() is None:
+            out.terminate()  # мягко: от SIGKILL ломается общий микшер (station_host.stop_player)
+
+    # ---------------------------------------------------------------- просьбы
+
+    def do(self, order: Order) -> str:
+        """Выполнить и сказать, что вышло; пусто — говорить нечего."""
+        try:
+            said = self._deeds[order.do](order)
+        except Offline as exc:
+            self.log(f"📻 {order.do}: {exc}")
+            said = "Интернет не отвечает. Попробуй чуть позже."
+        self.log(f"📻 {order.do}: {quoted(said)}")
+        return said
+
+    def answer(self, order: Order) -> str:
+        """То же для тула модели: не нашлось сразу — итог колонка скажет, когда он будет."""
+        job = self._hand.submit(self.do, order)
+        try:
+            return job.result(PATIENCE_S) or "Хорошо."
+        except Slow:
+            job.add_done_callback(lambda done: done.result() and self.tell(done.result()))
+            return "Ищу, сейчас включу."
+
+    def _start(self, order: Order) -> str:
+        kind = order.kind or PODCAST
+        if not order.what and self._unfinished(kind):  # «включи подкаст» — тот, что не дослушан
+            return self._go_on(kind)
+        found = self._find(kind, order.what, order.topic)
+        if not found:
+            return _NONE[kind]
+        self._others = found
+        return self._open(*found[0])
+
+    def _find(self, kind: str, what: str, topic: bool) -> list:
+        """``[(передача, выпуск или None)]``, лучшая — первой."""
+        look = self._catalogue
+        if kind == TALE:
+            return look.tales(self._folder, what)
+        if kind == PODCAST:
+            found = look.known_podcasts(self._folder, what, topic) or look.podcasts(what, topic)
+        else:
+            found = (look.radios if kind == RADIO else look.books)(self._folder, what)
+        return [(show, None) for show in found]
+
+    def _open(self, show: Show, item: Optional[Item] = None) -> str:
+        """Включить передачу: названный выпуск, а нет — первый недослушанный."""
+        places = self._book["places"]
+        self._items = []
+        if item is None:
+            self._items = items = list(itertools.islice(self._catalogue.items(show), LOOK))
+            item = next((one for one in items if not places.get(one.key, {}).get("done")), items[0] if items else None)
+        if item is None:
+            return f"В передаче «{spoken(show.title)}» нечего играть."
+        place = 0 if show.kind == RADIO else places.get(item.key, {}).get("at", 0)
+        self._begin(show, item, place)
+        begin = "Продолжаю" if place else "Включаю"
+        if show.kind == RADIO:
+            return f"{begin} {'' if 'радио' in show.title.lower() else 'радио '}«{show.title}»."
+        if show.kind == TALE:
+            return f"{begin} сказку «{spoken(item.title)}»."
+        return f"{begin} {_WHAT[show.kind]} «{spoken(show.title)}»: «{spoken(item.title)}»."
+
+    def _begin(self, show: Show, item: Item, place: int) -> None:
+        """Сменить выпуск: прежний запомнить, новый — открыть. Зазвучит, когда колонка договорит."""
+        with self._lock:
+            self._save()
+            self._drop()
+            self._pace = self._pace if item == self.item else 0.0
+            self.show, self.item, self._at, self.playing, self._held = show, item, place, True, True
+            self._book["kind"] = show.kind
+            self._book["last"][show.kind] = [list(show), list(item)]
+            self._write()
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._run, daemon=True)
+                self._thread.start()
+        self._cut()
+        self._wake.set()
+
+    def _unfinished(self, kind: str) -> bool:
+        last = self._book["last"].get(kind)
+        return bool(last) and not self._book["places"].get(last[1][2], {}).get("done")
+
+    def _go_on(self, kind: str) -> str:
+        show, item = self._book["last"][kind]
+        self._others = [(Show(*show), None)]
+        return self._open(Show(*show), Item(*item))
+
+    def _resume(self, order: Order) -> str:
+        kind = order.kind or self._book.get("kind")
+        if self.show is None or kind != self.show.kind:  # после перезапуска; «продолжи книгу», когда играло радио
+            return self._go_on(kind) if kind in self._book["last"] else (
+                "Продолжать пока нечего. Скажи, что включить: подкаст, радио, книгу или сказку.")
+        self.playing = self._held = True
+        self._wake.set()
+        return "Продолжаю."
+
+    def _stop(self, _order: Order) -> str:
+        self.pause()
+        return ""
+
+    def _next(self, order: Order) -> str:
+        return self._other(order) if self.show and self.show.kind == RADIO else self._step(1)
+
+    def _previous(self, order: Order) -> str:
+        return self._other(order, -1) if self.show and self.show.kind == RADIO else self._step(-1)
+
+    def _step(self, step: int) -> str:
+        """Соседний выпуск, глава или сказка."""
+        if self.show is None:
+            return IDLE
+        found = self._beside(self._items, step)
+        if found is None:
+            self._items = list(self._catalogue.items(self.show))
+            found = self._beside(self._items, step)
+        if found is None:
+            return "Дальше ничего нет: это последнее." if step > 0 else "Раньше ничего нет: это первое."
+        self._begin(self.show, found, self._book["places"].get(found.key, {}).get("at", 0))
+        return f"«{spoken(found.title)}»."
+
+    def _beside(self, items: list, step: int) -> Optional[Item]:
+        keys = [item.key for item in items]
+        at = keys.index(self.item.key) + step if self.item.key in keys else -1
+        return items[at] if 0 <= at < len(items) else None
+
+    def _other(self, order: Order, step: int = 1) -> str:
+        """Другая передача на ту же просьбу, другая станция."""
+        if self.show is None:
+            return IDLE
+        links = [(show.link, item and item.key) for show, item in self._others]
+        if len(links) < 2 and self.show.kind == RADIO:
+            self._others = self._find(RADIO, "", False)
+            return self._other(order, step)
+        if len(links) < 2:
+            return "Другого на эту просьбу я не нашёл."
+        now = next((number for number, (link, key) in enumerate(links)
+                    if link == self.show.link and key in (None, self.item.key)), -1)
+        return self._open(*self._others[(now + step) % len(links)])
+
+    def _back(self, order: Order) -> str:
+        return self._seek(int(self._at - order.seconds * self._tempo()))
+
+    def _ahead(self, order: Order) -> str:
+        return self._seek(int(self._at + order.seconds * self._tempo()))
+
+    def _from_start(self, _order: Order) -> str:
+        return self._seek(0)
+
+    def _seek(self, place: int) -> str:
+        if self.show is None:
+            return IDLE
+        if self.show.kind == RADIO:
+            return "Радио идёт в эфире, его не перемотать."
+        if self._size() and place >= self._size():
+            return "До конца осталось меньше."
+        self._begin(self.show, self.item, max(0, place))
+        return ""
+
+    def _now(self, _order: Order) -> str:
+        if self.show is None:
+            return IDLE
+        if self.show.kind == RADIO:
+            return f"Радио «{self.show.title}»."
+        left = self._left()
+        name = {BOOK: f"Книга «{spoken(self.show.title)}», ", PODCAST: f"Подкаст «{spoken(self.show.title)}», "}.get(
+            self.show.kind, "Сказка ")
+        return f"{name}«{spoken(self.item.title)}»" + (f". До конца — {span_words(left, left=True)}." if left else ".")
+
+    def _sleep(self, order: Order) -> str:
+        if not self.near():
+            return IDLE
+        self._off_at = self._clock() + order.seconds
+        return f"Хорошо, замолчу через {span_words(order.seconds)}."
+
+    # ---------------------------------------------------------------- место
+
+    def _size(self) -> int:
+        return self._source.size if self._source else 0
+
+    def _tempo(self) -> float:
+        """Сколько байт потока в секунде звука: измерено, а выпуск только начат — по его длине."""
+        length = self.item.seconds if self.item else 0
+        return self._pace or (self._size() / length if self._size() and length else USUAL_PACE)
+
+    def _left(self) -> int:
+        """Сколько секунд осталось, с точностью до минуты; неизвестно — 0."""
+        left = (self._size() - self._at) / self._tempo() if self._size() else self.item.seconds
+        return max(60, round(left / 60) * 60) if left > 0 else 0
+
+    def _read(self) -> dict:
+        try:
+            book = json.loads(self._path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            book = {}
+        book = book if isinstance(book, dict) else {}
+        for part in ("places", "last"):
+            if not isinstance(book.get(part), dict):
+                book[part] = {}
+        return book
+
+    def _save(self) -> None:
+        """Записать место этого выпуска."""
+        self._saved = self._clock()
+        if self._source is None or self.show.kind == RADIO:
+            return  # поток закрыт — место уже записано
+        places, done = self._book["places"], bool(self._size()) and self._at >= self._size() * DONE_SHARE
+        places.pop(self.item.key, None)  # последний — в конец: забываем самые давние
+        places[self.item.key] = {"done": True} if done else {"at": max(0, int(self._at - BACK_S * self._tempo()))}
+        for old in list(places)[:-REMEMBER]:
+            del places[old]
+        self._write()
+
+    def _write(self) -> None:
+        spare = self._path.with_suffix(".tmp")
+        try:
+            spare.write_text(json.dumps(self._book, ensure_ascii=False), encoding="utf-8")
+            spare.replace(self._path)
+        except OSError as exc:  # не записалось — забудем только после перезапуска
+            self.log(f"📻 player.json не записан: {exc}")
+
+    def _line(self) -> str:
+        return f"{self.show.kind} {quoted(self.show.title)}, байт {self._at} из {self._size()}"
+
+    # ---------------------------------------------------------------- звук: свой поток
+
+    def _run(self) -> None:
+        while True:
+            try:
+                self._turn()
+            except Exception as exc:  # noqa: BLE001 — кончится этот поток — не станет подкастов до перезапуска
+                self.log(f"📻 сбой: {type(exc).__name__}: {exc}")
+                self.playing = False
+                self._silence()
+
+    def _turn(self) -> None:
+        """Один шаг: помолчать, подождать или сыграть кусок."""
+        if not self.playing:
+            self._silence()
+            self._rest()
+        elif self._held:
+            holds = self._holds
+            self._silence()
+            self._source_now()  # колонка ещё говорит, а поток уже копится
+            if self._settled() and holds == self._holds:
+                self._held = False
+        elif self._off_at and self._clock() > self._off_at:
+            self.pause()
+        else:
+            self._play()
+
+    def _rest(self) -> None:
+        """На паузе: спать до просьбы. Затянулась — поток закрыть, а радио — сразу: эфир ждать не будет."""
+        live = self.show is not None and self.show.kind == RADIO
+        if self._wake.wait(None if self._source is None else 1.0 if live else KEEP_S):
+            self._wake.clear()
+            return
+        with self._lock:
+            if not self.playing:
+                self._at = max(0, int(self._at - BACK_S * self._tempo()))
+                self._drop()
+
+    def _settled(self) -> bool:
+        """Тихо уже :data:`SETTLE_S`: никто не говорит, и колонке сказать нечего."""
+        until = self._clock() + SETTLE_S
+        while self.playing and self.quiet():
+            if self._clock() >= until:
+                return True
+            self._nap(0.1)
+        self._nap(0.1)
+        return False
+
+    def _source_now(self) -> Stream:
+        with self._lock:
+            if self._source is None:
+                self._source = self._stream(self._program, self.item.url, self._at, self.show.kind == RADIO, self.log)
+                self._played, self._over = 0, False
+            return self._source
+
+    def _play(self) -> None:
+        source = self._source_now()
+        if not self._over and len(self._ready) < (1 if self.sounding else START):
+            block = source.read()
+            if self._source is not source:
+                return  # пока ждали, выпуск сменили
+            if block:
+                self._ready.append(block)
+            self._over = block == b""
+            if not self.sounding and len(self._ready) < START and not self._over:
+                return
+        if not self._ready:
+            if self._over:
+                self._ended(source)
+            return
+        if not self.sounding:
+            self.log(f"📻 играю: {self._line()}")
+            self._sound()
+        block = self._ready.popleft()
+        try:
+            self._out.stdin.write(block[HEAD:])
+        except (OSError, ValueError):  # велели молчать: этот кусок прозвучит, когда можно будет
+            self._ready.appendleft(block)
+            self._silence()
+            return
+        self._mark(source, block)
+
+    def _mark(self, source: Stream, block: bytes) -> None:
+        """Кусок прозвучал: запомнить место и темп."""
+        self._heard.append(block)
+        self._at = source.place(block)
+        self._first = self._first if self._played else self._at  # обложка в начале файла — не звук
+        self._played += 1
+        if self._played > 50:
+            self._pace = 10 * (self._at - self._first) / (self._played - 1)
+        if self._clock() - self._saved > SAVE_S:
+            with self._lock:
+                self._save()
+
+    def _sound(self) -> None:
+        if self.mic:
+            self.mic.media = True
+        self._out = subprocess.Popen(self._command, stdin=subprocess.PIPE, bufsize=0)
+        pipe_size(self._out.stdin, 2 * SOUND)  # чем короче труба, тем точнее место
+
+    def _silence(self, finish: bool = False) -> None:
+        """Снять звук и открыть микрофон. ``finish`` — дать доиграть, иначе последние куски прозвучат ещё раз."""
+        out, self._out = self._out, None
+        if out is None:
+            return
+        if not finish:
+            self._ready.extendleft(reversed(self._heard))
+            self._played -= len(self._heard)
+            out.terminate()
+        self._heard.clear()
+        try:
+            out.stdin.close()
+        except OSError:
+            pass
+        try:
+            out.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            self.log("📻 ⚠ aplay не вышел за 2 с — снимаю")
+            out.kill()
+        if not finish:
+            with self._lock:
+                self._save()
+        if self.mic:
+            self._nap(0.3)  # хвост эха комнаты
+            self.mic.flush()
+            self.mic.media = False
+
+    def _drop(self) -> None:
+        """Закрыть поток: выпуск сменили или пауза затянулась."""
+        source, self._source = self._source, None
+        if source is not None:
+            source.close()
+        self._ready.clear()
+        self._heard.clear()
+
+    def _ended(self, source: Stream) -> None:
+        """Выпуск кончился: за ним — следующий. Не вышло — сказать почему."""
+        self._silence(finish=True)
+        show, item = self.show, self.item
+        with self._lock:
+            if self._source is not source:
+                return
+            if source.trouble:
+                self._save()
+            else:
+                self.log(f"📻 доиграно: {self._line()}")
+                self._book["places"][item.key] = {"done": True}
+                self._write()
+            self._drop()
+            if source.trouble or show.kind == TALE:  # после сказки — тишина: могли и уснуть
+                self.playing, self._since = False, self._clock()
+        if source.trouble:
+            self.tell("Этот звук я играть не умею." if source.trouble == "format" else
+                      "Радио замолчало." if show.kind == RADIO else
+                      "Интернет пропал. Появится — скажи «продолжи», и я продолжу с этого места.")
+        elif self.playing:
+            self._go_next(show, item)
+
+    def _go_next(self, show: Show, item: Item) -> None:
+        try:
+            said = self._step(1)
+        except Offline as exc:
+            self.log(f"📻 следующий выпуск: {exc}")
+        if self.item == item:  # следующего нет или не нашёлся
+            self.playing, self._since = False, self._clock()
+        elif show.kind == PODCAST:
+            self.tell(f"Дальше — {said}")
+
+
+def spoken(title: str) -> str:
+    """Название, как его говорят: без пометок в скобках и после черты; «Сказка "Имя"» — это имя."""
+    line = title.split(" | ")[0].split(" (")[0].replace("#", "номер ").strip()
+    for left, right in ("«»", '""', "“”"):
+        first, last = line.find(left), line.rfind(right)
+        whole = not line[last + 1:].strip(" .!?") and line[:first].strip().lower() in ("", "сказка", "аудиосказка")
+        if 0 <= first < last and whole:
+            line = line[first + 1:last]
+    if len(line) > 60:  # название с пояснением: хватит первой фразы
+        line = re.split(r"(?<=[.?!…])\s", line, maxsplit=1)[0]
+    return line[:100].strip(" .,-–—«»\"") or title[:60]
+
+
+def open_player(base: Path, log: Callable[[str], None], command: list) -> Optional[Player]:
+    """Проигрыватель колонки. ``None`` — в установке нет его программы (выпуск постарше)."""
+    program = base / PROGRAM
+    if not program.exists():
+        return None
+    if not os.access(program, os.X_OK):
+        program.chmod(0o755)  # обновление кладёт файлы без права запуска
+    return Player(base, log, command)
+
+
+# ------------------------------------------------------------------ тул модели
+
+PLAY_TOOL = "play"
+#: Что тул умеет, кроме «включить», и что ему для этого передать.
+_DEEDS = {
+    "start": "turn something on: `kind` and `what`", "pause": "", "resume": "go on from the same place",
+    "stop": "", "next": "the next episode, chapter or station", "previous": "",
+    "other": "another show on the same subject", "back": "rewind by `seconds`", "ahead": "skip `seconds` forward",
+    "again": "from the beginning", "now": "tell what is playing and how much is left",
+    "sleep": "fall silent in `seconds`",
+}
+PLAYER_FACTS = (
+    f"- You play podcasts, internet radio, audiobooks and children's tales from the internet: the `{PLAY_TOOL}` tool; "
+    "never say you cannot. Music is radio, by genre or station: there are no songs on demand by title or artist. Your "
+    "name makes it wait: you answer, and it goes on by itself.\n")
+
+
+def tool_row() -> tuple:
+    """Тул в каталог ядра, как в :func:`station_song.tool_table`."""
+    text = (
+        "Plays from the internet: a podcast, a radio station, an audiobook (Russian classics), a fairy tale for "
+        "children. Call it whenever the person wants something to listen to, however they put it («включи что-нибудь "
+        "про космос», «поставь музыку для работы», «ребёнку бы сказку»), or wants something of what is playing, and "
+        "say nothing yourself: the speaker does it and answers. Never call it for a song the person wants you to sing, "
+        "or for a story you are asked to tell yourself.")
+    deeds = "; ".join(f"`{do}` — {meaning}" for do, meaning in _DEEDS.items() if meaning)
+    return PLAY_TOOL, text, {"type": "object", "required": ["do"], "properties": {
+        "do": {"type": "string", "enum": list(_DEEDS), "description": deeds},
+        "kind": {"type": "string", "enum": [PODCAST, RADIO, BOOK, TALE], "description": "for `start`"},
+        "what": {"type": "string", "description": (
+            "for `start`: the name the person said, in Russian, or the subject in one or two words («космос», "
+            "«нейросети»); a music genre for the radio («джаз», «спокойная»); empty — whatever was on last")},
+        "about": {"type": "boolean", "description": "`what` is a subject, not a name"},
+        "seconds": {"type": "integer", "description": "for `back`, `ahead`, `sleep`"}}}, "action.local", "say"
+
+
+def install_tool(stand, player: Player) -> None:
+    """Обработчик тула: отвечает человеку сама колонка (``say``), а не модель."""
+
+    def play(args: dict) -> tuple:
+        do, kind = str(args.get("do") or ""), str(args.get("kind") or "")
+        if do not in _DEEDS or kind not in ("", PODCAST, RADIO, BOOK, TALE):
+            return False, {"status": "rejected", "detail": f"проигрыватель не умеет «{do} {kind}»"}
+        try:
+            seconds = int(args.get("seconds") or 30)
+        except (TypeError, ValueError):
+            return False, {"status": "rejected", "detail": "seconds — целое число"}
+        order = Order(do, kind, str(args.get("what") or "").strip(), bool(args.get("about")), max(1, seconds))
+        return True, {"status": "done", "say": player.answer(order)}
+
+    setattr(stand.tools, f"_t_{PLAY_TOOL}", play)

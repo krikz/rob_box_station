@@ -1,0 +1,293 @@
+"""Что играть из интернета: подкасты, радио, книги. Каталоги открытые — ни ключей, ни учётных записей.
+
+* подкаст — список в комплекте (``assets/player/shows.txt``), а чего там нет — поиск Apple; звук — из ленты RSS самого
+  автора, как у любого приложения подкастов;
+* радио — свой список (``radio.txt``), а чего там нет — ``radio-browser.info``;
+* книга — LibriVox (``books.txt``: русские книги, начитанные добровольцами) и подкасты, где читают вслух;
+* сказка — выпуск детской передачи: ищется по названиям выпусков.
+
+Колонка играет только MP3 (``tools/player``): выпуски и станции в другом виде сюда не попадают.
+"""
+from __future__ import annotations
+
+import json
+import re
+import ssl
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from pathlib import Path
+from typing import Iterator, NamedTuple, Optional
+
+from station_words import akin, alike, same, words_of
+
+PODCAST, RADIO, BOOK, TALE = "podcast", "radio", "book", "tale"
+AGENT = "rob_box_station (+https://github.com/krikz/rob_box_station)"
+#: Сеть у колонки домашняя: имя сервера находится не с первого раза, ответ иногда теряется. Ждём одного ответа столько,
+#: а повторяем, пока не прошло столько: человек ждёт.
+WAIT_S, PATIENCE_S = 6.0, 10.0
+SEARCH = "https://itunes.apple.com/search"
+STATIONS = [f"https://{host}.api.radio-browser.info/json/stations/search" for host in ("de1", "de2", "fi1")]
+BOOKS = "https://archive.org"
+#: Передача живая, если выпуски выходят: последний — не старше стольких дней, и их не меньше стольких.
+FRESH_DAYS, ENOUGH = 60, 5
+#: Где у Apple читают вслух.
+_READ_ALOUD = {"Книги", "Художественная литература", "Драма", "Истории для детей", "Дети и семья",
+               "Детское образовательное шоу", "Научная фантастика", "Комедийная литература"}
+_ITUNES = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
+#: Тема одним словом, как её говорят, а в поиске она называется иначе.
+_TOPICS = {"ии": "искусственный интеллект", "айти": "IT", "нейронки": "нейросети", "машины": "автомобили"}
+
+
+class Offline(Exception):
+    """Сеть или сервер не ответили."""
+
+
+class Show(NamedTuple):
+    """Передача, станция или книга. ``link`` — лента RSS, поток или имя книги на archive.org."""
+
+    kind: str
+    title: str
+    link: str
+    by: str = ""
+
+
+class Item(NamedTuple):
+    """Выпуск или глава. ``key`` узнаёт его, когда в ленте появились новые; ``seconds`` — длина, 0 — неизвестна."""
+
+    title: str
+    url: str
+    key: str
+    seconds: int = 0
+    day: str = ""
+
+
+def fetch(url: str, start: int = 0, timeout: float = WAIT_S, patience: float = PATIENCE_S):
+    """Ответ сервера, с байта ``start``. Не ответил — повторить; не вышло — :class:`Offline`."""
+    import certifi  # noqa: PLC0415  (у Питона колонки нет системных корневых сертификатов)
+
+    headers = {"User-Agent": AGENT, **({"Range": f"bytes={start}-"} if start else {})}
+    request = urllib.request.Request(urllib.parse.quote(url, safe="%/:=&?~#+!$,;'@()*[]"), headers=headers)
+    began, pause = time.monotonic(), 0.3
+    while True:
+        try:
+            return urllib.request.urlopen(request, timeout=timeout,  # noqa: S310 — адрес из открытых каталогов
+                                          context=ssl.create_default_context(cafile=certifi.where()))
+        except urllib.error.HTTPError as exc:
+            if exc.code < 500:  # такого адреса нет — повтор не поможет
+                raise Offline(f"{exc.code} {urllib.parse.urlsplit(url).netloc}") from exc
+            trouble: BaseException = exc
+        except OSError as exc:  # имя не нашлось, нет соединения, рукопожатие затянулось
+            trouble = exc
+        if time.monotonic() - began > patience:
+            raise Offline(f"{urllib.parse.urlsplit(url).netloc}: {trouble}") from trouble
+        time.sleep(pause)
+        pause *= 2
+
+
+def _json(url: str, **query):
+    try:
+        with fetch(url + ("?" + urllib.parse.urlencode(query) if query else "")) as answer:
+            return json.load(answer)
+    except (OSError, ValueError) as exc:
+        raise Offline(str(exc)) from exc
+
+
+# ------------------------------------------------------------------ подкасты
+
+
+def _named(asked: list, title: str) -> int:
+    """Насколько передача — та, что назвали: 2 — имя целиком, 1 — все слова просьбы в нём есть."""
+    words = words_of(title)
+    return 2 if alike(asked, words) else int(all(any(akin(one, word) for word in words) for one in asked))
+
+
+def _rows(path: Path) -> list:
+    """Список из комплекта: в строке — имена через запятую, ссылка и слова, по которым её просят."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return [line.split("|") for line in lines if line and not line.startswith("#")]
+
+
+def known_podcasts(folder: Path, words: str, topic: bool = False) -> list:
+    """Передачи из комплекта: по имени, а спросили «про что-то» — по теме. Без слов — все, кроме сказок."""
+    asked, found = words_of(words), []
+    for names, link, known in _rows(folder / "shows.txt"):
+        named = not topic and any(alike(asked, words_of(name)) for name in names.split(","))
+        about = all(any(same(one, word) for word in known.split()) for one in asked) if asked else "сказки" not in known
+        if named or about and (topic or not asked):
+            found.append(Show(PODCAST, names.split(",")[0], link))
+    return found
+
+
+def podcasts(words: str, topic: bool = False, only: Optional[set] = None, today: Optional[datetime] = None) -> list:
+    """Передачи у Apple по имени или теме, лучшая — первой. ``topic`` — спросили «про что-то»: важнее, чтобы выпуски
+    выходили; ``only`` — только из этих разделов, и тогда просьба — это имя, а похожего не надо."""
+    asked = words_of(words)
+    term = _TOPICS.get(" ".join(asked), words)
+    found = _json(SEARCH, term=term, media="podcast", country="RU", limit=25).get("results", [])
+    since = ((today or datetime.now(timezone.utc)) - timedelta(days=FRESH_DAYS)).strftime("%Y-%m-%d")
+    rows = []
+    for item in found:
+        title, link = item.get("collectionName") or "", item.get("feedUrl") or ""
+        if not (title and link) or only and item.get("primaryGenreName") not in only:
+            continue
+        alive = (item.get("releaseDate") or "") >= since and (item.get("trackCount") or 0) >= ENOUGH
+        name = 0 if topic else _named(asked, title)
+        if only and not name:
+            continue
+        rows.append(((-name, not alive, (item.get("trackCount") or 0) < ENOUGH), len(rows),
+                     Show(PODCAST, title.strip(), link, (item.get("artistName") or "").strip())))
+    return [show for _, _, show in sorted(rows, key=lambda row: row[:2])]
+
+
+def _seconds(text: str) -> int:
+    """Длина выпуска: «2625», «43:45», «1:02:03»."""
+    total = 0
+    for part in re.findall(r"\d+", (text or "").split(".")[0])[:3]:
+        total = total * 60 + int(part)
+    return total
+
+
+def _day(text: str) -> str:
+    try:
+        return parsedate_to_datetime(text or "").strftime("%Y-%m-%d")
+    except (TypeError, ValueError, IndexError):
+        return ""
+
+
+def _item(entry) -> Optional[Item]:
+    sound = entry.find("enclosure")
+    url = sound.get("url", "") if sound is not None else ""
+    mp3 = url and ("mpeg" in sound.get("type", "") or urllib.parse.urlsplit(url).path.lower().endswith(".mp3"))
+    if not mp3 or entry.findtext(f"{_ITUNES}episodeType") == "trailer":
+        return None
+    title = " ".join((entry.findtext("title") or "").split())
+    return Item(title, url, entry.findtext("guid") or url, _seconds(entry.findtext(f"{_ITUNES}duration")),
+                _day(entry.findtext("pubDate")))
+
+
+def _feed(link: str) -> Iterator:
+    """Лента по порядку: сперва — слово ``"serial"``, если передачу слушают с начала, потом выпуски."""
+    try:
+        with fetch(link, timeout=15) as answer:
+            for _, element in ET.iterparse(answer):
+                if element.tag == f"{_ITUNES}type" and (element.text or "").strip().lower() == "serial":
+                    yield "serial"
+                elif element.tag == "item":
+                    item = _item(element)
+                    element.clear()  # ленты бывают в мегабайты, а памяти немного
+                    if item:
+                        yield item
+    except (OSError, ET.ParseError) as exc:
+        raise Offline(f"лента: {exc}") from exc
+
+
+# ------------------------------------------------------------------ радио
+
+
+def _bare(words: list) -> list:
+    """Имя станции без «радио» и «фм»: их то говорят, то нет."""
+    return [word for word in words if word not in ("радио", "фм", "fm", "radio", "станция", "станцию", "для")]
+
+
+def radios(folder: Path, words: str) -> list:
+    """Станции по имени или жанру; без слов — все из комплекта."""
+    asked = _bare(words_of(words))
+    rows = [([name.strip() for name in names.split(",")], link, words_of(known))
+            for names, link, known in _rows(folder / "radio.txt")]
+    named = [row for row in rows if asked and any(alike(asked, _bare(words_of(name))) for name in row[0])]
+    liked = [row for row in rows if asked and all(any(same(one, word) for word in row[2]) for one in asked)]
+    found = [Show(RADIO, names[0], link) for names, link, _ in (named + liked if asked else rows)]
+    return list(dict.fromkeys(found)) or _searched_radio(words)
+
+
+def known_radio(folder: Path, words: str) -> bool:
+    """Просят ли радио, хотя так его не назвали: жанр («включи джаз») или имя, которого ни с чем не спутать («Европа
+    Плюс»). «Звезда» и «Маяк» — не только станции."""
+    said = words_of(words)
+    asked = _bare(said)
+    return bool(asked) and any(
+        all(any(same(one, word) for word in known.split()) for one in asked)
+        or len(said) > 1 and any(alike(asked, _bare(words_of(name))) for name in names.split(","))
+        for names, _, known in _rows(folder / "radio.txt"))
+
+
+def _searched_radio(words: str) -> list:
+    for place in STATIONS:
+        try:
+            found = _json(place, name=words, codec="MP3", hidebroken="true", order="clickcount", reverse="true",
+                          limit=10)
+        except Offline:
+            continue
+        return [Show(RADIO, " ".join(item["name"].split()), item.get("url_resolved") or item["url"]) for item in found]
+    raise Offline("каталог радио не отвечает")
+
+
+# ------------------------------------------------------------------ книги
+
+
+def books(folder: Path, words: str) -> list:
+    """Книги по названию или автору; без слов — все. В списке нет — передачи, где её читают."""
+    asked = words_of(words)
+    rows = [Show(BOOK, title, link, by) for link, title, by in _rows(folder / "books.txt")]
+    if not asked:
+        return rows
+    found = [show for show in rows if alike(asked, words_of(show.title))]
+    found += [show for show in rows if show not in found and all(
+        any(same(one, word) for word in words_of(f"{show.title} {show.by}")) for one in asked)]
+    return found or podcasts(words, only=_READ_ALOUD)
+
+
+def tales(folder: Path, words: str) -> list:
+    """Сказка по названию: ``(передача, выпуск)`` — во всех детских передачах сразу. Без слов — сами передачи."""
+    asked = words_of(words)
+    shows = [Show(TALE, names.split(",")[0], link) for names, link, known in _rows(folder / "shows.txt")
+             if known == "сказки"]
+    if not asked:
+        return [(show, None) for show in shows]
+
+    def look(show: Show) -> list:
+        try:
+            fits = [item for item in _feed(show.link) if item != "serial" and _named(asked, item.title)]
+        except Offline:
+            return []
+        return [(_named(asked, item.title), show, item) for item in fits]
+
+    with ThreadPoolExecutor(len(shows)) as pool:
+        found = [row for rows in pool.map(look, shows) for row in rows]
+    return [(show, item) for _, show, item in sorted(found, key=lambda row: -row[0])]
+
+
+def _chapters(link: str) -> list:
+    files = _json(f"{BOOKS}/metadata/{link}/files").get("result", [])
+    mp3 = [item for item in files if item.get("name", "").endswith(".mp3")]
+    light = [item for item in mp3 if item.get("format") == "64Kbps MP3"] or mp3  # речи хватает, а сети легче
+    return [Item(re.sub(r"^\d+\s*[-–—.]\s*", "", item.get("title") or item["name"]).strip(),
+                 f"{BOOKS}/download/{link}/{urllib.parse.quote(item['name'])}", item["name"],
+                 _seconds(str(item.get("length") or "")))
+            for item in sorted(light, key=lambda item: item["name"])]
+
+
+# ------------------------------------------------------------------ выпуски
+
+
+def items(show: Show) -> Iterator[Item]:
+    """Что в ней играть, по порядку: у передачи — от свежего выпуска к старым, у книги и рассказа по частям — с
+    начала."""
+    if show.kind == RADIO:
+        yield Item(show.title, show.link, show.link)
+    elif show.kind == BOOK:
+        yield from _chapters(show.link)
+    else:
+        feed = _feed(show.link)
+        first = next(feed, None)
+        if first == "serial":  # лента идёт от новых к старым, а слушать — с первой части
+            yield from sorted(feed, key=lambda item: item.day)
+        elif first:
+            yield first
+            yield from (item for item in feed if item != "serial")
