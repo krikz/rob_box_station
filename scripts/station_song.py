@@ -316,9 +316,9 @@ SINGING_FACTS = (
     f"it. Asked to sing («спой», «напой»), call the `{SING_TOOL}` tool at once and say nothing yourself: the speaker "
     "announces the song, and when it has no notes for the one the person named, it says so and offers others. Never "
     "recite song words in your speech voice instead, and never sing another song in place of the named one. You sing "
-    "alone or, when asked («хором»), as a whole choir. While you sing you hear nobody: the button on top stops the "
-    "song. Singing is not playing music: «включи песню» still means a recording you do not have. «Скажи Химерой», "
-    f"«голосом Химеры» — the `{SAY_TOOL}` tool; to imitate a creature — `{SOUND_TOOL}`.\n")
+    "alone or, when asked («хором»), as a whole choir. Singing is not playing music: «включи песню» still means a "
+    f"recording you do not have. «Скажи Химерой», «голосом Химеры» — the `{SAY_TOOL}` tool; to imitate a creature — "
+    f"`{SOUND_TOOL}`.\n")
 
 
 def _tune_line(key: str, song: Song) -> str:
