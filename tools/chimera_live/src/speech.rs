@@ -5,6 +5,7 @@
 //! English ones. A stress mark after a vowel (U+0301) decides the stress; without one the engine
 //! knows the common words and stresses the first vowel of the rest.
 
+use crate::diction::{clear, clear_vowel};
 use crate::english::english;
 use crate::voices::{Body, Phrase, Sound};
 use chimera::phonetics::Intonation;
@@ -72,7 +73,10 @@ fn segments(words: &[String]) -> Vec<Segment> {
     let mut out: Vec<Segment> = Vec::new();
     for (i, word) in words.iter().enumerate() {
         let mut sounds = if russian::contains_russian(word) {
-            russian::word_before(word, words.get(i + 1).map(String::as_str), false)
+            let mut sounds = russian::word_before(word, words.get(i + 1).map(String::as_str), false);
+            clear(&mut sounds);
+            sounds.iter_mut().for_each(clear_vowel);
+            sounds
         } else {
             english().word(&word.replace('’', "'"), true)
         };
@@ -108,6 +112,7 @@ pub fn phrases(text: &str, body: Body, fs: f64) -> Result<Vec<Phrase>, String> {
             start: (at * fs) as usize,
             len: ((plan.end + TAIL) * fs) as usize,
             gain: body.speaking_gain(),
+            noises: Vec::new(),
         });
         at += plan.end + breath.pause - LEAD;
     }
