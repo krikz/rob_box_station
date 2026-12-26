@@ -15,6 +15,7 @@ import station_tts as tts  # noqa: E402
 @pytest.fixture(autouse=True)
 def _impatient(monkeypatch):
     monkeypatch.setattr(tts, "PATIENCE_S", 0.05)
+    monkeypatch.setattr(tts, "HASTE_S", 0.02)
 
 
 class _Singer:
@@ -37,10 +38,10 @@ class _Singer:
             yield tts.Piece(self.name.encode() + piece if piece else b"")
 
 
-def _speech(*singers: _Singer) -> list:
+def _speech(*singers: _Singer, voices=None) -> list:
     async def collect() -> list:
-        voices = [(singer.name, singer.stream) for singer in singers]
-        return [piece.samples async for piece in tts.first_to_speak(voices, lambda line: None)]
+        speech = (voices or tts.Voices(lambda line: None)).speech([(singer.name, singer.stream) for singer in singers])
+        return [piece.samples async for piece in speech]
 
     return asyncio.run(collect())
 
@@ -67,6 +68,15 @@ def test_usual_voice_wins_if_it_wakes_up_first():
 def test_refusal_is_not_waited_out(usual, monkeypatch):
     monkeypatch.setattr(tts, "PATIENCE_S", 30)
     assert _speech(usual, _Singer("Y")) == [b"Y1", b"Y2"]
+
+
+def test_after_a_delay_the_spare_is_asked_sooner_and_then_as_usual():
+    """MiniMax тормозит полосами: опоздал — следующую фразу его ждём меньше, успел — снова как всегда."""
+    voices = tts.Voices(lambda line: None)
+    usual, late = voices.patience, _Singer("M", delay=0.12)
+    assert _speech(late, _Singer("Y", delay=5), voices=voices) == [b"M1", b"M2"] and voices.patience == tts.HASTE_S
+    assert _speech(late, _Singer("Y"), voices=voices) == [b"Y1", b"Y2"] and voices.patience == tts.HASTE_S
+    assert _speech(_Singer("M"), _Singer("Y"), voices=voices) == [b"M1", b"M2"] and voices.patience == usual
 
 
 def test_nobody_speaks():
@@ -147,7 +157,7 @@ def voice(monkeypatch):
     monkeypatch.setattr(sh, "log", lambda line: None)
     _Aplay.runs = []
     voice = object.__new__(sh.Voice)
-    voice.proc, voice.cut = None, False
+    voice.proc, voice.cut, voice.voices = None, False, tts.Voices(lambda line: None)
     return voice
 
 
