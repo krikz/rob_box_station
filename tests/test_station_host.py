@@ -661,6 +661,9 @@ class _Live:
     def earcon(self):
         pass
 
+    def answer(self, asked, said):
+        self.speak(said)
+
     def speak(self, text, key=""):
         self.said.append(text)
 
@@ -739,6 +742,13 @@ def test_volume_question_is_answered_by_code(monkeypatch):
     done = asyncio.run(sh.code_command(f"{sh.WAKE_WORDS[0]}, какая у тебя громкость?", live, None, None, None, None))
 
     assert done and live.said == ["Громкость 87 из ста."]
+
+
+def test_time_question_is_answered_by_code(monkeypatch):
+    """«Который час»: модель ходила за временем тулом, двумя запросами, а часы у колонки свои."""
+    monkeypatch.setattr(sh.CLOCK, "answer", lambda rest, now: f"На «{rest}» отвечено в {now.year}-м.")
+    done, live = _code("Игорёк, который час?", None)
+    assert done and live.said == [f"На «который час» отвечено в {sh.datetime.now().year}-м."]
 
 
 class _Slow:

@@ -293,13 +293,13 @@ def _fifo_with(line: str) -> "tuple[int, Path]":
 @needs_fifo
 def test_fifo_phrase_reaches_heard_text_branch():
     """Фраза из fifo доходит до ``stand.hear`` — та же ветка, что ``heard.text`` после STT."""
-    fd, path = _fifo_with("Игорёк, который час?\n")
+    fd, path = _fifo_with("Игорёк, как дела?\n")
     heard: list = []
 
     class _Stand:
         def hear(self, text, voice, source):
             heard.append((text, voice, source))
-            return types.SimpleNamespace(addressed=True, said=["десять часов"], reason="")
+            return types.SimpleNamespace(addressed=True, said=["хорошо"], reason="")
 
     chat = types.SimpleNamespace(CONSOLE_VOICE="console", SOURCE_VOICE="voice")
     buttons = types.SimpleNamespace(address=lambda text: text)
@@ -316,7 +316,7 @@ def test_fifo_phrase_reaches_heard_text_branch():
         path.unlink()
 
     assert got is True
-    assert heard == [("Игорёк, который час?", "console", "voice")]
+    assert heard == [("Игорёк, как дела?", "console", "voice")]
 
 
 @needs_fifo
