@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import itertools
 import json
 import re
 import ssl
@@ -29,7 +30,7 @@ from station_words import akin, alike, same, words_of
 PODCAST, RADIO, BOOK, TALE = "podcast", "radio", "book", "tale"
 AGENT = "rob_box_station (+https://github.com/krikz/rob_box_station)"
 #: Сеть у колонки домашняя: имя сервера находится не с первого раза, ответ иногда теряется. Ждём одного ответа столько,
-#: а повторяем, пока не прошло столько: человек ждёт.
+#: а повторяем, пока не прошло столько: человек ждёт. Но второй раз пробуем всегда.
 WAIT_S, PATIENCE_S = 6.0, 10.0
 SEARCH = "https://itunes.apple.com/search"
 STATIONS = [f"https://{host}.api.radio-browser.info/json/stations/search" for host in ("de1", "de2", "fi1")]
@@ -40,12 +41,18 @@ FRESH_DAYS, ENOUGH = 60, 5
 _READ_ALOUD = {"Книги", "Художественная литература", "Драма", "Истории для детей", "Дети и семья",
                "Детское образовательное шоу", "Научная фантастика", "Комедийная литература"}
 _ITUNES = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
-#: Тема одним словом, как её говорят, а в поиске она называется иначе.
-_TOPICS = {"ии": "искусственный интеллект", "айти": "IT", "нейронки": "нейросети", "машины": "автомобили"}
+#: Как говорят и как эту тему называют сами передачи: на «искусственный интеллект» у Apple три ответа, на «ИИ» —
+#: двадцать три.
+_TOPICS = {"искусственный интеллект": "ИИ", "искусственном интеллекте": "ИИ", "нейросетях": "ИИ", "нейросети": "ИИ",
+           "айти": "IT", "машины": "автомобили"}
 
 
 class Offline(Exception):
     """Сеть или сервер не ответили."""
+
+
+class TooFar(Offline):
+    """Такого места в файле нет: он стал короче."""
 
 
 class Show(NamedTuple):
@@ -73,21 +80,21 @@ def fetch(url: str, start: int = 0, timeout: float = WAIT_S, patience: float = P
 
     headers = {"User-Agent": AGENT, **({"Range": f"bytes={start}-"} if start else {})}
     request = urllib.request.Request(urllib.parse.quote(url, safe="%/:=&?~#+!$,;'@()*[]"), headers=headers)
-    began, pause = time.monotonic(), 0.3
-    while True:
+    began = time.monotonic()
+    for attempt in itertools.count(1):
         try:
             return urllib.request.urlopen(request, timeout=timeout,  # noqa: S310 — адрес из открытых каталогов
                                           context=ssl.create_default_context(cafile=certifi.where()))
         except urllib.error.HTTPError as exc:
             if exc.code < 500:  # такого адреса нет — повтор не поможет
-                raise Offline(f"{exc.code} {urllib.parse.urlsplit(url).netloc}") from exc
+                raise (TooFar if exc.code == 416 else Offline)(
+                    f"{exc.code} {urllib.parse.urlsplit(url).netloc}") from exc
             trouble: BaseException = exc
         except OSError as exc:  # имя не нашлось, нет соединения, рукопожатие затянулось
             trouble = exc
-        if time.monotonic() - began > patience:
+        if attempt > 1 and time.monotonic() - began > patience:
             raise Offline(f"{urllib.parse.urlsplit(url).netloc}: {trouble}") from trouble
-        time.sleep(pause)
-        pause *= 2
+        time.sleep(0.3 * attempt)
 
 
 def _json(url: str, **query):

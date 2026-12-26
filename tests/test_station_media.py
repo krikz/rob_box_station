@@ -3,6 +3,7 @@ import email.message
 import io
 import json
 import sys
+import types
 import urllib.error
 from datetime import datetime, timezone
 from pathlib import Path
@@ -73,15 +74,18 @@ def test_named_show_is_taken_even_if_it_is_over(served):
     assert media.podcasts("искусственный интеллект", today=TODAY)[0].title == "Искусственный интеллект"
 
 
-def test_short_subject_is_searched_by_its_full_name(served):
+def test_subject_is_searched_the_way_shows_call_it(served):
+    """На «искусственный интеллект» у Apple три ответа, на «ИИ» — двадцать три (26.12)."""
     served[media.SEARCH] = ABOUT_AI
-    media.podcasts("ИИ", topic=True)
-    assert "%D0%98%D0%98" not in served["asked"][0] and "%D0%B8%D0%BD%D1%82%D0%B5%D0%BB" in served["asked"][0]
+    media.podcasts("искусственный интеллект", topic=True)
+    assert "term=%D0%98%D0%98&" in served["asked"][0]
 
 
 @pytest.mark.parametrize("words, topic, titles", [
     ("запуск завтра", False, ["Запуск завтра"]), ("технологиях", True, ["Запуск завтра", "Технологии и жизнь"]),
-    ("ии", True, ["Синтетик"]), ("историю", True, ["Виват история"]), ("космосе", True, ["Космос", "Просто космос"]),
+    ("ии", True, ["ИИ — не новости", "Радио РБК. ИИ в деле"]), ("историю", True, ["Виват история"]),
+    ("искусственный интеллект", True, ["ИИ — не новости", "Радио РБК. ИИ в деле"]),
+    ("космосе", True, ["Космос", "Просто космос"]),
     ("вязание", True, []), ("технологии", False, [])])
 def test_known_shows(words, topic, titles):
     assert [show.title for show in media.known_podcasts(FOLDER, words, topic)][:2] == titles
@@ -176,13 +180,14 @@ def test_length_of_an_episode(text, seconds):
 
 @pytest.mark.parametrize("troubles, came, tries", [
     ([OSError("имя не нашлось")], True, 2), ([503, OSError("тайм-аут")], True, 3), ([404], False, 1),
-    ([OSError()] * 99, False, 3)])
+    ([OSError()] * 99, False, 3), ([OSError("DNS ждал 11 с"), None], True, 2)])
 def test_network_is_asked_again_but_not_forever(monkeypatch, troubles, came, tries):
-    asked, now = [], [0.0]
+    asked, now, slow = [], [0.0], "DNS" in str(troubles[0])
+    monkeypatch.setitem(sys.modules, "certifi", types.SimpleNamespace(where=lambda: None))  # в CI его нет
 
     def urlopen(request, **given):
         asked.append(request)
-        now[0] += 5
+        now[0] += 11 if slow else 5
         trouble = troubles[len(asked) - 1] if len(asked) <= len(troubles) else None
         if isinstance(trouble, int):
             raise urllib.error.HTTPError(request.full_url, trouble, "нет", email.message.Message(), None)

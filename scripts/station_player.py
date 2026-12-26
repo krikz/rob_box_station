@@ -157,7 +157,7 @@ class Player:
             return job.result(PATIENCE_S) or "Хорошо."
         except Slow:
             job.add_done_callback(lambda done: done.result() and self.tell(done.result()))
-            return "Ищу, сейчас включу."
+            return "Ищу, сейчас включу." if order.do in ("start", "other") else "Хорошо."
 
     def _start(self, order: Order) -> str:
         kind = order.kind or PODCAST
@@ -438,7 +438,9 @@ class Player:
             self._ready.appendleft(block)
             self._silence()
             return
-        self._mark(source, block)
+        with self._lock:
+            if self._source is source:  # пока кусок звучал, могли включить другое
+                self._mark(source, block)
 
     def _mark(self, source: Stream, block: bytes) -> None:
         """Кусок прозвучал: запомнить место и темп."""
@@ -449,13 +451,13 @@ class Player:
         if self._played > 50:
             self._pace = 10 * (self._at - self._first) / (self._played - 1)
         if self._clock() - self._saved > SAVE_S:
-            with self._lock:
-                self._save()
+            self._save()
 
     def _sound(self) -> None:
         if self.mic:
             self.mic.media = True
-        self._out = subprocess.Popen(self._command, stdin=subprocess.PIPE, bufsize=0)
+        # снятый посреди куска, aplay жалуется — в журнале это не новость
+        self._out = subprocess.Popen(self._command, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
         pipe_size(self._out.stdin, 2 * SOUND)  # чем короче труба, тем точнее место
 
     def _silence(self, finish: bool = False) -> None:

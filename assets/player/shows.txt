@@ -1,7 +1,11 @@
 # Подкасты на ходовые темы, проверены с колонки 26.12.2026: выпуски выходят, звук — MP3. Имена через запятую | лента |
 # темы. На одну тему — по порядку. Чего здесь нет, ищется у Apple.
 Запуск завтра|https://feeds.transistor.fm/5f1e0bb2-458b-4ac4-8d85-f464a505f813|технологии технология интернет
-Синтетик|https://podcasts.exrector.com/sintetic/feed.xml|искусственный интеллект ии нейросети нейросеть
+ИИ — не новости|https://grinenko.pro/not-news/feed.xml|ии искусственный интеллект нейросети нейросеть
+Радио РБК. ИИ в деле|https://cloud.mave.digital/71479|ии искусственный интеллект нейросети нейросеть
+Вайб-кодинг и ИИ-агенты|https://ru.arsentev.ai/podcast/rss.xml|ии искусственный интеллект нейросети нейросеть программирование
+Что нового в AI|https://whntpdcst.com/feed.xml|ии искусственный интеллект нейросети нейросеть
+ВаБанк|https://anchor.fm/s/da2fa424/podcast/rss|стартапы бизнес
 Подлодка, Podlodka|https://feeds.soundcloud.com/users/soundcloud:users:291337106/sounds.rss|программирование разработка айти it
 Радио-Т|https://feeds.feedburner.com/Radio-t|айти it гаджеты техника
 Технологии и жизнь|https://techlifepodcast.com/podcast-feed.xml|технологии

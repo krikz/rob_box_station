@@ -40,7 +40,7 @@ class Stream:
         self.size = 0
         #: Чем кончилось: «» — доиграно, «offline» — нет сети, «format» — это не MP3.
         self.trouble = ""
-        self._at, self._part, self._closed = start, b"", False
+        self._at, self._part, self._closed, self._past = start, b"", False, False
         self._proc = subprocess.Popen([program], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
         pipe_size(self._proc.stdin, AHEAD_BYTES)
         threading.Thread(target=self._feed, daemon=True).start()
@@ -55,6 +55,9 @@ class Stream:
                         return
                 except BrokenPipeError:
                     return  # программу сняли: выпуск сменили
+                except media.TooFar:  # файл заменили на короткий: дослушано
+                    self._past = True
+                    return
                 except (media.Offline, OSError) as exc:
                     self.log(f"📻 поток: {type(exc).__name__}: {exc}")
                 failures = 0 if self._at > before else failures + 1
@@ -93,7 +96,7 @@ class Stream:
                 return None
             piece = self._proc.stdout.read(BLOCK - len(self._part))
             if not piece:
-                if self._proc.wait() == 3 and not self.trouble:
+                if self._proc.wait() == 3 and not (self.trouble or self._past):
                     self.trouble = "format"
                 return b""
             self._part += piece

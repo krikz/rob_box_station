@@ -2089,7 +2089,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         mic.over = station_over.Over(
             [station_ear.Ear(BASE, log, every=2) for _ in range(min(2, mic.fronts[0].channels))], act=on_over,
             words=station_hearing.Words(mic.fronts[0].program, on_word, log) if mic.fronts[0].channels > 1 else None,
-            word=lambda heard: station_over.word_for_me(heard, WAKE_WORDS, bool(getattr(live.alarms, "ringing", ()))))
+            word=lambda told: station_over.word_for_me(told, WAKE_WORDS, bool(getattr(live.alarms, "ringing", ()))))
     hfp = None
 
     def quiet() -> bool:

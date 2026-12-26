@@ -88,7 +88,7 @@ class _Speaker:
     all: list = []
     limit = 10**9
 
-    def __init__(self, command, stdin=None, bufsize=0) -> None:
+    def __init__(self, command, stdin=None, stderr=None, bufsize=0) -> None:
         self.taken, self.dead, self.finished = 0, False, False
         self.stdin = types.SimpleNamespace(write=self._write, close=self._close, fileno=lambda: -1)
         _Speaker.all.append(self)
@@ -278,6 +278,16 @@ def test_next_previous_and_other(stand):
     assert stand.do("next") == "«Запуск завтра, часть 2»." and stand.do("previous") == "«Запуск завтра, часть 1»."
     assert stand.do("other").startswith("Включаю подкаст «Синтетик»")
     assert stand.do("other").startswith("Включаю подкаст «Запуск завтра»")
+
+
+def test_new_episode_does_not_inherit_the_old_place(stand):
+    """Другое включили, пока звучал кусок прежнего: его место к новому выпуску не относится."""
+    stand.do("start", PODCAST, "запуск завтра")
+    stand.heard(300)
+    write = _Speaker.all[0]._write
+    _Speaker.all[0].stdin.write = lambda data: (write(data), stand.player._begin(OTHER, _items(OTHER)[0], 0))
+    stand.heard(2)  # первый кусок уже был на пути
+    assert stand.until(lambda: len(_Stream.opened) == 2) and _Stream.opened[1] == ("https://feed/2/1.mp3", 0)
 
 
 def test_radio(stand):

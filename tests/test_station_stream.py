@@ -113,6 +113,11 @@ def test_not_an_mp3(program):
     assert sound == "" and stream.trouble == "format"
 
 
+def test_file_that_became_shorter_is_heard_to_the_end(program):
+    sound, _, stream, asked = _play(program, [station_media.TooFar("416")], start=9000)
+    assert sound == "" and stream.trouble == "" and asked == [9000]
+
+
 def test_length_unknown_ends_with_the_connection(program):
     sound, _, stream, _ = _play(program, [_Answer(WHOLE, length=False)])
     assert sound == "ABCDEF" and stream.trouble == ""
