@@ -96,7 +96,7 @@ def test_order_from_env_skips_missing(monkeypatch):
 def test_yandex_rest_request_and_result():
     seen = {}
 
-    def transport(url, body, headers, timeout):
+    def transport(url, body, headers):
         seen.update(url=url, body=body, headers=headers)
         return 200, json.dumps({"result": "Игорёк, привет"}).encode()
 
@@ -120,7 +120,7 @@ def test_yandex_strips_wav_header_and_maps_errors():
         w.writeframes(PCM)
     got = {}
 
-    def ok(url, body, headers, timeout):
+    def ok(url, body, headers):
         got["body"] = body
         return 200, b'{"result": ""}'
 
@@ -138,7 +138,7 @@ def test_yandex_strips_wav_header_and_maps_errors():
 
 def test_yandex_absent_without_key():
     assert st.YandexSTT.maybe_from_env({}) is None
-    assert st.YandexSTT.maybe_from_env({"YANDEX_API_KEY": "k"}).api_key == "k"
+    assert st.YandexSTT.maybe_from_env({"YANDEX_API_KEY": "k"}, transport=print).api_key == "k"
 
 
 def test_hedge_loser_does_not_block_return():

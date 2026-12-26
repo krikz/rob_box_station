@@ -2,8 +2,7 @@
 
 08.11: две колонки на одном ключе MiniMax ловили ``HTTP 429``, хост молчал 20 с; 08.11 же MiniMax отвечал 10–19 с и
 падал по таймауту рукопожатия TLS — а Яндекс SpeechKit REST v1 с ключом колонки отвечает за 0,56 с (замер 09.11 с
-колонки, тишина 1 с → ``{"result":""}``). gRPC на колонке нет, поэтому REST v1 на urllib (лимит 1 МБ: фраза 12 с —
-384 КБ PCM).
+колонки, тишина 1 с → ``{"result":""}``). gRPC на колонке нет, поэтому REST v1 (лимит 1 МБ: фраза 12 с — 384 КБ PCM).
 
 Порядок — ``RBX_STT_ORDER`` (по умолчанию ``minimax,yandex``; провайдер без ключа пропускается):
 
@@ -25,13 +24,12 @@ import collections
 import concurrent.futures as cf
 import json
 import os
-import ssl
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Sequence
+
+import station_net
 
 RATE = 16000
 YANDEX_URL = "https://stt.api.cloud.yandex.net/speech/v1/stt:recognize"
@@ -101,25 +99,22 @@ class Heard:
         return not self.error
 
 
-def _ssl_context() -> ssl.SSLContext:
-    try:
-        import certifi  # noqa: PLC0415  (у Питона колонки нет системных корневых сертификатов)
+class Line:
+    """POST по одному соединению на все запросы. Прежде их было по новому на каждый: ответ Яндекса — 0,44 с, а по
+    открытому — 0,26 (замер 26.12 на колонке)."""
 
-        return ssl.create_default_context(cafile=certifi.where())
-    except ImportError:  # на ПК (тесты) — системные
-        return ssl.create_default_context()
+    def __init__(self, timeout: float) -> None:
+        self.client = station_net.steady("Client", timeout)
 
+    def __call__(self, url: str, body: bytes, headers: dict) -> tuple:
+        """(статус, тело); сеть — :class:`SttError` ``offline``."""
+        import httpx  # noqa: PLC0415  (на ПК, где идут тесты, его нет)
 
-def urllib_transport(url: str, body: bytes, headers: dict, timeout: float) -> tuple:
-    """(статус, тело) POST; HTTP-ошибка — статус, сеть — :class:`SttError` ``offline``."""
-    request = urllib.request.Request(url, data=body, method="POST", headers=headers)
-    try:
-        with urllib.request.urlopen(request, timeout=timeout, context=_ssl_context()) as response:  # noqa: S310
-            return response.status, response.read()
-    except urllib.error.HTTPError as exc:
-        return exc.code, exc.read()
-    except (urllib.error.URLError, OSError) as exc:  # DNS, отказ соединения, таймаут
-        raise SttError("offline", f"{type(exc).__name__}: {exc}") from exc
+        try:
+            answer = self.client.post(url, content=body, headers=headers)
+        except httpx.HTTPError as exc:  # DNS, отказ соединения, таймаут
+            raise SttError("offline", f"{type(exc).__name__}: {exc}") from exc
+        return answer.status_code, answer.content
 
 
 class YandexSTT:
@@ -127,15 +122,19 @@ class YandexSTT:
 
     name = "yandex"
 
-    def __init__(self, api_key: str, folder_id: str = "", transport: Callable = urllib_transport,
+    def __init__(self, api_key: str, folder_id: str = "", transport: Optional[Callable] = None,
                  timeout: float = 8.0, lang: str = "ru-RU") -> None:
-        self.api_key, self.folder_id = api_key.strip(), folder_id.strip()
-        self.transport, self.timeout, self.lang = transport, timeout, lang
+        self.api_key, self.folder_id, self.lang = api_key.strip(), folder_id.strip(), lang
+        self.transport = transport or Line(timeout)
 
     @classmethod
     def maybe_from_env(cls, env=os.environ, **kw) -> Optional["YandexSTT"]:
         key = env.get("YANDEX_API_KEY", "").strip()
         return cls(key, env.get("YANDEX_FOLDER_ID", ""), **kw) if key else None
+
+    def line(self) -> tuple:
+        """Клиент и адрес — открыть соединение заранее (``station_net.Ready``)."""
+        return self.transport.client, YANDEX_URL
 
     def recognize(self, pcm: bytes) -> str:
         """PCM s16le 16 кГц моно → текст. Отказ — :class:`SttError`."""
@@ -146,7 +145,7 @@ class YandexSTT:
         if self.folder_id:
             query["folderId"] = self.folder_id
         status, body = self.transport(f"{YANDEX_URL}?{urllib.parse.urlencode(query)}", pcm,
-                                      {"Authorization": f"Api-Key {self.api_key}"}, self.timeout)
+                                      {"Authorization": f"Api-Key {self.api_key}"})
         try:
             data = json.loads(body or b"{}")
         except ValueError:
@@ -172,11 +171,14 @@ class MiniMaxSTT:
     @classmethod
     def maybe_from_env(cls) -> Optional["MiniMaxSTT"]:
         try:
-            from rob_box_llm.stt_providers.minimax_provider import MiniMaxSTTProvider  # noqa: PLC0415
+            from rob_box_llm.stt_providers import minimax_provider as mm  # noqa: PLC0415
         except ImportError:
             return None
-        provider = MiniMaxSTTProvider.maybe_from_env()
+        provider = mm.MiniMaxSTTProvider.maybe_from_env(client=station_net.steady("Client", mm.DEFAULT_TIMEOUT))
         return cls(provider) if provider is not None else None
+
+    def line(self) -> tuple:
+        return self.provider._client, self.provider._base_url  # noqa: SLF001
 
     def recognize(self, pcm: bytes) -> str:
         from rob_box_llm.stt_providers import minimax_provider as mm  # noqa: PLC0415
@@ -249,6 +251,9 @@ class SttChain:
 
     def names(self) -> List[str]:
         return [p.name for p in self.providers]
+
+    def lines(self) -> List[tuple]:
+        return [p.line() for p in self.providers]
 
     def _call(self, provider, pcm: bytes) -> str:
         """Один провайдер; 429 — ещё одна попытка через ``limited_retry_s`` (лимит MiniMax транзиентный)."""
