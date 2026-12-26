@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
-"""Обучение модели ключевых слов колонки (DS-CNN на log-mel) по ``config.yaml``.
+"""Обучение модели имени (DS-CNN на log-mel, окно 1 с) → ``out/kws_model.bin`` для ``kws_run``.
 
-Данные:
-* ``data/synth/<класс>/*.wav`` — озвучка ``synth.py`` (голос — префикс имени файла до ``__``);
-* ``data/real/<класс>/*.wav`` — живые записи (колонка копит их сама, ``pull_real.sh``), всегда в обучении и в проверке;
-* ``data/noise/*.wav`` — фон мастерской (запись с колонки); нет — белый/розовый шум.
+Примеры собираются пачками прямо на видеокарте, каждый раз новые: слово в случайном месте окна, скорость, эхо комнаты,
+шум, громкость; после имени часто звучит чужая речь — в жизни за ним сразу идёт просьба. Чужие примеры — корпуса речи и
+звуков (``corpora.py``), своя музыка, записи колонки, похожие слова (``synth.py``) и трудные места корпусов, где модели
+почудилось имя: они ищутся заново по ходу обучения.
 
-Выход ``out/``: ``model.pt``, ``model.onnx``, ``kws.npz`` (веса + банк mel-фильтров — то же самое считает колонка),
-``meta.json`` (метки, параметры признаков), ``report.txt`` (точность по классам, ложные срабатывания).
+Живые записи (``pull_real.sh``): ``data/real/igorek``, ``data/real/_unknown_``, ``data/miss``. Промахи размечает
+человек: ``data/calls.txt`` — имена файлов из ``miss``, где колонку и правда звали; остальные считаются шумом комнаты.
 
-    venv/bin/python train.py [--config config.yaml]
+    python train.py --holdout 2026-12-24T06:00   # записи с этой минуты — только в проверку: честный замер
+    python train.py                              # на всех записях — модель для колонки
 """
 import argparse
+import datetime
 import json
-import random
+import struct
+import time
 from pathlib import Path
 
 import numpy as np
@@ -24,233 +27,372 @@ import torchaudio
 import yaml
 
 HERE = Path(__file__).resolve().parent
-SILENCE, UNKNOWN = "_silence_", "_unknown_"
-N_MELS, N_FFT, HOP = 40, 400, 160  # 25 мс окно, 10 мс шаг (как у споттера Алисы)
+DATA = HERE / "data"
+RATE = WINDOW = 16000  # окно модели — секунда
+N_MELS, N_FFT, HOP = 40, 400, 160  # 25 мс окно, 10 мс шаг
+SILENCE, UNKNOWN, NAME = "_silence_", "_unknown_", "igorek"
+DEVICE = "cuda"
+#: Из чего пачка: имя, тишина и слова команд — остальное чужое; из чего чужое: трудное — всё, что осталось.
+SHARES = {NAME: 0.24, "stop": 0.05, "louder": 0.04, "quieter": 0.04, SILENCE: 0.07}
+STRANGERS = {"speech": 0.3, "real": 0.18, "near": 0.12, "other": 0.12}
+MINE_EVERY = 1000
+SURE = (0.5, 0.8, 0.9, 0.95)
 
 
-def load_wav(path: Path, sr: int) -> torch.Tensor:
-    wav, rate = torchaudio.load(str(path))
-    wav = wav.mean(0)
-    return torchaudio.functional.resample(wav, rate, sr) if rate != sr else wav
+class Clips:
+    """Записи одного вида на видеокарте: звук подряд, начала и длины."""
+
+    def __init__(self, waves: list) -> None:
+        waves = [wave for wave in waves if len(wave) > RATE // 20]
+        self.length = torch.tensor([len(wave) for wave in waves], device=DEVICE)
+        self.start = torch.cumsum(self.length, 0) - self.length
+        self.sound = torch.from_numpy(np.concatenate(waves)).to(DEVICE)
+
+    def __len__(self) -> int:
+        return len(self.length)
+
+    def pick(self, count: int) -> torch.Tensor:
+        return torch.randint(len(self), (count,), device=DEVICE)
+
+    def cut(self, index: torch.Tensor, begin: torch.Tensor, speed: torch.Tensor) -> torch.Tensor:
+        """Окна [записи, WINDOW] с отсчёта ``begin`` на скорости ``speed``; до начала записи и после конца — ноль."""
+        place = begin[:, None] + torch.arange(WINDOW, device=DEVICE)[None] * speed[:, None]
+        left = torch.floor(place).long()
+        length = self.length[index][:, None]
+        address = self.start[index][:, None] + left.clamp(min=0).minimum(length - 2)
+        first, second = self.sound[address].float(), self.sound[address + 1].float()
+        inside = (left >= 0) & (left + 1 < length)
+        return (first + (second - first) * (place - left)) * inside / 32768.0
+
+    def anywhere(self, count: int) -> torch.Tensor:
+        """Случайные окна: треть — от начала записи (так фразу слушает колонка), прочие — откуда угодно."""
+        index = self.pick(count)
+        room = (self.length[index] - WINDOW).clamp(min=0)
+        begin = torch.where(uniform(count, 0, 1) < 0.35, uniform(count, -4000, 1600), uniform(count, 0, 1) * room)
+        return self.cut(index, begin, uniform(count, 0.88, 1.14))
 
 
-SPEEDS = (0.9, 1.0, 1.1)
+def uniform(count: int, low: float, high: float) -> torch.Tensor:
+    return torch.rand(count, device=DEVICE) * (high - low) + low
 
 
-def collect(root: Path, sr: int):
-    """{класс: [(голос, волна)]} из ``root/<класс>/*.wav``; каждый клип — в трёх скоростях (±10 %), посчитанных один раз
-    (ресемплинг на каждом примере занимал процессор, видеокарта простаивала — 07.11)."""
-    out = {}
-    for folder in sorted(p for p in root.glob("*") if p.is_dir()):
-        items = []
-        for f in sorted(folder.glob("*.wav")):
-            wav = load_wav(f, sr)
-            for k in SPEEDS:
-                items.append((f.name.split("__")[0], wav if k == 1.0 else
-                              torchaudio.functional.resample(wav, int(sr * k), sr)))
-        out[folder.name] = items
+def level(x: torch.Tensor) -> torch.Tensor:
+    return x.pow(2).mean(-1, keepdim=True).sqrt() + 1e-6
+
+
+def read_wav(path: Path) -> np.ndarray:
+    """WAV колонки: заголовок 44 байта, дальше s16le 16 кГц моно."""
+    return np.frombuffer(path.read_bytes()[44:], dtype="<i2")
+
+
+def onset(wave: np.ndarray) -> int:
+    """Отсчёт, с которого в записи звучит голос: до него — запас тишины, у каждой записи свой."""
+    frames = wave[: len(wave) // 480 * 480].reshape(-1, 480).astype(np.float32)
+    levels = np.sqrt((frames ** 2).mean(1))
+    return 480 * int(np.argmax(levels >= 0.2 * np.quantile(levels, 0.9)))
+
+
+def recorded(path: Path) -> float:
+    """Когда записано: имя файла — ``real__<миллисекунды>_<номер>.wav``."""
+    return int(path.stem.split("__")[1].split("_")[0]) / 1000
+
+
+def reverb(x: torch.Tensor, share: float = 0.45) -> torch.Tensor:
+    """Эхо комнаты: у доли примеров — свёртка с затухающим шумом, затухание и громкость эха у каждого свои."""
+    pick = torch.nonzero(torch.rand(len(x), device=DEVICE) < share).flatten()
+    count, length = len(pick), 6400
+    fade = torch.exp(-torch.arange(length, device=DEVICE)[None] / RATE / uniform(count, 0.015, 0.12)[:, None])
+    tail = torch.randn(count, length, device=DEVICE) * fade
+    tail[:, :32] = 0
+    tail = tail / (tail.pow(2).sum(-1, keepdim=True).sqrt() + 1e-6) * uniform(count, 0.1, 1.1)[:, None]
+    tail[:, 0] = 1.0
+    size = WINDOW + length
+    out = x.clone()
+    out[pick] = torch.fft.irfft(torch.fft.rfft(x[pick], size) * torch.fft.rfft(tail, size), size)[:, :WINDOW]
     return out
 
 
-class Features(nn.Module):
-    """log-mel 40 полос + вычитание среднего по времени (так же считает колонка)."""
-
-    def __init__(self, sr: int) -> None:
-        super().__init__()
-        self.mel = torchaudio.transforms.MelSpectrogram(sr, n_fft=N_FFT, win_length=N_FFT, hop_length=HOP,
-                                                        f_min=20, f_max=sr // 2 - 400, n_mels=N_MELS, center=False)
-
-    def forward(self, wav: torch.Tensor) -> torch.Tensor:
-        x = torch.log(self.mel(wav) + 1e-6)
-        return (x - x.mean(-1, keepdim=True)).unsqueeze(1)  # [B, 1, mel, time]
-
-
-class DSCNN(nn.Module):
-    """Маленькая DS-CNN (при ширине 32 — ~6 тыс. параметров): под процессор колонки."""
-
-    def __init__(self, n_classes: int, width: int = 64) -> None:
-        super().__init__()
-        self.stem = nn.Sequential(nn.Conv2d(1, width, (5, 5), stride=(2, 2), padding=2, bias=False),
-                                  nn.BatchNorm2d(width), nn.ReLU())
-        blocks = []
-        for _ in range(4):
-            blocks += [nn.Conv2d(width, width, 3, padding=1, groups=width, bias=False), nn.BatchNorm2d(width),
-                       nn.ReLU(), nn.Conv2d(width, width, 1, bias=False), nn.BatchNorm2d(width), nn.ReLU()]
-        self.body = nn.Sequential(*blocks)
-        self.head = nn.Linear(width, n_classes)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x = self.body(self.stem(x))
-        return self.head(x.mean((2, 3)))
+def hiss(count: int) -> torch.Tensor:
+    """Белый, розовый и «красный» шум поровну."""
+    spectrum = torch.fft.rfft(torch.randn(count, WINDOW, device=DEVICE))
+    tilt = torch.randint(3, (count, 1), device=DEVICE) * 0.5
+    return torch.fft.irfft(spectrum / torch.arange(spectrum.shape[1], device=DEVICE).clamp(min=1)[None] ** tilt, WINDOW)
 
 
 class Mixer:
-    """Примеры на лету: слово в случайном месте окна, сдвиг скорости, громкость, эхо, шум с нужным SNR."""
+    """Все записи по видам и сборка пачки примеров."""
 
-    def __init__(self, cfg: dict, clips: dict, noise: list, labels: list, rnd: random.Random) -> None:
-        self.sr, self.n = cfg["sample_rate"], int(cfg["sample_rate"] * cfg["window_s"])
-        self.t, self.clips, self.noise, self.labels, self.rnd = cfg["train"], clips, noise, labels, rnd
+    def __init__(self, labels: list, real_share: float, holdout: float) -> None:
+        self.labels, self.real_share = labels, real_share
+        said, misses = calls(), sorted((DATA / "miss").glob("*.wav"))
+        names = sorted((DATA / "real" / NAME).glob("*.wav")) + [path for path in misses if path.name in said]
+        others = sorted((DATA / "real" / UNKNOWN).glob("*.wav"))
+        self.held_names = [read_wav(path) for path in names if recorded(path) >= holdout]
+        self.held_others = [read_wav(path) for path in others if recorded(path) >= holdout]
+        spoken = [read_wav(path) for path in names if recorded(path) < holdout]
+        spoken = [wave for wave in spoken if len(wave) > RATE // 2]
+        self.names, self.onset = Clips(spoken), torch.tensor([onset(wave) for wave in spoken], device=DEVICE)
+        self.others = Clips([read_wav(path) for path in others if recorded(path) < holdout])
+        room = [read_wav(path) for path in misses if path.name not in said and recorded(path) < holdout]
+        self.room = Clips(room + [read_wav(path) for path in (DATA / "noise").glob("*.wav")])
+        table = np.load(DATA / "synth.npz")
+        sound, bounds, kinds = table["sound"], table["bounds"], table["kinds"]
+        self.voiced = {kind: Clips([sound[bounds[i]:bounds[i + 1]] for i in np.flatnonzero(kinds == kind)])
+                       for kind in np.unique(kinds)}
+        parts = ("far_0", "far_1", "far_2", "far_3", "crowd_0", "sounds")
+        self.speech = Clips([wave for part in parts for wave in corpus(part)] + music())
+        self.hard = None  # (запись, отсчёт) мест корпуса, где модель слышит имя, — кладёт :func:`mine`
+        print(f"живые: имя {len(self.names)}, чужие {len(self.others)}, шум {len(self.room)}; отложено "
+              f"{len(self.held_names)}/{len(self.held_others)}; озвучка {sum(map(len, self.voiced.values()))}; корпус "
+              f"{int(self.speech.length.sum()) / RATE / 3600:.1f} ч", flush=True)
 
-    def _noise(self) -> torch.Tensor:
-        if self.noise:
-            src = self.rnd.choice(self.noise)
-            if len(src) > self.n:
-                start = self.rnd.randrange(len(src) - self.n)
-                return src[start:start + self.n].clone()
-        white = torch.randn(self.n)
-        return white if self.rnd.random() < 0.5 else torch.cumsum(white, 0) * 0.02  # белый / «красный»
+    def said_names(self, count: int) -> torch.Tensor:
+        """Имя в окне целиком, на разных местах: микрофон слушают подряд, и такое окно найдётся всегда. Окна без
+        начала слова («…горёк») в примеры не идут: на них модель училась отзываться на «ларёк» и «пузырёк»."""
+        real = int(count * self.real_share)
+        index = self.names.pick(real)
+        live = self.names.cut(index, self.onset[index] - uniform(real, 0, 0.3 * RATE), uniform(real, 0.9, 1.12))
+        clips, count = self.voiced["name"], count - real
+        index, speed = clips.pick(count), uniform(count, 0.85, 1.2)
+        spare = (WINDOW * speed - clips.length[index].clamp(max=int(0.8 * RATE))).clamp(min=0)
+        voiced = clips.cut(index, -uniform(count, 0, 1) * spare, speed)
+        return torch.cat([live, self.with_talk(voiced)])
 
-    def _place(self, wav: torch.Tensor) -> torch.Tensor:
-        out = torch.zeros(self.n)
-        if len(wav) >= self.n:
-            start = self.rnd.randrange(len(wav) - self.n + 1)
-            out[:] = wav[start:start + self.n]
-        else:
-            start = self.rnd.randrange(self.n - len(wav) + 1)
-            out[start:start + len(wav)] = wav
-        return out / (out.abs().max() + 1e-6) * self.rnd.uniform(0.1, 0.9)
+    def said(self, kind: str, count: int) -> torch.Tensor:
+        """Озвученное слово или фраза в случайном месте окна."""
+        clips = self.voiced[kind]
+        index, speed = clips.pick(count), uniform(count, 0.85, 1.2)
+        spare = (WINDOW * speed - clips.length[index]).clamp(min=0)
+        return self.with_talk(clips.cut(index, -uniform(count, 0, 1) * spare, speed))
 
-    def example(self, label: str, pool: str):
-        noise = self._noise()
-        if label == SILENCE:
-            return noise / (noise.abs().max() + 1e-6) * self.rnd.uniform(0.0, 0.5), self.labels.index(SILENCE)
-        speech = self._place(self.rnd.choice(self.clips[pool][label])[1])
-        snr = self.rnd.uniform(*self.t["snr_db"])
-        p_s, p_n = speech.pow(2).mean() + 1e-9, noise.pow(2).mean() + 1e-9
-        mix = speech + noise * torch.sqrt(p_s / (p_n * 10 ** (snr / 10)))
-        return mix / (mix.abs().max() + 1e-6) * self.rnd.uniform(0.2, 0.95), self.labels.index(label)
+    def with_talk(self, x: torch.Tensor, share: float = 0.6) -> torch.Tensor:
+        """В тихих местах окна у доли примеров звучит чужая речь: слово редко сказано одно."""
+        quiet = (F.max_pool1d(x[:, None].abs(), 801, 1, 400) < 1e-3).float()
+        quiet = F.avg_pool1d(quiet, 401, 1, 200)[:, 0]
+        talk = self.speech.anywhere(len(x))
+        gain = level(x) / level(talk) * 10 ** (uniform(len(x), -18, 3)[:, None] / 20)
+        return x + talk * gain * quiet * (uniform(len(x), 0, 1)[:, None] < share)
 
-    def batch(self, size: int, pool: str):
-        keywords = [c for c in self.labels if c not in (SILENCE, UNKNOWN) and self.clips[pool].get(c)]
-        xs, ys = [], []
-        for _ in range(size):
-            r = self.rnd.random()
-            if r < self.t["silence_share"]:
-                label = SILENCE
-            elif r < self.t["silence_share"] + self.t["unknown_share"] and self.clips[pool].get(UNKNOWN):
-                label = UNKNOWN
-            else:
-                label = self.rnd.choice(keywords)
-            x, y = self.example(label, pool)
-            xs.append(x)
-            ys.append(y)
-        return torch.stack(xs), torch.tensor(ys)
+    def strangers(self, count: int) -> torch.Tensor:
+        parts = {kind: int(count * share) for kind, share in STRANGERS.items()}
+        live = self.others.pick(parts["real"])
+        x = [self.speech.anywhere(parts["speech"]),
+             self.others.cut(live, uniform(len(live), -4000, 5000), uniform(len(live), 0.9, 1.12)),
+             self.said("near", parts["near"]), self.said("other", parts["other"])]
+        rest = count - sum(parts.values())
+        if self.hard is None:
+            return torch.cat([*x, self.speech.anywhere(rest)])
+        row = torch.randint(len(self.hard[0]), (rest,), device=DEVICE)
+        begin = self.hard[1][row] + uniform(rest, -1600, 1600)
+        return torch.cat([*x, self.speech.cut(self.hard[0][row], begin, uniform(rest, 0.92, 1.08))])
+
+    def batch(self, size: int) -> tuple:
+        counts = {kind: int(size * share) for kind, share in SHARES.items()}
+        counts[UNKNOWN] = size - sum(counts.values())
+        make = {NAME: self.said_names, UNKNOWN: self.strangers,
+                SILENCE: lambda count: torch.zeros(count, WINDOW, device=DEVICE)}
+        x = torch.cat([make[kind](count) if kind in make else self.said(kind, count) for kind, count in counts.items()])
+        y = torch.cat([torch.full((count,), self.labels.index(kind), device=DEVICE) for kind, count in counts.items()])
+        return self.in_the_room(reverb(x), y == self.labels.index(SILENCE)), y
+
+    def in_the_room(self, x: torch.Tensor, silence: torch.Tensor) -> torch.Tensor:
+        """Шум комнаты, чужой разговор вдали или шипение — под речью и вместо неё; громкость — любая."""
+        size, which = len(x), torch.rand(len(x), 1, device=DEVICE)
+        silence = silence[:, None]
+        sounds = (self.room.anywhere(size), self.speech.anywhere(size), hiss(size))
+        room, talk, noise = (sound / level(sound) for sound in sounds)
+        noise = torch.where(which < 0.35, room, torch.where((which < 0.5) & ~silence, talk, noise))
+        x = x + noise * torch.where(silence, 1.0, level(x) * 10 ** (-uniform(size, 4, 34)[:, None] / 20))
+        x = x / (x.abs().amax(-1, keepdim=True) + 1e-6) * 10 ** uniform(size, -2.0, -0.05)[:, None]
+        return torch.round(x * 32768).clamp(-32768, 32767) / 32768
 
 
-def reverb(x: torch.Tensor, share: float = 0.3, sr: int = 16000) -> torch.Tensor:
-    """Простое эхо комнаты пакетом на видеокарте: у доли ``share`` примеров — свёртка с затухающим шумом 80 мс."""
-    n, length = x.shape[0], int(0.08 * sr)
-    pick = torch.rand(n, device=x.device) < share
-    if not pick.any():
-        return x
-    decay = torch.exp(-torch.arange(length, device=x.device) / (0.02 * sr))
-    ir = torch.randn(int(pick.sum()), length, device=x.device) * decay * torch.rand(int(pick.sum()), 1, device=x.device)
-    ir[:, 0] = 1.0
-    size = x.shape[1] + length
-    wet = torch.fft.irfft(torch.fft.rfft(x[pick], size) * torch.fft.rfft(ir, size), size)[:, : x.shape[1]]
-    x = x.clone()
-    x[pick] = wet / (wet.abs().amax(1, keepdim=True) + 1e-6) * x[pick].abs().amax(1, keepdim=True)
+def calls() -> set:
+    """Промахи облака, где колонку и правда звали, — разметил человек."""
+    path = DATA / "calls.txt"
+    return set(path.read_text(encoding="utf-8").split()) if path.exists() else set()
+
+
+def corpus(part: str) -> list:
+    """Фразы корпуса, в которых нет «игор…»."""
+    table = np.load(DATA / f"corpus_{part}.npz")
+    sound, bounds, texts = table["sound"], table["bounds"], table["texts"]
+    return [sound[bounds[i]:bounds[i + 1]] for i in range(len(texts)) if "игор" not in str(texts[i]).lower()]
+
+
+def music() -> list:
+    """Своя музыка (``data/music``, любые файлы) кусками по 5 с: песни рядом с колонкой звучат чаще, чем говорят."""
+    from corpora import read  # noqa: PLC0415
+
+    tracks = [read(path) for path in sorted((DATA / "music").glob("*"))]
+    return [track[at: at + 5 * RATE] for track in tracks for at in range(0, len(track) - RATE, 5 * RATE)]
+
+
+class Features(nn.Module):
+    """log-mel минус среднее по времени — то же считает ``kws_run.c``.
+
+    ``throat`` — длина голосового тракта примера: частоты растянуты или сжаты, и один голос звучит чужим — женским,
+    детским, басом. Живых записей имени две сотни, и почти все — одного человека."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.register_buffer("hann", torch.hann_window(N_FFT, periodic=True))
+        bank = torchaudio.functional.melscale_fbanks(N_FFT // 2 + 1, 20.0, RATE / 2 - 400, N_MELS, RATE)
+        self.register_buffer("bank", bank)
+
+    def forward(self, wav: torch.Tensor, throat: "torch.Tensor | None" = None) -> torch.Tensor:
+        power = torch.fft.rfft(wav.unfold(-1, N_FFT, HOP) * self.hann).abs() ** 2  # [записи, кадры, частоты]
+        if throat is not None:
+            place = (torch.arange(power.shape[-1], device=wav.device)[None] * throat[:, None]).clamp(max=N_FFT // 2 - 1)
+            low = place.long()[:, None].expand_as(power)
+            power = torch.lerp(power.gather(-1, low), power.gather(-1, low + 1), (place - place.long())[:, None])
+        x = torch.log(power @ self.bank + 1e-6).transpose(1, 2)
+        return (x - x.mean(-1, keepdim=True)).unsqueeze(1)
+
+
+class DSCNN(nn.Module):
+    """Маленькая DS-CNN: первый слой 5×5 с шагом 2 и блоки «по каналам 3×3, потом точечно».
+
+    Блок — ``[каналы, шаг, размах]``. Размах раздвигает ядро по времени (1, 2, 4…): без него сеть видела звук кусками
+    по 0,2 с и не отличала «игорёк» от тех же слогов вразброс, с ним последний блок видит всё слово. Счёта это не
+    прибавляет."""
+
+    def __init__(self, classes: int, stem: int, blocks: list) -> None:
+        super().__init__()
+        first = nn.Conv2d(1, stem, 5, stride=2, padding=2, bias=False)
+        self.stem = nn.Sequential(first, nn.BatchNorm2d(stem), nn.ReLU())
+        layers, before = [], stem
+        for width, stride, spread in blocks:
+            layers += [nn.Conv2d(before, before, 3, stride=stride, padding=(1, spread), dilation=(1, spread),
+                                 groups=before, bias=False), nn.BatchNorm2d(before), nn.ReLU(),
+                       nn.Conv2d(before, width, 1, bias=False), nn.BatchNorm2d(width), nn.ReLU()]
+            before = width
+        self.body = nn.Sequential(*layers)
+        self.head = nn.Linear(before, classes)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.head(self.body(self.stem(x)).mean((2, 3)))
+
+
+def masked(x: torch.Tensor) -> torch.Tensor:
+    """У трети примеров закрыта полоса частот, у трети — кусок времени: модель не держится за одну примету."""
+    for size, axis in ((6, 2), (14, 3)):
+        begin = torch.randint(x.shape[axis] - size, (len(x), 1), device=DEVICE)
+        width = torch.randint(1, size + 1, (len(x), 1), device=DEVICE) * (torch.rand(len(x), 1, device=DEVICE) < 0.35)
+        line = torch.arange(x.shape[axis], device=DEVICE)[None]
+        hidden = (line >= begin) & (line < begin + width)
+        x = x.masked_fill(hidden[:, None, :, None] if axis == 2 else hidden[:, None, None], 0.0)
     return x
 
 
-def split(synth: dict, real: dict, val_speaker: str, real_repeat: int = 1):
-    """Пулы train/val: голос ``val_speaker`` — только в проверке; живые записи — в обоих (их мало).
-
-    ``real_repeat`` (>1) повторяет живые клипы в пуле: синтетики 4500 против десятков живых, и без повтора
-    голос с микрофона колонки теряется в шуме озвучки — модель почти не видит реальную комнату.
-    """
-    pools = {"train": {}, "val": {}}
-    for cls, items in synth.items():
-        pools["train"][cls] = [it for it in items if it[0] != val_speaker]
-        pools["val"][cls] = [it for it in items if it[0] == val_speaker]
-    for cls, items in real.items():
-        for pool in pools.values():
-            pool.setdefault(cls, []).extend(items * max(1, int(real_repeat)))
-    return pools
-
-
-def evaluate(model, feats, mixer, labels, device, n: int = 3000):
-    rnd_state = mixer.rnd.getstate()
-    mixer.rnd.seed(12345)  # одна и та же проверочная выборка каждую эпоху
-    x, y = mixer.batch(n, "val")
-    mixer.rnd.setstate(rnd_state)
+@torch.no_grad()
+def name_heard(model: nn.Module, feats: nn.Module, clips: Clips, hop: int, label: int) -> tuple:
+    """Окна всех записей с шагом ``hop``: (запись, отсчёт, вероятность имени)."""
+    places = [np.arange(0, max(0, length - WINDOW) + 1, hop) for length in clips.length.tolist()]
+    index = torch.from_numpy(np.repeat(np.arange(len(places)), [len(place) for place in places])).to(DEVICE)
+    begin = torch.from_numpy(np.concatenate(places)).float().to(DEVICE)
     model.eval()
-    with torch.no_grad():
-        prob = F.softmax(model(feats(x.to(device))), -1).cpu()
-    model.train()
-    pred = prob.argmax(-1)
-    conf = np.zeros((len(labels), len(labels)), dtype=int)
-    for t, p in zip(y.tolist(), pred.tolist()):
-        conf[t, p] += 1
-    kw = [i for i, c in enumerate(labels) if c not in (SILENCE, UNKNOWN)]
-    neg = torch.tensor([t not in kw for t in y.tolist()])
-    false_accept = ((prob[:, kw].max(-1).values > 0.8) & neg).sum().item() / max(1, neg.sum().item())
-    return (pred == y).float().mean().item(), false_accept, conf
+    scores = [torch.softmax(model(feats(clips.cut(i, b, torch.ones_like(b)))), -1)[:, label]
+              for i, b in zip(index.split(512), begin.split(512))]
+    return index, begin, torch.cat(scores)
+
+
+def mine(model: nn.Module, feats: nn.Module, mixer: Mixer) -> None:
+    index, begin, scores = name_heard(model, feats, mixer.speech, 2400, mixer.labels.index(NAME))
+    top = torch.topk(scores, 6000).indices
+    mixer.hard = (index[top], begin[top])
+
+
+def heard_in(model: nn.Module, feats: nn.Module, waves: list, label: int) -> str:
+    """Доля фраз, где имя слышно хотя бы в одном окне: пороги 0,5 / 0,8 / 0,9 / 0,95."""
+    if not waves:
+        return "—"
+    # полсекунды тишины по краям: микрофон слушает подряд, и слово проходит через все места окна
+    index, _, scores = name_heard(model, feats, Clips([np.pad(wave, RATE // 2) for wave in waves]), RATE // 10, label)
+    best = torch.zeros(len(waves), device=DEVICE).scatter_reduce(0, index, scores, "amax")
+    return " / ".join(f"{(best >= sure).float().mean():.1%}" for sure in SURE)
+
+
+def false_per_hour(model: nn.Module, feats: nn.Module, waves: list, label: int) -> str:
+    """Сколько раз в час чужой речи, идущей подряд, модели почудится имя; срабатывания ближе 1,5 с — одно."""
+    talk = np.concatenate(waves)
+    _, begin, scores = name_heard(model, feats, Clips([talk]), RATE // 10, label)
+    counts = []
+    for sure in SURE:
+        places = begin[scores >= sure]
+        counts.append(int((places.diff() > 1.5 * RATE).sum()) + 1 if len(places) else 0)
+    return " / ".join(f"{count / (len(talk) / RATE / 3600):.1f}" for count in counts)
+
+
+def export(model: nn.Module, labels: list, stem: int, blocks: list, path: Path) -> None:
+    """Веса для ``kws_run``: ``KWS2``, int32 [классы, полосы, окно, шаг, кадры, частота, каналы первого слоя, блоков],
+    int32 [каналы, шаг, размах] каждого блока, float32 — окно Ханна, банк mel, первый слой, блоки, выход (BatchNorm
+    слит в свёртки), int32 — длина меток и сами метки через ``\\n``."""
+    state = {key: value.detach().float().cpu() for key, value in model.state_dict().items()}
+
+    def folded(conv: str, norm: str) -> list:
+        scale = state[f"{norm}.weight"] / torch.sqrt(state[f"{norm}.running_var"] + 1e-5)
+        bias = state[f"{norm}.bias"] - state[f"{norm}.running_mean"] * scale
+        return [state[f"{conv}.weight"] * scale.view(-1, 1, 1, 1), bias]
+
+    parts = [Features().hann, Features().bank, *folded("stem.0", "stem.1")]
+    for layer in range(0, 6 * len(blocks), 3):
+        parts += folded(f"body.{layer}", f"body.{layer + 1}")
+    parts += [state["head.weight"], state["head.bias"]]
+    text = "\n".join(labels).encode("utf-8")
+    frames = 1 + (WINDOW - N_FFT) // HOP
+    path.parent.mkdir(exist_ok=True)
+    with open(path, "wb") as out:
+        out.write(b"KWS2" + struct.pack("<8i", len(labels), N_MELS, N_FFT, HOP, frames, RATE, stem, len(blocks)))
+        out.write(b"".join(struct.pack("<3i", *block) for block in blocks))
+        for part in parts:
+            out.write(part.numpy().astype("<f4").tobytes())
+        out.write(struct.pack("<i", len(text)) + text)
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--config", default=str(HERE / "config.yaml"))
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--holdout", default="", help="записи с этого времени (UTC) — только в проверку")
+    ap.add_argument("--out", type=Path, default=HERE / "out" / "kws_model.bin")
+    ap.add_argument("--set", nargs="*", default=[], metavar="ключ=число", help="поправить train из config.yaml")
     args = ap.parse_args()
-    cfg = yaml.safe_load(open(args.config, encoding="utf-8"))
-    sr, t = cfg["sample_rate"], cfg["train"]
-    labels = [SILENCE, UNKNOWN] + list(cfg["classes"])
-    synth = collect(HERE / "data" / "synth", sr)
-    real = collect(HERE / "data" / "real", sr) if (HERE / "data" / "real").exists() else {}
-    noise = [load_wav(p, sr) for p in sorted((HERE / "data" / "noise").glob("*.wav"))]
-    print(f"классы {labels}; озвучка {sum(map(len, synth.values()))}, живые {sum(map(len, real.values()))} "
-          f"(с вариантами скорости), фон {len(noise)} файлов", flush=True)
-    pools = split(synth, real, t["val_speaker"], t.get("real_repeat", 1))
-    print(f"живые в пуле × {t.get('real_repeat', 1)}", flush=True)
-    mixer = Mixer(cfg, pools, noise, labels, random.Random(0))
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    width = int(cfg.get("model", {}).get("width", 32))
-    feats, model = Features(sr).to(device), DSCNN(len(labels), width).to(device)
-    print(f"параметров модели: {sum(p.numel() for p in model.parameters())}, устройство {device}", flush=True)
-    opt = torch.optim.AdamW(model.parameters(), lr=t["lr"], weight_decay=1e-3)
-    steps = t["epochs"] * (t["examples_per_epoch"] // t["batch"])
-    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=t["lr"], total_steps=steps)
-    best = (-1.0, None)
-    for epoch in range(t["epochs"]):
-        for _ in range(t["examples_per_epoch"] // t["batch"]):
-            x, y = mixer.batch(t["batch"], "train")
-            loss = F.cross_entropy(model(feats(reverb(x.to(device)))), y.to(device), label_smoothing=0.05)
-            opt.zero_grad()
-            loss.backward()
-            opt.step()
-            sched.step()
-        acc, fa, _ = evaluate(model, feats, mixer, labels, device)
-        print(f"эпоха {epoch + 1}/{t['epochs']}: потеря {loss.item():.3f}, точность {acc:.3f}, "
-              f"ложные срабатывания {fa:.4f}", flush=True)
-        if acc - fa > best[0]:
-            best = (acc - fa, {k: v.detach().cpu().clone() for k, v in model.state_dict().items()})
-    model.load_state_dict(best[1])
-    acc, fa, conf = evaluate(model, feats, mixer, labels, device, n=6000)
-    export(model.cpu(), feats.cpu(), labels, cfg, acc, fa, conf)
-
-
-def export(model, feats, labels, cfg, acc, fa, conf) -> None:
-    out = HERE / "out"
-    out.mkdir(exist_ok=True)
-    model.eval()
-    torch.save(model.state_dict(), out / "model.pt")
-    n = int(cfg["sample_rate"] * cfg["window_s"])
-    example = feats(torch.zeros(1, n))
-    torch.onnx.export(model, example, str(out / "model.onnx"), input_names=["logmel"], output_names=["logits"],
-                      opset_version=13)
-    fb = feats.mel.mel_scale.fb.numpy()  # [n_fft/2+1, n_mels]
-    np.savez(out / "kws.npz", mel_fb=fb, **{k: v.numpy() for k, v in model.state_dict().items()})
-    meta = {"labels": labels, "sample_rate": cfg["sample_rate"], "window_s": cfg["window_s"], "n_fft": N_FFT,
-            "hop": HOP, "n_mels": N_MELS, "log_eps": 1e-6, "cmn": "mean over time", "input": list(example.shape),
-            "width": int(cfg.get("model", {}).get("width", 32))}
-    (out / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
-    lines = [f"точность (голос, которого не было в обучении): {acc:.3f}",
-             f"ложные срабатывания (чужие слова и тишина с уверенностью > 0.8): {fa:.4f}", "",
-             "матрица ошибок (строка — правда, столбец — ответ модели):",
-             "        " + " ".join(f"{c[:8]:>8}" for c in labels)]
-    lines += [f"{c[:8]:>8}" + " ".join(f"{v:>8}" for v in row) for c, row in zip(labels, conf)]
-    (out / "report.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    print("\n".join(lines))
+    cfg = yaml.safe_load((HERE / "config.yaml").read_text(encoding="utf-8"))
+    t = cfg["train"] | {key: json.loads(value) for key, value in (pair.split("=") for pair in args.set)}
+    since = datetime.datetime.fromisoformat(args.holdout or "2100-01-01").replace(tzinfo=datetime.timezone.utc)
+    labels = [SILENCE, UNKNOWN, NAME, *cfg["words"]]
+    torch.manual_seed(0)
+    mixer = Mixer(labels, t["real_share"], since.timestamp())
+    tests = {"просьб": corpus("far_test"), "чтения": corpus("crowd_test"), "звуков": corpus("sounds_test")}
+    feats = Features().to(DEVICE)
+    model, smooth = (DSCNN(len(labels), t["stem"], t["blocks"]).to(DEVICE) for _ in range(2))
+    smooth.load_state_dict(model.state_dict())  # среднее весов по ходу обучения: оно и уходит на колонку
+    opt = torch.optim.AdamW(model.parameters(), lr=t["lr"], weight_decay=2e-3)
+    plan = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=t["lr"], total_steps=t["steps"], pct_start=0.15)
+    scaler, started = torch.amp.GradScaler("cuda"), time.time()
+    for step in range(1, t["steps"] + 1):
+        x, y = mixer.batch(t["batch"])
+        with torch.autocast("cuda", dtype=torch.float16):
+            mel = masked(feats(x, throat=uniform(len(x), 0.86, 1.16)))
+            loss = F.cross_entropy(model(mel).float(), y, label_smoothing=0.03)
+        opt.zero_grad()
+        scaler.scale(loss).backward()
+        scaler.unscale_(opt)
+        nn.utils.clip_grad_norm_(model.parameters(), 2.0)
+        scaler.step(opt)
+        scaler.update()
+        plan.step()
+        fresh = 1 - min(0.999, step / (step + 20))
+        for slow, fast in zip(smooth.state_dict().values(), model.state_dict().values()):
+            slow.lerp_(fast, fresh) if slow.is_floating_point() else slow.copy_(fast)
+        if step % MINE_EVERY == 0 or step == t["steps"]:
+            mine(smooth, feats, mixer)
+            name = labels.index(NAME)
+            false = [f"{kind} {false_per_hour(smooth, feats, waves, name)}" for kind, waves in tests.items()]
+            print(f"шаг {step}, {time.time() - started:.0f} с, потеря {loss.item():.3f} | имя "
+                  f"{heard_in(smooth, feats, mixer.held_names, name)} | чужие у колонки "
+                  f"{heard_in(smooth, feats, mixer.held_others, name)} | ложных в час: {', '.join(false)}", flush=True)
+    export(smooth, labels, t["stem"], t["blocks"], args.out)
+    print(f"{args.out}: {args.out.stat().st_size} байт")
 
 
 if __name__ == "__main__":
