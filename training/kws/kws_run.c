@@ -1,7 +1,8 @@
 /* kws_run — своё ухо колонки: «Игорёк» и слова команд без облака.
  *
- *   kws_run model.bin  <звук s16le 16 кГц моно, подряд
+ *   kws_run model.bin [2]  <звук s16le 16 кГц моно, подряд
  *   → раз в 0,1 с строка — насколько слышно каждое слово в последней секунде: "igorek 0.970 stop 0.012 louder 0.001 …\n"
+ *   Второе слово — через сколько десятых отвечать: счёт почти весь в ответах, вдвое реже — вдвое дешевле.
  *
  * Слушает, пока не кончится вход: микрофон — без остановки, запись — до конца. Первая строка — через секунду звука.
  * Ответ — среднее двух последних окон: слово держится в них дольше, чем случайное созвучие. Тишину и чужое (метки с «_»)
@@ -210,10 +211,11 @@ static void infer(const float *mel, float *prob) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 2) { fprintf(stderr, "kws_run model.bin <pcm\n"); return 2; }
+    int every = argc > 2 ? atoi(argv[2]) : 1;
+    if (argc < 2 || every < 1 || every > 5) { fprintf(stderr, "kws_run model.bin [1–5] <pcm\n"); return 2; }
     int rc = load(argv[1]);
     if (rc) { fprintf(stderr, "модель не загружена (%d)\n", rc); return 2; }
-    int step = SR / 10 / HOP, heard = 0, frames = 0;
+    int step = SR / 10 / HOP * every, heard = 0, frames = 0;
     int16_t *pcm = memory(HOP, sizeof(int16_t));
     float *x = memory(NFFT, sizeof(float)), *mel = memory((size_t)FRAMES * NMEL, sizeof(float));
     float *prob = memory(C, sizeof(float)), *before = NULL;

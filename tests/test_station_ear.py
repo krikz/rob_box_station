@@ -19,7 +19,7 @@ import sys
 need, count = 32000, 0
 while sys.stdin.buffer.read(need):
     count += 1
-    need = 3200
+    need = 3200 * int(sys.argv[2])
     print("igorek 0.%d00 stop 0.010 " % (count % 10), flush=True)
 """
 
@@ -39,15 +39,16 @@ def _program(base: Path, text: str) -> None:
     (base / se.PROGRAM).chmod(0o644)
 
 
-def test_answers_come_with_the_sound(base):
+@pytest.mark.parametrize("every, frames", [(1, [34, 37, 40, 44, 47]), (2, [34, 40, 47])])
+def test_answers_come_with_the_sound(base, every, frames):
     """Ответ приходит тем же вызовом, что и последний кадр для него: фраза знает, когда именно прозвучало имя."""
     _program(base, SPEAKS)
-    ear = se.Ear(base, print)
+    ear = se.Ear(base, print, every)
     answers = {number: heard for number in range(1, 48) if (heard := ear.hear(FRAME))}
     ear.close()
-    # 16000 отсчётов набираются 34-м кадром, дальше — по 1600
-    assert list(answers) == [34, 37, 40, 44, 47]
-    assert answers[34] == {"igorek": 0.1, "stop": 0.01} and answers[37]["igorek"] == 0.2
+    # 16000 отсчётов набираются 34-м кадром, дальше — по 1600 или реже
+    assert list(answers) == frames
+    assert answers[34] == {"igorek": 0.1, "stop": 0.01} and answers[frames[1]]["igorek"] == 0.2
 
 
 @pytest.mark.parametrize("text", ["#!/bin/sh\nexit 2\n", "#!/bin/sh\nwhile :; do echo не то; done\n", "не программа"])

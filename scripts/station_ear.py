@@ -25,8 +25,10 @@ ANSWER_S, REVIVE_S = 1.0, 30.0
 class Ear:
     """Кадры микрофона — программе, её ответы — фразе (:class:`station_host.Vad`). Нет программы — ухо молчит."""
 
-    def __init__(self, base: Path, log: Callable[[str], None]) -> None:
+    def __init__(self, base: Path, log: Callable[[str], None], every: int = 1) -> None:
+        """``every`` — через сколько шагов отвечать: вдвое реже — вдвое дешевле процессору."""
         self.program, self.model, self.log = base / PROGRAM, base / MODEL, log
+        self.every = every
         self.proc: Optional[subprocess.Popen] = None
         self.retry_at = 0.0
         self.fed = self.told = 0  # отсчётов отдано, ответов получено
@@ -40,7 +42,7 @@ class Ear:
             self.proc.stdin.write(frame)
             self.fed += len(frame) // 2
             line = b""
-            while self.told < (self.fed - WINDOW) // STEP + 1:
+            while self.told < (self.fed - WINDOW) // (STEP * self.every) + 1:
                 line = self._line()
                 self.told += 1
             words = line.decode("ascii", "replace").split()
@@ -59,7 +61,7 @@ class Ear:
         try:
             if not os.access(self.program, os.X_OK):
                 self.program.chmod(0o755)  # обновление кладёт файлы без права запуска
-            self.proc = subprocess.Popen([str(self.program), str(self.model)], bufsize=0,
+            self.proc = subprocess.Popen([str(self.program), str(self.model), str(self.every)], bufsize=0,
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         except OSError as exc:
             self.log(f"⚠ своё ухо не запустилось: {exc}")

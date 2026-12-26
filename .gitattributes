@@ -3,4 +3,5 @@
 *.raw binary
 assets/chimera/chimera-live binary
 assets/echo/echo binary
+assets/hearing/hearing binary
 assets/kws/* binary

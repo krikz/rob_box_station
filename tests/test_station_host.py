@@ -185,13 +185,13 @@ def test_volume_is_told_on_the_scale_it_is_set_in(monkeypatch):
     assert (change["old_volume"], sh.volume_percent(sh.VOL_MIN), sh.volume_percent(sh.VOL_MAX)) == (87, 0, 100)
 
 
-@pytest.mark.parametrize("wake, program, fact", [
-    ("игорёк", "/echo", "HUSH_FACT"), ("игорёк", "", "BUTTON_FACT"), ("марвин", "/echo", "BUTTON_FACT")])
-def test_device_facts_tell_how_to_stop_it(monkeypatch, wake, program, fact):
+@pytest.mark.parametrize("wake, fronts, fact", [
+    ("игорёк", ["echo"], "HUSH_FACT"), ("игорёк", [], "BUTTON_FACT"), ("марвин", ["echo"], "BUTTON_FACT")])
+def test_device_facts_tell_how_to_stop_it(monkeypatch, wake, fronts, fact):
     """До v0.3.3 модель и после v0.3.2 отвечала, что песню останавливает только кнопка. Своё ухо знает одно имя."""
     monkeypatch.setattr(sh, "wifi_now", lambda: {"ssid": "net", "ip": "10.1.1.13"})
     monkeypatch.setattr(sh, "WAKE_WORDS", [wake])
-    monkeypatch.setattr(sh.station_over, "program", lambda base: program)
+    monkeypatch.setattr(sh.station_hearing, "fronts", lambda base: fronts)
     facts = sh.device_facts({"sing"})
 
     assert getattr(sh, fact) in facts and ("hear nobody" in facts) is (fact == "BUTTON_FACT")

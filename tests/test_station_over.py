@@ -2,17 +2,21 @@
 import os
 import queue
 import stat
+import struct
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import station_hearing  # noqa: E402
 import station_host as sh  # noqa: E402
 import station_over  # noqa: E402
 
 HUM, NAME = b"\x01\x00" * (sh.FRAME_IN // 2), b"\x02\x00" * (sh.FRAME_IN // 2)
+ECHO, HEARING = station_hearing.Front("/echo", 1), station_hearing.Front("/hearing", 3)
 
 
 class _Ear:
@@ -28,7 +32,7 @@ class _Ear:
 
 def _over(**given) -> tuple:
     calls: list = []
-    over = station_over.Over(_Ear(), lambda heard: "igorek" if heard["igorek"] > 0.9 else "",
+    over = station_over.Over([_Ear()], lambda heard: "igorek" if heard["igorek"] > 0.9 else "",
                              lambda word, frames: calls.append((word, frames)))
     for name, value in given.items():
         setattr(over, name, value)
@@ -37,7 +41,7 @@ def _over(**given) -> tuple:
 
 def _play(over, *frames) -> None:
     for number, frame in enumerate(frames):
-        over(frame, float(number))
+        over([frame], float(number))
 
 
 def test_name_is_told_once_with_the_sound_before_it():
@@ -57,6 +61,15 @@ def test_ear_does_not_bring_the_last_time_with_it():
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("channels", [(NAME, HUM), (HUM, NAME)])
+def test_either_ear_is_enough(channels):
+    """«Без шума» слышно сквозь песню, а повторный зов с того же места — в обработанном канале."""
+    over, calls = _over(ears=[_Ear(), _Ear()])
+    over([HUM, HUM], 0.0)
+    over(list(channels), 1.0)
+    assert [word for word, _ in calls] == ["igorek"] and calls[0][1][-1] == (1.0, channels[0])
+
+
 def test_own_name_in_own_mouth_is_not_a_call():
     over, calls = _over(deaf=True)
     _play(over, HUM, NAME, HUM)
@@ -64,10 +77,11 @@ def test_own_name_in_own_mouth_is_not_a_call():
 
 
 @pytest.mark.parametrize("heard, ringing, word", [
-    ({"igorek": 0.7, "stop": 0.9}, False, "igorek"), ({"igorek": 0.5, "stop": 0.9}, False, ""),
-    ({"igorek": 0.5, "stop": 0.55}, True, "stop"), ({"igorek": 0.5, "stop": 0.4}, True, "")])
-def test_bare_stop_is_for_the_bell_only(heard, ringing, word):
-    """«Стоп» по телевизору рассказ не обрывает, а будильник останавливает и без имени."""
+    ({"igorek": 0.7, "stop": 0.9}, False, "igorek"), ({"igorek": 0.5, "stop": 0.85}, False, "stop"),
+    ({"igorek": 0.5, "stop": 0.7}, False, ""), ({"igorek": 0.5, "stop": 0.55}, True, "stop"),
+    ({"igorek": 0.5, "stop": 0.4}, True, "")])
+def test_bare_stop_must_be_clearer_when_nothing_rings(heard, ringing, word):
+    """Под звонок «стоп» ждут, а рассказ похожее слово по телевизору обрывать не должно."""
     assert station_over.word_for_me(heard, sh.WAKE_WORDS, ringing) == word
 
 
@@ -83,7 +97,7 @@ def test_what_is_a_request_to_be_quiet(text, hush):
 def mic() -> sh.Mic:
     """Микрофон без ``arecord``: кадры даёт тест."""
     mic = object.__new__(sh.Mic)
-    mic.q, mic.echo, mic.user_muted, mic.tap = queue.Queue(maxsize=1000), "echo", False, None
+    mic.q, mic.fronts, mic.user_muted, mic.tap = queue.Queue(maxsize=1000), [ECHO], False, None
     mic._released, mic._muted = False, False
     return mic
 
@@ -93,7 +107,7 @@ def _queued(mic: sh.Mic) -> list:
 
 
 def test_request_said_over_the_voice_reaches_the_queue_whole(mic):
-    mic.over = station_over.Over(_Ear(), lambda heard: "igorek" if heard["igorek"] > 0.9 else "",
+    mic.over = station_over.Over([_Ear()], lambda heard: "igorek" if heard["igorek"] > 0.9 else "",
                                  lambda word, frames: mic.catch(frames))
     mic.muted = True
     for number, frame in enumerate((HUM, HUM, NAME, HUM)):
@@ -108,18 +122,38 @@ def test_request_said_over_the_voice_reaches_the_queue_whole(mic):
     assert _queued(mic) == []
 
 
-@pytest.mark.parametrize("echo, listens", [("echo", True), ("", False)])
-def test_without_the_program_own_voice_is_not_listened_to(mic, echo, listens):
+@pytest.mark.parametrize("fronts, listens", [([ECHO], True), ([], False)])
+def test_without_the_program_own_voice_is_not_listened_to(mic, fronts, listens):
     heard: list = []
-    mic.echo, mic.over = echo, lambda frame, at: heard.append(frame)
+    mic.fronts, mic.over = fronts, lambda frames, at: heard.append(frames)
     mic.muted = True
     mic._take(NAME, 0.0)
     assert bool(heard) is listens and mic.q.empty()
 
 
+def _three(*channels) -> bytes:
+    """Кадр, где каналы идут вперемешку."""
+    return b"".join(struct.pack("<3h", *channels) for _ in range(sh.FRAME_IN // 2))
+
+
+def test_each_channel_goes_to_its_own_listener(mic):
+    """Обработанный — первому уху и в просьбу, «без шума» — второму, все три — заводским словам. Колонка молчит —
+    слушать нечего."""
+    words: list = []
+    over = station_over.Over([_Ear(), _Ear()], lambda heard: "", lambda word, frames: None,
+                             words=types.SimpleNamespace(hear=words.append))
+    mic.fronts, mic.over, mic.muted = [HEARING], over, True
+    mic._take(_three(1, 2, 3), 0.0)
+    assert over.kept[0] == (0.0, HUM) and words == [_three(1, 2, 3)]
+    assert [ear.fed[-1] for ear in over.ears] == [HUM, NAME]
+    mic.muted = False
+    mic._take(_three(2, 1, 3), 1.0)
+    assert _queued(mic) == [(1.0, NAME)] and len(words) == 1
+
+
 @pytest.mark.skipif(os.name == "nt", reason="программы — скрипты с #!")
 def test_microphone_reads_through_the_program_and_falls_back_without_it(monkeypatch, tmp_path):
-    """Звук идёт через ``echo``. Не открылся опорный канал — колонка слышит без неё, а не молчит."""
+    """Звук идёт через ``hearing``, а без неё — через ``echo``. Не открылся опорный канал — колонка слышит и без них."""
     def tool(path: Path, body: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
@@ -127,6 +161,9 @@ def test_microphone_reads_through_the_program_and_falls_back_without_it(monkeypa
 
     tool(tmp_path / "assets/echo/echo", "import sys\nwhile data := sys.stdin.buffer.read(5760):\n"
          "    sys.stdout.buffer.write(data[:960])\n    sys.stdout.flush()\n")
+    tool(tmp_path / "assets/hearing/hearing", f"import os, sys\nif 'check' in sys.argv:\n    sys.exit(0)\n"
+         f"while (data := sys.stdin.buffer.read(5760)) and not os.path.exists({str(tmp_path / 'crashed')!r}):\n"
+         "    sys.stdout.buffer.write(b'\\x07\\x07\\x01\\x01\\x02\\x02' * 480)\n    sys.stdout.flush()\n")
     tool(tmp_path / "bin/arecord", "import sys, time\nif 'multi_capture' in sys.argv and "
          f"{str(tmp_path / 'broken')!r} in __import__('glob').glob({str(tmp_path / '*')!r}):\n    sys.exit(1)\n"
          "mark = b'\\x06' if 'multi_capture' in sys.argv else b'\\x01'\n"
@@ -138,12 +175,17 @@ def test_microphone_reads_through_the_program_and_falls_back_without_it(monkeypa
     monkeypatch.setattr(sh, "log", lines.append)
 
     mic = sh.Mic()
-    assert mic.frame() == b"\x06" * sh.FRAME_IN
+    assert mic.frame() == b"\x07" * sh.FRAME_IN and [front.channels for front in mic.fronts] == [3, 1]
+    (tmp_path / "crashed").touch()  # библиотека прошивки упала
+    until = time.time() + 20
+    while mic.frame() != b"\x06" * sh.FRAME_IN:
+        assert time.time() < until
+    assert [front.channels for front in mic.fronts] == [1] and any("через echo" in line for line in lines)
     mic.close()
 
     (tmp_path / "broken").touch()
     mic = sh.Mic()
     until = time.time() + 20
     assert mic.frame() == b"\x01" * sh.FRAME_IN and time.time() < until
-    assert mic.echo == "" and any("без него" in line for line in lines)
+    assert mic.fronts == [] and any("только кнопкой" in line for line in lines)
     mic.close()

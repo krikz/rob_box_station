@@ -20,6 +20,7 @@ import station_alarm  # noqa: E402
 import station_bell  # noqa: E402
 import station_bt  # noqa: E402
 import station_ear  # noqa: E402
+import station_hearing  # noqa: E402
 import station_host as sh  # noqa: E402
 import station_stt  # noqa: E402
 import station_update  # noqa: E402
@@ -41,7 +42,7 @@ class _TapeMic(sh.Mic):
         self.now = 1000.0
         self.heard_at = 0.0
         self.user_muted = self._muted = self._released = False
-        self.tap, self.echo = None, "echo"
+        self.tap, self.fronts = None, [station_hearing.Front("/echo", 1)]
         self.closed = False
 
     def record(self, seconds: float, level: int) -> float:
@@ -91,6 +92,9 @@ class _Ring:
 
     def idle(self) -> None:
         self.state = "off"
+
+    def level(self, volume: int) -> None:
+        pass
 
 
 class _Live:
@@ -243,7 +247,7 @@ def room(monkeypatch, tmp_path) -> _Room:
     monkeypatch.setattr(sh, "Keys", lambda *args: None)
     monkeypatch.setattr(sh, "start_setup", _done)
     monkeypatch.setattr(sh, "announce_start", lambda *args: None)
-    monkeypatch.setattr(station_ear, "Ear", lambda *args: _Ear(room))
+    monkeypatch.setattr(station_ear, "Ear", lambda *args, **given: _Ear(room))
     monkeypatch.setattr(station_bell, "Bell", lambda *args, **given: _Bell(room, *args, **given))
     monkeypatch.setattr(station_bt, "BtMedia", _Bt)
     monkeypatch.setattr(station_update, "Updater", lambda *args: types.SimpleNamespace(current=lambda: "v0.0.0"))
@@ -354,6 +358,34 @@ def test_stop_said_over_the_ringing_bell_stops_it(room):
     _say(room, "Игорёк")
     _serve(room)
     assert room.alarms.ringing == () and "замолчала" in room.live.said and len(room.phrases) == 1
+
+
+@pytest.mark.parametrize("word, deaf, hushed, volume", [
+    ("стоп", False, True, 205), ("хватит", False, True, 205), ("громче", False, False, 230),
+    ("тише", False, False, 180), ("дальше", False, False, 205), ("стоп", True, False, 205)])
+def test_factory_word_over_the_answer_needs_no_name(room, monkeypatch, word, deaf, hushed, volume):
+    """«Стоп» и «громче» поверх рассказа слышит прошивка: ни имени, ни облака. Свои же слова колонка не слушает."""
+    listener: dict = {}
+    monkeypatch.setattr(station_hearing, "Words", lambda program, said, log: listener.update(said=said))
+    monkeypatch.setattr(sh.subprocess, "run", lambda *args, **given: None)
+    monkeypatch.setattr(sh, "click", _nothing)
+    monkeypatch.setitem(sh.STATION_STATE, "volume", 205)
+    room.mic.fronts = [station_hearing.Front("/hearing", 3)]
+
+    def tell() -> None:
+        room.mic.muted, room.mic.over.deaf = True, deaf
+        listener["said"](word)
+        room.mic.muted = False
+
+    room.recognise = [("Игорёк, расскажи сказку", _nothing)]
+    room.turn = [(["Жил-был пёс…"], tell)]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.5)
+
+    _serve(room)
+
+    assert ("замолчала" in room.live.said) is hushed and sh.STATION_STATE["volume"] == volume
+    assert len(room.phrases) == 1
 
 
 def test_own_voice_after_an_answer_is_not_heard(room):
