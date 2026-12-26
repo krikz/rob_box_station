@@ -694,9 +694,10 @@ class Voice:
         """Последний отказ STT — лимит всех провайдеров (429): без паузы шум съест квоту."""
         return self.limited
 
-    def hear(self, pcm: bytes) -> "station_stt.Heard":
-        """Распознать фразу цепочкой; отказ — ``Heard.error`` (а не пустой текст: тишина и сбой — разные вещи)."""
-        heard = self.stt.hear(pcm)
+    def hear(self, pcm: bytes, rush: bool = False) -> "station_stt.Heard":
+        """Распознать фразу цепочкой; отказ — ``Heard.error`` (а не пустой текст: тишина и сбой — разные вещи).
+        ``rush`` — колонку звали: оба облака спрошены сразу, берутся первые слова."""
+        heard = self.stt.hear(pcm, rush)
         self.limited = heard.error == "limited"
         for note in heard.notes:
             log(f"STT {note}")
@@ -1421,37 +1422,6 @@ async def one_turn(voice: Voice, args: argparse.Namespace) -> None:
         stand.close()
 
 
-async def first_heard(chain_task: asyncio.Future, sprint_task: asyncio.Future,
-                      empty_wait_s: float = station_stt.EMPTY_WAIT_S):
-    """Гонка цепочки STT и быстрого запасного: первый ответ со словами; отказ одного — ждём другого.
-
-    Пустой ответ одного — ещё не тишина: запрос второму уже ушёл, его слов ждём не дольше ``empty_wait_s``
-    (07.12 пустой ответ MiniMax на голое «Игорёк» обгонял Яндекс, и ответ Яндекса выбрасывался). Слов нет ни у кого —
-    пустой ответ; отказали оба — отказ того, кто ответил последним."""
-    pending = {chain_task, sprint_task}
-    best, until = None, None
-    while pending:
-        wait = None if until is None else max(0.0, until - time.monotonic())
-        done, pending = await asyncio.wait(pending, timeout=wait, return_when=asyncio.FIRST_COMPLETED)
-        if not done:  # второй слов не дал за отведённое — остаёмся с пустым ответом первого
-            break
-        for task in done:
-            heard = task.result()
-            if heard.ok and heard.text:
-                for other in pending:  # проигравший досчитает в своём потоке, результат не нужен
-                    other.add_done_callback(lambda t: t.exception())
-                if task is sprint_task:  # заметки цепочки уже в логе (Voice.hear), у гонщика — свои
-                    log(f"STT гонка: первым {heard.provider} ({heard.seconds:.2f} с)")
-                return heard
-            if heard.ok and (best is None or not best.ok):
-                best, until = heard, time.monotonic() + empty_wait_s  # пусто: лучше отказа, хуже слов
-            elif not heard.ok and (best is None or not best.ok):
-                best = heard
-    for other in pending:
-        other.add_done_callback(lambda t: t.exception())
-    return best
-
-
 def without_wake(text: str) -> "str | None":
     """Фраза без имени колонки, если имя в ней есть (в начале, в конце или в середине); нет имени — ``None``.
 
@@ -1913,16 +1883,12 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 log(f"🔔 в микрофоне свой щелчок ({seconds:.1f} с) — не фраза, в облако не идёт")
                 continue
             live.begin(t1)
-            asked = time.time()
-            stt_task = asyncio.ensure_future(asyncio.to_thread(voice.hear, pcm))
             name, loud = station_name.in_sound(own, WAKE_WORDS), station_name.loud(pcm)
             early = named or name >= NAME_EARLY
             if early and ring.state in ("off", "listen"):
                 ring.set("think")  # своя модель слышит имя: показать сразу, а не через 2–3 с облака
-            ringing = bool(alarms and alarms.ringing)
-            sprint = voice.stt.sprinter() if (early or ringing or buttons.armed()) and not stt_task.done() else ""
-            heard = await first_heard(stt_task, asyncio.ensure_future(
-                asyncio.to_thread(voice.stt.hear_one, sprint, pcm))) if sprint else await stt_task
+            ringing, asked = bool(alarms and alarms.ringing), time.time()
+            heard = await asyncio.to_thread(voice.hear, pcm, early or ringing or buttons.armed())
             text, t2 = heard.text, time.time()
             log(f"🎤 {seconds:.1f} с → STT {heard.provider or heard.error} {t2 - asked:.2f} с: «{text}»"
                 + (f"  🔑 kws {station_name.loudest(own)}" if own else ""))

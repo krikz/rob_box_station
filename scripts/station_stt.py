@@ -11,6 +11,7 @@
 * первый молчит дольше ``RBX_STT_HEDGE_S`` (2 с) — следующий запускается параллельно, берётся первый ответ со словами;
 * фраза короче ``RBX_STT_SHORT_S`` (3 с, секунда из них — запас до неё) — следующий сразу, но не чаще
   ``RBX_STT_SHORT_PER_HOUR`` (30) раз в час: на коротких первый почти всегда отвечает пусто (см. :class:`SttChain`);
+* колонку звали (``rush``) — следующий сразу и без счёта: Яндекс отвечает за 0,5–0,9 с, MiniMax — за 1,3–2,9 с;
 * пустой ответ, пока спрошен кто-то ещё, — не тишина: ждём второго до ``RBX_STT_EMPTY_WAIT_S`` (1,5 с);
 * перед отправкой фраза усиливается до полной шкалы (:func:`loud`, не больше чем в ``RBX_STT_GAIN_MAX`` раз, 60):
   на тихий звук MiniMax отвечает пусто;
@@ -228,14 +229,11 @@ class SttChain:
         self.limited_retry_s = limited_retry_s
         self.short_s, self.short_per_hour, self.empty_wait_s = short_s, int(short_per_hour), empty_wait_s
         self.gain_max = gain_max  # во сколько раз самое большее усиливать фразу перед облаком (:func:`loud`)
-        #: Провайдеры, уже пущенные наперегонки (:meth:`hear_one`) на эту фразу; ``hear`` очищает в начале.
-        self.racing: set = set()
-        #: Провайдеры, которых на эту фразу спросила сама цепочка: хосту незачем пускать их наперегонки ещё раз.
-        self.launched: set = set()
         self.clock: Callable[[], float] = time.monotonic  # часы запаса на час (в тестах — свои)
         self._early: "collections.deque" = collections.deque()  # когда запасной запускался сразу, за последний час
         self._early_out = False  # про исчерпанный запас в лог — один раз, пока он снова не появится
-        self._pool = cf.ThreadPoolExecutor(max_workers=max(2, len(self.providers) + 1), thread_name_prefix="stt")
+        #: Проигравшего не прервать: он досчитывает сам, и 08.11 это занимало 10–19 с. Следующим фразам — свои потоки.
+        self._pool = cf.ThreadPoolExecutor(max_workers=8, thread_name_prefix="stt")
 
     @classmethod
     def from_env(cls, available: Optional[dict] = None) -> "SttChain":
@@ -251,27 +249,6 @@ class SttChain:
 
     def names(self) -> List[str]:
         return [p.name for p in self.providers]
-
-    def sprinter(self) -> str:
-        """Запасной, которого стоит пустить наперегонки с первым, когда фраза, похоже, обращение: Яндекс в 3 раза
-        быстрее (09.11 на записях колонки 0,47–0,57 с против 1,29–2,43 с у MiniMax), но платный за запрос — на весь
-        фон мастерской (~7 фраз/мин) его не зовём. Цепочка уже спросила его на эту фразу сама — пусто."""
-        rest = [p.name for p in self.providers[1:]]
-        return "yandex" if "yandex" in rest and "yandex" not in self.launched else ""
-
-    def hear_one(self, name: str, pcm: bytes) -> Heard:
-        """Один провайдер по имени (гонка с цепочкой): отказ — ``Heard.error``."""
-        t0 = time.time()
-        provider = next((p for p in self.providers if p.name == name), None)
-        if provider is None:
-            return Heard(error="error", notes=(f"нет провайдера {name}",))
-        self.racing.add(name)  # цепочка этого же провайдера хеджем второй раз не зовёт (платный запрос)
-        try:
-            return Heard(text=provider.recognize(loud(pcm, self.gain_max)), provider=name, seconds=time.time() - t0)
-        except SttError as exc:
-            return Heard(error=exc.kind, seconds=time.time() - t0, notes=(f"{name}: {exc.kind} {exc.detail}".strip(),))
-        except Exception as exc:  # noqa: BLE001
-            return Heard(error="error", seconds=time.time() - t0, notes=(f"{name}: {type(exc).__name__}",))
 
     def _call(self, provider, pcm: bytes) -> str:
         """Один провайдер; 429 — ещё одна попытка через ``limited_retry_s`` (лимит MiniMax транзиентный)."""
@@ -297,7 +274,8 @@ class SttChain:
         self._early_out = False
         return True
 
-    def hear(self, pcm: bytes) -> Heard:
+    def hear(self, pcm: bytes, rush: bool = False) -> Heard:
+        """Распознать фразу. ``rush`` — колонку звали, человек ждёт ответа: первые двое спрошены сразу."""
         t0 = time.time()
         if not self.providers:
             return Heard(error="error", notes=("нет ни одного провайдера STT",))
@@ -312,7 +290,6 @@ class SttChain:
 
         def launch() -> None:
             provider = queue.pop(0)
-            self.launched.add(provider.name)
             futures[self._pool.submit(self._call, provider, audio)] = provider
 
         def heard(text: str, provider: str) -> Heard:
@@ -320,10 +297,11 @@ class SttChain:
                 other.cancel()
             return Heard(text=text, provider=provider, seconds=time.time() - t0, notes=tuple(notes))
 
-        self.racing, self.launched = set(), set()
         launch()
         length = seconds_of(pcm)
-        if queue and 0 < length <= self.short_s and self._early_allowed(notes):
+        if queue and rush:
+            launch()
+        elif queue and 0 < length <= self.short_s and self._early_allowed(notes):
             notes.append(f"короткая фраза {length:.1f} с: {queue[0].name} сразу")
             launch()
         while futures:
@@ -336,10 +314,6 @@ class SttChain:
                 late = ", ".join(provider.name for provider in futures.values())
                 notes.append(f"пусто у {empty}, {late} молчит {self.empty_wait_s:.1f} с — тишина")
                 return heard("", empty)
-            if not done and queue[0].name in self.racing:  # он уже в гонке у хоста — второй запрос не нужен
-                notes.append(f"хедж: {queue[0].name} уже в гонке")
-                queue.pop(0)
-                continue
             if not done:  # первый молчит — зовём следующего параллельно, ждём того, кто ответит раньше
                 notes.append(f"хедж: {futures[next(iter(futures))].name} молчит {self.hedge_s:.1f} с → "
                              f"{queue[0].name}")
