@@ -261,6 +261,14 @@ def test_device_facts_give_the_lamp_only_to_a_model_that_has_its_tool(monkeypatc
     assert "lamp" not in unable and sh.OTHER_DEVICES in unable
 
 
+def test_device_facts_know_the_alarm_only_with_its_tool(monkeypatch):
+    monkeypatch.setattr(sh, "wifi_now", lambda: {"ssid": "net", "ip": "10.1.1.13"})
+    able, unable = sh.device_facts({"alarm"}), sh.device_facts({"search_web"})
+
+    assert sh.station_alarm.ALARM_FACTS in able and sh.ALARMS not in able and "radio, control of" in able
+    assert "`alarm`" not in unable and sh.ALARMS in unable
+
+
 def test_offered_tools_reads_the_slice_from_core(monkeypatch):
     """Срез берётся у ядра: агент «Личность», владельцы профиля колонки."""
     import types
@@ -876,6 +884,88 @@ def test_lamp_hears_every_phrase_said_to_the_speaker(monkeypatch):
     assert _code("Игорёк, какая у тебя громкость?", light)[1].said == ["Громкость 87 из ста."]
     assert _code("включи лампу", light)[0] is False
     assert light.heard == ["какая у тебя громкость"] and light.work == []
+
+
+class _Alarms:
+    """Будильник: понимает «таймер» и «стоп», остальное — не к нему."""
+
+    def __init__(self, ringing=()) -> None:
+        self.ringing, self.done = ringing, []
+
+    def asked(self, rest):
+        return rest if "таймер" in rest or self.ringing and rest == "стоп" else None
+
+    def do(self, order):
+        self.done.append(order)
+        self.ringing = ()
+        return "" if order == "стоп" else "Поставил."
+
+
+@pytest.mark.parametrize("phrase, done, said", [
+    ("Игорёк, поставь таймер на пять минут", ["поставь таймер на пять минут"], ["Поставил."]),
+    ("Игорёк, стоп", ["стоп"], []), ("Игорёк, включи лампу", [], ["Сделано."])])
+def test_alarm_is_asked_first_and_any_request_silences_it(phrase, done, said):
+    """Звонит, а с колонкой заговорили о лампе — значит, услышали. Лампа при этом слышит каждую фразу."""
+    live, light = _Live(), _Slow()
+    live.alarms, live.light, live._ring = _Alarms(ringing=("таймер",)), light, _Ring()
+    assert asyncio.run(sh.code_command(phrase, live, None, None, None, None))
+    assert (live.alarms.done, live.alarms.ringing, live.said) == (done, (), said)
+    assert len(light.heard) == 1
+
+
+@pytest.mark.parametrize("key", [sh.KEY_ACTION, sh.KEY_VOL_UP, sh.KEY_VOL_DOWN, sh.KEY_MUTE])
+def test_any_button_stops_the_bell_and_does_nothing_else(monkeypatch, key):
+    """Спросонья попадают в любую: громкость и микрофон остаются как были."""
+    monkeypatch.setitem(sh.STATION_STATE, "volume", 200)
+    mic, stopped = types.SimpleNamespace(user_muted=False), []
+    live = types.SimpleNamespace(alarms=_Alarms(ringing=("будильник",)), stop=lambda: stopped.append(True))
+    sh.Buttons(mic, _Ring(), live).on_key(key)
+    assert stopped == [True] and live.alarms.ringing == ()
+    assert sh.STATION_STATE["volume"] == 200 and not mic.user_muted
+
+
+def test_bell_is_not_quieter_than_a_sleeper_needs(monkeypatch):
+    """Громкость прибавлена на время звонка, и только если она мала."""
+    mixer = []
+    monkeypatch.setattr(sh.subprocess, "run", lambda command, **kwargs: mixer.append(command[-1]))
+    for volume in (100, 230):
+        monkeypatch.setitem(sh.STATION_STATE, "volume", volume)
+        sh.ring_volume(True)
+        sh.ring_volume(False)
+    assert mixer == [str(sh.RING_VOLUME), "100"]
+
+
+def test_bell_sounds_through_the_same_queue_as_speech(monkeypatch):
+    """Готовый звук ждёт конца фразы, звучит при заглушённом микрофоне, а кнопка его обрывает."""
+    played = []
+
+    class _Voice:
+        proc = None
+
+        async def play_pcm(self, pcm, mic=None, on_sound=None):
+            on_sound()
+            played.append(pcm)
+
+        def stop(self) -> None:
+            played.append("стоп")
+
+    monkeypatch.setattr(sh, "log", lambda line: None)
+    stand = types.SimpleNamespace(rbx_alarms=_Alarms(), ports=types.SimpleNamespace(stage=lambda *_: None),
+                                  speech=types.SimpleNamespace(say=lambda *_: None))
+
+    async def ring() -> None:
+        live = sh.LiveOut(stand, _Voice(), None, _Ring())
+        live._ring.state = "off"
+        live.tone("ok")
+        live.sound(b"\1\2", "звонок")
+        await live.played()
+        live.sound(b"\3\4", "звонок")
+        live.stop()
+        await live.played()
+        live.close()
+
+    asyncio.run(ring())
+    assert played == [sh.station_offline.tone("ok"), b"\1\2", "стоп"]
 
 
 def test_what_the_lamp_says_later_is_said_in_the_event_loop(monkeypatch):

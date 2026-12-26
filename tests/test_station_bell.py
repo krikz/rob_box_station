@@ -1,0 +1,217 @@
+"""Звонок: когда звучит, что говорит и когда замолкает. Время — подставное, динамик пишет в список."""
+
+import array
+import asyncio
+import sys
+import types
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import station_alarm  # noqa: E402
+import station_bell  # noqa: E402
+
+NIGHT = datetime(2026, 12, 25, 23, 0)
+WORD = array.array("h", [1000] * 2400).tobytes()  # слово «озвучено»: 0,1 с
+
+
+class _Room:
+    """Комната: колонка звонит, человек в ней что-то говорит в назначенную секунду."""
+
+    def __init__(self, folder: Path) -> None:
+        self.at = 0.0
+        self.log: list = []
+        self.sounds: list = []  # (секунда, громкость, со словами ли)
+        self.said: list = []
+        self.voiced: list = []
+        self.volume: list = []
+        self.net = self.idle = True
+        self.call = self.song = False
+        self.answers: dict = {}
+        self.alarms = station_alarm.Alarms(folder, self.log.append, clock=lambda: NIGHT.timestamp() + self.at,
+                                           steady=lambda: self.at)
+        self.offline = types.SimpleNamespace(pcm=lambda key: self.said.append(key) or WORD)
+        self.bell = station_bell.Bell(
+            self.alarms, self, folder / "lines", self.log.append, synth=self.synth, heard=lambda: not self.idle,
+            calling=lambda: self.call, loud=self.volume.append, clock=lambda: self.at, pause=self.pause)
+
+    async def synth(self, text: str, voice: str) -> bytes:
+        if not self.net:
+            raise OSError("сети нет")
+        self.voiced.append(text)
+        return WORD
+
+    async def pause(self, seconds: float) -> None:
+        self.at = round(self.at + seconds, 3)
+        for moment in [moment for moment in self.answers if moment <= self.at]:
+            self.answers.pop(moment)()
+        await asyncio.sleep(0)
+
+    # динамик колонки
+    def sound(self, pcm: bytes, what: str) -> None:
+        chime = max(map(abs, array.array("h", pcm[:48000])))
+        self.sounds.append((self.at, round(chime / station_bell._PEAK, 1), pcm.endswith(WORD)))
+        self.left = len(pcm) / 2 / station_bell.RATE
+
+    async def played(self) -> None:
+        await self.pause(self.left)
+
+    def speak(self, text: str) -> None:
+        self.said.append(text)
+
+    def performing(self) -> bool:
+        return self.song
+
+    def stop(self) -> None:
+        self.song = False
+
+    def voice(self) -> str:
+        return "голос"
+
+    def listen(self, on: bool) -> None:
+        pass
+
+    def say(self, text: str) -> None:
+        self.said.append(self.alarms.do(self.alarms.asked(text)))
+
+    def live(self, seconds: float) -> "_Room":
+        """Прожить столько секунд."""
+        async def go() -> None:
+            until = self.at + seconds
+            while self.at < until:
+                await self.bell.look()
+                await self.bell._making  # озвучка идёт в фоне
+                await self.pause(0.5)
+        asyncio.run(go())
+        return self
+
+
+@pytest.fixture
+def room(tmp_path, monkeypatch) -> _Room:
+    monkeypatch.setattr(station_bell, "chime", lambda notes: array.array("h", [station_bell._PEAK] * 24000).tobytes())
+    return _Room(tmp_path)
+
+
+def test_timer_rings_until_stopped(room):
+    room.say("таймер на минуту")
+    room.answers = {80: lambda: room.say("стоп")}
+    room.live(300)
+    assert [round(at) for at, _, _ in room.sounds] == [60, 65, 70, 75]  # секунда звона, пауза четыре
+    assert [gain for _, gain, _ in room.sounds] == [0.5, 1.0, 1.0, 1.0]
+    assert [words for _, _, words in room.sounds] == [True, False, False, True]
+    assert room.volume == [True, False] and not room.alarms.ringing
+    assert "rings_timer" not in room.said  # свои слова, а не общие: проверка озвученного совпала со звонком
+
+
+def test_words_are_voiced_in_advance_and_need_no_internet(room, tmp_path):
+    room.say("напомни через час выключить суп")
+    room.live(1)
+    assert room.voiced == ["Напоминаю: выключить суп."]
+    room.net = False
+    room.answers = {3610: lambda: room.say("спасибо")}
+    room.live(3700)
+    assert room.sounds[0][2] and room.voiced == ["Напоминаю: выключить суп."]
+    assert "rings_reminder" not in room.said
+    room.live(70)
+    assert not list((tmp_path / "lines").glob("*.raw"))  # сказано — убрано
+
+
+def test_words_that_could_not_be_voiced_are_common_ones(room):
+    room.net = False
+    room.say("таймер на минуту для пиццы")
+    room.live(61)
+    assert room.sounds[0][2] and "rings_timer" in room.said
+
+
+def test_alarm_starts_softly_and_gives_up(room):
+    room.say("разбуди меня через минуту")
+    room.live(800)
+    gains = [gain for _, gain, _ in room.sounds]
+    assert gains[:6] == [0.1, 0.2, 0.4, 0.7, 1.0, 1.0] and set(gains[5:]) == {1.0}
+    assert not room.sounds[0][2] and room.sounds[1][2]  # сначала только мелодия
+    assert 650 < room.sounds[-1][0] < 670  # десять минут — и хватит
+    assert any("никто не ответил" in line for line in room.log)
+
+
+def test_bell_waits_while_a_person_is_talking(room):
+    """Микрофон глохнет, пока колонка звонит: заговорил человек — новый круг ждёт конца его слов."""
+    room.say("таймер на минуту")
+    room.answers = {64: lambda: setattr(room, "idle", False), 70: lambda: room.say("ещё пять минут"),
+                    71: lambda: setattr(room, "idle", True), 400: lambda: room.say("стоп")}
+    room.live(500)
+    assert [round(at) for at, _, _ in room.sounds][:2] == [60, 370]
+    assert "Хорошо, ещё пять минут." in room.said
+
+
+def test_talk_that_never_ends_does_not_hold_the_bell(room):
+    room.say("таймер на минуту")
+    room.idle = False  # телевизор
+    room.live(120)
+    assert [round(at) for at, _, _ in room.sounds][:3] == [60, 73, 86]
+
+
+def test_bell_waits_for_the_end_of_a_call(room):
+    room.call = True
+    room.say("таймер на минуту")
+    room.answers = {90: lambda: setattr(room, "call", False), 95: lambda: setattr(room, "call", True)}
+    room.live(120)
+    assert [round(at) for at, _, _ in room.sounds] == [90]  # и новый звонок будильник обрывает
+
+
+def test_song_gives_way_to_the_bell(room):
+    room.song = True
+    room.say("таймер на минуту")
+    room.live(61)
+    assert room.sounds and not room.song
+
+
+def test_second_bell_joins_the_first(room):
+    room.say("разбуди меня через минуту")
+    room.say("таймер на 70 секунд для чая")
+    room.answers = {100: lambda: room.say("стоп")}
+    room.live(200)
+    assert set(room.voiced) >= {"Таймер для чая: время вышло!"}
+    assert room.sounds[-1][0] < 100 and not room.alarms.items
+
+
+def test_missed_reminder_is_told_and_does_not_ring(room, tmp_path):
+    room.say("напомни через минуту про суп")
+    room.at = 7200
+    room.alarms = room.bell._alarms = station_alarm.Alarms(
+        tmp_path, room.log.append, clock=lambda: NIGHT.timestamp() + room.at, steady=lambda: room.at)
+    room.live(5)
+    assert room.sounds == [] and room.said[-1].startswith("Пока я был выключен, пропустил напоминание")
+
+
+def test_one_broken_bell_does_not_silence_the_rest(room):
+    room.say("таймер на минуту")
+    room.say("таймер на две минуты")
+    broken = iter([OSError("aplay")])
+    sound = room.sound
+
+    def once(*args) -> None:
+        for error in broken:
+            raise error
+        sound(*args)
+
+    room.sound = once
+
+    async def go() -> None:
+        task = asyncio.ensure_future(room.bell.run())
+        while room.at < 125:
+            await asyncio.sleep(0)
+        task.cancel()
+
+    asyncio.run(go())
+    assert any("OSError" in line for line in room.log)
+    assert room.sounds and round(room.sounds[0][0]) == 120
+
+
+def test_chime_sounds_like_a_bell():
+    """Затухает, не клиппует и кончается тишиной — щелчка в конце нет."""
+    for manner in station_bell.MANNERS.values():
+        wave = array.array("h", station_bell.chime(manner.notes))
+        assert station_bell._PEAK - 2 < max(map(abs, wave)) <= station_bell._PEAK
+        assert max(map(abs, wave[-240:])) < 300 and 1 < len(wave) / station_bell.RATE < 2

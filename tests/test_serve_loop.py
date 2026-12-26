@@ -16,6 +16,8 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import station_alarm  # noqa: E402
+import station_bell  # noqa: E402
 import station_bt  # noqa: E402
 import station_host as sh  # noqa: E402
 import station_stt  # noqa: E402
@@ -86,6 +88,7 @@ class _Live:
     """Динамик без звука: конец каждой фразы и сказанное — списками."""
 
     def __init__(self, stand, voice, mic, ring) -> None:
+        self.alarms = stand.rbx_alarms
         self.begun: list = []
         self.said: list = []
 
@@ -145,6 +148,8 @@ class _Room:
         self.recognise: list = []
         self.turn: list = []
         self.error = ""  # чем отказало распознавание; пусто — работает
+        self.alarms: "station_alarm.Alarms | None" = None
+        self.bell: dict = {}  # что цикл дал звонку
         self.phrases: list = []  # длина каждой фразы, ушедшей в распознавание, с
         self.heard: list = []  # текст каждого хода
 
@@ -165,8 +170,22 @@ def _nothing() -> None:
     pass
 
 
+def _nothing_said(line: str) -> None:
+    pass
+
+
 async def _done(*args, **kwargs) -> None:
     pass
+
+
+class _Bell:
+    """Звонок, который не звонит: кто звонит, решает тест."""
+
+    def __init__(self, room, *args, **given) -> None:
+        room.bell.update(given)
+
+    async def run(self) -> None:
+        pass
 
 
 @pytest.fixture
@@ -174,8 +193,9 @@ def room(monkeypatch, tmp_path) -> _Room:
     """Всё, что ``serve`` поднимает до цикла, — подставное: устройства, сеть, Bluetooth, страница настроек."""
     room = _Room()
     log = types.SimpleNamespace(window=lambda: [], tokens=lambda: 0)
-    stand = types.SimpleNamespace(
-        rbx_reporter=None, engine=types.SimpleNamespace(log=log), hear=room.take_turn, close=_nothing)
+    room.alarms = station_alarm.Alarms(tmp_path, _nothing_said)
+    stand = types.SimpleNamespace(rbx_reporter=None, rbx_alarms=room.alarms, engine=types.SimpleNamespace(log=log),
+                                  hear=room.take_turn, close=_nothing)
     chat = types.SimpleNamespace(CONSOLE_VOICE="console", SOURCE_VOICE="voice")
 
     def live(*args) -> _Live:
@@ -196,6 +216,7 @@ def room(monkeypatch, tmp_path) -> _Room:
     monkeypatch.setattr(sh, "start_setup", _done)
     monkeypatch.setattr(sh, "announce_start", lambda *args: None)
     monkeypatch.setattr(sh, "kws_score", lambda pcm: ("", 0.0))
+    monkeypatch.setattr(station_bell, "Bell", lambda *args, **given: _Bell(room, *args, **given))
     monkeypatch.setattr(station_bt, "BtMedia", _Bt)
     monkeypatch.setattr(station_update, "Updater", lambda *args: types.SimpleNamespace(current=lambda: "v0.0.0"))
     return room
@@ -203,7 +224,7 @@ def room(monkeypatch, tmp_path) -> _Room:
 
 def _serve(room: _Room) -> None:
     """Прокрутить цикл до конца ленты."""
-    voice = types.SimpleNamespace(hear=room.hear, stt=types.SimpleNamespace(sprinter=lambda: ""))
+    voice = types.SimpleNamespace(hear=room.hear, synth_pcm=None, stt=types.SimpleNamespace(sprinter=lambda: ""))
     with pytest.raises(_TapeOver):
         asyncio.run(asyncio.wait_for(sh.serve(voice, None), 20))
     assert room.mic.closed
@@ -319,6 +340,76 @@ def test_name_heard_only_by_own_model_must_be_louder_than_the_room(
 
     assert len(room.phrases) == 1  # фраза была в обоих случаях
     assert room.live.said == ([answer] if called else [])
+
+
+def _ring(room: _Room) -> None:
+    room.alarms.ringing = (station_alarm.Alarm("timer", "для пиццы", span=600),)
+
+
+def _say(room: _Room, text: str, heard=_nothing) -> None:
+    room.recognise.append((text, heard))
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(0.8)
+
+
+@pytest.mark.parametrize("answer, said", [("Стоп!", []), ("ещё пять минут", ["Хорошо, ещё пять минут."])])
+def test_ringing_bell_is_answered_without_the_name(room, answer, said):
+    _ring(room)
+    _say(room, answer)
+    _serve(room)
+    assert room.alarms.ringing == () and room.live.said == said and room.heard == []
+    assert len(room.alarms.items) == len(said)  # отложенный звонок поставлен заново
+
+
+def test_without_a_bell_the_same_words_need_the_name(room):
+    room.turn = [([], _nothing)]
+    _say(room, "Стоп!")
+    _serve(room)
+    assert room.heard == ["Стоп!"]  # имя подставлять некому: решит ядро
+
+
+def test_talk_in_the_room_does_not_stop_the_bell(room):
+    """Телевизор в паузе между кругами: слова не к колонке, звонок продолжается."""
+    _ring(room)
+    room.turn = [([], _nothing)]
+    _say(room, "и тут он говорит")
+    _serve(room)
+    assert room.alarms.ringing and room.heard == ["и тут он говорит"]
+
+
+def test_any_request_to_the_speaker_stops_the_bell(room):
+    _ring(room)
+    room.turn = [(["Семь утра."], _nothing)]
+    _say(room, "Игорёк, который час?")
+    _serve(room)
+    assert room.alarms.ringing == () and room.heard == ["Игорёк, который час?"]
+
+
+def test_bell_knows_when_a_person_is_talking(room):
+    """Пока фразу говорят и разбирают, новому кругу звонка рано."""
+    talking = []
+    _ring(room)
+    _say(room, "стоп", lambda: talking.append(room.bell["heard"]()))
+    _serve(room)
+    assert talking == [True]
+
+
+@pytest.mark.parametrize("label, prob, level, stopped", [
+    ("stop", 0.9, LOUD, True), ("igorek", 0.9, LOUD, True), ("stop", 0.6, LOUD, False), ("stop", 0.9, NOISE, False),
+    ("_unknown_", 0.99, LOUD, False)])
+def test_bell_is_stopped_by_voice_without_the_internet(room, monkeypatch, label, prob, level, stopped):
+    """Облака нет — «стоп» и имя слышит своя модель; шёпот и шум комнаты за них не сходят."""
+    monkeypatch.setattr(sh, "kws_score", lambda pcm: (label, prob))
+    monkeypatch.setattr(sh, "net_ok", lambda: False)
+    monkeypatch.setattr(sh, "KWS_EARLY_P", 2.0)  # не о том, как колонка отвечает на имя
+    room.error = "offline"
+    _ring(room)
+    room.recognise = [("", _nothing)]
+    room.mic.record(12.0, QUIET)
+    room.mic.record(0.8, level)
+    room.mic.record(1.0, QUIET)
+    _serve(room)
+    assert (room.alarms.ringing == ()) is stopped and room.live.said == []
 
 
 def test_delay_is_counted_from_the_end_of_speech(room):

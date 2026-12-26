@@ -49,6 +49,10 @@ PHRASES: Dict[str, List[str]] = {
     "bt_on": ["Телефон подключён.", "Телефон на связи.", "Есть контакт с телефоном.",
               "Подключились, можно включать музыку."],
     "bt_off": ["Телефон отключён.", "Телефон отключился.", "Связь с телефоном пропала."],
+    # звонок, слова которого озвучить не успели: сети не было
+    "rings_timer": ["Время вышло!", "Таймер! Время вышло."],
+    "rings_alarm": ["Пора вставать!", "Подъём! Пора вставать."],
+    "rings_reminder": ["Напоминаю, как договаривались.", "Пора! Ты просил напомнить."],
     "lamp_on": ["Лампа горит.", "Готово, горит.", "Да будет свет!"],
     "lamp_off": ["Лампа погасла.", "Готово, не горит."],
     "lamp_brighter": ["Стало ярче.", "Готово, ярче."],
@@ -183,6 +187,16 @@ class OfflinePhrases:
 
     def missing(self, voice: str) -> list:
         return [vid for vid in self.variants() if not self.fresh(vid, voice)]
+
+    def prune(self) -> None:
+        """Убрать звук фраз, которых больше нет."""
+        index, known = self._index(), self.variants()
+        stale = [vid for vid in index if vid not in known]
+        if stale:
+            for vid in stale:
+                self._file(vid).unlink(missing_ok=True)
+                del index[vid]
+            self._save_index(index)
 
     async def refresh(self, synth: Callable[[str, str], Awaitable[bytes]], voice: str) -> int:
         """Досинтезировать варианты, которых нет или которые другим голосом/текстом. Возвращает, сколько сделано.
