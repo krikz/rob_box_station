@@ -20,12 +20,13 @@ class _Home:
 
     def __init__(self, folder: Path, now: datetime = NOON) -> None:
         self.folder, self.now, self.steady, self.log = folder, now.timestamp(), 1000.0, []
+        self.lamp = True
         self.start()
 
     def start(self) -> None:
         """Включить; второй раз — перезапуск."""
         self.alarms = station_alarm.Alarms(
-            self.folder, self.log.append, clock=lambda: self.now, steady=lambda: self.steady)
+            self.folder, self.log.append, lamp=lambda: self.lamp, clock=lambda: self.now, steady=lambda: self.steady)
 
     def wait(self, seconds: float) -> None:
         self.now, self.steady = self.now + seconds, self.steady + seconds
@@ -238,6 +239,46 @@ def test_clock_without_the_internet_knows_only_how_long(tmp_path):
     assert home.say("таймер на 5 минут") == "Таймер на пять минут поставил."
 
 
+# ------------------------------------------------------------------ рассвет
+
+
+def test_lamp_rises_ten_minutes_before(home):
+    assert home.say("разбуди меня каждый день в 13:00 с рассветом") == (
+        "Будильник поставил: каждый день в час дня, с рассветом на лампе.")
+    assert home.say("какие будильники стоят") == "Будильник каждый день в час дня с рассветом."
+    home.wait(44 * 60)
+    assert home.alarms.dawning() == []
+    home.wait(60)
+    assert home.alarms.dawning() == [600] and home.alarms.dawning() == []
+    home.wait(300)
+    home.start()  # лампа светает сама: перезапуск колонки ей не помеха
+    assert home.alarms.dawning() == []
+    assert home.rings(300) and home.say("стоп") == ""
+    home.wait(86400 - 540)
+    assert home.alarms.dawning() == [540]  # и завтра
+
+
+def test_short_night_has_a_short_dawn(home):
+    home.say("разбуди меня через пять минут с рассветом")
+    home.say("разбуди меня через десять секунд с рассветом")
+    assert sorted(home.alarms.dawning()) == [60, 300]
+    home.rings(10)
+    home.say("ещё пять минут")
+    assert home.alarms.dawning() == []  # уже светло
+
+
+def test_dawn_is_added_to_the_alarm_that_stands(home):
+    home.say("разбуди меня завтра в 7")
+    home.say("разбуди меня завтра в 7 с рассветом")
+    assert [alarm.dawn for alarm in home.alarms.items] == [True]
+
+
+def test_no_lamp_no_promise_of_a_dawn(home):
+    home.lamp = False
+    assert home.say("разбуди меня завтра в 7 с рассветом").endswith("Только самой лампы в сети я ещё не видел.")
+    assert home.say("разбуди меня завтра в 8") == "Будильник поставил: завтра в восемь утра."
+
+
 # ------------------------------------------------------------------ тул модели
 
 
@@ -259,6 +300,8 @@ _NOTHING = "Ни таймеров, ни будильников, ни напом�
      "Повторять умею по дням: каждый день, по будням, по средам. В какие дни и во сколько?"),
     ({"do": "alarm", "when": "завтра в 7 утра"}, "Будильник поставил: завтра в семь утра."),
     ({"do": "alarm", "when": "7:30"}, "Будильник поставил: завтра в семь тридцать утра."),
+    ({"do": "alarm", "when": "7:30", "dawn": True},
+     "Будильник поставил: завтра в семь тридцать утра, с рассветом на лампе."),
     ({"do": "alarm", "when": "2026-12-27 08:00"}, "Будильник поставил: послезавтра в восемь утра."),
     ({"do": "reminder", "when": "20 минут", "text": "пицца в духовке."},
      "Напомню через двадцать минут: пицца в духовке."),

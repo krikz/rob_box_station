@@ -37,7 +37,14 @@ def test_timer(said, seconds, text):
     ("будильник по будням на 6 45", "28.12 06:45 01234"), ("в семь утра подними меня", "26.12 07:00"),
 ])
 def test_alarm(said, when):
-    assert _short(said) == ("alarm", when, "")
+    assert _short(said) == ("alarm", when, "") and not asked(said, NOON).dawn
+
+
+@pytest.mark.parametrize("said", [
+    "разбуди меня в семь с рассветом", "разбуди меня рассветом в семь", "поставь будильник с рассветом на семь",
+    "разбуди в семь со светом", "разбуди меня в семь и включи лампу", "разбуди меня в 7 утра с рассветом на лампе"])
+def test_alarm_with_the_lamp(said):
+    assert _short(said) == ("alarm", "26.12 07:00", "") and asked(said, NOON).dawn
 
 
 @pytest.mark.parametrize("said, when, text", [

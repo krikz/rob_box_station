@@ -27,6 +27,7 @@ class _Room:
         self.said: list = []
         self.voiced: list = []
         self.volume: list = []
+        self.dawns: list = []
         self.net = self.idle = True
         self.call = self.song = False
         self.answers: dict = {}
@@ -35,7 +36,8 @@ class _Room:
         self.offline = types.SimpleNamespace(pcm=lambda key: self.said.append(key) or WORD)
         self.bell = station_bell.Bell(
             self.alarms, self, folder / "lines", self.log.append, synth=self.synth, heard=lambda: not self.idle,
-            calling=lambda: self.call, loud=self.volume.append, clock=lambda: self.at, pause=self.pause)
+            calling=lambda: self.call, loud=self.volume.append, dawn=self.dawns.append,
+            clock=lambda: self.at, pause=self.pause)
 
     async def synth(self, text: str, voice: str) -> bytes:
         if not self.net:
@@ -174,6 +176,14 @@ def test_second_bell_joins_the_first(room):
     room.live(200)
     assert set(room.voiced) >= {"Таймер для чая: время вышло!"}
     assert room.sounds[-1][0] < 100 and not room.alarms.items
+
+
+def test_lamp_rises_before_the_bell(room):
+    room.say("разбуди меня через полчаса с рассветом")
+    room.live(1190)
+    assert room.dawns == []
+    room.live(600)
+    assert room.dawns == [600] and room.sounds == []
 
 
 def test_missed_reminder_is_told_and_does_not_ring(room, tmp_path):

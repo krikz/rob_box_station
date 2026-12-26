@@ -243,6 +243,58 @@ def test_sleep_timer_lights_a_dark_lamp_and_is_called_off(modern):
         assert modern.do("sleep", nonsense).startswith("Могу погасить лампу через сколько-то минут")
 
 
+def test_sunrise_for_the_alarm(modern):
+    """Погашенная лампа светает десять минут во всю силу и сама гаснет через час после будильника."""
+    modern.lamp.brightness = 20
+    modern.do("off")
+    modern.do("dawn", "600")
+    assert "clamp(t / 600, 0, 1)" in modern.lamp.source and station_light._PACE not in modern.lamp.source
+    assert modern.lamp.brightness == 96 and modern.lamp.power == {"on": True, "offInSeconds": 70 * 60}
+    assert modern.do("now") == "На лампе — Рассвет. Погаснет через час десять минут."
+    modern.restarted()
+    assert modern.do("off") in PHRASES["lamp_off"] and modern.lamp.brightness == 20
+    assert modern.do("on") in PHRASES["lamp_on"]
+    assert modern.lamp.now["activePresetId"] == "noise-fire", "вечером — прежняя картинка, а не темнота до рассвета"
+    assert modern.do("now") == "На лампе — Огонь."
+
+
+def test_sunrise_on_an_older_lamp(home):
+    home.lamp.brightness = 20
+    home.do("off")
+    home.do("dawn", "300")
+    assert "clamp(t / 300, 0, 1)" in home.lamp.source and home.lamp.brightness == 96
+    assert home.do("now") == "На лампе — Рассвет."
+    assert home.do("color", "зелёный") == "Лампа горит зелёным." and home.lamp.brightness == 20
+    home.do("off")
+    assert home.do("on") in PHRASES["lamp_on"] and "rgb(0, 204, 0)" in home.lamp.source
+
+
+def test_brightness_asked_for_at_sunrise_stays(home):
+    home.lamp.brightness = 20
+    home.do("dawn", "300")
+    assert home.do("brighter") == "Ярче некуда." and home.do("dimmer") in PHRASES["lamp_dimmer"]
+    assert home.lamp.brightness == 64
+    home.do("color", "зелёный")
+    assert home.lamp.brightness == 64
+
+
+def test_second_sunrise_remembers_the_evening(home):
+    """Лампу после рассвета не трогали, и настал следующий: вернуть надо вечернюю яркость, а не полную."""
+    home.lamp.brightness = 20
+    home.do("dawn", "600")
+    home.clock.go(86400)
+    home.do("dawn", "600")
+    home.do("off")
+    assert home.lamp.brightness == 20
+
+
+def test_picture_chosen_on_the_page_during_the_sunrise(home):
+    home.do("dawn", "600")
+    home.lamp.shows(preset="rain")
+    home.clock.go(5)
+    assert home.do("now") == "На лампе — Дождь."
+
+
 def test_older_lamp_has_no_timer(home):
     assert home.do("sleep", "30") == "Таймера у лампы пока нет, ей нужна новая прошивка."
 
@@ -434,7 +486,7 @@ def test_draw_anything_is_something_else(home):
 
 def test_list_tells_how_many(home):
     told = home.do("list")
-    assert re.fullmatch(r"Есть ([^,]+, ){5}[^,]+ и другие, всего 21\. А могу нарисовать, что попросишь\.", told)
+    assert re.fullmatch(r"Есть ([^,]+, ){5}[^,]+ и другие, всего 22\. А могу нарисовать, что попросишь\.", told)
 
 
 def test_pictures_in_turn(home):

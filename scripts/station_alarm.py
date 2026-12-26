@@ -22,6 +22,8 @@ LATE_S = 30 * MINUTE
 MOST, TOLD = 20, 5
 #: Часы прыгнули (колонка узнала время из сети) — таймеры прыгают вместе с ними.
 JUMP_S = 5.0
+#: За столько до будильника лампа начинает светать.
+DAWN_S = 10 * MINUTE
 #: Что добавить к часу, когда будит: каждый день своё.
 _GET_UP = ("пора вставать!", "подъём!", "просыпайся!")
 #: Раньше этого года часы колонки ещё не сверены: своих, которые идут без питания, у неё нет.
@@ -30,7 +32,8 @@ YEAR = 2026
 
 class Alarm(NamedTuple):
     """Один звонок. ``due`` — его секунда, если сказали «через»; ``at`` — местное время, если назвали час: сменился
-    пояс колонки, а будильник на семь остался на семь. ``span`` — на сколько таймер, ``days`` — дни недели повтора."""
+    пояс колонки, а будильник на семь остался на семь. ``span`` — на сколько таймер, ``days`` — дни недели повтора,
+    ``dawn`` — будить и светом, ``lit`` — к какому звонку лампа уже светает."""
 
     kind: str
     text: str = ""
@@ -38,6 +41,8 @@ class Alarm(NamedTuple):
     at: str = ""
     days: str = ""
     span: int = 0
+    dawn: bool = False
+    lit: float = 0.0
 
     def when(self) -> float:
         return datetime.fromisoformat(self.at).timestamp() if self.at else self.due
@@ -77,8 +82,9 @@ def _capital(text: str) -> str:
 class Alarms:
     """Что поставлено. ``ringing`` — кто звонит сейчас: пусто — никто, так звонок и останавливают."""
 
-    def __init__(self, base: Path, log: Callable[[str], None], *, clock=time.time, steady=time.monotonic) -> None:
-        self.log, self._clock, self._steady = log, clock, steady
+    def __init__(self, base: Path, log: Callable[[str], None], *, lamp: Callable[[], bool] = lambda: False,
+                 clock=time.time, steady=time.monotonic) -> None:
+        self.log, self._lamp, self._clock, self._steady = log, lamp, clock, steady
         self._path = base / "alarms.json"
         self.items: list = self._read()
         self.ringing: tuple = ()
@@ -149,7 +155,7 @@ class Alarms:
             self.log(f"⏰ alarms.json не записан: {exc}")
 
     def _set(self, order: Order, said: str) -> str:
-        """Поставить. Такой же уже стоит — второго не нужно."""
+        """Поставить."""
         when = order.when
         if not when.after and self._now().year < YEAR:
             return "Не знаю, который час: без интернета я его ещё не сверил. Таймер поставить могу."
@@ -158,12 +164,12 @@ class Alarms:
         absolute = not when.after or when.after >= DAY
         alarm = Alarm(order.do, order.text, days=when.days, at=when.at.isoformat() if absolute else "",
                       due=0.0 if absolute else self._clock() + when.after,
-                      span=when.after if order.do == "timer" else 0)
-        if absolute and self._title(alarm) in map(self._title, self.items):
-            return said
-        if len(self.items) >= MOST:
+                      span=when.after if order.do == "timer" else 0, dawn=order.dawn)
+        # такой же уже стоит — второго не нужно; был без рассвета, а теперь просят с ним — останется новый
+        others = [old for old in self.items if not absolute or self._title(old) != self._title(alarm)]
+        if len(others) >= MOST:
             return f"Больше {MOST} я не запомню. Отмени что-нибудь лишнее."
-        self._keep([*self.items, alarm])
+        self._keep([*others, alarm])
         return said
 
     # ---------------------------------------------------------------- что умеет: просьба → ответ
@@ -173,7 +179,9 @@ class Alarms:
         return self._set(order, f"Таймер{what} на {span_words(order.when.after)} поставил.")
 
     def _alarm(self, order: Order) -> str:
-        return self._set(order, f"Будильник поставил: {moment_words(order.when, self._now())}.")
+        dawn = ", с рассветом на лампе" if order.dawn else ""
+        lost = " Только самой лампы в сети я ещё не видел." if order.dawn and not self._lamp() else ""
+        return self._set(order, f"Будильник поставил: {moment_words(order.when, self._now())}{dawn}.{lost}")
 
     def _reminder(self, order: Order) -> str:
         how = "Буду напоминать" if order.when.days else "Напомню"
@@ -222,7 +230,8 @@ class Alarms:
         return "Доброе утро!" if woken else ""
 
     def _snooze(self, order: Order) -> str:
-        again = [alarm._replace(due=self._clock() + order.when.after, at="", days="") for alarm in self.ringing]
+        again = [alarm._replace(due=self._clock() + order.when.after, at="", days="", dawn=False)
+                 for alarm in self.ringing]
         self.ringing = ()
         self._keep([*self.items, *again])
         return f"Хорошо, ещё {span_words(order.when.after)}."
@@ -241,7 +250,8 @@ class Alarms:
             what = alarm.text if _FOR.match(alarm.text) else f"«{alarm.text}»" if alarm.text else ""
             name = f"таймер {what or 'на ' + span_words(alarm.span)}"
             return f"{name}: ещё {self._left(alarm)}" if left else name
-        return f"{_NAMES[alarm.kind][0]} {self._on(alarm)}{_about(alarm.text)}"
+        dawn = " с рассветом" if left and alarm.dawn else ""
+        return f"{_NAMES[alarm.kind][0]} {self._on(alarm)}{dawn}{_about(alarm.text)}"
 
     def _left(self, alarm: Alarm) -> str:
         """Сколько осталось — с той точностью, с какой это говорят."""
@@ -275,6 +285,16 @@ class Alarms:
         for alarm in late:
             self.log(f"⏰ пропущено, колонка была выключена: {quoted(self._title(alarm))}")
         return tuple(alarm for alarm in due if alarm not in late), tuple(a for a in late if a.kind == "reminder")
+
+    def dawning(self) -> list:
+        """Пора ли лампе светать: через сколько секунд звонить каждому, кому пора. Один раз на звонок, и перезапуск
+        колонки рассвета не начинает заново."""
+        now = self._clock()
+        early = [alarm for alarm in self.items
+                 if alarm.dawn and now < alarm.when() <= now + DAWN_S and alarm.lit != alarm.when()]
+        if early:
+            self._keep([alarm._replace(lit=alarm.when()) if alarm in early else alarm for alarm in self.items])
+        return [max(MINUTE, round(alarm.when() - now)) for alarm in early]
 
     def _follow(self, now: float) -> None:
         """Часы колонки сверились с сетью и прыгнули: «через десять минут» — это через десять минут, а не сразу."""
@@ -329,6 +349,9 @@ def tool_row() -> tuple:
             "пиццы», «самолёт в десять». For `cancel` words of the one to cancel.")},
         "kind": {"type": "string", "enum": list(_NAMES),
                  "description": "For `cancel`, `cancel_all` and `list`: which sort; omit for all of them."},
+        "dawn": {"type": "boolean", "description": (
+            "For `alarm`: true — the lamp also rises like the sun for ten minutes before it. Only if the person asks "
+            "for light or a sunrise.")},
     }}, "action.local", "say"
 
 
@@ -344,7 +367,7 @@ def order_of(args: dict, now: datetime) -> Optional[Order]:
         when = Moment(now + timedelta(seconds=span.seconds), after=span.seconds) if span else None
     else:
         when = _moment(said, now, sort == "alarm")
-    return Order(do, when, text, kind) if when else None
+    return Order(do, when, text, kind, dawn=do == "alarm" and args.get("dawn") is True) if when else None
 
 
 def _moment(said: str, now: datetime, waking: bool) -> Optional[Moment]:

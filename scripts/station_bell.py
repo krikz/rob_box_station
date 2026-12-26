@@ -83,18 +83,21 @@ def _key(line: str) -> str:
 
 class Bell:
     """Звонит по списку ``alarms`` через динамик ``live``. ``synth`` — озвучить слова, ``heard`` — человек говорит или
-    его слова ещё разбираются, ``calling`` — идёт разговор по телефону, ``loud`` — звонок начался или кончился."""
+    его слова ещё разбираются, ``calling`` — идёт разговор по телефону, ``loud`` — звонок начался или кончился,
+    ``dawn`` — пусть лампа светает столько секунд (ждёт сети, поэтому в своём потоке)."""
 
     def __init__(self, alarms: Alarms, live, folder: Path, log: Callable[[str], None], *,
                  synth: Callable[[str, str], Awaitable[bytes]], heard: Callable[[], bool] = lambda: False,
                  calling: Callable[[], bool] = lambda: False, loud: Callable[[bool], None] = lambda on: None,
+                 dawn: Callable[[int], object] = lambda seconds: None,
                  clock: Callable[[], float] = time.monotonic, pause=asyncio.sleep) -> None:
         self._alarms, self._live, self._log = alarms, live, log
-        self._synth, self._heard, self._calling, self._loud = synth, heard, calling, loud
+        self._synth, self._heard, self._calling, self._loud, self._dawn = synth, heard, calling, loud, dawn
         self._clock, self._pause = clock, pause
         self._spoken = OfflinePhrases(folder, log, {})
         self._chimes: dict = {}
         self._making: Optional[asyncio.Future] = None
+        self._rising: Optional[asyncio.Future] = None
         self._check_at = 0.0
 
     async def run(self) -> None:
@@ -110,6 +113,8 @@ class Bell:
     async def look(self) -> None:
         """Пора — звонить; разговор по телефону звонком не перебиваем."""
         self._make_ready()
+        for seconds in self._alarms.dawning():
+            self._rising = asyncio.ensure_future(asyncio.to_thread(self._dawn, seconds))
         if self._calling():
             return
         due, missed = self._alarms.tick()

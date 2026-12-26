@@ -14,13 +14,15 @@ from station_when import HOUR, MINUTE, Moment, Phrase, Span, moment, spans
 
 class Order(NamedTuple):
     """Что сделать: поставить ``timer``, ``alarm`` или ``reminder``, ``cancel`` или ``list``, а звонящему — ``stop``
-    или ``snooze``. ``kind`` — что снять или назвать (пусто — всё), ``every`` — снять все такие."""
+    или ``snooze``. ``kind`` — что снять или назвать (пусто — всё), ``every`` — снять все такие, ``dawn`` — будить ещё и
+    светом."""
 
     do: str
     when: Optional[Moment] = None
     text: str = ""
     kind: str = ""
     every: bool = False
+    dawn: bool = False
 
 
 NOUNS = {"timer": r"таймер\w*", "alarm": r"будильник\w*", "reminder": r"напоминани\w+|напоминалк\w+"}
@@ -71,12 +73,17 @@ def _hours_and_minutes(line: str) -> Optional[Span]:
     return said and Span(HOUR * int(said[1]) + MINUTE * int(said[2]), "на", *said.span())
 
 
+_DAWN = r"(?:и )?(?:(?:со? )?(?:рассветом|светом|лампой)|(?:включи|зажги)(?:те)? (?:лампу|свет))(?: на лампе)?"
+
+
 def _alarm(phrase: Phrase, now: datetime) -> Optional[Order]:
-    """«разбуди меня завтра в семь», «будильник по будням на полвосьмого», «подними меня через час»."""
+    """«разбуди меня завтра в семь», «будильник по будням на полвосьмого», «подними меня через час с рассветом»."""
     if not _has(phrase.line, f"{NOUNS['alarm']}|{_WAKE}"):
         return None
-    when, rest = moment(phrase, now, waking=True)
-    return Order("alarm", when) if when and _only(rest.line, _SET, _WAKE, NOUNS["alarm"], _FILL) else None
+    dawn = _has(phrase.line, _DAWN)
+    when, rest = moment(phrase.cut(*dawn.span()) if dawn else phrase, now, waking=True)
+    clear = when and _only(rest.line, _SET, _WAKE, NOUNS["alarm"], _FILL)
+    return Order("alarm", when, dawn=bool(dawn)) if clear else None
 
 
 _ABOUT_WHAT = re.compile(rf"(?<!\S)(?:(?:{_SET}) )?(?:{_REMIND}|{NOUNS['reminder']})(?: (?:{_FILL}))*(?!\S)")
