@@ -79,6 +79,7 @@ import station_light  # noqa: E402  (лампа mylamp в домашней се�
 import station_name  # noqa: E402  (звали ли колонку: имя в тексте и в звуке)
 import station_net  # noqa: E402  (соединения с облаками — заранее и надолго)
 import station_offline  # noqa: E402  (фразы заранее — звучат без сети)
+import station_over  # noqa: E402  (имя поверх своего голоса)
 import station_song  # noqa: E402  (пение CHIMERA — тоже без сети)
 import station_stt  # noqa: E402  (STT: MiniMax → Яндекс, хедж)
 import station_tts  # noqa: E402  (голос: MiniMax, а молчит — Яндекс)
@@ -171,9 +172,17 @@ class Mic:
     убивало поток молча: процесс хоста жил, init-цикл его не перезапускал, колонка была глуха до ручного рестарта
     (и после ``released`` → обратно — тоже, issue #41)."""
 
+    #: Программа, которая вычитает своё эхо; пусто — её нет или с ней микрофон не открылся.
+    echo = ""
+    #: Что делать с кадрами, пока колонка звучит (``station_over.Over``); ``None`` — выбросить.
+    over = None
+    #: Колонку позвали, пока она звучала: очередь держит просьбу, чистить её нельзя (:meth:`catch`).
+    caught = False
+
     def __init__(self) -> None:
         # plughw:0,1 — PDM-микрофоны; ALSA сама отдаёт 16 кГц моно (канал 0). Резать 6 каналов и ресемплить на Питоне
         # нельзя: на A53 поток микрофона под GIL растягивал ход консоли с 3,6 до 22 с (замер 07.11).
+        self.echo = station_over.program(BASE)
         self._lock = threading.Lock()  # жизнь arecord: открыть заново, отпустить, закрыть — по одному
         self._closed = False  # хост уходит (перезапуск, выход): качалка завершается, arecord больше не поднимаем
         self.proc = self._open()
@@ -192,9 +201,16 @@ class Mic:
         self._thread.start()
 
     def _open(self) -> "subprocess.Popen":
-        """Свой ``arecord`` на ``MIC_DEVICE``. Тот же вызов, что раньше был прямо в ``__init__``."""
-        return subprocess.Popen(["arecord", "-q", "-D", MIC_DEVICE, "-f", "S16_LE", "-r", str(RATE), "-c", "1",
-                                 "-t", "raw"], stdout=subprocess.PIPE, bufsize=0)
+        """Свой ``arecord`` — через ``echo``, если она есть: на входе у неё микрофоны и то, что играет динамик."""
+        def record(device: str, rate: int, channels: int) -> "subprocess.Popen":
+            return subprocess.Popen(["arecord", "-q", "-D", device, "-f", "S16_LE", "-r", str(rate), "-c",
+                                     str(channels), "-t", "raw"], stdout=subprocess.PIPE, bufsize=0)
+
+        if not self.echo:
+            return record(MIC_DEVICE, RATE, 1)
+        raw = record("multi_capture", 48000, 6)
+        with raw.stdout:  # её конец трубы — у echo: не станет echo, кончится и arecord
+            return subprocess.Popen([self.echo], stdin=raw.stdout, stdout=subprocess.PIPE, bufsize=0)
 
     @property
     def muted(self) -> bool:
@@ -204,7 +220,9 @@ class Mic:
     @muted.setter
     def muted(self, value: bool) -> None:
         if value and not self._muted:
-            self.muted_since = time.time()
+            self.muted_since, self.caught = time.time(), False
+            if self.over:
+                self.over.fresh = True
         self._muted = bool(value)
 
     def _read(self) -> bytes:
@@ -236,21 +254,37 @@ class Mic:
             if failures:
                 log(f"🎤 микрофон снова читается (попыток открыть: {failures})")
                 failures = 0
-            tap = self.tap
-            if tap is not None:
-                tap(fr)
-                continue
-            if self._released or self.muted or self.user_muted:
-                continue  # повторная проверка: флаг мог подняться, пока кадр читался
-            stamped = (time.time(), fr)
+            self._take(fr, time.time())
+
+    def _take(self, frame: bytes, at: float) -> None:
+        """Кадр — куда ему сейчас: собеседнику по телефону, уху поверх своего голоса или в очередь."""
+        tap = self.tap
+        if tap is not None:
+            tap(frame)
+        elif self._released or self.user_muted:
+            pass  # повторная проверка: флаг мог подняться, пока кадр читался
+        elif not self.muted or self.caught:
+            self._put(at, frame)
+        elif self.over and self.echo:
+            self.over(frame, at)
+
+    def _put(self, at: float, frame: bytes) -> None:
+        try:
+            self.q.put_nowait((at, frame))
+        except queue.Full:
             try:
-                self.q.put_nowait(stamped)
-            except queue.Full:
-                try:
-                    self.q.get_nowait()
-                except queue.Empty:
-                    pass
-                self.q.put_nowait(stamped)
+                self.q.get_nowait()
+            except queue.Empty:
+                pass
+            self.q.put_nowait((at, frame))
+
+    def catch(self, frames: list) -> None:
+        """Колонку позвали, пока она звучала. Эти кадры — (когда, звук) — и всё, что скажут дальше, — просьба, хотя
+        своя речь ещё обрывается: пока фраза не кончится, её не глушить и не чистить (``caught``)."""
+        self.flush()
+        self.caught = True
+        for stamped in frames:
+            self._put(*stamped)
 
     def _revive(self, exc: BaseException, failures: int) -> None:
         """Свой ``arecord`` умер сам — открыть заново после паузы (растёт до ``MIC_RETRY_MAX_S``).
@@ -258,6 +292,9 @@ class Mic:
         Пауза — мелкими шагами: ``released`` и ``close`` замечаются сразу. Открытие — под замком и с повторной
         проверкой флагов: иначе качалка подняла бы ``arecord`` уже после того, как микрофон отпустили или хост
         ушёл на перезапуск (осиротевший процесс держал бы устройство)."""
+        if self.echo and failures > 2:  # без вычитания эха колонка слышит по-старому, без микрофона — никак
+            log("⚠ микрофон вместе с опорным каналом не читается — слушаю без него, перебить меня можно только кнопкой")
+            self.echo = ""
         pause = min(MIC_RETRY_MAX_S, MIC_RETRY_S * failures)
         if failures == 1 or failures % 10 == 0:  # не строка на каждую попытку: при занятом устройстве их сотни
             log(f"⚠ микрофон: {exc} ({type(exc).__name__}) — открываю arecord заново через {pause:.0f} с, "
@@ -285,7 +322,7 @@ class Mic:
                     log(f"⚠ микрофон: arecord не запустился: {open_exc}")
 
     def flush(self) -> None:
-        while not self.q.empty():
+        while not self.caught and not self.q.empty():
             self.q.get_nowait()
 
     def frame(self) -> bytes:
@@ -1644,6 +1681,12 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         live.speak(reply)
         await live.drain()
         return True
+    if station_over.told_to_hush(rest):
+        # замолчала она, ещё когда услышала имя. Ядру не отдаём: у робота «замолчи» — десять минут не отвечать никому
+        live.stop()
+        live.earcon()
+        await live.drain()
+        return True
     return False
 
 
@@ -1920,6 +1963,25 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     vad = Vad(station_ear.Ear(BASE, log), name=lambda heard: station_name.in_sound(heard, WAKE_WORDS),
               on_name=lambda: loop.call_soon_threadsafe(on_name), on_pause=on_pause,
               expects=lambda: buttons.armed() or bool(getattr(live.alarms, "ringing", ())))
+
+    def hush(word: str) -> None:
+        log(f"🔑 {word} поверх своего голоса — замолкаю")
+        if word == station_name.STOP:
+            live.alarms.ringing = ()
+        else:
+            ready.open()
+            buttons.arm(ring)  # имя уже прозвучало: просьба — колонке, даже если облако его не разберёт
+        live.stop()
+
+    def on_over(word: str, frames: list) -> None:
+        if word == station_name.NAME:
+            mic.catch(frames)  # в потоке микрофона: следующий кадр ляжет в очередь сразу за этими
+        loop.call_soon_threadsafe(hush, word)
+
+    if mic.echo:
+        mic.over = station_over.Over(
+            station_ear.Ear(BASE, log), act=on_over,
+            word=lambda heard: station_over.word_for_me(heard, WAKE_WORDS, bool(getattr(live.alarms, "ringing", ()))))
     bt = station_bt.BtMedia(log)
     asyncio.ensure_future(bt.ensure_alias())  # имя для телефонов слетает с перезагрузкой
 
@@ -1961,6 +2023,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             if await fifo_phrase(fifo, buttons, live, updater, reporter, bt, mic, hfp, stand, chat):
                 continue  # фраза из fifo ушла в ту же ветку, что heard.text после STT (#5027)
             pcm, seconds, own, named, ahead = await asyncio.to_thread(vad.utterance, mic)
+            mic.caught = False
             t1 = mic.heard_at  # конец фразы по записи: из очереди она читается позже, чем сказана
             if own_click(t1 - seconds, seconds):
                 log(f"🔔 в микрофоне свой щелчок ({seconds:.1f} с) — не фраза, в облако не идёт")
@@ -2145,6 +2208,8 @@ class LiveOut:
         while True:
             line, voice_id, key = await self._queue.get()
             song = isinstance(key, station_song.Render)
+            if self._mic and self._mic.over:
+                self._mic.over.deaf = without_wake(line) is not None  # «Игорёк на связи» говорит она сама
             self._show("think" if song else "speak")  # песня до первого звука ещё считается
             started: list = []
 

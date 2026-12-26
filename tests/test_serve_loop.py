@@ -40,7 +40,8 @@ class _TapeMic(sh.Mic):
         self.q = queue.Queue()
         self.now = 1000.0
         self.heard_at = 0.0
-        self.user_muted = self._muted = False
+        self.user_muted = self._muted = self._released = False
+        self.tap, self.echo = None, "echo"
         self.closed = False
 
     def record(self, seconds: float, level: int) -> float:
@@ -50,6 +51,13 @@ class _TapeMic(sh.Mic):
             self.now += sh.FRAME_S
             self.q.put((self.now, frame))
         return self.now
+
+    def over_voice(self, seconds: float, level: int) -> None:
+        """То же, но пока колонка звучит: кадры идут так, как их раздаёт микрофон."""
+        frame = array.array("h", [level] * (sh.FRAME_IN // 2)).tobytes()
+        for _ in range(round(seconds / sh.FRAME_S)):
+            self.now += sh.FRAME_S
+            self._take(frame, self.now)
 
     def phrase(self, seconds: float) -> float:
         """Сказать и замолчать на секунду — этого хватает, чтобы VAD закончил фразу. Ответ — конец речи."""
@@ -98,6 +106,9 @@ class _Live:
 
     def busy(self) -> bool:
         return False
+
+    def stop(self) -> None:
+        self.said.append("замолчала")
 
     def earcon(self) -> None:
         pass
@@ -303,6 +314,46 @@ def test_breath_after_the_name_does_not_split_the_request(room):
 
     assert room.heard == ["Игорёк, включи музыку"] and room.rushed == [True, True]
     assert room.phrases[0] < 2 < room.phrases[1]  # с секундой тишины до имени
+
+
+@pytest.mark.parametrize("request_said, turns", [("Игорёк, а про кота?", 1), ("Игорёк, хватит", 0)])
+def test_name_said_over_the_answer_stops_it_and_the_request_is_heard(room, request_said, turns):
+    """Колонка рассказывает, а ей говорят «Игорёк, …»: она замолкает, и просьба слышна целиком, с имени. «Хватит» —
+    это и всё, что от неё хотели: ни ответа, ни восьми секунд ожидания просьбы без имени."""
+    def interrupt() -> None:
+        room.hears = {"igorek": 0.97}
+        room.mic.muted = True
+        room.mic.over_voice(1.0, QUIET)
+        room.mic.over_voice(1.2, LOUD)  # имя и начало просьбы — ещё поверх рассказа
+        room.mic.flush()
+        room.mic.muted = False
+        room.mic.phrase(0.5)
+
+    room.recognise = [("Игорёк, расскажи сказку", _nothing), (request_said, _nothing)]
+    room.turn = [(["Жил-был пёс…"], interrupt), (["Жил-был кот…"], _nothing)]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.5)
+
+    _serve(room)
+
+    assert room.heard == ["Игорёк, расскажи сказку", request_said][:1 + turns]
+    assert "замолчала" in room.live.said and room.phrases[-1] >= 1.7 and not room.mic.caught
+
+
+def test_stop_said_over_the_ringing_bell_stops_it(room):
+    """«Стоп» прямо поверх мелодии, а не в паузе между кругами. Имени не надо, и в облако ничего не идёт."""
+    room.hears = {"stop": 0.97}
+
+    def ring() -> None:
+        _ring(room)
+        room.mic.muted = True
+        room.mic.over_voice(0.6, LOUD)
+        room.mic.muted = False
+
+    room.turn = [([], ring)]
+    _say(room, "Игорёк")
+    _serve(room)
+    assert room.alarms.ringing == () and "замолчала" in room.live.said and len(room.phrases) == 1
 
 
 def test_own_voice_after_an_answer_is_not_heard(room):

@@ -3,6 +3,7 @@ __pycache__/
 *.tar.gz
 *.raw
 training/kws/out/
+tools/echo/out/
 training/kws/data/
 training/kws/venv/
 dl_runtime/
