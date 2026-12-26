@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import random
 import re
 import time
 from datetime import datetime, timedelta
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
 from station_alarm_ask import ANY, Order, asked, hushed, song_named
+from station_offline import PHRASES
 from station_when import DAY, HOUR, MINUTE, Moment, Phrase, hour_words, moment, moment_words, span_words, spans
 from station_words import plural, quoted, same, spelled, words_of
 
@@ -34,7 +36,7 @@ class Alarm(NamedTuple):
     """Один звонок. ``due`` — его секунда, если сказали «через»; ``at`` — местное время, если назвали час: сменился
     пояс колонки, а будильник на семь остался на семь. ``span`` — на сколько таймер, ``days`` — дни недели повтора,
     ``dawn`` — будить и светом, ``lit`` — к какому звонку лампа уже светает, ``song`` — будить и песней: ключ певца
-    или ``ANY``."""
+    или ``ANY``, ``button`` — слова его не остановят, только кнопка."""
 
     kind: str
     text: str = ""
@@ -45,6 +47,7 @@ class Alarm(NamedTuple):
     dawn: bool = False
     lit: float = 0.0
     song: str = ""
+    button: bool = False
 
     def when(self) -> float:
         return datetime.fromisoformat(self.at).timestamp() if self.at else self.due
@@ -116,6 +119,11 @@ class Alarms:
     def answered(self, text: str) -> bool:
         """Это ответ звонку, хотя колонку и не назвали: «стоп», «ещё пять минут»."""
         return bool(self.ringing and hushed(text, self._now()))
+
+    def heard(self, button: bool = False) -> bool:
+        """Человек услышал звонок — замолчать. Тот, что просили выключать кнопкой, слов не слушает. Все ли замолчали."""
+        self.ringing = () if button else tuple(alarm for alarm in self.ringing if alarm.button)
+        return not self.ringing
 
     def ask(self, question: str) -> str:
         """Переспросить: ответ человек скажет без имени (:meth:`asking`)."""
@@ -194,7 +202,8 @@ class Alarms:
         absolute = not when.after or when.after >= DAY
         alarm = Alarm(order.do, order.text, days=when.days, at=when.at.isoformat() if absolute else "",
                       due=0.0 if absolute else self._clock() + when.after,
-                      span=when.after if order.do == "timer" else 0, dawn=order.dawn, song=order.song)
+                      span=when.after if order.do == "timer" else 0, dawn=order.dawn, song=order.song,
+                      button=order.button)
         # такой же уже стоит — второго не нужно; был без рассвета, а теперь просят с ним — останется новый
         others = [old for old in self.items if not absolute or self._title(old) != self._title(alarm)]
         if len(others) >= MOST:
@@ -217,7 +226,8 @@ class Alarms:
         elif order.song:
             named = "" if order.song == ANY else f": «{self.singer.song(order.song).title}»"
             sung = f" Будить будет хор{named}."
-        return self._set(order, f"Будильник поставил: {moment_words(order.when, self._now())}{dawn}.{sung}{lost}")
+        only = " Замолчу только от кнопки." if order.button else ""
+        return self._set(order, f"Будильник поставил: {moment_words(order.when, self._now())}{dawn}.{sung}{only}{lost}")
 
     def _reminder(self, order: Order) -> str:
         how = "Буду напоминать" if order.when.days else "Напомню"
@@ -262,15 +272,16 @@ class Alarms:
     def _stop(self, _order: Order) -> str:
         """Человек услышал. Проснувшемуся утром — доброе утро."""
         woken = any(alarm.kind == "alarm" for alarm in self.ringing) and 4 <= self._now().hour < 12
-        self.ringing = ()
+        if not self.heard():
+            return random.choice(PHRASES["button_only"])
         return "Доброе утро!" if woken else ""
 
     def _snooze(self, order: Order) -> str:
         again = [alarm._replace(due=self._clock() + order.when.after, at="", days="", dawn=False)
-                 for alarm in self.ringing]
-        self.ringing = ()
-        self._keep([*self.items, *again])
-        return f"Хорошо, ещё {span_words(order.when.after)}."
+                 for alarm in self.ringing if not alarm.button]
+        if again:
+            self._keep([*self.items, *again])
+        return f"Хорошо, ещё {span_words(order.when.after)}." if self.heard() else random.choice(PHRASES["button_only"])
 
     # ---------------------------------------------------------------- как их назвать
 
@@ -286,7 +297,8 @@ class Alarms:
             what = alarm.text if _FOR.match(alarm.text) else f"«{alarm.text}»" if alarm.text else ""
             name = f"таймер {what or 'на ' + span_words(alarm.span)}"
             return f"{name}: ещё {self._left(alarm)}" if left else name
-        more = [word for word, on in (("с рассветом", alarm.dawn), ("с песней", alarm.song)) if left and on]
+        extras = ("с рассветом", alarm.dawn), ("с песней", alarm.song), ("только кнопкой", alarm.button)
+        more = [word for word, on in extras if left and on]
         return " ".join((_NAMES[alarm.kind][0], self._on(alarm), ", ".join(more))).strip() + _about(alarm.text)
 
     def _left(self, alarm: Alarm) -> str:
@@ -360,8 +372,8 @@ ALARM_TOOL = "alarm"
 ALARM_FACTS = (
     f"- Timers, alarms and reminders are yours to set: the `{ALARM_TOOL}` tool; never say you cannot, and never "
     "promise to wake or remind without calling it. One rings until the person says «стоп» (your name is not needed "
-    "then) or presses any button; «ещё пять минут» puts it off. Asked whether you can, just say yes. There is no "
-    "stopwatch.\n")
+    "then) or presses any button; «ещё пять минут» puts it off. An alarm can be a strict one: only a button stops it. "
+    "Asked whether you can, just say yes. There is no stopwatch.\n")
 
 
 def tool_row() -> tuple:
@@ -394,6 +406,9 @@ def tool_row() -> tuple:
         "song": {"type": "string", "description": (
             "For `alarm`: that song, if named: its real title («Калинка», «Bohemian Rhapsody»), its author or its "
             "kind («новогодняя»).")},
+        "button": {"type": "boolean", "description": (
+            "For `alarm`: true — words do not stop it, only a button on the speaker. Only if the person asks for a "
+            "strict alarm or one that cannot be turned off half asleep.")},
     }}, "action.local", "say"
 
 
@@ -409,7 +424,9 @@ def order_of(args: dict, now: datetime) -> Optional[Order]:
         when = Moment(now + timedelta(seconds=span.seconds), after=span.seconds) if span else None
     else:
         when = _moment(said, now, sort == "alarm")
-    return Order(do, when, text, kind, dawn=do == "alarm" and args.get("dawn") is True) if when else None
+    alarm = do == "alarm"
+    return Order(do, when, text, kind, dawn=alarm and args.get("dawn") is True,
+                 button=alarm and args.get("button") is True) if when else None
 
 
 def _song_of(args: dict, singer) -> tuple:

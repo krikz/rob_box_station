@@ -824,6 +824,10 @@ class _Alarms:
         self.ringing = ()
         return "" if order == "стоп" else "Поставил."
 
+    def heard(self, button=False):
+        self.ringing = ()
+        return True
+
 
 @pytest.mark.parametrize("phrase, done, said", [
     ("Игорёк, поставь таймер на пять минут", ["поставь таймер на пять минут"], ["Поставил."]),

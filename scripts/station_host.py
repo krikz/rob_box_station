@@ -1728,7 +1728,7 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         await live.drain()
         return True
     if alarms:
-        alarms.ringing = ()  # заговорили о другом — звонок услышан
+        alarms.heard()  # заговорили о другом — звонок услышан
     order = await listening_order(live, rest, bool(wish), bt)
     if order:  # «включи подкаст про космос», «радио джаз», а когда играет — «дальше», «перемотай назад»
         await reply_of(live, live.player.do, order, busy="searching" if order.do in ("start", "other") else "")
@@ -2099,9 +2099,9 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
 
     def hush(word: str, said: str = "") -> None:
         log(f"🔑 {said or word} поверх своего голоса — замолкаю")
+        by_button = False
         if word == station_name.STOP:
-            if live.alarms:
-                live.alarms.ringing = ()
+            by_button = bool(live.alarms) and not live.alarms.heard()
             if live.player and live.player.sounding:
                 live.player.pause()
         else:
@@ -2110,6 +2110,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             if live.player:
                 live.player.hold()
         live.stop()
+        if by_button:  # звонит дальше: просили замолкать только от кнопки
+            live.say_offline("button_only")
 
     def on_over(word: str, frames: list) -> None:
         if word == station_name.NAME:
@@ -2122,7 +2124,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             loop.call_soon_threadsafe(obey, word)
 
     def obey(word: str) -> None:
-        if word in station_hearing.ENOUGH:
+        # звонку «тише» — то же, что «хватит»: так его понимает и station_alarm_ask.hushed
+        if word in station_hearing.ENOUGH or word == station_hearing.QUIETER and getattr(live.alarms, "ringing", ()):
             hush(station_name.STOP, f"«{word}»")
         elif word in (station_hearing.LOUDER, station_hearing.QUIETER):
             log(f"🔑 «{word}» поверх своего голоса")
@@ -2207,9 +2210,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             armed = buttons.armed()
             if not heard.ok:  # сбой облака — не тишина: если звали колонку, сказать, что не так
                 if ringing and loud and max(name, own.get(station_name.STOP, 0.0)) >= BELL_HEARD:
-                    log(f"⏰ звонок остановлен голосом, без облака: {station_name.loudest(own)}")
-                    alarms.ringing = ()
-                    live.earcon()
+                    log(f"⏰ «стоп» звонку без облака: {station_name.loudest(own)}")
+                    live.earcon() if alarms.heard() else live.say_offline("button_only")
                 elif (early and loud) or armed:
                     key = {"limited": "stt_limited"}.get(heard.error) or (
                         "stt_fail" if await asyncio.to_thread(net_ok) else "no_net")
@@ -2782,7 +2784,7 @@ class Buttons:
             self.auth.grant()
         alarms = getattr(self._live, "alarms", None)
         if alarms and alarms.ringing:  # спросонья попадают в любую
-            alarms.ringing = ()
+            alarms.heard(button=True)
             self._live.stop()
             log("🔘 звонок остановлен кнопкой")
             return
