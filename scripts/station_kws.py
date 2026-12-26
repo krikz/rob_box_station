@@ -21,7 +21,7 @@ from collections import deque
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
-from station_name import HEARD, MAYBE, RATE, in_text, loud, words_of
+from station_name import HEARD, LOUD_PEAK, MAYBE, RATE, in_text, loud, words_of
 
 MISS_WINDOW_S = 15.0
 #: Чужая фраза, в которой имя слышно хотя бы так, — трудная: на ней модель учится. Легче — не пишется.
@@ -49,8 +49,10 @@ def wav_bytes(pcm: bytes, rate: int = RATE) -> bytes:
 class KwsCollector:
     """Копит секунды фраз по видам; ``observe`` — на каждую фразу после STT, ``promote_misses`` — на обращение."""
 
-    def __init__(self, folder: Path, log: Callable[[str], None], free_path: Optional[Path] = None) -> None:
-        self.folder, self.log = Path(folder), log
+    def __init__(self, folder: Path, log: Callable[[str], None], free_path: Optional[Path] = None,
+                 peak: int = LOUD_PEAK) -> None:
+        """``peak`` — пик, тише которого имя без слов облака — шум (``station_name.loud``)."""
+        self.folder, self.log, self.peak = Path(folder), log, peak
         self.free_path = Path(free_path) if free_path else self.folder.parent
         self.caps = {"pos": _mb("RBX_KWS_CAP_POS_MB", 5), "neg": _mb("RBX_KWS_CAP_NEG_MB", 10),
                      "miss": _mb("RBX_KWS_CAP_MISS_MB", 4)}
@@ -123,7 +125,7 @@ class KwsCollector:
             return "pos" if self.save("pos", self._head(pcm), meta) else ""
         if where == "inside":
             return ""  # где имя — без меток времени STT не знаем
-        if where == "empty" and name >= MAYBE and loud(pcm):
+        if where == "empty" and name >= MAYBE and loud(pcm, self.peak):
             return "miss" if self.save("miss", self._head(pcm), {**meta, "why": "no_text"}) else ""
         # «чужое» ждёт окно промаха: пришло обращение — это была попытка позвать (miss), не пришло — neg
         self.recent.append((now, pcm, text, name, provider))

@@ -79,3 +79,14 @@ def test_alarms_leave_these_questions_to_the_clock(tmp_path):
     alarms.do(alarms.asked("поставь таймер на пять минут"))
     assert alarms.asked("сколько осталось") and not alarms.asked("сколько времени")
     assert not alarms.asked("который час") and not alarms.asked("какое завтра число")
+
+
+def test_talk_goes_by_the_microphone():
+    """Ядру — когда фраза звучала на самом деле: час тишины — это час, а не пауза между шагами марафона."""
+    clock = sc.TalkClock()
+    clock.phrase(1000.0, 1002.5)
+    assert (clock.advance(0.0), clock.now()) == (1000.0, 1000.0)
+    assert clock.advance(0.7) == 1002.5  # ядро считало длину фразы по буквам
+    assert clock.advance(6.0) == clock.now() == 1008.5  # а свой ответ пусть считает
+    clock.phrase(4600.0, 4601.0)
+    assert clock.now() == 4600.0

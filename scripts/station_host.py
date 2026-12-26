@@ -221,6 +221,10 @@ class Mic:
         return self.fronts[0].channels if self.fronts else 1
 
     @property
+    def levels(self) -> station_hearing.Levels:
+        return self.fronts[0].levels if self.fronts else station_hearing.RAW
+
+    @property
     def muted(self) -> bool:
         """Микрофон заглушён на время своей речи или передачи (полудуплекс); ``muted_since`` — с какого момента речи."""
         return self._muted or self._media
@@ -359,6 +363,11 @@ class Mic:
         self.heard_at, fr = self.q.get()
         return fr
 
+    def waiting(self) -> list:
+        """Кадры, которых ещё не слушали."""
+        with self.q.mutex:
+            return [frame for _, frame in self.q.queue]
+
     @property
     def released(self) -> bool:
         """Микрофон отпущен: свой ``arecord`` остановлен, устройство свободно (#5027)."""
@@ -419,17 +428,17 @@ class Phrase(NamedTuple):
 
 class Vad:
     """Фраза с микрофона. Начинает её громкий голос — 5 кадров из 10 выше порога — или имя, которое услышало своё ухо:
-    вполголоса порога не достать. Кончают 0,8 с тишины.
+    вполголоса и с другого конца комнаты порога не достать. Кончают 0,8 с тишины.
 
-    Порог = шум × 4, не ниже 150. Замер 07.11 (PDM Gain 0): шум 13–45 RMS, голос Шифу с метра — до ~200, свой динамик —
-    200–350. У фразы вполголоса он ниже: шум × 2, не ниже 60; он же и начинает фразу, если колонка её ждёт."""
+    Порог громкого голоса — шум × 4, голоса вообще — шум × 2: он и начинает фразу, если колонка её ждёт. Не ниже порогов
+    того, кто слушает (``station_hearing.Levels``)."""
 
     def __init__(self, ear=None, name=lambda heard: 0.0, on_name=lambda: None, expects=lambda: False,
                  on_pause=lambda pcm, seconds: None) -> None:
         """``ear`` — своё ухо (``station_ear.Ear``), ``name`` — насколько имя слышно в его ответе, ``on_name`` — имя
         прозвучало, человек ещё договаривает, ``expects`` — колонку уже позвали, или она спросила сама, или звонит,
         ``on_pause`` — говорили колонке и замолчали: что он вернёт, придёт с фразой, если больше ничего не сказали."""
-        self.noise = 300.0
+        self.noise, self.levels = 300.0, station_hearing.RAW
         #: Жду, пока заговорят. Нет — человек говорит или его фразу ещё разбирают.
         self.idle = False
         self.ear, self.name, self.on_name, self.expects, self.on_pause = ear, name, on_name, expects, on_pause
@@ -444,22 +453,38 @@ class Vad:
             log(f"vad: кадров {self.n}, пик {self.peak}, шум {self.noise:.0f}, порог {thr:.0f}, в реплике {inside}")
             self.n, self.peak, self.t = 0, 0, time.time()
 
+    def _bounds(self) -> tuple:
+        """Громче чего — громкий голос и громче чего — голос вообще."""
+        return max(self.levels.loud, self.noise * 4), max(self.levels.low, self.noise * 2)
+
+    def _hush(self, spoken: list) -> float:
+        """Тише чего во фразе молчат. ``spoken`` — громкость её кадров. Порог вчетверо громче комнаты, но от четверти до
+        половины громкости самой фразы: слабый голос её не обрывает, разговор за стеной — не продолжает."""
+        voice = sorted(spoken)[len(spoken) * 4 // 5]
+        return max(self.noise * 2, min(voice / 2, max(voice / 4, self.noise * 4)))
+
+    def talking(self, frames: list) -> bool:
+        """Есть ли в этих кадрах речь, хоть вполголоса."""
+        loud = [audioop.rms(frame, 2) > self._bounds()[1] for frame in frames]
+        return any(sum(loud[at:at + 10]) >= START_FRAMES for at in range(len(loud)))
+
     def utterance(self, mic: Mic) -> Phrase:
         frames: list = []  # запас до фразы, а с её начала — и она сама
         told: list = []  # ответы своего уха: (сколько тогда было кадров, слова)
-        levels: list = []  # громкость последних кадров
-        start, loud, named, silent = 0, False, False, 0.0  # start — кадр, с которого фраза звучит; 0 — пока молчат
-        still, ahead = 0.0, None  # сколько не слышно и шёпота; что начато в этой паузе
-        self.idle = True
+        levels: list = []  # громкость этих кадров
+        start, loud, named = 0, False, False  # start — кадр, с которого фраза звучит; 0 — пока молчат
+        silent = still = 0.0  # сколько уже молчат; сколько не слышно и шёпота
+        ahead = None  # что начато в этой паузе
+        self.levels, self.idle = mic.levels, True
         for passed in itertools.count():
             fr = mic.frame()
             rms = audioop.rms(fr, 2)
-            thr, low = max(150.0, self.noise * 4), max(60.0, self.noise * 2)
+            thr, low = self._bounds()
             self._debug(rms, thr, bool(start))
             if not start and rms < thr:
                 self.noise = 0.98 * self.noise + 0.02 * rms
             frames.append(fr)
-            levels = [*levels, rms][-LEAD_FRAMES:]
+            levels.append(rms)
             loud = loud or sum(level > thr for level in levels[-10:]) >= START_FRAMES  # речь рваная: 5 кадров из 10
             awaited = not start and self.expects() and sum(level > low for level in levels[-10:]) >= START_FRAMES
             words = self.ear.hear(fr) if self.ear else {}
@@ -477,14 +502,16 @@ class Vad:
                     self.noise = min(self.noise, float(sorted(levels)[len(levels) // 5]))
             if begin or not start:
                 cut = max(0, len(frames) - LEAD_FRAMES)
-                frames, told = frames[cut:], [(at - cut, heard) for at, heard in told if at > cut]
+                frames, levels = frames[cut:], levels[cut:]
+                told = [(at - cut, heard) for at, heard in told if at > cut]
             if begin:
                 start, silent, still, ahead, self.idle = max(1, len(frames) - begin), 0.0, 0.0, None, False
                 continue
             if not start:
                 continue
-            silent = silent + FRAME_S if rms <= (thr if loud else low) else 0.0
-            still = still + FRAME_S if rms <= low else 0.0  # конец фразы бывает и ниже порога громкой речи
+            hush = self._hush(levels[start:])
+            silent = silent + FRAME_S if rms <= hush else 0.0
+            still = still + FRAME_S if rms <= min(low, hush) else 0.0  # последнее слово бывает и вполголоса
             seconds = (len(frames) - start) * FRAME_S
             if not still:
                 ahead = None
@@ -907,6 +934,11 @@ IMPROV_START_S = 10.0
 TURN_TIMEOUT_S = float(os.environ.get("RBX_TURN_TIMEOUT_S", "45"))
 
 
+#: Назвали по имени и замолчали: столько ждём, не скажут ли просьбу, прежде чем искать её в сказанном до имени, с.
+NAME_PAUSE_S = 1.5
+#: Просьба, сказанная до имени («который час… Игорёк!»), — не старше этого, с. У ядра — до трёх минут, но за три минуты
+#: дома рядом с колонкой говорят о многом и не ей.
+BEFORE_NAME_S = 20.0
 #: Имя слышно — кольцо «думаю» сразу после фразы, а не через 1–3 с облака: человек видит, что его услышали. И запасной
 #: STT — наперегонки с первым: зовут, а не шумят.
 NAME_EARLY = 0.6
@@ -916,21 +948,9 @@ NAME_ALONE_S = 3.0
 BELL_HEARD = 0.8
 
 
-def net_ok(host: str = "api.minimax.io", timeout: float = 1.5) -> bool:
-    """Есть ли сеть: адрес Wi-Fi и DNS отвечает. Зовётся только при сбое — выбрать фразу «нет интернета»."""
-    if not wifi_now()["ip"]:
-        return False
-    import concurrent.futures as cf  # noqa: PLC0415
-    import socket  # noqa: PLC0415
-
-    pool = cf.ThreadPoolExecutor(max_workers=1)
-    try:
-        pool.submit(socket.getaddrinfo, host, 443).result(timeout=timeout)
-        return True
-    except (cf.TimeoutError, OSError):
-        return False
-    finally:
-        pool.shutdown(wait=False)
+def net_ok() -> bool:
+    """Есть ли сеть: адрес Wi-Fi и интернет. Зовётся только при сбое — выбрать фразу «нет интернета»."""
+    return bool(wifi_now()["ip"]) and station_net.online()
 
 
 def save_setting(name: str, value: str) -> None:
@@ -1483,7 +1503,6 @@ def watch_questions(stand) -> None:
 
 def make_stand(args: argparse.Namespace):
     import chat  # noqa: PLC0415
-    import dry_stand  # noqa: PLC0415  (LiveClock — как у консоли)
 
     import station_setup as setup  # noqa: PLC0415
 
@@ -1533,7 +1552,7 @@ def make_stand(args: argparse.Namespace):
     memory = Path(args.db).expanduser().resolve() if args.db else None
     try:
         stand = chat.dm.build_real_stand(providers, Path(args.workdir), None, variant="A", memory_path=memory,
-                                         clock=dry_stand.LiveClock(),
+                                         clock=station_clock.TalkClock(),
                                          system_patch=prompts.system_patch(device_facts(offered)), role_voices=True)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
@@ -1566,6 +1585,31 @@ def make_stand(args: argparse.Namespace):
     return chat, stand
 
 
+async def take_turn(stand, chat, text: str, ended: float = 0.0, seconds: float = 0.0):
+    """Ход ядра над фразой, которая кончилась в ``ended`` и звучала ``seconds``; без них — только что пришла текстом."""
+    ended = ended or time.time()
+    stand.clock.phrase(ended - seconds, ended)
+    return await stand.hear(text, chat.CONSOLE_VOICE, source=chat.SOURCE_VOICE, gap_s=0.0)
+
+
+async def name_alone(stand, mic: Mic, vad: Vad, ring: "Ring", now: float, aside: float) -> None:
+    """Сказали одно имя. Просьба или уже прозвучала — «который час… Игорёк!», или сейчас прозвучит — «Игорёк… который
+    час?».
+
+    Первую ядро возьмёт само: ход пойдёт над тем, что сказали без имени. Этим оно отбирало вторую (26.12): «Игорёк…
+    включи подкаст» — модель отвечала на обрывок чужого разговора, а просьба, сказанная, пока она думала, пропала.
+    Поэтому сначала слушаем, не скажут ли дальше. ``aside`` — когда рядом говорили не колонке: было давно — не о ней
+    и речь."""
+    before = now - aside <= BEFORE_NAME_S
+    if before:
+        ring.set("listen")
+        until = time.monotonic() + NAME_PAUSE_S
+        while before and time.monotonic() < until:
+            await asyncio.sleep(0.1)
+            before = not vad.talking(mic.waiting())
+    stand.backlog.note_addressed(now - BEFORE_NAME_S if before else now)
+
+
 async def one_turn(voice: Voice, args: argparse.Namespace) -> None:
     """Один ход по тексту без микрофона, выходы живые (earcon, реплики по ходу) — проверка без голоса человека."""
     chat, stand = make_stand(args)
@@ -1574,7 +1618,7 @@ async def one_turn(voice: Voice, args: argparse.Namespace) -> None:
         t1 = time.time()
         live.begin(t1)
         remember_heard(args.turn)
-        result = await stand.hear(args.turn, chat.CONSOLE_VOICE, source=chat.SOURCE_VOICE)
+        result = await take_turn(stand, chat, args.turn)
         log(f"ход {time.time() - t1:.2f} с, адресовано={result.addressed} ({result.reason}): {result.said}")
         await live.drain()
     finally:
@@ -1928,8 +1972,7 @@ async def fifo_phrase(fd, buttons, live, updater, reporter, bt, mic, hfp, stand,
         return True
     remember_heard(text)
     try:
-        result = await asyncio.wait_for(stand.hear(text, chat.CONSOLE_VOICE, source=chat.SOURCE_VOICE),
-                                        TURN_TIMEOUT_S)
+        result = await asyncio.wait_for(take_turn(stand, chat, text), TURN_TIMEOUT_S)
     except asyncio.TimeoutError:
         log(f"ход дольше {TURN_TIMEOUT_S:.0f} с — прерван")
         await live.trouble("llm_fail" if await asyncio.to_thread(net_ok) else "no_net")
@@ -2111,7 +2154,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
 
     updater = station_update.Updater(BASE, lambda: os.environ.get("GITHUB_TOKEN", ""), log)
     reporter = stand.rbx_reporter
-    kws = station_kws.KwsCollector(KWS_DIR, log)
+    kws = station_kws.KwsCollector(KWS_DIR, log, peak=mic.levels.peak)
     asyncio.get_running_loop().call_later(30, station_update.OK_MARK.touch)  # «здоров» — сторож отката не нужен
     version = updater.current()
     log(f"версия колонки: {version}")
@@ -2138,6 +2181,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             dawn=lambda seconds: light and light.do(station_light.Order("dawn", str(seconds))),
             sing=singer and singer.wake)
         asyncio.ensure_future(bell.run())
+    aside = float("-inf")  # когда рядом последний раз говорили не колонке
     try:
         while True:
             if await fifo_phrase(fifo, buttons, live, updater, reporter, bt, mic, hfp, stand, chat):
@@ -2150,7 +2194,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 log(f"🔔 в микрофоне свой щелчок ({seconds:.1f} с) — не фраза, в облако не идёт")
                 continue
             live.begin(t1)
-            name, loud = station_name.in_sound(own, WAKE_WORDS), station_name.loud(pcm)
+            name, loud = station_name.in_sound(own, WAKE_WORDS), station_name.loud(pcm, mic.levels.peak)
             early = named or name >= NAME_EARLY
             if early and ring.state in ("off", "listen"):
                 ring.set("think")  # своя модель слышит имя: показать сразу, а не через 2–3 с облака
@@ -2200,11 +2244,12 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 mic.flush()
                 continue
             log(f"🧠 окно до хода: записей {len(stand.engine.log.window())}, токенов {stand.engine.log.tokens()}")
+            if station_name.alone(text, WAKE_WORDS):
+                await name_alone(stand, mic, vad, ring, t1, aside)
             remember_heard(text)  # реплика человека — тулу звонка для сверки номера
             stand.rbx_asked = False
             try:
-                result = await asyncio.wait_for(stand.hear(text, chat.CONSOLE_VOICE, source=chat.SOURCE_VOICE),
-                                                TURN_TIMEOUT_S)
+                result = await asyncio.wait_for(take_turn(stand, chat, text, t1, seconds), TURN_TIMEOUT_S)
             except asyncio.TimeoutError:
                 log(f"ход дольше {TURN_TIMEOUT_S:.0f} с — прерван")
                 await live.trouble("llm_fail" if await asyncio.to_thread(net_ok) else "no_net")
@@ -2218,6 +2263,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             t3 = time.time()
             if not result.addressed:
                 log(f"… не адресовано ({result.reason})")
+                aside = t1
                 if ring.state == "think" and not live.busy():
                     ring.idle()
                 continue
@@ -3023,6 +3069,7 @@ def main() -> int:
 
 
 def run_host(args: argparse.Namespace) -> int:
+    station_net.remember_names(log)
     os.makedirs(args.workdir, exist_ok=True)
     os.chdir(CORE)
     load_env()

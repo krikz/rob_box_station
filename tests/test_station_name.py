@@ -80,3 +80,9 @@ def test_loudness_is_taken_from_the_start_of_the_phrase():
     """Имя — в начале фразы, громкость там же: хлопок в конце тихой фразы имени не подтверждает."""
     assert sn.loud(VOICE) and not sn.loud(NOISE)
     assert not sn.loud(NOISE[: int(sn.RATE * sn.HEAD_S) * 2] + VOICE)
+
+
+@pytest.mark.parametrize("text, alone", [
+    ("Игорёк!", True), ("игорек, игорёк", True), ("Игорёк, который час", False), ("который час", False), ("", False)])
+def test_only_the_name(text, alone):
+    assert sn.alone(text, WAKE) is alone

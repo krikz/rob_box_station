@@ -1,7 +1,9 @@
-"""Соединения с облаками: открываются, когда прозвучало имя, и живут дольше пяти секунд."""
+"""Соединения с облаками: открываются, когда прозвучало имя, и живут дольше пяти секунд; адрес облака помнится."""
 import asyncio
+import socket
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -92,3 +94,91 @@ def test_no_network_is_offline_and_not_a_crash(monkeypatch):
     with pytest.raises(st.SttError) as failed:
         st.YandexSTT("KEY").recognize(b"\x00\x00")
     assert failed.value.kind == "offline"
+
+
+class _Router:
+    """Кто отвечает на имена: сразу, отказом или молчит, пока его не отпустят."""
+
+    def __init__(self) -> None:
+        self.asked, self.address, self.fails, self.talks = 0, "1.1.1.1", False, threading.Event()
+        self.talks.set()
+
+    def __call__(self, host, port, *how) -> list:
+        self.asked += 1
+        address, fails = self.address, self.fails
+        self.talks.wait(5)
+        if fails:
+            raise socket.gaierror(-3, "Temporary failure in name resolution")
+        return [(2, 1, 6, "", (address, port))]
+
+
+@pytest.fixture
+def names(monkeypatch):
+    """Имена через роутер теста и журнал."""
+    router, told = _Router(), []
+    monkeypatch.setattr(net, "ASK_S", 0.1)
+    return net.Names(router, told.append), router, told
+
+
+def _address(names) -> str:
+    return names("cloud", 443, type=1)[0][4][0]
+
+
+def _until(happened) -> bool:
+    ends = time.monotonic() + 3
+    while not happened() and time.monotonic() < ends:
+        time.sleep(0.01)
+    return happened()
+
+
+def test_router_forgot_the_name_but_the_station_did_not(names):
+    """26.12 роутер пять минут то и дело не отвечал, где распознавание: облака работали, а колонка — нет."""
+    ask, router, told = names
+    assert _address(ask) == "1.1.1.1"
+    router.fails = True
+    assert [_address(ask) for _ in range(3)] == ["1.1.1.1"] * 3
+    router.fails, router.address = False, "2.2.2.2"
+    assert _address(ask) == "2.2.2.2"  # облако переехало — сразу по новому адресу
+    assert told == ["🌐 cloud: адрес не говорят — беру прежний", "🌐 cloud: адрес снова говорят"]
+
+
+def test_silent_router_is_waited_for_once(names):
+    ask, router, told = names
+    _address(ask)
+    router.talks.clear()
+    began = time.monotonic()
+    assert [_address(ask) for _ in range(5)] == ["1.1.1.1"] * 5
+    assert time.monotonic() - began < 1 and router.asked == 2 and len(told) == 1  # спросили раз, ответа ещё ждём
+    router.address = "2.2.2.2"
+    router.talks.set()
+    assert _until(lambda: len(told) == 2)
+    assert _address(ask) == "2.2.2.2"
+
+
+def test_unknown_name_is_an_error_as_before(names):
+    ask, router, _ = names
+    router.fails = True
+    with pytest.raises(socket.gaierror):
+        _address(ask)
+
+
+def test_every_connection_asks_through_it(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", socket.getaddrinfo)  # после теста — как было
+    told: list = []
+    net.remember_names(told.append)
+    net.remember_names(told.append)  # второй раз — тот же
+    assert isinstance(socket.getaddrinfo, net.Names) and not isinstance(socket.getaddrinfo._ask, net.Names)
+
+    async def asyncio_asks() -> list:
+        return await asyncio.get_running_loop().getaddrinfo("127.0.0.1", 80, type=socket.SOCK_STREAM)
+
+    assert asyncio.run(asyncio_asks())[0][4] == ("127.0.0.1", 80)
+    assert [what[0] for what in socket.getaddrinfo._known] == ["127.0.0.1"]
+
+
+def test_internet_is_there_when_any_cloud_picks_up():
+    """Роутер отвечает на имена и без интернета, из памяти: верим только соединению."""
+    with socket.create_server(("127.0.0.1", 0)) as cloud:
+        there, gone = ("127.0.0.1", cloud.getsockname()[1]), ("127.0.0.1", 9)
+        assert net.online([gone, there]) and not net.online([gone])
+    assert not net.online([("cloud.invalid", 443)], within=1.0)

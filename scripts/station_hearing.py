@@ -24,17 +24,35 @@ ENOUGH, LOUDER, QUIETER = ("стоп", "хватит", "пауза"), "гром�
 REVIVE_S = 30.0
 
 
+class Levels(NamedTuple):
+    """Громкость (RMS кадра): что громче — громкий голос, что громче — уже голос, а не комната. И пик имени: тише —
+    это шум, в котором имя только послышалось."""
+
+    loud: int
+    low: int
+    peak: int
+
+
+#: Микрофон как есть и после ``echo``: шум комнаты 13–45, голос с метра — около двухсот.
+RAW = Levels(150, 60, 600)
+#: После заводской обработки шума почти нет — 3, — а голос вдвое тише сырого. Замер 26.12 на ``10.1.1.13``, три с
+#: половиной минуты: негромкий голос с другого конца комнаты — 10–50. С прежними порогами он весь был «тишиной», и
+#: просьба обрывалась через 0,8 с после имени: из девяти таких — пять, а вполголоса — все.
+CLEAN = Levels(75, 12, 100)
+
+
 class Front(NamedTuple):
     """Программа между микрофонами и хостом: путь и сколько каналов она отдаёт. Первый канал — главный."""
 
     program: str
     channels: int
+    levels: Levels = RAW
 
 
 def fronts(base: Path) -> list:
     """Что из этого работает на этой колонке, лучшее — первым. Пусто — микрофон идёт в хост сам."""
     found = []
-    for name, channels in ((HEARING, 3), (ECHO, 1)):
+    for name, *gives in ((HEARING, 3, CLEAN), (ECHO, 1, RAW)):
         path = base / name
         try:
             path.chmod(0o755)  # обновление кладёт файлы без права запуска
@@ -43,7 +61,7 @@ def fronts(base: Path) -> list:
                                stderr=subprocess.DEVNULL, timeout=10, check=True)
         except (OSError, subprocess.SubprocessError):
             continue
-        found.append(Front(str(path), channels))
+        found.append(Front(str(path), *gives))
     return found
 
 

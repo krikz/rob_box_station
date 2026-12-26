@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import station_clock  # noqa: E402
 import station_host as sh  # noqa: E402
 
 #: Fifo — POSIX: на Windows (ПК разработчика) ``os.mkfifo`` нет, эти тесты идут в CI на Linux.
@@ -279,7 +280,7 @@ def test_restart_self_with_released_mic_does_not_crash(monkeypatch, tmp_path):
 
 def _fifo_with(line: str) -> "tuple[int, Path]":
     """Fifo в /tmp с уже записанной строкой: чтение не блокируется."""
-    path = Path("/tmp/rbx_mic_test_branch")
+    path = Path(f"/tmp/rbx_mic_test_branch_{os.getpid()}")  # тесты идут и параллельно
     if path.exists():
         path.unlink()
     os.mkfifo(path, 0o600)
@@ -297,7 +298,9 @@ def test_fifo_phrase_reaches_heard_text_branch():
     heard: list = []
 
     class _Stand:
-        def hear(self, text, voice, source):
+        clock = station_clock.TalkClock()
+
+        async def hear(self, text, voice, source, gap_s):
             heard.append((text, voice, source))
             return types.SimpleNamespace(addressed=True, said=["хорошо"], reason="")
 
