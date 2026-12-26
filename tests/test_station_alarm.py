@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_alarm  # noqa: E402
 import station_song  # noqa: E402
 import station_tune  # noqa: E402
+from station_offline import PHRASES  # noqa: E402
 
 NOON = datetime(2026, 12, 25, 12, 5)  # пятница
 ROOT = Path(__file__).resolve().parents[1]
@@ -309,6 +310,29 @@ def test_song_by_its_kind_is_chosen_at_once(home):
         "«Ёлочка».", "«Jingle Bells».", "«Тихая ночь».")
 
 
+def test_words_do_not_stop_a_strict_alarm(home):
+    """Чтобы не выключить во сне: ни «стоп», ни «ещё пять минут», ни разговор — только кнопка."""
+    assert home.say("разбуди меня каждый день в 13:00, только кнопкой") == (
+        "Будильник поставил: каждый день в час дня. Замолчу только от кнопки.")
+    home.start()
+    assert home.say("какие будильники стоят") == "Будильник каждый день в час дня только кнопкой."
+    home.rings(55 * 60)
+    for said in ("стоп", "ещё пять минут", "спасибо, встаю"):
+        assert home.say(said) in PHRASES["button_only"] and home.alarms.ringing
+    assert not home.alarms.heard() and home.alarms.ringing
+    assert home.alarms.heard(button=True) and not home.alarms.ringing
+    assert home.rings(86400) == ["Час дня, просыпайся!"]
+
+
+def test_strict_alarm_does_not_keep_the_timer_ringing(home):
+    home.say("разбуди меня через минуту строгим будильником")
+    home.say("таймер на минуту для чая")
+    home.rings(60)
+    assert home.say("ещё пять минут") in PHRASES["button_only"]
+    assert [alarm.kind for alarm in home.alarms.ringing] == ["alarm"]
+    assert [alarm.kind for alarm in home.alarms.items] == ["timer"]
+
+
 def test_no_program_no_promise_of_a_song(home):
     home.singer = None
     home.start()
@@ -340,6 +364,8 @@ _NOTHING = "Ни таймеров, ни будильников, ни напом�
     ({"do": "alarm", "when": "7:30"}, "Будильник поставил: завтра в семь тридцать утра."),
     ({"do": "alarm", "when": "7:30", "dawn": True},
      "Будильник поставил: завтра в семь тридцать утра, с рассветом на лампе."),
+    ({"do": "alarm", "when": "7:30", "button": True},
+     "Будильник поставил: завтра в семь тридцать утра. Замолчу только от кнопки."),
     ({"do": "alarm", "when": "2026-12-27 08:00"}, "Будильник поставил: послезавтра в восемь утра."),
     ({"do": "alarm", "when": "завтра в 7", "sing": True}, "Будильник поставил: завтра в семь утра. Будить будет хор."),
     ({"do": "alarm", "when": "завтра в 7", "sing": True, "song": "любая песня"},

@@ -12,6 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_alarm  # noqa: E402
 import station_bell  # noqa: E402
+import station_offline  # noqa: E402
 
 NIGHT = datetime(2026, 12, 25, 23, 0)
 WORD = array.array("h", [1000] * 2400).tobytes()  # слово «озвучено»: 0,1 с
@@ -150,6 +151,19 @@ def test_alarm_starts_softly_and_gives_up(room):
     assert not room.sounds[0][2] and room.sounds[1][2]  # сначала только мелодия
     assert 650 < room.sounds[-1][0] < 670  # десять минут — и хватит
     assert any("никто не ответил" in line for line in room.log)
+
+
+@pytest.mark.parametrize("pressed, last", [(1500, 1495), (None, 1860)])
+def test_strict_alarm_rings_until_a_button(room, pressed, last):
+    """«Стоп» ему не указ, а не нажали кнопку за полчаса — дома никого нет."""
+    room.say("разбуди меня через минуту, только кнопкой")
+    room.answers = {80: lambda: room.say("стоп")}
+    if pressed:
+        room.answers[pressed] = lambda: room.alarms.heard(button=True)
+    room.live(2200)
+    assert room.said[1] in station_offline.PHRASES["button_only"]
+    assert last - 8 < room.sounds[-1][0] <= last + 8 and not room.alarms.ringing
+    assert room.volume == [True] * len(room.sounds) + [False]  # убавили — следующий круг снова громкий
 
 
 def test_bell_waits_while_a_person_is_talking(room):

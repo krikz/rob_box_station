@@ -424,12 +424,14 @@ def test_name_said_over_the_answer_stops_it_and_the_request_is_heard(room, reque
     assert "замолчала" in room.live.said and room.phrases[-1] >= 1.7 and not room.mic.caught
 
 
-def test_stop_said_over_the_ringing_bell_stops_it(room):
-    """«Стоп» прямо поверх мелодии, а не в паузе между кругами. Имени не надо, и в облако ничего не идёт."""
+@pytest.mark.parametrize("strict, said", [(False, ["замолчала"]), (True, ["замолчала", "button_only"])])
+def test_stop_said_over_the_ringing_bell_stops_it(room, strict, said):
+    """«Стоп» прямо поверх мелодии, а не в паузе между кругами. Имени не надо, и в облако ничего не идёт. Просили
+    замолкать только от кнопки — колонка так и ответит и зазвонит дальше."""
     room.hears = {"stop": 0.97}
 
     def ring() -> None:
-        _ring(room)
+        _ring(room, strict)
         room.mic.muted = True
         room.mic.over_voice(0.6, LOUD)
         room.mic.muted = False
@@ -437,14 +439,15 @@ def test_stop_said_over_the_ringing_bell_stops_it(room):
     room.turn = [([], ring)]
     _say(room, "Игорёк")
     _serve(room)
-    assert room.alarms.ringing == () and "замолчала" in room.live.said and len(room.phrases) == 1
+    assert bool(room.alarms.ringing) is strict and room.live.said[-len(said):] == said and len(room.phrases) == 1
 
 
-@pytest.mark.parametrize("word, deaf, hushed, volume", [
-    ("стоп", False, True, 205), ("хватит", False, True, 205), ("громче", False, False, 230),
-    ("тише", False, False, 180), ("дальше", False, False, 205), ("стоп", True, False, 205)])
-def test_factory_word_over_the_answer_needs_no_name(room, monkeypatch, word, deaf, hushed, volume):
-    """«Стоп» и «громче» поверх рассказа слышит прошивка: ни имени, ни облака. Свои же слова колонка не слушает."""
+@pytest.mark.parametrize("word, now, hushed, volume", [
+    ("стоп", "", True, 205), ("хватит", "", True, 205), ("громче", "", False, 230), ("тише", "", False, 180),
+    ("дальше", "", False, 205), ("стоп", "deaf", False, 205), ("тише", "rings", True, 205)])
+def test_factory_word_over_the_answer_needs_no_name(room, monkeypatch, word, now, hushed, volume):
+    """«Стоп» и «громче» поверх рассказа слышит прошивка: ни имени, ни облака. Свои же слова колонка не слушает. А
+    звонку «тише» — то же, что «хватит»: убавлять его, чтобы проспать, незачем."""
     listener: dict = {}
     monkeypatch.setattr(station_hearing, "Words", lambda program, said, log: listener.update(said=said))
     monkeypatch.setattr(sh.subprocess, "run", lambda *args, **given: None)
@@ -453,7 +456,9 @@ def test_factory_word_over_the_answer_needs_no_name(room, monkeypatch, word, dea
     room.mic.fronts = [station_hearing.Front("/hearing", 3)]
 
     def tell() -> None:
-        room.mic.muted, room.mic.over.deaf = True, deaf
+        if now == "rings":
+            _ring(room)
+        room.mic.muted, room.mic.over.deaf = True, now == "deaf"
         listener["said"](word)
         room.mic.muted = False
 
@@ -678,8 +683,8 @@ def test_answer_to_a_question_needs_no_name(room, who_asks):
     assert not list(sh.KWS_DIR.glob("miss/*.wav"))  # имя подставил код: ответ — не промах распознавания имени
 
 
-def _ring(room: _Room) -> None:
-    room.alarms.ringing = (station_alarm.Alarm("timer", "для пиццы", span=600),)
+def _ring(room: _Room, strict: bool = False) -> None:
+    room.alarms.ringing = (station_alarm.Alarm("timer", "для пиццы", span=600, button=strict),)
 
 
 def _say(room: _Room, text: str, heard=_nothing) -> None:
@@ -746,6 +751,17 @@ def test_bell_is_stopped_by_voice_without_the_internet(room, monkeypatch, word, 
     room.mic.record(1.0, QUIET)
     _serve(room)
     assert (room.alarms.ringing == ()) is stopped and room.live.said == []
+
+
+def test_strict_alarm_answers_stop_without_the_internet_too(room, monkeypatch):
+    room.hears, room.error, room.recognise = {"stop": 0.9}, "offline", [("", _nothing)]
+    monkeypatch.setattr(sh, "net_ok", lambda: False)
+    _ring(room, strict=True)
+    room.mic.record(1.0, QUIET)
+    room.mic.record(0.8, LOUD)
+    room.mic.record(1.0, QUIET)
+    _serve(room)
+    assert room.alarms.ringing and room.live.said == ["button_only"]
 
 
 def test_delay_is_counted_from_the_end_of_speech(room):

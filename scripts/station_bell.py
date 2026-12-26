@@ -24,6 +24,8 @@ TICK_S = 0.5
 PATIENCE_S = 8.0
 #: Слова скольких ближайших звонков озвучены заранее и как часто проверяем, что все на месте.
 SPOKEN, CHECK_S = 8, 60.0
+#: Столько звонит будильник, который замолкает только от кнопки: его ставят те, кто выключает звонок во сне.
+STRICT_S = 1800.0
 
 
 class Manner(NamedTuple):
@@ -161,9 +163,12 @@ class Bell:
             while self._alarms.ringing:
                 kind = next(kind for kind in MANNERS if any(alarm.kind == kind for alarm in self._alarms.ringing))
                 manner = MANNERS[kind]
-                if self._calling() or self._clock() - began > manner.lasts:
+                strict = any(alarm.button for alarm in self._alarms.ringing)
+                if self._calling() or self._clock() - began > (STRICT_S if strict else manner.lasts):
                     self._log("⏰ никто не ответил, замолкаю")
                     break
+                if strict and turn:
+                    self._loud(True)  # «громкость ноль» спросонья его тоже не остановит
                 gain = manner.gains[min(turn, len(manner.gains) - 1)]
                 first, every = manner.says
                 says = turn >= first and (turn - first) % every == 0

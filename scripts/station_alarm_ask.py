@@ -15,7 +15,7 @@ from station_when import HOUR, MINUTE, Moment, Phrase, Span, moment, spans
 class Order(NamedTuple):
     """Что сделать: поставить ``timer``, ``alarm`` или ``reminder``, ``cancel`` или ``list``, а звонящему — ``stop``
     или ``snooze``. ``kind`` — что снять или назвать (пусто — всё), ``every`` — снять все такие, ``dawn`` — будить ещё и
-    светом, ``song`` — и песней: её ключ у певца или :data:`ANY`."""
+    светом, ``song`` — и песней: её ключ у певца или :data:`ANY`, ``button`` — замолчит он только от кнопки."""
 
     do: str
     when: Optional[Moment] = None
@@ -24,6 +24,7 @@ class Order(NamedTuple):
     every: bool = False
     dawn: bool = False
     song: str = ""
+    button: bool = False
 
 
 NOUNS = {"timer": r"таймер\w*", "alarm": r"будильник\w*", "reminder": r"напоминани\w+|напоминалк\w+"}
@@ -74,6 +75,12 @@ def _hours_and_minutes(line: str) -> Optional[Span]:
     return said and Span(HOUR * int(said[1]) + MINUTE * int(said[2]), "на", *said.span())
 
 
+#: Слова спросонья такому будильнику не указ: «строгий», «выключайся только кнопкой», «звони, пока не нажму кнопку».
+_FALL_SILENT = r"(?:выключ|отключ|остан|замолк|замолч|умолк|переста|сним)\w*"
+_BUTTON = (r"строг(?:ий|ого|им)"
+           rf"|(?:(?:и|а|чтобы?|чтоб|ты|он|его|тебя|можно|было|{_FALL_SILENT}) )*"
+           r"только (?:(?:с|по|на|от) )?кнопк(?:ой|и|е|у)"
+           rf"|(?:(?:и|звони|звонить|буди|не {_FALL_SILENT}) )*пока (?:я )?не нажму (?:на )?кнопку")
 _DAWN = r"(?:и )?(?:(?:со? )?(?:рассветом|светом|лампой)|(?:включи|зажги)(?:те)? (?:лампу|свет))(?: на лампе)?"
 #: Любая песня: какой будить, не сказали.
 ANY = "*"
@@ -92,17 +99,17 @@ def _alarm(phrase: Phrase, now: datetime, song: Callable[[str], str]) -> Optiona
     «разбуди в семь калинкой»."""
     if not _has(phrase.line, f"{NOUNS['alarm']}|{_WAKE}"):
         return None
+    button = _has(phrase.line, _BUTTON)
+    phrase = phrase.cut(*button.span()) if button else phrase
     dawn = _has(phrase.line, _DAWN)
     when, rest = moment(phrase.cut(*dawn.span()) if dawn else phrase, now, waking=True)
     if not when:
         return None
     known = "|".join((_SET, _WAKE, NOUNS["alarm"], _FILL))
     words = [word.said for word in rest.words if not re.fullmatch(known, word.said)]
-    if not words:
-        return Order("alarm", when, dawn=bool(dawn))
     named = song_named(words)
     tune = song(named) if named else ANY if _has(rest.line, _SONG) else ""
-    return Order("alarm", when, dawn=bool(dawn), song=tune) if tune else None
+    return Order("alarm", when, dawn=bool(dawn), song=tune, button=bool(button)) if tune or not words else None
 
 
 _ABOUT_WHAT = re.compile(rf"(?<!\S)(?:(?:{_SET}) )?(?:{_REMIND}|{NOUNS['reminder']})(?: (?:{_FILL}))*(?!\S)")
