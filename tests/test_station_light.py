@@ -258,6 +258,16 @@ def test_sunrise_for_the_alarm(modern):
     assert modern.do("now") == "На лампе — Огонь."
 
 
+def test_picture_asked_for_after_the_sunrise_stays_lit(modern):
+    """Час после будильника светит только рассвет: попросили другое — лампа сама не гаснет."""
+    modern.do("dawn", "600")
+    modern.do("dimmer")
+    assert modern.lamp.power["offInSeconds"] == 70 * 60
+    modern.do("dawn", "600")
+    modern.do("next")
+    assert modern.lamp.power == {"on": True, "offInSeconds": 0}
+
+
 def test_sunrise_on_an_older_lamp(home):
     home.lamp.brightness = 20
     home.do("off")

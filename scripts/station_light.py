@@ -442,10 +442,12 @@ class Light:
         return "Светает."
 
     def _after_dawn(self, lamp: Lamp, do: str) -> None:
-        """Рассвет светит во всю силу. Попросили лампу о другом — вернуть ей прежнюю яркость."""
+        """Рассвет светит во всю силу и сам погаснет. Попросили лампу о другом — вернуть ей прежнюю яркость и не гасить:
+        она нужна и дальше."""
         if self._book.get("before_dawn") and do not in ("dawn", "now", "list", "climate"):
             if do not in ("brighter", "dimmer", "brightness"):
                 lamp.set_brightness(self._book["before_dawn"])
+                lamp.sleep_in(0)
             self._keep(before_dawn=None)
 
     # ---------------------------------------------------------------- рисует модель
