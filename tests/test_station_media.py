@@ -172,6 +172,13 @@ def test_chapters_of_a_book(served):
         media.Item("Глава 02", f"{media.BOOKS}/download/nuts/nuts_02_64kb.mp3", "nuts_02_64kb.mp3", 1021)]
 
 
+@pytest.mark.parametrize("title, said", [
+    ("03 - Ночь третья", "Ночь третья"), ("02 - Second Night", "глава 2"), ("", "глава 7"), ("Night", "глава 7")])
+def test_chapter_is_named_in_russian(title, said):
+    """«Белые ночи» начитаны по-русски, а главы подписаны по-английски: колонка объявила «First Night» (26.12)."""
+    assert media._chapter(title, 7) == said
+
+
 @pytest.mark.parametrize("text, seconds", [
     ("2625", 2625), ("43:45", 2625), ("1:02:03", 3723), ("", 0), ("17:01.5", 1021)])
 def test_length_of_an_episode(text, seconds):

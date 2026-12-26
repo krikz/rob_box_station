@@ -58,7 +58,8 @@ class Names:
         """В журнал — когда об имени перестали отвечать и когда ответили снова, а не о каждом вопросе."""
         if silent != (host in self._silent):
             (self._silent.add if silent else self._silent.discard)(host)
-            self._log(f"🌐 {host}: " + ("адрес не говорят — беру прежний" if silent else "адрес снова говорят"))
+            name = host.decode() if isinstance(host, bytes) else host  # httpx спрашивает байтами
+            self._log(f"🌐 {name}: " + ("адрес не говорят — беру прежний" if silent else "адрес снова говорят"))
 
 
 def remember_names(log: Callable[[str], None]) -> None:

@@ -121,7 +121,7 @@ def names(monkeypatch):
 
 
 def _address(names) -> str:
-    return names("cloud", 443, type=1)[0][4][0]
+    return names(b"cloud", 443, type=1)[0][4][0]  # httpx спрашивает байтами
 
 
 def _until(happened) -> bool:

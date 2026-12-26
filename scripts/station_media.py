@@ -270,14 +270,20 @@ def tales(folder: Path, words: str) -> list:
     return [(show, item) for _, show, item in sorted(found, key=lambda row: -row[0])]
 
 
+def _chapter(title: str, number: int) -> str:
+    """Как назвать главу вслух: у русских книг названия глав бывают и английские — «First Night» в «Белых ночах»."""
+    own, name = re.fullmatch(r"(?:(\d+)\s*[-–—.]\s*)?(.*)", title.strip()).groups()
+    return name if re.search("[а-яё]", name.lower()) else f"глава {int(own or number)}"
+
+
 def _chapters(link: str) -> list:
     files = _json(f"{BOOKS}/metadata/{link}/files").get("result", [])
     mp3 = [item for item in files if item.get("name", "").endswith(".mp3")]
     light = [item for item in mp3 if item.get("format") == "64Kbps MP3"] or mp3  # речи хватает, а сети легче
-    return [Item(re.sub(r"^\d+\s*[-–—.]\s*", "", item.get("title") or item["name"]).strip(),
+    return [Item(_chapter(item.get("title") or "", number),
                  f"{BOOKS}/download/{link}/{urllib.parse.quote(item['name'])}", item["name"],
                  _seconds(str(item.get("length") or "")))
-            for item in sorted(light, key=lambda item: item["name"])]
+            for number, item in enumerate(sorted(light, key=lambda item: item["name"]), 1)]
 
 
 # ------------------------------------------------------------------ выпуски
