@@ -1,0 +1,54 @@
+# Своё ухо колонки. Программа и веса лежат в комплекте готовыми (assets/kws): обновлятор кладёт файлы тега как есть,
+# собрать их на колонке нечем. Здесь проверяется, что лежит ровно то, что собирается из training/kws/kws_run.c, и что
+# настоящая программа с настоящими весами слышит имя чужими голосами и не слышит его в прочих звуках.
+name: kws
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/kws.yml"
+      - "assets/kws/**"
+      - "scripts/station_ear.py"
+      - "scripts/station_name.py"
+      - "tests/data/**"
+      - "tests/test_station_ear.py"
+      - "training/kws/**"
+  push:
+    branches: [main]
+    paths:
+      - "assets/kws/**"
+      - "training/kws/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kws-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kws-run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Сборка для колонки и для этой машины
+        run: bash training/kws/build_kws.sh
+
+      - name: В комплекте — эта же программа
+        run: |
+          sha256sum training/kws/out/kws_run.aarch64 assets/kws/kws_run
+          cmp training/kws/out/kws_run.aarch64 assets/kws/kws_run
+
+      - name: Имя и шум настоящей программой
+        env:
+          KWS_RUN: ${{ github.workspace }}/training/kws/out/kws_run.x86_64
+        run: |
+          python -m pip install --quiet "pytest>=8,<10"
+          python -m pytest tests/test_station_ear.py -q -rs

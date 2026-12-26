@@ -9,8 +9,8 @@
 
 * первый провайдер отказал (429, сеть, ошибка) — сразу следующий, без паузы;
 * первый молчит дольше ``RBX_STT_HEDGE_S`` (2 с) — следующий запускается параллельно, берётся первый ответ со словами;
-* фраза короче ``RBX_STT_SHORT_S`` (2 с) — следующий запускается сразу, но не чаще ``RBX_STT_SHORT_PER_HOUR`` (30)
-  раз в час: на коротких фразах первый почти всегда отвечает пусто (см. :class:`SttChain`);
+* фраза короче ``RBX_STT_SHORT_S`` (3 с, секунда из них — запас до неё) — следующий сразу, но не чаще
+  ``RBX_STT_SHORT_PER_HOUR`` (30) раз в час: на коротких первый почти всегда отвечает пусто (см. :class:`SttChain`);
 * пустой ответ, пока спрошен кто-то ещё, — не тишина: ждём второго до ``RBX_STT_EMPTY_WAIT_S`` (1,5 с);
 * перед отправкой фраза усиливается до полной шкалы (:func:`loud`, не больше чем в ``RBX_STT_GAIN_MAX`` раз, 60):
   на тихий звук MiniMax отвечает пусто;
@@ -244,7 +244,7 @@ class SttChain:
             available = {"minimax": MiniMaxSTT.maybe_from_env(), "yandex": YandexSTT.maybe_from_env()}
         order = [n.strip().lower() for n in os.environ.get("RBX_STT_ORDER", "minimax,yandex").split(",") if n.strip()]
         chosen = [available.get(name) for name in order]
-        return cls(chosen, short_s=_env_float("RBX_STT_SHORT_S", 2.0),
+        return cls(chosen, short_s=_env_float("RBX_STT_SHORT_S", 3.0),
                    short_per_hour=int(_env_float("RBX_STT_SHORT_PER_HOUR", 30)),
                    empty_wait_s=_env_float("RBX_STT_EMPTY_WAIT_S", EMPTY_WAIT_S),
                    gain_max=_env_float("RBX_STT_GAIN_MAX", GAIN_MAX))

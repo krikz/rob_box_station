@@ -1,7 +1,6 @@
 # Ассеты установки колонки — из исходников, к релизу тега (#4547, #4549, #4552 в krikz/rob_box_project):
 #   station-runtime-armv7.tar.gz  Питон 3.12 armv7 + библиотеки (tools/build_runtime.py по tools/runtime.lock)
 #   station-core.tar.gz           ядро диалога по тегу scripts/core_ref.txt из krikz/rob_box_dialog_core (tools/build_core.py)
-#   station-kws-armv7.tar.gz      своя модель вейка: kws_run из kws_run.c + веса (tools/build_kws.py)
 #   SHA256SUMS
 # Сборки детерминированные: тот же вход — байт в байт тот же архив (сверено 09.11 с колонкой 10.1.1.13).
 name: assets
@@ -51,11 +50,6 @@ jobs:
       - name: Ядро
         run: python -I tools/build_core.py rbp station-core.tar.gz --ref "${{ steps.core.outputs.ref }}"
 
-      - name: Модель вейка
-        run: |
-          bash training/kws/build_kws.sh
-          python -I tools/build_kws.py training/kws/out/kws_run.armv7 station-kws-armv7.tar.gz
-
       - name: Проверка архивов
         run: |
           set -e
@@ -64,8 +58,7 @@ jobs:
           tar tzf station-core.tar.gz | grep -qx 'rbx/core/scripts/dialogue/chat.py'
           tar tzf station-core.tar.gz | grep -qx 'rbx/core/SOURCE'
           ! tar tzf station-core.tar.gz | grep -q '\.env$'
-          tar tzf station-kws-armv7.tar.gz | grep -qx 'rbx/kws/kws_run'
-          sha256sum station-runtime-armv7.tar.gz station-core.tar.gz station-kws-armv7.tar.gz | tee SHA256SUMS
+          sha256sum station-runtime-armv7.tar.gz station-core.tar.gz | tee SHA256SUMS
 
       - uses: actions/upload-artifact@v4
         with:
@@ -73,7 +66,6 @@ jobs:
           path: |
             station-runtime-armv7.tar.gz
             station-core.tar.gz
-            station-kws-armv7.tar.gz
             SHA256SUMS
 
       - name: К релизу
@@ -83,9 +75,9 @@ jobs:
         if: ${{ github.event_name == 'push' || inputs.tag != '' }}
         run: |
           set -e
-          files="station-runtime-armv7.tar.gz station-core.tar.gz station-kws-armv7.tar.gz SHA256SUMS"
+          files="station-runtime-armv7.tar.gz station-core.tar.gz SHA256SUMS"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" $files --clobber
           else
-            gh release create "$TAG" $files --target "$GITHUB_SHA" --title "$TAG" --notes "Ассеты установки колонки (install.sh): рунтайм, ядро, модель вейка. Проверка — SHA256SUMS."
+            gh release create "$TAG" $files --target "$GITHUB_SHA" --title "$TAG" --notes "Ассеты установки колонки (install.sh): рунтайм и ядро. Проверка — SHA256SUMS."
           fi

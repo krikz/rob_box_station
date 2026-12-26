@@ -74,8 +74,7 @@ def test_yandexoff_log_does_not_count_its_own_grep():
 #: Сквозной прогон install.sh: нужны sh, tar, awk, sed, mktemp, sha256sum — то есть Linux (CI, WSL).
 needs_posix = pytest.mark.skipif(sys.platform == "win32" or shutil.which("sh") is None, reason="нужен POSIX sh")
 
-ASSETS = {"station-runtime-armv7.tar.gz": b"runtime " * 4096, "station-core.tar.gz": b"core " * 2048,
-          "station-kws-armv7.tar.gz": b"kws " * 512}
+ASSETS = {"station-runtime-armv7.tar.gz": b"runtime " * 4096, "station-core.tar.gz": b"core " * 2048}
 
 #: Подставной curl: адрес → файл из каталога «релиза» по имени; ``-sIL`` — только код ответа.
 FAKE_CURL = r"""#!/bin/sh
@@ -169,7 +168,7 @@ def test_install_sends_assets_whose_sums_match(tmp_path, piped):
     done, sent = _install(tmp_path, piped=piped)
 
     assert done.returncode == 0, done.stdout + done.stderr
-    assert done.stdout.count("сумма сошлась") == 3
+    assert done.stdout.count("сумма сошлась") == len(ASSETS)
     for name, data in ASSETS.items():
         assert sent.count(data) == 1, name  # ассет дошёл до колонки целиком и один раз
     assert "готово" in done.stdout  # скрипт дошёл до последней строки
@@ -200,16 +199,16 @@ def test_install_goes_on_with_a_warning_when_the_release_has_no_sums(tmp_path):
     done, sent = _install(tmp_path, sums="none")
 
     assert done.returncode == 0, done.stdout + done.stderr
-    assert done.stdout.count("в релизе нет суммы (SHA256SUMS) — ставлю без сверки") == 3
+    assert done.stdout.count("в релизе нет суммы (SHA256SUMS) — ставлю без сверки") == len(ASSETS)
     assert all(sent.count(data) == 1 for data in ASSETS.values())
 
 
 @needs_posix
 def test_install_can_skip_the_check_and_dry_run_touches_nothing(tmp_path):
     done, sent = _install(tmp_path / "skip", sums="wrong", NO_VERIFY="1")
-    assert done.returncode == 0 and done.stdout.count("сумма не сверялась (NO_VERIFY=1)") == 3
+    assert done.returncode == 0 and done.stdout.count("сумма не сверялась (NO_VERIFY=1)") == len(ASSETS)
     assert all(sent.count(data) == 1 for data in ASSETS.values())
 
     dry, sent = _install(tmp_path / "dry", DRY_RUN="1")
     assert dry.returncode == 0 and sent == []
-    assert dry.stdout.count("[dry] curl -fsSL") == 3 and "сверка с SHA256SUMS" in dry.stdout
+    assert dry.stdout.count("[dry] curl -fsSL") == len(ASSETS) and "сверка с SHA256SUMS" in dry.stdout

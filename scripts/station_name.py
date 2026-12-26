@@ -1,0 +1,104 @@
+"""Звали ли колонку: имя в тексте облака и в самом звуке — его слышит своё ухо (``station_ear``).
+
+Облако пишет имя как попало: 25.12 «Игорёк» стал «Чеком», «Кошельком», «Серёгой» и «Горелком», и на каждую такую
+просьбу колонка промолчала — человек звал снова. Ухо слышит само слово, поэтому решают вместе (:func:`called`):
+
+* облако записало имя или почти имя — звали;
+* имя слышно (:data:`MAYBE`), а облако записало на его месте слово с тем же концом («Кошелёк, нарисуй…») — звали; это
+  слово и было именем, в просьбу оно не идёт;
+* имя слышно уверенно (:data:`SURE`), а в тексте его нет вовсе («Нарисуй…») — звали, текст остаётся целиком.
+"""
+from __future__ import annotations
+
+import audioop  # в 3.12 ещё есть (удалён в 3.13), как и в station_host
+import re
+from typing import Callable, Iterable
+
+RATE = 16000
+#: Как слова зовёт модель: имя и «стоп» (ещё она знает «громче» и «тише»).
+NAME, STOP = "igorek", "stop"
+#: Имя слышно наверняка; слышно; похоже на имя. Как часто ошибается каждое — ``training/kws/README.md``.
+SURE, HEARD, MAYBE = 0.95, 0.8, 0.5
+#: Имя ищется в начале фразы: запас до неё (``station_host.LEAD_S``) и две секунды её самой.
+HEAD_S = 3.2
+#: Пик (из 32768), тише которого имя без слов облака — шум комнаты. Замер 23.12 на записях ``10.1.1.13``: из 65 «имён»
+#: без слов тише 600 — 62; из 105 настоящих обращений — одно, и его разобрало облако.
+LOUD_PEAK = 600
+#: Чем кончается имя, каким его слышит облако: «Чек», «Кошелёк», «Серёг», «Горелок».
+ENDS_LIKE_NAME = re.compile(r"(?:е[кг]|ок|ик)$")
+
+
+def in_sound(heard: dict, wake_words: Iterable[str]) -> float:
+    """Насколько слышно имя. Модель выучила одного «Игорька»: колонку зовут иначе — её слух не считается."""
+    return heard.get(NAME, 0.0) if any(_plain(word).startswith("игор") for word in wake_words) else 0.0
+
+
+def loudest(heard: dict) -> str:
+    """Самое слышное слово — для лога: «igorek 0.97»."""
+    word = max(heard, key=heard.get, default="")
+    return f"{word} {heard[word]:.2f}" if word else ""
+
+
+def loud(pcm: bytes) -> bool:
+    """Начало фразы громче шума комнаты (:data:`LOUD_PEAK`): верить своему уху, когда облако слов не нашло."""
+    return audioop.max(pcm[: int(RATE * HEAD_S) * 2], 2) >= LOUD_PEAK
+
+
+def words_of(text: str) -> list:
+    return [w for w in (word.strip(",.!?;:«»\"'—–-").lower() for word in (text or "").split()) if w]
+
+
+def in_text(text: str, wake_words: Iterable[str]) -> str:
+    """Имя в тексте: ``start`` — первым словом, ``inside`` — где-то дальше, ``none`` — нет, ``empty`` — текста нет."""
+    words = words_of(text)
+    if not words:
+        return "empty"
+    wake = set(wake_words)
+    if words[0] in wake:
+        return "start"
+    return "inside" if set(words) & wake else "none"
+
+
+def called(text: str, wake_words: list, name: float, log: Callable[[str], None]) -> str:
+    """Фраза с именем впереди, если колонку звали; не звали — какой была. Решает код, а не модель диалога (ADR-0148).
+
+    ``name`` — насколько имя слышно (:func:`in_sound`). По созвучию: первое слово (или два слитно: «и горек») ближе к
+    имени, чем на одну правку, а если имя слышно — на две («Игорь» и «Егорка» сами по себе — обычные имена).
+    """
+    if in_text(text, wake_words) != "none":
+        return text
+    words = text.split()
+    clean = [_plain(word) for word in words[:2]]
+    forms = {_plain(word) for word in wake_words}
+    for count, tried in ((1, clean[0]), (2, "".join(clean))):
+        if count > len(clean) or len(tried) < 5:
+            continue
+        edits = min(_edits(tried, form) for form in forms)
+        if edits <= (1 if name < MAYBE else 2) and not (count == 2 and edits and name < MAYBE):
+            return _named(words, count, wake_words, f"по созвучию, правок {edits}", name, log)
+    if name >= MAYBE and ENDS_LIKE_NAME.search(clean[0]):
+        return _named(words, 1, wake_words, "по звуку и концу слова", name, log)
+    if name >= SURE:
+        return _named(words, 0, wake_words, "по звуку", name, log)
+    return text
+
+
+def _named(words: list, count: int, wake_words: list, why: str, name: float, log: Callable[[str], None]) -> str:
+    """Имя впереди вместо первых ``count`` слов — ими его записало облако."""
+    log(f"🔑 имя {why} ({name:.2f}): " + (f"вместо «{' '.join(words[:count])}»" if count else "в тексте его нет"))
+    return " ".join([f"{wake_words[0]},", *words[count:]])
+
+
+def _plain(word: str) -> str:
+    return word.strip(",.!?;:«»\"'—–-").lower().replace("ё", "е")
+
+
+def _edits(a: str, b: str) -> int:
+    """Расстояние правки (слова короткие — квадрат не страшен)."""
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]

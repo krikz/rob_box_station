@@ -198,7 +198,6 @@ class Reporter:
         return {
             "голос": os.environ.get("RBX_VOICE") or "по умолчанию",
             "громкость": os.environ.get("RBX_VOLUME", "—"),
-            "своя модель вейка решает": os.environ.get("RBX_KWS_DECIDE", "0"),
             "часовой пояс лога": os.environ.get("TZ") or "не задан",
         }
 

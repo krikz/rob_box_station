@@ -1,0 +1,115 @@
+"""Когда колонка начинает слушать фразу: на громкий голос — вместе с началом слова, на имя — и вполголоса.
+
+26.12, записи ``10.1.1.13``: голос хозяина — 150–300 RMS при пороге 150. Из 47 его обращений, сказанных на пятую часть
+тише, порог не заметил бы 13, а у четырёх из семи, которые облако не разобрало, начало записи срезано: «Чек», «Кошелёк».
+"""
+import array
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import station_host as sh  # noqa: E402
+
+ROOM, QUIET, LOUD = 25, 110, 300  # комната, голос вполголоса (порог — 150) и обычный
+
+
+class _Over(Exception):
+    """Запись кончилась, а фразы не было: настоящий микрофон ждал бы дальше."""
+
+
+class _Tape:
+    """Микрофон и ухо с одной ленты: куски ровной громкости; в куске «имя» ухо его слышит, как только оно сказано."""
+
+    def __init__(self, *parts) -> None:
+        self.frames, self.said, self.at = [], [], 0
+        for level, seconds, *name in ((ROOM, 4.0), *parts):  # порог опускается к шуму комнаты за секунды
+            self.frames += [level] * round(seconds / sh.FRAME_S)
+            self.said += [len(self.frames)] if name else []
+
+    def frame(self) -> bytes:
+        if self.at == len(self.frames):
+            raise _Over
+        self.at += 1
+        return array.array("h", [self.frames[self.at - 1]] * (sh.FRAME_IN // 2)).tobytes()
+
+    def hear(self, frame: bytes) -> dict:
+        return {"igorek": 0.97 if any(0 <= self.at - end < 10 for end in self.said) else 0.01}
+
+
+def _phrase(tape: _Tape, ear: bool = True, **more) -> tuple:
+    """Фраза и громкость её кадров; хвост тишины — тоже фраза."""
+    vad = sh.Vad(tape if ear else None, lambda heard: heard.get("igorek", 0.0), **more)
+    phrase = vad.utterance(tape)
+    sound = array.array("h", phrase.pcm)
+    return phrase, list(sound[::sh.FRAME_IN // 2])  # громкость ровная — хватит одного отсчёта на кадр
+
+
+def test_quiet_name_starts_a_phrase():
+    tape = _Tape((QUIET, 0.6, "имя"), (QUIET, 1.5), (ROOM, 2.0))
+    phrase, levels = _phrase(tape)
+    assert levels.count(QUIET) == 70  # всё сказанное: и имя, и просьба
+    assert phrase.named and phrase.heard["igorek"] == 0.97
+    assert levels[-1] == ROOM and levels.count(ROOM) < 60  # кончилась тишиной, а не лентой
+
+
+def test_quiet_talk_without_the_name_is_not_a_phrase():
+    with pytest.raises(_Over):
+        _phrase(_Tape((QUIET, 3.0), (ROOM, 2.0)))
+
+
+def test_quiet_answer_is_heard_when_the_station_waits_for_it():
+    """«Игорёк!» — «слушаю» — «Который час?», и то и другое вполголоса; так же «стоп» спросонья, пока звонит."""
+    phrase, levels = _phrase(_Tape((QUIET, 1.2), (ROOM, 2.0)), expects=lambda: True)
+    assert levels.count(QUIET) == 40 and not phrase.named
+    assert phrase.seconds == pytest.approx(1.2 + 0.8, abs=0.25)
+
+
+def test_station_without_an_ear_waits_for_a_loud_voice():
+    with pytest.raises(_Over):
+        _phrase(_Tape((QUIET, 0.6, "имя"), (QUIET, 1.5), (ROOM, 2.0)), ear=False)
+
+
+@pytest.mark.parametrize("ear", [True, False], ids=["с ухом", "без уха"])
+def test_quiet_beginning_of_a_word_is_not_lost(ear):
+    """Слово начато негромко: порог сработал на середине, а в записи оно целиком."""
+    phrase, levels = _phrase(_Tape((QUIET, 0.45), (LOUD, 1.0), (ROOM, 2.0)), ear)
+    assert levels.count(QUIET) == 15 and levels.count(LOUD) == 33
+    assert not phrase.named and phrase.seconds == pytest.approx(0.15 + 0.15 + 1.0 + 0.8, abs=0.2)  # запас — не её длина
+
+
+def test_person_sees_at_once_that_the_name_was_heard():
+    """Кольцо отвечает на имя, пока человек договаривает просьбу, и один раз за фразу."""
+    heard_at: list = []
+    tape = _Tape((LOUD, 0.6, "имя"), (LOUD, 2.0), (ROOM, 2.0))
+    phrase, _ = _phrase(tape, on_name=lambda: heard_at.append(tape.at))
+    assert heard_at == tape.said and phrase.named  # сразу, как сказано, — просьбе ещё две секунды
+
+
+def test_name_in_the_middle_of_a_talk_starts_the_phrase_anew():
+    """Телевизор говорит шестую секунду — и тут звучит имя: просьба — то, что с имени, а не всё подряд."""
+    phrase, levels = _phrase(_Tape((LOUD, 6.0), (LOUD, 0.6, "имя"), (LOUD, 1.5), (ROOM, 2.0)))
+    assert phrase.named and levels.count(LOUD) * sh.FRAME_S == pytest.approx(1.2 + 1.5, abs=0.1)
+
+
+def test_name_at_the_end_of_a_request_keeps_the_request():
+    """«Который час, Игорёк?» — просьба сказана до имени."""
+    phrase, levels = _phrase(_Tape((LOUD, 1.5), (LOUD, 0.6, "имя"), (ROOM, 2.0)))
+    assert phrase.named and levels.count(LOUD) == 70
+
+
+def test_one_name_is_one_phrase():
+    """Голое «Игорёк» кончилось тишиной, а ухо ещё помнит его хвост: второй фразы из него не выходит."""
+    tape = _Tape((LOUD, 0.6, "имя"), (ROOM, 3.0))
+    tape.hear = lambda frame: {"igorek": 0.97 if any(0 <= tape.at - end < 36 for end in tape.said) else 0.01}
+    vad = sh.Vad(tape, lambda heard: heard.get("igorek", 0.0))
+    assert vad.utterance(tape).named
+    with pytest.raises(_Over):
+        vad.utterance(tape)
+
+
+def test_name_after_the_beginning_does_not_vouch_for_the_first_word():
+    """Имя нашлось далеко от начала — первое слово фразы им не было: исправлять в тексте нечего."""
+    phrase, _ = _phrase(_Tape((LOUD, 3.0), (LOUD, 0.6, "имя"), (ROOM, 2.0)))
+    assert phrase.named and phrase.heard["igorek"] == 0.01

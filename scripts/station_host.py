@@ -20,6 +20,7 @@ import asyncio
 import audioop  # в 3.12 ещё есть (удалён в 3.13); numpy на колонке нет
 import collections
 import io
+import itertools
 import json
 import os
 import queue
@@ -30,6 +31,7 @@ import threading
 import time
 import wave
 from pathlib import Path
+from typing import NamedTuple
 
 BASE = Path(os.environ.get("RBX_BASE", "/data/opt/rbx"))
 CORE = BASE / "core"
@@ -68,8 +70,10 @@ for pkg in ("rob_box_core", "rob_box_dialog", "rob_box_dialog_host", "rob_box_ha
 
 import station_alarm  # noqa: E402  (таймеры, будильники и напоминания)
 import station_bell  # noqa: E402  (как они звонят)
-import station_kws  # noqa: E402  (живые примеры вейка и промахи облака)
+import station_ear  # noqa: E402  (своё ухо: имя и «стоп» без облака)
+import station_kws  # noqa: E402  (записи обращений — учить свою модель)
 import station_light  # noqa: E402  (лампа mylamp в домашней сети)
+import station_name  # noqa: E402  (звали ли колонку: имя в тексте и в звуке)
 import station_offline  # noqa: E402  (фразы заранее — звучат без сети)
 import station_song  # noqa: E402  (пение CHIMERA — тоже без сети)
 import station_stt  # noqa: E402  (STT: MiniMax → Яндекс, хедж)
@@ -90,6 +94,16 @@ WAKE_DEFAULT = ["игорёчек", "игоречек", "игорёша", "иг�
 WAKE_WORDS = [w.strip() for w in os.environ.get(
     "RBX_WAKE", ",".join(WAKE_DEFAULT)).split(",") if w.strip()]
 START_FRAMES, END_SILENCE_S, MIN_S, MAX_S = 5, 0.8, 0.7, 12.0
+#: Запас звука до фразы. Слово начинается раньше, чем наберутся пять громких кадров, а имя вполголоса ухо узнаёт, когда
+#: оно уже сказано. С запасом в 0,3 с у четырёх из семи обращений, которые облако не разобрало 25.12, начало срезано.
+LEAD_FRAMES = round(1.2 / FRAME_S)
+#: Имя — в последней секунде: столько слушает своё ухо.
+NAME_FRAMES = round(1.0 / FRAME_S)
+#: Столько после фразы ухо ещё слышит её конец. Фраза могла кончиться именем — второй раз на него не откликаемся.
+TAIL_FRAMES = round(0.36 / FRAME_S)
+#: Говорят дольше этого, а имени не было — это не просьба, а разговор или телевизор: прозвучало имя — фраза с него и
+#: начинается. Короче — «который час, Игорёк?»: имя бывает и в конце.
+TALK_S = 4.0
 TTS_FORMAT, TTS_RATE = "pcm_24000", 24000
 #: Потоковый синтез (SSE MiniMax): звук играет с первого куска, а не после всей фразы. 0 — целым куском (сравнение).
 TTS_STREAM = os.environ.get("RBX_TTS_STREAM", "1") != "0"
@@ -316,15 +330,30 @@ class Mic:
         self.proc = None
 
 
+class Phrase(NamedTuple):
+    """Фраза с микрофона: звук с запасом до начала; сколько она звучала сама; насколько слышны слова в её начале; звучало
+    ли имя хоть где-то."""
+
+    pcm: bytes
+    seconds: float
+    heard: dict
+    named: bool
+
+
 class Vad:
-    """Реплика по энергии: порог = шум × 4, не ниже 150; старт — 5 кадров из 10 выше порога, конец — 0,8 с тишины.
+    """Фраза с микрофона. Начинает её громкий голос — 5 кадров из 10 выше порога — или имя, которое услышало своё ухо:
+    вполголоса порога не достать. Кончают 0,8 с тишины.
 
-    Замер 07.11 (PDM Gain 0): шум 13–45 RMS, голос Шифу с метра — до ~200, свой динамик — 200–350."""
+    Порог = шум × 4, не ниже 150. Замер 07.11 (PDM Gain 0): шум 13–45 RMS, голос Шифу с метра — до ~200, свой динамик —
+    200–350. У фразы вполголоса он ниже: шум × 2, не ниже 60; он же и начинает фразу, если колонка её ждёт."""
 
-    def __init__(self) -> None:
+    def __init__(self, ear=None, name=lambda heard: 0.0, on_name=lambda: None, expects=lambda: False) -> None:
+        """``ear`` — своё ухо (``station_ear.Ear``), ``name`` — насколько имя слышно в его ответе, ``on_name`` — имя
+        прозвучало, человек ещё договаривает, ``expects`` — колонку уже позвали, или она спросила сама, или звонит."""
         self.noise = 300.0
         #: Жду, пока заговорят. Нет — человек говорит или его фразу ещё разбирают.
         self.idle = False
+        self.ear, self.name, self.on_name, self.expects = ear, name, on_name, expects
         self.dbg = os.environ.get("RBX_DEBUG") == "1"
         self.n, self.peak, self.t = 0, 0, time.time()
 
@@ -336,27 +365,50 @@ class Vad:
             log(f"vad: кадров {self.n}, пик {self.peak}, шум {self.noise:.0f}, порог {thr:.0f}, в реплике {inside}")
             self.n, self.peak, self.t = 0, 0, time.time()
 
-    def utterance(self, mic: Mic) -> bytes:
-        hits, pre, buf, silent = [], [], [], 0.0
+    def utterance(self, mic: Mic) -> Phrase:
+        frames: list = []  # запас до фразы, а с её начала — и она сама
+        told: list = []  # ответы своего уха: (сколько тогда было кадров, слова)
+        levels: list = []  # громкость последних кадров
+        start, loud, named, silent = 0, False, False, 0.0  # start — кадр, с которого фраза звучит; 0 — пока молчат
         self.idle = True
-        while True:
+        for passed in itertools.count():
             fr = mic.frame()
             rms = audioop.rms(fr, 2)
-            thr = max(150.0, self.noise * 4)
-            self._debug(rms, thr, bool(buf))
-            if not buf:
-                if rms < thr:
-                    self.noise = 0.98 * self.noise + 0.02 * rms
-                pre = (pre + [fr])[-10:]
-                hits = (hits + [rms > thr])[-10:]
-                if sum(hits) >= START_FRAMES:  # речь рваная: 5 кадров из 10 выше порога
-                    buf, self.idle = list(pre), False
+            thr, low = max(150.0, self.noise * 4), max(60.0, self.noise * 2)
+            self._debug(rms, thr, bool(start))
+            if not start and rms < thr:
+                self.noise = 0.98 * self.noise + 0.02 * rms
+            frames.append(fr)
+            levels = [*levels, rms][-LEAD_FRAMES:]
+            loud = loud or sum(level > thr for level in levels[-10:]) >= START_FRAMES  # речь рваная: 5 кадров из 10
+            awaited = not start and self.expects() and sum(level > low for level in levels[-10:]) >= START_FRAMES
+            words = self.ear.hear(fr) if self.ear else {}
+            if passed < TAIL_FRAMES:
+                words = {}
+            if words:
+                told.append((len(frames), words))
+            begin = min(10, len(frames)) if awaited or (loud and not start) else 0
+            if not named and self.name(words) >= station_name.HEARD:
+                named = True
+                self.on_name()
+                if not start or (len(frames) - start) * FRAME_S > TALK_S:
+                    begin = NAME_FRAMES
+                if not start:  # пока говорили вполголоса, это считалось шумом
+                    self.noise = min(self.noise, float(sorted(levels)[len(levels) // 5]))
+            if begin or not start:
+                cut = max(0, len(frames) - LEAD_FRAMES)
+                frames, told = frames[cut:], [(at - cut, heard) for at, heard in told if at > cut]
+            if begin:
+                start, silent, self.idle = max(1, len(frames) - begin), 0.0, False
                 continue
-            buf.append(fr)
-            silent = silent + FRAME_S if rms <= thr else 0.0
-            dur = len(buf) * FRAME_S
-            if (silent >= END_SILENCE_S and dur >= MIN_S) or dur >= MAX_S:
-                return b"".join(buf)
+            if not start:
+                continue
+            silent = silent + FRAME_S if rms <= (thr if loud else low) else 0.0
+            seconds = (len(frames) - start) * FRAME_S
+            if (silent >= END_SILENCE_S and seconds >= MIN_S) or seconds >= MAX_S:
+                head = [heard for at, heard in told if at * FRAME_S <= station_name.HEAD_S]
+                best = {word: max(heard[word] for heard in head) for word in (head[0] if head else ())}
+                return Phrase(b"".join(frames), seconds, best, named)
 
 
 def aplay_cmd(rate: int = TTS_RATE) -> list[str]:
@@ -757,100 +809,13 @@ IMPROV_START_S = 10.0
 TURN_TIMEOUT_S = float(os.environ.get("RBX_TURN_TIMEOUT_S", "45"))
 
 
-#: Своя модель ключевых слов (``training/kws``, программа на C ``kws_run``). Пока режим тени: считает каждую фразу
-#: параллельно с облачным STT и пишет ответ в лог — решение ещё за облаком (сравнить на живой речи, потом доверять).
-KWS_BIN = BASE / "kws" / "kws_run"
-KWS_MODEL = BASE / "kws" / "kws_model.bin"
-#: Своя модель решает вейк (а не только пишет в лог): ``RBX_KWS_DECIDE=1``. Читается при каждом ходе —
-#: можно включить в ``.env`` (страница его не перетирает) или в ``settings.json`` и перезапустить хост.
-#: Порог — ``RBX_KWS_THRESHOLD`` (дефолт 0,8; на живых замерах 0,6 даёт recall 90,2 % при ложных 0,8 %).
-KWS_WAKE_LABEL = "igorek"
-
-
-def kws_score(pcm: bytes) -> tuple:
-    """(метка, вероятность) лучшего окна первых 2 с фразы; нет модели или сбой — ``("", 0.0)``."""
-    if not (KWS_BIN.exists() and KWS_MODEL.exists()):
-        return "", 0.0
-    try:
-        out = subprocess.run([str(KWS_BIN), str(KWS_MODEL), "2.0", "0.1"], input=pcm[: RATE * 2 * 2],
-                             capture_output=True, timeout=5).stdout.decode().split()
-        return out[0], float(out[1])
-    except (OSError, subprocess.TimeoutExpired, IndexError, ValueError):
-        return "", 0.0
-
-
-def kws_wake(label: str, prob: float) -> bool:
-    """Своя модель услышала вейк с достаточной уверенностью и ей разрешено решать (``RBX_KWS_DECIDE=1``).
-
-    По умолчанию режим тени: модель считает и пишет ``🔑 kws`` в лог, решение остаётся за облачным STT.
-    """
-    if os.environ.get("RBX_KWS_DECIDE", "0").strip().lower() in ("0", "", "off", "false", "no"):
-        return False
-    try:
-        threshold = float(os.environ.get("RBX_KWS_THRESHOLD", "0.8"))
-    except ValueError:
-        threshold = 0.8
-    return label == KWS_WAKE_LABEL and prob >= threshold
-
-
-def kws_wake_text(text: str, label: str, prob: float) -> str:
-    """Модель услышала вейк, а STT его не разобрал — код подставляет вейк сам (ADR-0148: решает код).
-
-    Ядро считает фразу адресованной по тексту (``stand.wake``), поэтому без подстановки распознанный
-    «Горек, который час» остался бы ``no_wake``, хотя модель уверена, что это вейк.
-    """
-    words = [w.strip(",.!?").lower() for w in text.split()]
-    if not kws_wake(label, prob) or (words and words[0] in WAKE_WORDS) or set(words) & set(WAKE_WORDS):
-        return text
-    log(f"🔑 вейк по модели ({label} {prob:.2f}) — подставляю «{WAKE_WORDS[0]}»")
-    return f"{WAKE_WORDS[0]}, {text}"
-
-
-#: Своя модель уверена, что звучало имя, — кольцо «думаю» сразу после фразы, до ответа облака (0,4 с против 2–3 с):
-#: человек видит, что его услышали. Решения это не меняет — только показ.
-KWS_EARLY_P = float(os.environ.get("RBX_KWS_EARLY_P", "0.6"))
-#: Облако текста не дало, а модель слышит имя с такой уверенностью — «Слушаю.» и окно без вейка, даже в режиме тени.
-KWS_HEARD_P = float(os.environ.get("RBX_KWS_HEARD_P", "0.95"))
-#: …и только на фразу не длиннее (голое «Игорёк» — 1–2 с; 12 с — это шум или телевизор).
-KWS_HEARD_MAX_S = float(os.environ.get("RBX_KWS_HEARD_MAX_S", "3"))
-#: Облако молчит, а будильник звонит: своя модель знает «стоп» и имя. Порог — по дню 25.12 на ``10.1.1.13``: из 234
-#: чужих фраз за «стоп» не ниже него сошли три.
-KWS_BELL, KWS_BELL_P = ("stop", KWS_WAKE_LABEL), 0.8
-
-
-def _lev(a: str, b: str) -> int:
-    """Расстояние правки (слова короткие — квадрат не страшен)."""
-    prev = list(range(len(b) + 1))
-    for i, ca in enumerate(a, 1):
-        cur = [i]
-        for j, cb in enumerate(b, 1):
-            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
-        prev = cur
-    return prev[-1]
-
-
-def wake_fix(text: str, label: str = "", prob: float = 0.0) -> str:
-    """Имя, искажённое облаком, — всё равно имя: «Горек, который час» → «Игорёк, который час» (решает код, ADR-0148).
-
-    Первое слово (или два первых слитно: «и горек», «игорь ок») ближе к форме вейка, чем на 1 правку, — вейк;
-    своя модель слышит «Игорька» (≥ 0,5) — допуск 2. Иначе — как раньше: вейк по модели в режиме «решает модель».
-    09.11 Шифу: «приходится по многу раз звать Игорька» — каждое искажение облака было промахом.
-    """
-    words = text.split()
-    if not words or station_kws.wake_position(text, WAKE_WORDS) in ("start", "inside"):
-        return text
-    clean = [w.strip(",.!?;:«»\"'—–-").lower().replace("ё", "е") for w in words[:2]]
-    kws_yes = label == KWS_WAKE_LABEL and prob >= station_kws.MISS_KWS_P
-    forms = {w.replace("ё", "е") for w in WAKE_WORDS}
-    for n, cand in ((1, clean[0]), (2, "".join(clean))):
-        if n > len(clean) or len(cand) < 5:
-            continue
-        dist = min(_lev(cand, w) for w in forms)
-        if dist <= (2 if kws_yes else 1) and not (n == 2 and dist > 0 and not kws_yes):
-            log(f"🔑 вейк по созвучию: «{' '.join(words[:n])}» (правок {dist}"
-                + (f", kws {label} {prob:.2f}" if label else "") + f") → «{WAKE_WORDS[0]}»")
-            return f"{WAKE_WORDS[0]}, " + " ".join(words[n:])
-    return kws_wake_text(text, label, prob)
+#: Имя слышно — кольцо «думаю» сразу после фразы, а не через 1–3 с облака: человек видит, что его услышали. И запасной
+#: STT — наперегонки с первым: зовут, а не шумят.
+NAME_EARLY = 0.6
+#: Имя без слов облака — это «Игорёк» и всё, 1–2 с; фраза длиннее — шум или телевизор.
+NAME_ALONE_S = 3.0
+#: Облака нет, а будильник звонит: «стоп» и имя слышит своя модель.
+BELL_HEARD = 0.8
 
 
 def net_ok(host: str = "api.minimax.io", timeout: float = 1.5) -> bool:
@@ -1887,11 +1852,21 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
 
     chat, stand = make_stand(args)
     log("слушаю")
-    mic, vad = Mic(), Vad()
+    mic = Mic()
     ring = Ring(mic)
     ring.idle()
+    loop = asyncio.get_running_loop()
+
+    def on_name() -> None:
+        """Имя прозвучало — кольцо слушает сразу, а не после фразы: человек видит, что его услышали."""
+        if ring.state == "off":
+            ring.set("listen")
+
     live = LiveOut(stand, voice, mic, ring)
     buttons = Buttons(mic, ring, live)
+    vad = Vad(station_ear.Ear(BASE, log), name=lambda heard: station_name.in_sound(heard, WAKE_WORDS),
+              on_name=lambda: loop.call_soon_threadsafe(on_name),
+              expects=lambda: buttons.armed() or bool(getattr(live.alarms, "ringing", ())))
     bt = station_bt.BtMedia(log)
     asyncio.ensure_future(bt.ensure_alias())  # имя для телефонов слетает с перезагрузкой
 
@@ -1932,17 +1907,16 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         while True:
             if await fifo_phrase(fifo, buttons, live, updater, reporter, bt, mic, hfp, stand, chat):
                 continue  # фраза из fifo ушла в ту же ветку, что heard.text после STT (#5027)
-            pcm = await asyncio.to_thread(vad.utterance, mic)
+            pcm, seconds, own, named = await asyncio.to_thread(vad.utterance, mic)
             t1 = mic.heard_at  # конец фразы по записи: из очереди она читается позже, чем сказана
-            if own_click(t1 - len(pcm) / 2 / RATE, len(pcm) / 2 / RATE):
-                log(f"🔔 в микрофоне свой щелчок ({len(pcm) / 2 / RATE:.1f} с) — не фраза, в облако не идёт")
+            if own_click(t1 - seconds, seconds):
+                log(f"🔔 в микрофоне свой щелчок ({seconds:.1f} с) — не фраза, в облако не идёт")
                 continue
             live.begin(t1)
             asked = time.time()
             stt_task = asyncio.ensure_future(asyncio.to_thread(voice.hear, pcm))
-            label, prob = await asyncio.to_thread(kws_score, pcm)  # 0,4 с — раньше облака
-            named = label == KWS_WAKE_LABEL and station_kws.loud(pcm)  # за имя модель принимает и шум комнаты
-            early = named and prob >= KWS_EARLY_P
+            name, loud = station_name.in_sound(own, WAKE_WORDS), station_name.loud(pcm)
+            early = named or name >= NAME_EARLY
             if early and ring.state in ("off", "listen"):
                 ring.set("think")  # своя модель слышит имя: показать сразу, а не через 2–3 с облака
             ringing = bool(alarms and alarms.ringing)
@@ -1950,15 +1924,15 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             heard = await first_heard(stt_task, asyncio.ensure_future(
                 asyncio.to_thread(voice.stt.hear_one, sprint, pcm))) if sprint else await stt_task
             text, t2 = heard.text, time.time()
-            log(f"🎤 {len(pcm) / 2 / RATE:.1f} с → STT {heard.provider or heard.error} {t2 - asked:.2f} с: «{text}»"
-                + (f"  🔑 kws {label} {prob:.2f}" if label else ""))
+            log(f"🎤 {seconds:.1f} с → STT {heard.provider or heard.error} {t2 - asked:.2f} с: «{text}»"
+                + (f"  🔑 kws {station_name.loudest(own)}" if own else ""))
             armed = buttons.armed()
             if not heard.ok:  # сбой облака — не тишина: если звали колонку, сказать, что не так
-                if ringing and prob >= KWS_BELL_P and label in KWS_BELL and station_kws.loud(pcm):
-                    log(f"⏰ звонок остановлен голосом, без облака: {label} {prob:.2f}")
+                if ringing and loud and max(name, own.get(station_name.STOP, 0.0)) >= BELL_HEARD:
+                    log(f"⏰ звонок остановлен голосом, без облака: {station_name.loudest(own)}")
                     alarms.ringing = ()
                     live.earcon()
-                elif early or armed or (named and kws_wake(label, prob)):
+                elif (early and loud) or armed:
                     key = {"limited": "stt_limited"}.get(heard.error) or (
                         "stt_fail" if await asyncio.to_thread(net_ok) else "no_net")
                     await live.trouble(key)
@@ -1968,13 +1942,13 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                     await asyncio.sleep(3)  # все провайдеры в лимите — переждать, а не жечь квоту шумом
                 mic.flush()
                 continue
-            kws.observe(pcm, text, WAKE_WORDS, label, prob, heard.provider, now=t1)
+            kws.observe(pcm, text, WAKE_WORDS, name, heard.provider, now=t1)
             if not text:
                 # облако текста не дало, а своя модель слышит голое имя — коротко ответить и ждать фразу без вейка.
                 # Только на короткую фразу и не внутри уже открытого окна: 09.11 шум 12 с дал «igorek 0.97» →
                 # «Слушаю», а эхо этого «Слушаю» в открытом окне — снова «Слушаю», и так по кругу
-                short = len(pcm) / 2 / RATE <= KWS_HEARD_MAX_S
-                if not armed and short and named and (kws_wake(label, prob) or prob >= KWS_HEARD_P):
+                short = seconds <= NAME_ALONE_S
+                if not armed and short and loud and name >= station_name.SURE:
                     live.earcon()
                     live.say_offline("heard")
                     await live.drain()
@@ -1982,8 +1956,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 elif ring.state == "think":
                     ring.idle()
                 continue  # очередь не чистим: после своего «Слушаю» её очистила озвучка, после шума в ней — человек
-            text = wake_fix(text, label, prob)
-            if station_kws.wake_position(text, WAKE_WORDS) == "start":  # назвал человек, а не код — ниже
+            text = station_name.called(text, WAKE_WORDS, name, log)
+            if station_name.in_text(text, WAKE_WORDS) == "start":  # назвал человек, а не код — ниже
                 tries = kws.promote_misses(now=t1)
                 if tries:
                     log(f"🔑 вейк с {tries + 1}-й попытки: до этого {tries} фраз(ы) без имени — в kws_real/miss")

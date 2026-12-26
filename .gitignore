@@ -3,6 +3,8 @@ __pycache__/
 *.tar.gz
 *.raw
 training/kws/out/
+training/kws/data/
+training/kws/venv/
 dl_runtime/
 target/
 tools/chimera_live/engine/
