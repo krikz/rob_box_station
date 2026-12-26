@@ -18,6 +18,12 @@ def spelled(number: int, one: str = "один", two: str = "два") -> str:
     return " ".join([TENS[tens - 2]] * bool(tens) + [word] * bool(units or not tens))
 
 
+def quoted(said: str) -> str:
+    """Слова для журнала. Человек сказал их колонке, а журнал уходит с жалобой в открытый GitHub: всё, что в кавычках,
+    оттуда вырезают (``station_setup.mask_speech``)."""
+    return "«" + said.replace("«", "“").replace("»", "”") + "»"
+
+
 def plural(number: int, one: str, few: str, many: str) -> str:
     """Слово при числе: «21 градус», «22 градуса», «25 градусов»."""
     last, tens = abs(number) % 10, abs(number) % 100

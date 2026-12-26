@@ -306,6 +306,15 @@ def test_spoiled_book_is_a_new_book(home):
     assert home.restarted().do(station_light.Order("now", "")) == "На лампе — Огонь."
 
 
+def test_inscription_does_not_leave_with_a_complaint(home):
+    """Журнал уходит с жалобой в открытый GitHub, и слова человека вырезаются из него по кавычкам."""
+    from station_setup import mask_speech
+
+    assert home.do("text", "С днём рождения, Катя") == "На лампе надпись: С днём рождения, Катя."
+    assert home.log[-1].endswith("«На лампе надпись: С днём рождения, Катя.»")
+    assert mask_speech(home.log[-1]) == "💡 text: «…»"
+
+
 def test_no_room_for_the_book_is_not_a_reason_to_refuse(home):
     (home.base / "lamp.tmp").mkdir()
     assert home.do("color", "красный") == "Лампа горит красным."

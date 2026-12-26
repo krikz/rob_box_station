@@ -214,13 +214,15 @@ def test_handle_dials_found_contact_and_asks_on_ambiguity():
     async def attach():
         return True
 
-    hfp.attach = attach
+    hfp.attach, log = attach, []
+    hfp.log = log.append
     # «набери Кира» — и Кир, и Кира: колонка переспрашивает, а не звонит наугад
     assert "несколько" in asyncio.run(hfp.handle("набери Кира"))
     assert asyncio.run(hfp.handle("позвони Киру Петрову")) == "Звоню: Кир Петров."
     assert hfp.at.asked[-1] == "ATD+79161112233;"
     hfp.book = [("1", "Мама")]
     assert asyncio.run(hfp.handle("набери маму")) == "Звоню: Мама."
+    assert log == ["📞 набираю «Кир Петров»", "📞 набираю «Мама»"]  # в кавычках: в жалобу на GitHub имя не попадёт
     assert asyncio.run(hfp.handle("прими")) == ""
     assert asyncio.run(hfp.handle("расскажи анекдот")) is None
 

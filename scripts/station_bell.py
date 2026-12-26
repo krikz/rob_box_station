@@ -14,8 +14,9 @@ from array import array
 from pathlib import Path
 from typing import Awaitable, Callable, NamedTuple, Optional
 
-from station_alarm import Alarms, quoted
+from station_alarm import Alarms
 from station_offline import RATE, OfflinePhrases
+from station_words import quoted
 
 #: Как часто смотрим на часы.
 TICK_S = 0.5

@@ -581,7 +581,7 @@ class Hfp:
                 return f"Нашёл несколько: {names}. Скажи точнее."
             number, name = found[0]
             ok, _ = await self.at.ask(dial_string(number))
-            self.log(f"📞 набираю {name}")
+            self.log(f"📞 набираю «{name}»")  # в кавычках: с жалобой в GitHub имя не уйдёт
             return f"Звоню: {name}." if ok else "Телефон не дал набрать номер."
         except Exception as exc:  # noqa: BLE001 — сбой Bluetooth не роняет хост
             self.log(f"📞 звонок: {type(exc).__name__}: {exc}")

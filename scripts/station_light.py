@@ -21,7 +21,7 @@ from station_lamp import BRIGHTNESS_MAX, DARK, SLEEP_MAX_MIN, Lamp, LampError, f
 from station_lamp_ask import Order, asked
 from station_offline import PHRASES
 from station_when import MINUTE, span_words
-from station_words import alike, plural, words_of
+from station_words import alike, plural, quoted, words_of
 
 #: Ступени «ярче» и «темнее»: на глаз соседние отличаются одинаково.
 STEPS = (1, 2, 4, 8, 16, 32, 48, 64, BRIGHTNESS_MAX)
@@ -119,7 +119,7 @@ class Light:
             self.log(f"💡 {order.do}: {type(exc).__name__}: {exc}")
             lost = isinstance(exc, LampError) and exc.kind == "offline"
             return self._phrase("lamp_lost") if lost else "Лампа не послушалась. Попробуй ещё раз."
-        self.log(f"💡 {order.do}: {said}")
+        self.log(f"💡 {order.do}: {quoted(said)}")
         return said
 
     def answer(self, order: Order) -> str:
