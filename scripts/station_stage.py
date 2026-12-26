@@ -49,14 +49,15 @@ class Actor(NamedTuple):
 
     @property
     def alive(self) -> bool:
-        return any("o" in row for row in self.drawing.rows)
+        return self.drawing.alive
 
 
 class Stage:
     """Программа, которая собирается слой за слоем."""
 
-    def __init__(self, book: Path) -> None:
-        self.book = book
+    def __init__(self, book: Path, tempo: float = 1) -> None:
+        """``tempo`` — во сколько раз быстрее идёт всё, кроме надписи: её надо успеть прочесть."""
+        self.book, self.tempo = book, tempo
         self.sprites: dict = {"dot": lux.DOT}
         self.parts: list = []
         self.count = 0
@@ -64,6 +65,8 @@ class Stage:
     def layer(self, use: str, *lines: str, times: int = 1, step: int = 1) -> None:
         """Слой; ``times`` — столько раз, с ``k`` от нуля через ``step``."""
         body = lux.layer(f"part{len(self.parts)}", use, *lines)
+        if self.tempo != 1 and use != "words":
+            body = re.sub(r"\bt\b", f"(t * {self.tempo:g})", body)
         self.count += times
         self.parts.append(body if times == 1 else f"for k = 0; k < {times * step}; k = k + {step} {{\n{body}}}\n")
 
@@ -282,7 +285,7 @@ def _disco(stage: Stage, _speed: float, _right: bool, _light: str) -> int:
 
 def _castle(stage: Stage, speed: float, right: bool, _light: str) -> int:
     castle = stage.cast(stage.prop("castle", 14))
-    stage.layer(castle, passing("k * 16 + 8", speed * 0.4, right), "y = 0", "alpha = 0.35", "z = -9", times=2)
+    stage.layer(castle, passing("k * 16 + 8", speed * 0.4, right), "y = 0", "alpha = 0.2", "z = -9", times=2)
     return _grass(stage, speed, right)
 
 

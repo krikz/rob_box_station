@@ -4,7 +4,8 @@
 Рисунки — Fluent Emoji Flat (Microsoft, лицензия MIT), пакет ``@iconify-json/fluent-emoji-flat``: ``icons.json`` и
 ``chars.json``. Каждый переведён в точки в четырёх размерах: от крошки до рисунка во всю лампу. Чего там нет — флаги
 стран — эмодзи SerenityOS: рисованы от руки, 10 точек в высоту, лицензия BSD-2-Clause (каталог ``Base/res/emoji`` из
-https://github.com/SerenityOS/serenity). Кого эмодзи не удались, нарисованы здесь же (:data:`DRAWN`). Русские имена —
+https://github.com/SerenityOS/serenity). Те, кого просят чаще всего, нарисованы от руки: ``lamp_drawn.txt`` рядом, у них
+есть и второй кадр — шаг или взмах крыльев. Русские имена —
 Unicode CLDR (``common`` из https://github.com/unicode-org/cldr, release-46), порядок и группы —
 https://unicode.org/Public/emoji/16.0/emoji-test.txt; лицензия обоих — Unicode-3.0.
 
@@ -12,8 +13,9 @@ https://unicode.org/Public/emoji/16.0/emoji-test.txt; лицензия обои�
         assets/lamp/figures.txt
 
 Строка набора: ``dragon|дракон,огнедышащий|0a8c1e ffd200|..AA../.AoBA.|0a8c1e|...`` — имя для модели, имена для
-человека, цвета A, B, … и ряды точек самого мелкого рисунка, потом то же для тех, что крупнее. ``.`` — пусто, ``o`` —
-глаз: он тёмный и умеет закрываться, ``x`` — прорезь: рот, окно. Нужны numpy, Pillow и resvg-py; колонке — нет.
+человека, цвета A, B, … и ряды точек самого мелкого рисунка (после ``~`` — его второго кадра), потом то же для тех, что
+крупнее. ``.`` — пусто, ``o`` — глаз: он тёмный и умеет закрываться, ``x`` — прорезь: рот, окно. Нужны numpy, Pillow и
+resvg-py; колонке — нет.
 """
 from __future__ import annotations
 
@@ -30,6 +32,7 @@ from typing import Optional
 
 from PIL import Image
 
+from lamp_own import own_figures
 from lamp_pixels import Dots, traced
 
 #: Группы, которых лампе не нужно: буквы и цифры в рамках (есть надписи), кнопки, знаки в аэропорту, причёски.
@@ -65,7 +68,7 @@ NAMES = {
     "🎅": "Дед Мороз", "🦸": "супергерой", "🧙": "волшебник, маг",
     "🧑‍🚀": "космонавт, астронавт", "🎩": "шляпа, цилиндр", "👒": "шляпка", "🎒": "рюкзак, портфель",
     "💎": "алмаз, бриллиант", "⚔": "меч, мечи", "📖": "книга, книжка", "🎹": "пианино", "🔔": "колокольчик, колокол",
-    "🖱": "компьютерная мышь", "🏴‍☠": "пиратский флаг, пират", "🇷🇺": "флаг России, российский флаг, русский флаг",
+    "🖱": "компьютерная мышь", "🏴‍☠": "пиратский флаг", "🇷🇺": "флаг России, российский флаг, русский флаг",
     "🇺🇸": "флаг США, американский флаг, флаг Америки",
     "👽": "инопланетянин, пришелец", "🛸": "летающая тарелка, НЛО", "🥔": "картошка",
     "☕": "кофе, чашка кофе", "🍵": "чай, чашка чая", "🍺": "пиво", "🍷": "вино", "🥛": "молоко", "🥩": "мясо",
@@ -85,7 +88,11 @@ NAMES = {
     "🏄": "сёрфер, сёрфингист", "🏊": "пловец", "🚴": "велосипедист", "🕺": "танцор", "💃": "танцовщица",
     "🧗": "альпинист, скалолаз", "🏋": "штангист", "🤸": "акробат, гимнаст", "🤹": "жонглёр",
     "🤺": "фехтовальщик, мушкетёр", "🪗": "аккордеон, баян, гармошка",
+    "👦": "мальчик", "👧": "девочка", "👩": "женщина, мама, тётя", "👨": "мужчина, папа, дядя",
+    "👵": "бабушка", "👴": "дедушка", "👶": "малыш, младенец, ребёнок",
 }
+#: У меня от руки: эмодзи и свои герои, которых среди эмодзи нет.
+OWN = Path(__file__).with_name("lamp_drawn.txt")
 #: Слова CLDR, по которым фигурку не попросят: «легковой», «смеяться», «под».
 IDLE = re.compile("(?:ый|ий|ой|ая|яя|ое|ее|ые|ие|ться|[аеиоуыязс]ть|ти)$")
 IDLE_WORDS = set("под без так что три сто чуть-чуть ночью вечером утром замке ведьма рыцарь пол поле поло "
@@ -104,157 +111,6 @@ ALIVE = ("animal", "face", "cat-face", "monkey-face", "person")
 
 #: Кто в наборе смотрит вправо. На лампе влево смотрят все, а повернуть умеет колонка.
 RIGHTWARDS = set("🚀✈🛩")
-
-#: Эмодзи, которых в точках не узнать, нарисованы здесь: мелко и крупно, ``o`` — глаз.
-DRAWN = {
-    "🏂": ({"R": "ff140a", "B": "005aff", "S": "ff964b", "Y": "ffaa00", "W": "a5aab9", "G": "28c83c"}, """
-.RRR..
-.SoSRY
-.SSSY.
-SBBBS.
-.WWW..
-GGGGGG
-""", """
-..RRR....
-.RRRRR...
-.SoSoR.YY
-..SSSYYY.
-.BBBBB...
-SBBBBBBS.
-..WWWW...
-.WW..WW..
-GGGGGGGGG
-""", """
-...RRRR....
-..RRRRRR...
-..SoSoSR.YY
-..SSSSS.YYY
-...SSSYYYY.
-.BBBBBBBB..
-SS.BBBBB.SS
-...BBBBB...
-...WWWWW...
-.GWWW.WWWG.
-GGGGGGGGGGG
-""", """
-....RRRRR.....
-...RRRRRRR....
-...RRRRRRRR...
-...SoSSoSRR.YY
-...SSSSSSS.YYY
-....SSSSSYYYY.
-..BBBBBBBYY...
-.BBBBBBBBBBB..
-SS.BBBBBBB.BSS
-...BBBBBBB....
-...WWWWWWW....
-..WWW..WWWW...
-.GWW.....WWGG.
-GGGGGGGGGGGGGG
-"""),
-    "⛷": ({"R": "ff140a", "B": "005aff", "S": "ff964b", "Y": "ffaa00", "W": "a5aab9", "P": "5a5f6e"}, """
-.BBB...
-.SoB..P
-.RRR.P.
-SRRRSP.
-.WWWP..
-YYYYYYY
-""", """
-..BBB.....
-.BBBBB....
-.SoSB....P
-..SSS...P.
-SRRRRRRSP.
-..RRRR.P..
-..WWWWP...
-.WW..WWP..
-YYYYYYYYYY
-""", """
-...BBBB....
-..BBBBBB...
-..SoSSBB...
-..SSSS....P
-.RRRRR...P.
-SRRRRRR.P..
-S.RRRRSSP..
-..RRRR.P...
-..WWWWP....
-YWWW.WW....
-.YYYYYYYYYY
-""", """
-.....BBBB.....
-....BBBBBB....
-....SoSSBB....
-....SSSSS....P
-...RRRRRR...P.
-..RRRRRRRR.P..
-SSRRRRRRSSP...
-...RRRRR.P....
-...RRRRRP.....
-...WWWWP......
-..WWWWW.......
-.WWW.WWW......
-YWW..YWWYYYY..
-.YYYYYYYYYYYYY
-"""),
-    "🛹": ({"P": "ff28aa", "W": "a5aab9"}, """
-P.....P
-.PPPPP.
-.W...W.
-""", """
-P........P
-.PPPPPPPP.
-..W....W..
-""", """
-PP........PP
-.PPPPPPPPPP.
-..WW....WW..
-""", """
-PP..........PP
-.PPPPPPPPPPPP.
-..WW......WW..
-"""),
-    "🦈": ({"B": "3c6ebe", "D": "1e3c82", "W": "a5aab9", "R": "ff140a"}, """
-...B...
-.BBBB.B
-BoBBBBB
-WRRBBB.
-.WWW.BB
-""", """
-....BB....
-..BBBB...B
-.BBBBBB.BB
-BoBBBBBBB.
-WRRBBBBBB.
-.WWWWW..BB
-...WW....B
-""", """
-.....BB.....
-....BBB....B
-..BBBBBB..BB
-.BBBBBBBB.BB
-BoBBBDBBBBB.
-BBBBDBDBBBB.
-WWRRRBBBB.BB
-.WWWWWWB...B
-...WWW......
-....WB......
-""", """
-.......B......
-......BB......
-.....BBB.....B
-...BBBBBB...BB
-..BBBBBBBB.BB.
-.BBBBBBBBBBBB.
-BBoBBBDBBBBBB.
-BBBBBDBDBBBBB.
-WWRRRRBBBBB.BB
-.WWWWWWWBB...B
-...WWWWW......
-.....WBB......
-......BB......
-"""),
-}
 
 GAMMA = 1.8        #: у светодиодов её нет: цвет с экрана компьютера на лампе вышел бы блёклым
 DARK = 60          #: темнее — чёрный контур
@@ -344,18 +200,8 @@ def vectors(pack: Path) -> dict:
     return found
 
 
-def ours(mark: str) -> list:
-    """Рисунки из :data:`DRAWN`, от мелкого к крупному."""
-    paints, *arts = DRAWN[mark]
-    letters = {letter: chr(65 + place) for place, letter in enumerate(paints)}
-    return [Dots([tuple(bytes.fromhex(paint)) for paint in paints.values()],
-                 ["".join(letters.get(dot, dot) for dot in row) for row in art.split()]) for art in arts]
-
-
 def drawings(mark: str, group: str, trace: str, hand: Optional[Path]) -> list:
     """Рисунки знака точками, от мелкого к крупному; сделанный от руки — один. Не вышло ни одного — пусто."""
-    if mark in DRAWN:
-        return ours(mark)
     if trace:
         made = traced(trace, SIZES, alive=group.startswith(ALIVE))
         if mark in RIGHTWARDS:
@@ -379,12 +225,17 @@ def slug_of(mark: str, english: str) -> str:
 
 def figures(pack: Path, emoji: Path, cldr: Path, emoji_test: Path) -> list:
     russian, english = notes(cldr, "ru"), notes(cldr, "en")
+    ours = own_figures(OWN)
+    made_by_us = {mark.replace("\ufe0f", ""): figure.dots for figure in ours if not figure.names
+                  for mark in figure.marks}
     hands = {mark_of(re.findall(r"U\+([0-9A-Fa-f]+)", path.stem)): path for path in sorted(emoji.glob("*.png"))}
     traces, group_of = vectors(pack), groups(emoji_test)
     marks = [mark for mark, group in group_of.items()
              if (mark in traces or mark in hands) and russian.get(mark, [""])[0]
              and group not in SKIPPED_GROUPS and mark not in SKIPPED
              and ("\u200d" not in mark or mark in JOINED) and not re.search("[\U0001F3FB-\U0001F3FF]", mark)]
+    if set(made_by_us) - set(marks):
+        raise SystemExit(f"{OWN.name}: нет таких эмодзи: {set(made_by_us) - set(marks)}")
     at_home = {mark: names.split(", ") for mark, names in NAMES.items()}
     owner = {name.lower(): mark for mark, own in at_home.items() for name in own}
 
@@ -395,26 +246,34 @@ def figures(pack: Path, emoji: Path, cldr: Path, emoji_test: Path) -> list:
     names = {mark: list(dict.fromkeys(at_home.get(mark, []) + [tts for tts in [called(russian[mark][0])]
                                                                if owner.get(tts.lower(), mark) == mark]))
              for mark in marks}
-    known = {name.lower() for own in names.values() for name in own}
+    known = {name.lower() for own in (*names.values(), *(figure.names for figure in ours)) for name in own}
     words = {mark: [word.strip() for word in russian[mark][1].split("|") if len(word.strip()) > 2 and "," not in word
                     and (" " in word.strip() or not (IDLE.search(word.strip()) or word.strip() in IDLE_WORDS | DOES))]
              for mark in marks}
     owners = Counter(word.lower() for own in words.values() for word in set(own))
+    rest = [mark for mark in marks if mark not in made_by_us]
     with ProcessPoolExecutor() as crew:
-        drawn = crew.map(drawings, marks, [group_of[mark] for mark in marks], [traces.get(mark, "") for mark in marks],
-                         [hands.get(mark) for mark in marks], chunksize=16)
-        drawn = dict(zip(marks, drawn))
-    lines = []
+        drawn = crew.map(drawings, rest, [group_of[mark] for mark in rest], [traces.get(mark, "") for mark in rest],
+                         [hands.get(mark) for mark in rest], chunksize=16)
+        drawn = {**dict(zip(rest, drawn)), **made_by_us}
+    lines = [line_of(figure.marks[0], figure.names, figure.dots) for figure in ours if figure.names]
     for mark in marks:
         made = drawn[mark]
         if not made or not names[mark]:
             continue
         # Слово, которое есть у одной фигурки, — ещё одно её имя: «сакура» — это цветок вишни
         own = [word for word in words[mark] if owners[word.lower()] == 1 and word.lower() not in known]
-        lines.append("|".join((slug_of(mark, english[mark][0]), ",".join([*names[mark], *own]), *(
-            part for dots in made for part in (" ".join(bytes(paint).hex() for paint in dots.colours),
-                                               "/".join(dots.rows))))))
+        lines.append(line_of(slug_of(mark, english[mark][0]), [*names[mark], *own], made))
     return lines
+
+
+def line_of(slug: str, names: list, made: list) -> str:
+    """Строка набора."""
+    parts = [slug, ",".join(names)]
+    for dots in made:
+        parts.append(" ".join(bytes(paint).hex() for paint in dots.colours))
+        parts.append("~".join("/".join(rows) for rows in (dots.rows, dots.step) if rows))
+    return "|".join(parts)
 
 
 def main() -> int:

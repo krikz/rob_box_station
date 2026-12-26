@@ -75,7 +75,7 @@ def ticker(text: str) -> str:
     if len(line) <= ROUND:
         big = 2 if len(line) <= ROUND // 2 else 1
         return line and head + f'text words "{line}"\n' + layer("words", "words", _INK, "x = -t * 6",
-                                                                 f"y = {8 - 3 * big}", f"scale = {big}")
+                                                                f"y = {8 - 3 * big}", f"scale = {big}")
     # Лампа круглая: целиком длинная строка налезла бы сама на себя. Буквы идут по одной и видны только на круге
     letters = {sign: f"sign{number}" for number, sign in enumerate(sorted(set(line) - {" "}))}
     around = 4 * len(line) + 32
@@ -84,7 +84,7 @@ def ticker(text: str) -> str:
         if sign != " ":
             where = f"32 + {4 * place} - fmod(t * 7, {around})"
             parts.append(layer(f"at{place}", letters[sign], _INK, f"x = {where}", "y = 5",
-                                f"visible = step(0, {where}) * step({where}, 28)"))
+                               f"visible = step(0, {where}) * step({where}, 28)"))
     return head + "".join(parts)
 
 
@@ -173,10 +173,16 @@ def keep_picture(folder: Path, name: str, asked: str, source: str) -> None:
 
 
 class Drawing(NamedTuple):
-    """Рисунок точками: цвета букв A, B, … и ряды. ``.`` — пусто, ``o`` — глаз, ``x`` — прорезь: рот, окно."""
+    """Рисунок точками: цвета букв A, B, … и ряды. ``.`` — пусто, ``o`` — глаз, ``x`` — прорезь: рот, окно. ``step`` —
+    ряды второго кадра: шаг, взмах крыльев, оборот колёс; бывает он не у всех."""
 
     colours: list
     rows: list
+    step: list = []
+
+    @property
+    def alive(self) -> bool:
+        return any("o" in row for row in self.rows)
 
 
 class Figure(NamedTuple):
@@ -189,8 +195,8 @@ class Figure(NamedTuple):
 
     @property
     def small(self) -> Drawing:
-        """Для сценки: двое таких умещаются с одной стороны лампы."""
-        return self.sizes[1 if len(self.sizes) > 2 else 0]
+        """Для сценки: рядом с ним ещё хватает места на дорогу, волны и луну."""
+        return fitting(self, 12, 10)
 
     @property
     def big(self) -> Drawing:
@@ -200,7 +206,8 @@ class Figure(NamedTuple):
 def _figure(line: str) -> Figure:
     slug, names, *drawings = line.rstrip("\n").split("|")
     return Figure(slug, names.split(","), [
-        Drawing([tuple(bytes.fromhex(colour)) for colour in colours.split()], rows.split("/"))
+        Drawing([tuple(bytes.fromhex(colour)) for colour in colours.split()], *(
+            frame.split("/") for frame in rows.split("~")))
         for colours, rows in zip(drawings[::2], drawings[1::2])])
 
 
@@ -296,6 +303,11 @@ _LAYER = re.compile(r"\blayer\s+\w+\s*\{[^}]*\}")
 BLINK = "frame = step(0.95, fract(t * 0.23))"
 
 
+def stepping(drawing: Drawing, pace: float) -> str:
+    """Строка слоя: герой шагает или машет крыльями, ``pace`` раз в секунду."""
+    return f"frame = {1 + drawing.alive} * step(0.5, fract(t * {pace:g}))"
+
+
 def _repainted(drawing: Drawing, paint: Colour) -> Drawing:
     """Та же фигурка другого цвета: меняется тот, которого в ней больше всего, с его оттенками. Синему трактору колёса и
     стёкла остаются прежние."""
@@ -354,7 +366,7 @@ def smaller(drawing: Drawing) -> Drawing:
         return drawing
     left = min(len(row) - len(row.lstrip(".")) for row in rows)
     right = max(len(row.rstrip(".")) for row in rows)
-    return drawing._replace(rows=[row[left:right] for row in rows])
+    return drawing._replace(rows=[row[left:right] for row in rows], step=[])
 
 
 def shine(drawing: Drawing, paint: str = "") -> str:
@@ -380,18 +392,25 @@ def _closed(rows: list) -> list:
 def declared(name: str, drawing: Drawing, right: bool = False, paint: str = "") -> str:
     """Палитра и рисунок фигурки на языке лампы. ``right`` — лицом вправо: нарисованы все лицом влево."""
     drawing = _repainted(drawing, PAINTS[paint]) if paint else drawing
-    rows = _rimmed([row[::-1] for row in drawing.rows] if right else drawing.rows)
+
+    def turned(rows: list) -> list:
+        return _rimmed([row[::-1] for row in rows] if right else rows)
+
+    def bitmap(rows: list) -> str:
+        return '  bitmap """\n' + "".join(f"  {row}\n" for row in rows) + '  """\n'
+
+    still = turned(drawing.rows)
+    frames = [("open", still)]
+    if drawing.alive:
+        frames.append(("shut", _closed(still)))
+    if drawing.step:
+        frames.append(("move", turned(drawing.step)))
     colours = [(chr(65 + place), colour) for place, colour in enumerate(drawing.colours)]
-    colours += [(dot, (0, 0, 0)) for dot in "ox" if any(dot in row for row in rows)]
+    colours += [(dot, (0, 0, 0)) for dot in "ox" if any(dot in row for _, rows in frames for row in rows)]
     palette = "".join(f"  {letter} = rgb({red}, {green}, {blue})\n" for letter, (red, green, blue) in colours)
-
-    def bitmap(dots: list) -> str:
-        return 'bitmap """\n' + "".join(f"  {row}\n" for row in dots) + '  """\n'
-
-    drawn = bitmap(rows)
-    if any("o" in row for row in rows):
-        drawn = f"frame open {{\n  {drawn}  }}\n  frame shut {{\n  {bitmap(_closed(rows))}  }}\n"
-    return f"palette {name} {{\n{palette}}}\nsprite {name} palette {name} {{\n  {drawn}}}\n"
+    drawn = bitmap(still) if len(frames) == 1 else "".join(
+        f"  frame {word} {{\n{bitmap(rows)}  }}\n" for word, rows in frames)
+    return f"palette {name} {{\n{palette}}}\nsprite {name} palette {name} {{\n{drawn}}}\n"
 
 
 def _ways(size: str, rest: str) -> Iterator[tuple]:
@@ -448,17 +467,17 @@ def figure_show(figure: Figure) -> str:
     middle = 16 // copies
     left, top = middle - width / 2, max(0.0, (16 - height) / 2)
     sway = min(0.8, top) if top else 0
-    alive = f"\n  {BLINK}" if "o" in dots else ""
+    look = [stepping(drawing, 2)] if drawing.step else [BLINK] if drawing.alive else []
     return (f'effect "figure"\n\n{NO_CLOCK}\n' + declared(name, drawing) + _DOT.format(name="dot")
             + layer("glow", "dot", "scale = 32", f"color rgb({glow})", "z = -2",
-                     f"alpha = clamp(0.2 + 0.4 * cos((x - {middle} + t * 1.5) / 16 * pi * {copies})"
-                     " + 0.3 * noise(nx * 6, ny * 3, t * 0.4), 0, 1)")
+                    f"alpha = clamp(0.2 + 0.4 * cos((x - {middle} + t * 1.5) / 16 * pi * {copies})"
+                    " + 0.3 * noise(nx * 6, ny * 3, t * 0.4), 0, 1)")
             + "for k = 0; k < 8; k = k + 1 {\n"
             + layer("spark", "dot", "x = fmod(k * 13 + 5, 32)", "y = fmod(k * 7 + 2, 16)", f"color rgb({spark})",
-                     "alpha = pow(max(0, sin(t * 1.3 + k * 2.1)), 6)", "z = -1")
+                    "alpha = pow(max(0, sin(t * 1.3 + k * 2.1)), 6)", "z = -1")
             + f"}}\nfor k = 0; k < {copies}; k = k + 1 {{\n"
-            + layer("figure", name + alive, f"x = {left:g} + k * 16 - t * 1.5",
-                     f"y = {top:g} + sin(t * 1.6 + k * 2) * {sway:g}")
+            + layer("figure", name, *look, f"x = {left:g} + k * 16 - t * 1.5",
+                    f"y = {top:g} + sin(t * 1.6 + k * 2) * {sway:g}")
             + "}\n")
 
 

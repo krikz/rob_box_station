@@ -24,6 +24,24 @@ sprite disc {
   """
 }
 
+palette boat {
+  W = rgb(165, 170, 185)
+  R = rgb(255, 40, 0)
+  H = rgb(170, 70, 10)
+}
+
+sprite boat palette boat {
+  bitmap """
+  ...W...
+  ..WWR..
+  .WWWRR.
+  WWWWRRR
+  ...H...
+  HHHHHHH
+  .HHHHH.
+  """
+}
+
 layer sky {
   use dot
   scale = 32
@@ -60,9 +78,9 @@ layer path {
 
 for k = 0; k < 32; k = k + 16 {
   layer boat {
-    use fig_sailboat
-    x = k + 0.5 + sin(t * 0.4)
-    y = 4 + 0.7 * sin(t * 1.4)
+    use boat
+    x = k + 0.5 + 0.5 * sin(t * 0.4)
+    y = 5 + 0.7 * sin(t * 1.4)
     smooth = 1
     z = 3
   }

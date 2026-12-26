@@ -20,13 +20,13 @@ DIRECTOR = (KIT / "director.txt").read_text(encoding="utf-8")
 ROBOT = {"paints": {"R": "ff2000", "W": "#a8aab8"}, "rows": [".RRR.", "RoRoR", "RRRRR", ".W.W."]}
 
 #: Что умеет язык лампы: docs/LUX.md прошивки mylamp.
-WORDS = set("t x y nx ny pi k sin cos abs min max clamp mix smoothstep floor fract sqrt pow fmod step tri noise dist if "
-            "rgb hsv".split())
+WORDS = set("t x y nx ny pi k sin cos abs min max clamp mix smoothstep floor fract sqrt pow fmod step tri noise dist "
+            "if rgb hsv".split())
 KEYS = set("use color x y scale rotation alpha smooth blend z frame visible enabled fade".split())
 
 
 def _checked(program: str) -> str:
-    """Программа, к которой у лампы не будет вопросов: всё, что нужно слоям, нарисовано, скобки закрыты, чужих слов нет."""
+    """Программа, к которой у лампы не будет вопросов: рисунки на месте, скобки закрыты, чужих слов нет."""
     assert program.count("(") == program.count(")") and program.count("{") == program.count("}")
     assert re.match(r'effect "[^"\n]+"\n', program)
     drawn = set(re.findall(r"^\s*(?:sprite|text) (\w+)", program, re.M))
@@ -137,6 +137,62 @@ def test_two_stand_side_by_side(look, first):
     assert left[0] + 1 >= 0 and right[0] + right[2] - 1 <= stage.WIDE
 
 
+@pytest.mark.parametrize("hero, mate", list(itertools.combinations(
+    ("кошка", "собака", "волк", "заяц", "медведь", "девочка", "Дед Мороз", "Снегурочка", "робот", "рыцарь"), 2)))
+def test_any_two_are_seen_from_one_side(hero, mate):
+    """Оба целиком, и между ними — чёрная полоска."""
+    boxes = _boxes(_played(who=hero, second=mate, look="right"))
+    left, right = boxes["hero"], boxes["second"]
+    assert left[0] + 1 >= 0 and left[0] + left[2] - 1 < right[0] + 1 and right[0] + right[2] - 1 <= stage.WIDE
+    assert left[1] + left[3] == right[1] + right[3]  # стоят на одной земле
+
+
+def _frames(program: str, name: str) -> list:
+    """Какие рисунки показывает тот, кто на сцене."""
+    return re.findall(rf"use {name}\n(?:  .*\n)*?  frame = (.*)", program)
+
+
+def test_who_walks_moves_its_legs():
+    blink = lux.BLINK.partition("= ")[2]
+    assert _frames(_played(who="кошка", does="walk"), "hero") == ["2 * step(0.5, fract(t * 1.6))"]
+    assert _frames(_played(who="кошка"), "hero") == [blink]
+    assert _frames(_played(who="кошка", does="sleep"), "hero") == ["1"]
+    skates = _played(who="кошка", does="ride", second="машина", where="on")  # едет машина, а кошка сидит
+    assert _frames(skates, "hero") == [blink] and _frames(skates, "second") == ["1 * step(0.5, fract(t * 4))"]
+
+
+def test_what_lives_without_moving():
+    """Пламя свечи дрожит всегда, а колёса у стоящей машины не крутятся."""
+    assert _frames(_played(who="свеча"), "hero") == ["1 * step(0.5, fract(t * 2))"]
+    assert _frames(_played(who="машина"), "hero") == []
+    assert _frames(_played(who="машина", does="ride"), "hero") == ["1 * step(0.5, fract(t * 4))"]
+
+
+@pytest.mark.parametrize("sheet", [
+    {}, {"does": "ride", "second": "санки", "where": "on", "place": "snow"}, {"place": "snow", "does": "walk"},
+    {"second": "Снегурочка", "place": "snow"}, {"place": "space"}, {"does": "dance", "place": "disco"}])
+@pytest.mark.parametrize("look", ["left", "right"])
+def test_moon_is_not_hidden_behind_the_hero(sheet, look):
+    """26.12: «добавь луну» — и её закрыл мешок Деда Мороза."""
+    program = _played(who="Дед Мороз", sky="moon", look=look, **sheet)
+    boxes = _boxes(program)
+    moon = next(box for name, box in boxes.items() if name.startswith("prop_crescent_moon"))
+    lowest = min(top for name, (_, top, *_) in boxes.items() if name in ("hero", "second"))
+    assert moon[1] == 0 and lowest >= 3
+
+
+def test_faster_and_slower():
+    usual, fast, slow = (_played(who="машина", does="ride", place="road", text="ура", **more)
+                         for more in ({}, {"speed": "fast"}, {"speed": "slow"}))
+    assert "fract((t * 1.8) * 4)" in fast and "fract((t * 0.5) * 4)" in slow and "fract(t * 4)" in usual
+    assert re.search(r"use words\n.*?\n}", fast, re.S)[0] == re.search(r"use words\n.*?\n}", usual, re.S)[0]
+
+
+def test_the_living_turn_round_and_things_spin():
+    dancer, ball = (_played(who=who, does="spin") for who in ("балерина", "мяч"))
+    assert "rotation" not in dancer and "use hero_right" in dancer and "rotation = t * 3" in ball
+
+
 def test_hero_rides_on_top():
     boxes = _boxes(_played(who="кошка", does="ride", second="скейтборд", where="on", place="road"))
     hero, board = boxes["hero"], boxes["second"]
@@ -210,7 +266,7 @@ def test_words_the_code_does_not_know_are_skipped():
 
 @pytest.mark.parametrize("sheet, trouble", [
     ({}, "Лист пустой"),
-    ({"who": "хоккеист"}, "Фигурки «хоккеист» нет"),
+    ({"who": "бармаглот"}, "Фигурки «бармаглот» нет"),
     ({"who": "кошка", "second": "квадратура"}, "Фигурки «квадратура» нет"),
     ({"who": "кто-то", "art": {"paints": {}, "rows": ["AA"]}}, "от 4 до 15 рядов"),
     ({"who": "кто-то", "art": {"paints": {"A": "red"}, "rows": ["AAAA"] * 5}}, "Краска «A»"),
@@ -264,7 +320,7 @@ def _told(field: str) -> str:
 @pytest.mark.parametrize("field, known", [
     ("does", scene.DOES), ("gives", scene.GIVES), ("where", scene.WHERE), ("place", stage.PLACES),
     ("light", stage.LIGHTS), ("weather", stage.WEATHER), ("sky", stage.SKY), ("show", stage.SHOWS),
-    ("paint", lux.PAINTS),
+    ("paint", lux.PAINTS), ("speed", scene.SPEEDS),
 ])
 def test_director_is_told_every_word_the_code_knows(field, known):
     words = set(re.findall(r"[a-z_]+", _told(field)))

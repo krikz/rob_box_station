@@ -686,7 +686,7 @@ def test_drawing_is_corrected(home):
     home.say("нарисуй на лампе жирафа")
     assert home.say("Так, чтобы он прыгал.")[0] == ("draw", "Так, чтобы он прыгал.")
     assert '"does": "eat"' in home.questions[1] and "по просьбе «жирафа»" in home.questions[1]
-    assert home.questions[1].endswith("Нарисуй: Так, чтобы он прыгал..") and _shown(home.told[1], "Жираф прыгает")
+    assert home.questions[1].endswith("Нарисуй: Так, чтобы он прыгал.") and _shown(home.told[1], "Жираф прыгает")
     home.say("добавь луну")
     assert '"does": "jump"' in home.questions[2] and "по просьбе «жирафа»" in home.questions[2]
 

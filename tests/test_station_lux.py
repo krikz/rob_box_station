@@ -115,7 +115,7 @@ def test_every_ready_picture_is_signed():
         first = picture.source.partition("\n")[0]
         assert re.fullmatch(r"// [А-ЯЁ][^|]* \| [^|]+", first), first
         assert picture.names and all(picture.names), picture.name
-        assert f'effect "' in picture.source
+        assert 'effect "' in picture.source
 
 
 def test_one_name_means_one_picture():
@@ -154,14 +154,14 @@ def test_every_figure_can_be_drawn():
     for figure in FIGURES:
         assert re.fullmatch(r"[a-z0-9_]+", figure.slug), figure.slug
         assert figure.names and all(name.strip() for name in figure.names), figure.slug
-        assert len(figure.sizes) in (1, 4), figure.slug
+        assert 1 <= len(figure.sizes) <= 4, figure.slug
         areas = [len(drawing.rows) * len(drawing.rows[0]) for drawing in figure.sizes]
         assert areas == sorted(areas) and len(figure.big.rows) <= 14, figure.slug
         for drawing in figure.sizes:
             paints = {chr(65 + place) for place in range(len(drawing.colours))}
-            assert len({len(row) for row in drawing.rows}) == 1, figure.slug
-            assert len(drawing.rows[0]) <= 16, figure.slug
-            assert set("".join(drawing.rows)) <= paints | set(".ox"), figure.slug
+            assert len({len(row) for row in [*drawing.rows, *drawing.step]}) == 1, figure.slug
+            assert len(drawing.rows[0]) <= 16 and len(drawing.step) in (0, len(drawing.rows)), figure.slug
+            assert set("".join([*drawing.rows, *drawing.step])) <= paints | set(".ox"), figure.slug
             assert 0 < len(paints) <= 26, figure.slug
 
 
@@ -240,9 +240,10 @@ def test_figure_has_a_black_rim_everywhere_but_below():
 
 def test_the_living_blink_by_themselves():
     program = _use("big_cat")
-    palette, (looks, shut) = _sprite(program, "big_cat")
+    palette, (looks, shut, step) = _sprite(program, "big_cat")
     assert palette["o"] == palette["x"] == "0, 0, 0"
     assert any("o" in row for row in looks) and not any("o" in row for row in shut)
+    assert looks[:9] == step[:9] and looks != step  # шагает одними лапами
     assert f"use big_cat\n  {lux.BLINK}\n" in program
     own = lux.equipped('effect "А"\nlayer a {\n  use big_cat\n  frame = 1\n}', BOOK)
     assert own.count("frame = ") == 1  # модель решила сама
@@ -267,9 +268,17 @@ def test_every_colour_a_figure_can_be_asked_for():
         assert ", ".join(map(str, rgb)) in palette.values(), paint
 
 
-@pytest.mark.parametrize("width, height, rows", [(16, 15, 14), (13, 12, 11), (12, 10, 9), (9, 7, 6), (3, 3, 6)])
+@pytest.mark.parametrize("width, height, rows", [(16, 15, 14), (14, 14, 9), (12, 10, 9), (9, 9, 7), (3, 3, 7)])
 def test_the_largest_drawing_that_fits(width, height, rows):
-    assert len(lux.fitting(lux.figure_by_slug(BOOK, "robot"), width, height).rows) in (rows, rows - 1)
+    assert len(lux.fitting(lux.figure_by_slug(BOOK, "robot"), width, height).rows) == rows
+
+
+@pytest.mark.parametrize("slug, frame", [("cat", 2), ("automobile", 1)])
+def test_second_frame_is_a_step(slug, frame):
+    """У живых между ними ещё закрытые глаза."""
+    drawing = lux.figure_by_slug(BOOK, slug).small
+    assert lux.stepping(drawing, 3) == f"frame = {frame} * step(0.5, fract(t * 3))"
+    assert len(_sprite(lux.declared("hero", drawing), "hero")[1]) == frame + 1
 
 
 @pytest.mark.parametrize("slug, copies", [("rocket", 2), ("dragon", 2), ("fish", 2), ("flag_ru", 2)])

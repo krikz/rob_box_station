@@ -29,16 +29,16 @@ for k = 0; k < 32; k = k + 16 { layer hero { use fig_dog_right  x = k + 2  y = 4
 
 ФИГУРКИ
 Готовые рисунки, они уже в лампе: палитру и спрайт для них не пиши, color и frame им не нужны, живые моргают сами.
-fig_cat — мелкая, до 12×10: для сценок и действия. big_cat — крупная, до 16×15: когда герой один и места не просили.
+fig_cat — мелкая, до 13×10: для сценок и действия. big_cat — крупная, до 16×15: когда герой один и места не просили.
 Вокруг каждой — чёрная кайма, с фоном они не сливаются.
 Все смотрят влево. Лицом вправо — fig_cat_right. Другого цвета — fig_cat_blue, есть red orange yellow gold green cyan blue
 purple pink brown white gray black. Вместе — fig_cat_blue_right.
 Имя — английское название эмодзи: fig_dog, fig_fire_engine, fig_hourglass_done. Бери фигурку, только если просили именно
 этот предмет; узор, прибор или игру рисуй сам, формами. Кого не просили, не приводи.
-Есть, например: fig_evergreen_tree 8×9, fig_deciduous_tree 9×10, fig_palm_tree 10×10, fig_cactus 11×10,
-fig_mushroom 11×10, fig_tulip 7×9, fig_house 11×10, fig_castle 11×10, fig_cloud 12×7, fig_sun 10×9, fig_full_moon 10×9,
-fig_crescent_moon 11×10, fig_star 10×9, fig_ringed_planet 10×9, fig_tropical_fish 12×9, fig_butterfly 11×10, fig_bird 10×10,
-fig_sailboat 10×9, fig_red_heart 11×9, fig_fire 8×9, fig_snowflake 10×8, fig_musical_note 10×10, fig_wrapped_gift 10×10.
+Есть, например: fig_evergreen_tree 8×9, fig_deciduous_tree 13×10, fig_palm_tree 10×10, fig_cactus 11×10,
+fig_mushroom 11×10, fig_tulip 7×9, fig_house 11×10, fig_castle 11×10, fig_cloud 13×8, fig_sun 10×9, fig_full_moon 11×10,
+fig_crescent_moon 11×10, fig_star 10×9, fig_ringed_planet 10×9, fig_tropical_fish 12×8, fig_butterfly 13×10, fig_bird 13×8,
+fig_sailboat 13×10, fig_red_heart 11×9, fig_fire 8×9, fig_snowflake 10×8, fig_musical_note 10×10, fig_wrapped_gift 10×10.
 Дальним и второстепенным — alpha = 0.4.
 
 КИРПИЧИКИ
