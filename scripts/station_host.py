@@ -81,6 +81,7 @@ import station_net  # noqa: E402  (соединения с облаками — 
 import station_offline  # noqa: E402  (фразы заранее — звучат без сети)
 import station_song  # noqa: E402  (пение CHIMERA — тоже без сети)
 import station_stt  # noqa: E402  (STT: MiniMax → Яндекс, хедж)
+import station_tts  # noqa: E402  (голос: MiniMax, а молчит — Яндекс)
 from station_words import quoted  # noqa: E402
 
 RATE = 16000
@@ -509,7 +510,8 @@ class _NoAudioYet(Exception):
 
 
 class Voice:
-    """STT — цепочка провайдеров (``station_stt``: MiniMax → Яндекс), TTS — MiniMax (ключи ``scripts/dialogue/.env``)."""
+    """STT — цепочка провайдеров (``station_stt``: MiniMax → Яндекс), TTS — MiniMax, запасной голос — Яндекс
+    (``station_tts``). Ключи — ``scripts/dialogue/.env``."""
 
     #: Песня или речь CHIMERA, которая считается или звучит: глушит её та же кнопка, что и речь.
     render: "station_song.Render | None" = None
@@ -519,6 +521,7 @@ class Voice:
 
         self.tts = MiniMaxTTSProvider(
             client=station_net.steady("AsyncClient", MiniMaxTTSProvider.DEFAULT_TIMEOUT))
+        self.spare = station_tts.Yandex.maybe_from_env()
         self.stt = station_stt.SttChain.from_env()
         if not self.stt.providers:
             raise SystemExit("нет ключа STT (MINIMAX_API_KEY или YANDEX_API_KEY)")
@@ -637,6 +640,8 @@ class Voice:
                 try:
                     return await self._say_stream(text, on_sound, voice)
                 except _NoAudioYet as exc:
+                    if self.spare:  # не ответили оба голоса — сети нет, и ещё три попытки ничего не дадут
+                        raise
                     log(f"поток TTS не дал звука ({exc.__cause__!r}) — синтез целым куском")
             return await self._say_whole(text, on_sound, voice)
         finally:
@@ -677,8 +682,11 @@ class Voice:
             return started
 
         rate = TTS_RATE
+        voices = [("MiniMax", lambda: self.tts.stream(text, settings=settings))]
+        if self.spare:
+            voices.append(("Яндекс", lambda: self.spare.stream(text)))
         try:
-            async for chunk in self.tts.stream(text, settings=settings):
+            async for chunk in station_tts.first_to_speak(voices, log):
                 if chunk.finish_reason == "error":
                     log("поток TTS оборвался посреди фразы — остаток не прозвучит")
                     break

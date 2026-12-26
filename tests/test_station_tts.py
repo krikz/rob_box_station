@@ -1,0 +1,167 @@
+"""Голос не молчит: MiniMax не отвечает — ту же фразу говорит Яндекс."""
+import asyncio
+import contextlib
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import station_host as sh  # noqa: E402
+import station_tts as tts  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _impatient(monkeypatch):
+    monkeypatch.setattr(tts, "PATIENCE_S", 0.05)
+
+
+class _Singer:
+    """Голос на проверку: через сколько зазвучит, чем откажет; помнит, звали ли его и отпустили ли."""
+
+    def __init__(self, name: str, delay: float = 0.0, error: str = "", pieces: tuple = (b"1", b"2")) -> None:
+        self.name, self.delay, self.error, self.pieces = name, delay, error, pieces
+        self.called = self.dropped = False
+
+    async def stream(self, *args, **settings):
+        self.called = True
+        try:
+            await asyncio.sleep(self.delay)
+        except asyncio.CancelledError:
+            self.dropped = True
+            raise
+        if self.error:
+            raise OSError(self.error)
+        for piece in self.pieces:
+            yield tts.Piece(self.name.encode() + piece if piece else b"")
+
+
+def _speech(*singers: _Singer) -> list:
+    async def collect() -> list:
+        voices = [(singer.name, singer.stream) for singer in singers]
+        return [piece.samples async for piece in tts.first_to_speak(voices, lambda line: None)]
+
+    return asyncio.run(collect())
+
+
+def test_usual_voice_speaks_and_the_spare_is_not_asked():
+    usual, spare = _Singer("M"), _Singer("Y")
+    assert _speech(usual, spare) == [b"M1", b"M2"] and not spare.called
+
+
+def test_spare_speaks_when_the_usual_voice_is_silent():
+    usual, spare = _Singer("M", delay=5), _Singer("Y")
+    assert _speech(usual, spare) == [b"Y1", b"Y2"]
+    assert usual.dropped  # опоздавшего не дожидаемся
+
+
+def test_usual_voice_wins_if_it_wakes_up_first():
+    usual, spare = _Singer("M", delay=0.1), _Singer("Y", delay=5)
+    assert _speech(usual, spare) == [b"M1", b"M2"] and spare.dropped
+
+
+@pytest.mark.parametrize("usual", [
+    _Singer("M", error="ConnectTimeout"), _Singer("M", pieces=(b"",)), _Singer("M", pieces=())],
+    ids=["отказал", "кончил без звука", "пусто"])
+def test_refusal_is_not_waited_out(usual, monkeypatch):
+    monkeypatch.setattr(tts, "PATIENCE_S", 30)
+    assert _speech(usual, _Singer("Y")) == [b"Y1", b"Y2"]
+
+
+def test_nobody_speaks():
+    with pytest.raises(OSError, match="первый"):
+        _speech(_Singer("M", error="первый"), _Singer("Y", error="второй"))
+
+
+class _Client:
+    """``httpx.AsyncClient``, которому отвечает тест."""
+
+    def __init__(self, status: int) -> None:
+        self.status, self.asked = status, []
+
+    @contextlib.asynccontextmanager
+    async def stream(self, method, url, data, headers):
+        self.asked.append((method, url, data, headers))
+
+        async def pieces():
+            for piece in (b"ab", b"cd"):
+                yield piece
+
+        async def body():
+            return b'{"error_code":"UNAUTHORIZED"}'
+
+        yield types.SimpleNamespace(status_code=self.status, aiter_bytes=pieces, aread=body)
+
+
+def test_yandex_is_asked_for_plain_sound():
+    client = _Client(200)
+    yandex = tts.Yandex("KEY", "DIR", "filipp", client)
+    assert _speech(types.SimpleNamespace(name="Y", stream=lambda: yandex.stream("Да."))) == [b"ab", b"cd"]
+    (method, url, form, headers), = client.asked
+    assert (method, url, headers) == ("POST", tts.URL, {"Authorization": "Api-Key KEY"})
+    assert form == {"text": "Да.", "lang": "ru-RU", "voice": "filipp", "format": "lpcm", "sampleRateHertz": "16000",
+                    "folderId": "DIR"}
+
+
+def test_yandex_refusal_names_the_reason():
+    refused = types.SimpleNamespace(name="Y", stream=lambda: tts.Yandex("K", "", "filipp", _Client(401)).stream("Да."))
+    with pytest.raises(RuntimeError, match="HTTP 401.*UNAUTHORIZED"):
+        _speech(refused)
+
+
+def test_no_key_no_spare(monkeypatch):
+    monkeypatch.delenv("YANDEX_API_KEY", raising=False)
+    assert tts.Yandex.maybe_from_env() is None
+
+
+class _Aplay:
+    """Проигрыватель: с какой частотой запущен и что ему отдали."""
+
+    runs: list = []
+
+    def __init__(self, cmd, stdin=None) -> None:
+        self.rate, self.heard, self.stdin = int(cmd[cmd.index("-r") + 1]), b"", self
+        self.runs.append(self)
+
+    def write(self, data: bytes) -> None:
+        self.heard += data
+
+    def close(self) -> None:
+        pass
+
+    def wait(self, timeout=None) -> int:
+        return 0
+
+    def poll(self) -> int:
+        return 0
+
+
+@pytest.fixture
+def voice(monkeypatch):
+    """``Voice`` без сети и ядра: оба голоса даёт тест."""
+    settings = types.SimpleNamespace(TTSFormat=types.SimpleNamespace(PCM="pcm"), TTSSettings=lambda **given: given)
+    monkeypatch.setitem(sys.modules, "rob_box_llm", types.ModuleType("rob_box_llm"))
+    monkeypatch.setitem(sys.modules, "rob_box_llm.tts", settings)
+    monkeypatch.setattr(sh.subprocess, "Popen", _Aplay)
+    monkeypatch.setattr(sh, "log", lambda line: None)
+    _Aplay.runs = []
+    voice = object.__new__(sh.Voice)
+    voice.proc, voice.cut = None, False
+    return voice
+
+
+def test_answer_is_heard_in_the_spare_voice(voice):
+    voice.tts, voice.spare = _Singer("M", error="ConnectTimeout"), _Singer("Y")
+    asyncio.run(voice.say("Семь утра."))
+    aplay, = _Aplay.runs
+    assert aplay.heard == b"Y1Y2" and aplay.rate == tts.RATE
+
+
+def test_no_network_is_told_at_once(voice):
+    """Молчат оба — это сеть: ещё три попытки синтеза целиком только тянут молчание."""
+    voice.tts, voice.spare = _Singer("M", error="нет сети"), _Singer("Y", error="нет сети")
+    voice.tts.synthesize_bytes = None  # позовут — тест упадёт
+    with pytest.raises(sh._NoAudioYet):
+        asyncio.run(voice.say("Семь утра."))
+    assert not _Aplay.runs
