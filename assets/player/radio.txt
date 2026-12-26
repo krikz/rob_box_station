@@ -1,0 +1,56 @@
+# Радиостанции с потоком MP3, проверены с колонки 26.12.2026. Имена через запятую | поток | чем славятся. Станции одного
+# жанра — по порядку: первая и включится. Чего здесь нет, ищется на radio-browser.info.
+Европа Плюс, Europa Plus|http://ep128server.streamr.ru:8030/ep128|популярная поп хиты современная
+Русское Радио|https://rusradio.hostingradio.ru/rusradio128.mp3|русская отечественная
+Наше Радио|http://nashe1.hostingradio.ru/nashe-128.mp3|русский рок
+Рок ФМ, Rock FM|https://nashe1.hostingradio.ru/rock-128.mp3|рок зарубежный
+Рок Арсенал|http://online.rockarsenal.ru:8000/rockarsenal|рок
+Радио Ультра, Ultra|https://nashe1.hostingradio.ru/ultra-128.mp3|металл тяжелый альтернатива
+Радио Джаз, Jazz|https://nashe1.hostingradio.ru/jazz-128.mp3|джаз
+Инструментальный джаз|https://jfm1.hostingradio.ru:14536/ijstream.mp3|джаз инструментальный
+Эрмитаж|https://hermitage.hostingradio.ru/hermitage128.mp3|блюз джаз
+Орфей|https://channels.fonotron.ru:8000/Chan_72_256.mp3|классическая классика симфоническая
+Музыка кино|https://channels.fonotron.ru:8000/Chan_67_256.mp3|кино саундтреки
+Народная классика|https://orfeyfm.hostingradio.ru:8034/orfeynk192.mp3|народная
+Релакс ФМ, Relax FM|https://pub0201.101.ru/stream/trust/mp3/128/24?|спокойная расслабляющая тихая медленная чилаут релакс сна
+Монте Карло, Monte Carlo|https://montecarlo.hostingradio.ru/montecarlo128.mp3|красивая
+Лаунж, Luxury Lounge|http://188.40.109.122:8000/ices3|лаунж медитация
+Лоу-фай, Lofi|https://lofifm.ru/listen/north_lofi_fm/radio.mp3|лоуфай работы учебы
+Ретро ФМ, Ретро, Retro FM|http://retroserver.streamr.ru:8043/retro128|ретро старая восьмидесятых девяностых
+Диско Мэджик, Disco Magic|https://radio.discomagic.ru/all|диско
+Советские песни|https://sovetskie-pesni.ru:8005/stream|советская
+Дорожное радио|http://dorognoe.hostingradio.ru:8000/dorognoe|
+Радио Дача|http://listen13.vdfm.ru:8000/dacha|
+Шансон, Радио Шансон|http://chanson.hostingradio.ru:8041/chanson128.mp3|шансон
+Калина Красная|http://icecast-studio21.cdnvideo.ru/KalynaK_1a|авторская бардовская
+Хит ФМ, Hit FM|https://hitfm.hostingradio.ru/hitfm128.mp3|хиты
+Лав Радио, Love Radio|http://control1.craftradio.ru:8000/195_0bf80e58|романтическая
+Авторадио|http://87.244.47.90:8000/ABTO|
+Максимум, Maximum|https://maximum.hostingradio.ru/maximum128.mp3|
+Радио Семь, Радио 7|https://emgregion.hostingradio.ru:8064/moscow.radio7.mp3|
+Бест ФМ, Best FM|http://nashe.streamr.ru/best-128.mp3|
+Питер ФМ|http://icecast-piterfm.cdnvideo.ru/piterfm|
+Милицейская волна|http://radiomv.hostingradio.ru/radiomv128.mp3|
+Радио Рекорд, Рекорд, Record|https://air.unmixed.ru/record320|электронная танцевальная клубная танцев спорта
+Миксаданс, Mixadance|https://stream.mixadance.fm/mixadance|хаус
+Транс|http://pub0101.101.ru:8000/stream/trust/mp3/128/19|транс
+Студия 21, Studio 21, Студия двадцать один|http://icecast-studio21.cdnvideo.ru/S21cl_1r|рэп хип-хоп
+Новогоднее радио|https://s3.radiostreams.ru/novogodneeradio|новогодняя праздничная
+Диско Мэджик, новогоднее|https://radio.discomagic.ru/mood-novogodnee|рождественская
+Детское радио|http://s0.radioheart.ru:8000/detifm76|детская
+Радио Книга|http://bookradio.hostingradio.ru:8069/fm|книжное литературное
+Старое радио|http://195.91.237.50:8000/ices128|спектакли
+Юмор ФМ|https://cast.severmedia.ru:5443/HUMOR_11_01|юмор веселая
+Камеди радио, Comedy Radio|https://cast.severmedia.ru:5443/Comedy_11_01|
+Маяк|http://icecast.vgtrk.cdnvideo.ru/mayakfm_mp3_128kbps|разговорное
+Вести ФМ|https://icecast-vgtrk.cdnvideo.ru/vestifm_mp3_64kbps|новости новостное
+Радио России|https://icecast-vgtrk.cdnvideo.ru/rrzonam_mp3_128kbps|
+Комсомольская правда|http://kpradio.hostingradio.ru:8000/russia.radiokp128.mp3|
+Коммерсант ФМ|https://kommersant77.hostingradio.ru:8085/kommersant128.mp3|
+Бизнес ФМ|https://bfm.hostingradio.ru/bfm256.mp3|деловое
+Говорит Москва|https://media.govoritmoskva.ru/radio/ru64.mp3|
+Звезда|https://zvezda-radio128.mediacdn.ru/radio/zvezda/zvezda_128|
+Серебряный дождь|http://213.59.4.27:8000/silver128.mp3|
+Вера|http://77.39.8.49:8000/vera_air_96|православное
+Кассиопея|https://stream.cassiopeia-station.ru:5125/stream|научное
+Радио Фантастики|https://listen6.myradio24.com/55699|фантастика

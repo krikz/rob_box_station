@@ -36,8 +36,8 @@ REQUIRED_TOOLS = {"get_current_time", "search_web", "memory_save", "memory_searc
                   "get_battery_level"}
 #: Тулы хоста: будильник, лампа, жалоба и звонок — всегда, пение — если комплект цел (на Windows подмена программы не
 #: запускается).
-HOST_TOOLS = ["alarm", "lamp", "phone_call", "report_issue"] if os.name == "nt" else [
-    "alarm", "chimera_say", "creature_sound", "lamp", "phone_call", "report_issue", "sing"]
+HOST_TOOLS = ["alarm", "lamp", "phone_call", "play", "report_issue"] if os.name == "nt" else [
+    "alarm", "chimera_say", "creature_sound", "lamp", "phone_call", "play", "report_issue", "sing"]
 #: Движение, лицо, камера, музыка — владельцев у колонки нет (ADR-0160 §8 К3): модель этих тулов видеть не должна.
 FORBIDDEN_TOOLS = {"navigate_to_waypoint", "move_direction", "stop_navigation", "play_animation", "people_list",
                    "get_perception_context", "request_music", "dj_set", "play_sound"}
@@ -119,6 +119,7 @@ phone, live = Phone(), Live()
 stand.rbx_live = live
 sh.install_phone_tool(stand, phone, live)
 stand.rbx_light.answer = lambda order: f"{order.do}: {order.what}"  # лампа-заглушка: что её попросили сделать
+stand.rbx_player.answer = lambda order: f"{order.do} {order.kind}: {order.what}"  # и проигрыватель
 
 
 async def turn(text, steps):
@@ -170,6 +171,8 @@ async def turns():
     out["no_such_deed"] = await turn("Игорёк, пусть лампа споёт", [
         ToolCall("c1", "lamp", {"do": "sing"}),
         ToolCall("c2", "command", {"speech": "Петь лампа не умеет."})])
+    out["podcast"] = await turn("Игорёк, хочется чего-нибудь про звёзды послушать", [
+        ToolCall("c1", "play", {"do": "start", "kind": "podcast", "what": "космос", "about": True})])
     question = {"text": "На какое время?", "expects": "free"}
     for name, words in (("asked", {}), ("asked_aloud", {"speech": "Поставлю. На какое время?"})):
         out[name] = await turn("Игорёк, поставь будильник", [ToolCall("c1", "command", {**words, "ask": question})])
@@ -203,7 +206,7 @@ chain = assembly.AgentSpec(name="p", provider_chain=("deepseek", "minimax"))
 assembly.build_provider("deepseek")  # настоящую цепочку подменила заглушка, а соединение замечают при её сборке
 offered = sorted(sh.offered_tools(owners))
 host_tools = (sh.REPORT_TOOL, sh.PHONE_TOOL, sh.station_alarm.ALARM_TOOL, sh.station_light.LAMP_TOOL,
-              *sh.station_song.TOOLS)
+              sh.station_player.PLAY_TOOL, *sh.station_song.TOOLS)
 source = dict(line.split(" ", 1) for line in (base / "core" / "SOURCE").read_text(encoding="utf-8").splitlines())
 report = {
     "core_ref": source.get("ref"),
@@ -322,10 +325,10 @@ def test_host_tools_reach_the_model(contract):
 def test_device_facts_promise_only_tools_the_model_gets(contract):
     """Факты устройства велят вызвать тул, только если ядро отдаёт его модели."""
     offered, facts = set(contract["offered"]), contract["facts"]
-    for tool in ("report_issue", "phone_call", "alarm", "lamp"):
+    for tool in ("report_issue", "phone_call", "alarm", "lamp", "play"):
         assert (f"`{tool}` tool" in facts) == (tool in offered), tool
     assert ("You have no tool for it" in facts) == (not {"report_issue", "phone_call"} <= offered)
-    assert ("a music player" in facts) == (not {"request_music", "dj_set"} & offered)  # даст ядро музыку — убрать
+    assert "a music player" not in facts and not {"request_music", "dj_set"} & offered  # играет `play`
 
 
 def _turn(contract, name):
@@ -382,6 +385,15 @@ def test_model_can_control_the_lamp(contract):
     assert turn["said"] == ["color: тёплый белый"]
     assert "MYLAMP" in contract["facts"]
     assert _turn(contract, "no_such_deed")["said"] == ["Петь лампа не умеет."]  # чего нет в схеме, ядро вернёт
+
+
+def test_model_can_turn_on_a_podcast(contract):
+    """Просьбу своими словами разбирает модель, а включает и отвечает колонка (#7275). Факты больше не говорят, что
+    радио нет, но песен по названию по-прежнему нет."""
+    turn = _turn(contract, "podcast")
+    assert "play" in turn["offered"] and turn["model_calls"] == 1 and turn["said"] == ["start podcast: космос"]
+    assert set(HOST_TOOLS) <= set(turn["offered"])  # предел ядра — двенадцать тулов за ход, и свои в него не упёрлись
+    assert "songs on demand by title or artist" in contract["facts"]
 
 
 def test_host_sees_that_the_model_has_asked(contract):

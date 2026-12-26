@@ -1,0 +1,76 @@
+# Русские книги LibriVox: их начитали добровольцы, права на них кончились. Имя на archive.org | название | автор
+childhood_russian_librivox|Детство|Лев Толстой
+teachingsofchrist_1204_librivox|Учение Христа, изложенное для детей|Лев Толстой
+white_nights_librivox|Белые ночи|Фёдор Достоевский
+notes_underground_russian|Записки из подполья|Фёдор Достоевский
+eugene_onegin_1801_librivox|Евгений Онегин|Александр Пушкин
+belkintales_1406_librivox|Повести Белкина|Александр Пушкин
+dubrovsky_1411_librivox|Дубровский|Александр Пушкин
+poemi_1111_librivox|Поэмы|Александр Пушкин
+chelovek_2103_librivox|Человек в футляре|Антон Чехов
+predlozhenie_1404_librivox|Предложение|Антон Чехов
+zapiskiohotnika_2409_librivox|Записки охотника|Иван Тургенев
+dvoryanskoegnezdo_1906_librivox|Дворянское гнездо|Иван Тургенев
+veshnie_vody_1607_librivox|Вешние воды|Иван Тургенев
+Poezdka_Polesye_librivox|Поездка в Полесье|Иван Тургенев
+woe_from_wit_ig_librivox|Горе от ума|Александр Грибоедов
+obryv_1906_librivox|Обрыв|Иван Гончаров
+obyknovennayaistorya_1912_librivox|Обыкновенная история|Иван Гончаров
+konekgorbunok_1603_librivox|Конёк-Горбунок|Пётр Ершов
+selkuncikimysinyjcar_2210_librivox|Щелкунчик и мышиный царь|Эрнст Гофман
+russianfairytales1_2007_librivox|Народные русские сказки|Александр Афанасьев
+russianfairytales2_2103_librivox|Народные русские сказки, выпуск второй|Александр Афанасьев
+russianfairytales3_2412_librivox|Народные русские сказки, выпуск третий|Александр Афанасьев
+yaponskienarodnyeskazki_1607_librivox|Японские народные сказки|Александр Фёдоров-Давыдов
+stepnyyeskazki_2204_librivox|Степные сказки|Григорий Данилевский
+skazki_2110_librivox|Сказки|Михаил Салтыков-Щедрин
+aesops_fables_russian_0905_librivox|Басни|Эзоп
+shortstories_childrenadults_1801_librivox|Рассказы для детей и взрослых|Всеволод Гаршин
+yuletide_stories_1812_librivox|Святочные рассказы|Николай Лесков
+yuletide_stories_2_1907_librivox|Святочные рассказы, том второй|Николай Лесков
+on_the_edge_of_the_world_1902_librivox|На краю света|Николай Лесков
+yomkippur_2612_librivox|Судный день|Владимир Короленко
+carousel_2511_librivox|Карусель|Надежда Тэффи
+izbrannye_2212_librivox|Из жизни маленьких людей|Шолом-Алейхем
+selectedstories_2302_librivox|Избранные рассказы|Евгений Чириков
+agrafena_2007_librivox|Аграфена|Борис Зайцев
+matikatya_2304_librivox|Мать и Катя|Борис Зайцев
+chortova_kukla_2211_librivox|Чёртова кукла|Зинаида Гиппиус
+icemarch_1507_librivox|Ледяной поход|Роман Гуль
+avanturisty_2201_librivox|Авантюристы гражданской войны|А. Ветлугин
+ognennaya_rossiya_1507_librivox|Огненная Россия|Алексей Ремизов
+ushkuiniks_1903_librivox|Ушкуйники|Нина Берберова
+mirbeaustories_2402_librivox|Рассказы|Октав Мирбо
+song_of_hiawatha_2207_librivox|Песнь о Гайавате|Генри Лонгфелло
+ocherkiproshlagorazskazy_1806_librivox|Очерки прошлого|Лев Леванда
+early_short_stories_jabotinsky_1410_librivox|Ранние рассказы|Владимир Жаботинский
+jews_russia_1304_librivox|Евреи и Россия|Владимир Жаботинский
+essays_on_nationalism_2107_librivox|Очерки о национализме|Владимир Жаботинский
+belayastaya1_2406_librivox|Белая стая, часть первая|Анна Ахматова
+belayastaya2_2408_librivox|Белая стая, часть вторая|Анна Ахматова
+belayastaya3_2506_librivox|Белая стая, часть третья|Анна Ахматова
+kamen_1501_librivox|Камень|Осип Мандельштам
+poetry_gumilyov_1602_librivox|Романтические цветы, Шатёр|Николай Гумилёв
+bluestar_1903_librivox|К синей звезде|Николай Гумилёв
+ananasi_2005_librivox|Ананасы в шампанском|Игорь Северянин
+junipercoffret_2302_librivox|Кипарисовый ларец|Иннокентий Анненский
+poems_and_ballads_1511_librivox|Стихи и баллады|Василий Жуковский
+poetry_and_prose_1511_librivox|Сочинения|Евгений Баратынский
+poems_2204_librivox|Стихи|Дмитрий Веневитинов
+poetry_1902_librivox|Стихи и переводы|Владислав Ходасевич
+poemsvalerybryusov_2007_librivox|Стихотворения|Поль Верлен
+lampada_1810_librivox|Лампада|Георгий Иванов
+otherwherenights_2008_librivox|Нездешние вечера|Михаил Кузмин
+transparency_2112_librivox|Прозрачность|Вячеслав Иванов
+beforethesunset_2007_librivox|Перед закатом|Мирра Лохвицкая
+lirika_2007_librivox|Стихи об Италии|Сергей Шервинский
+the_conch_2001_librivox|Раковина|Георгий Шенгели
+grad_1901_librivox|Град|Николай Оцуп
+poetsofourdays_anthology_2006_librivox|Поэты наших дней|
+portraitsrussianpoets_1612_librivox|Портреты русских поэтов|Илья Эренбург
+silhouettes_2003_librivox|Силуэты русских писателей|Юлий Айхенвальд
+silhouettes_russianwriters2_2004_librivox|Силуэты русских писателей, выпуск второй|Юлий Айхенвальд
+silhouettesrussianwriters_issue3_2006_librivox|Силуэты русских писателей, выпуск третий|Юлий Айхенвальд
+throughtheliterature_2101_librivox|Сквозь литературу|Борис Эйхенбаум
+russojewishliterature_2110_librivox|Русско-еврейская литература|Василий Львов-Рогачевский
+vekhi_2011_librivox|Вехи|

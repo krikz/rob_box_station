@@ -22,6 +22,7 @@ import station_bt  # noqa: E402
 import station_ear  # noqa: E402
 import station_hearing  # noqa: E402
 import station_host as sh  # noqa: E402
+import station_media_ask  # noqa: E402
 import station_stt  # noqa: E402
 import station_update  # noqa: E402
 
@@ -100,8 +101,11 @@ class _Ring:
 class _Live:
     """Динамик без звука: конец каждой фразы и сказанное — списками."""
 
+    _ring = None
+
     def __init__(self, stand, voice, mic, ring) -> None:
-        self.alarms = stand.rbx_alarms
+        self.alarms, self.player = stand.rbx_alarms, getattr(stand, "rbx_player", None)
+        self.waiting = False
         self.begun: list = []
         self.said: list = []
 
@@ -139,9 +143,36 @@ class _Live:
         pass
 
 
+class _Player:
+    """Проигрыватель: что с ним делали. Звучит с самого начала."""
+
+    def __init__(self) -> None:
+        self.sounding = self.playing = True
+        self.done: list = []
+
+    def hold(self) -> None:
+        self.done.append("hold")
+
+    def pause(self) -> None:
+        self.playing, self.sounding = False, False
+        self.done.append("pause")
+
+    def asked(self, text: str):
+        return station_media_ask.asked(text, self.playing)
+
+    def do(self, order) -> str:
+        self.done.append((order.do, order.what))
+        return "Включаю."
+
+
 class _Bt:
+    phone = None
+
     def __init__(self, log) -> None:
         pass
+
+    async def player(self):
+        return self.phone
 
     async def ensure_alias(self) -> None:
         pass
@@ -386,6 +417,93 @@ def test_factory_word_over_the_answer_needs_no_name(room, monkeypatch, word, dea
 
     assert ("замолчала" in room.live.said) is hushed and sh.STATION_STATE["volume"] == volume
     assert len(room.phrases) == 1
+
+
+@pytest.mark.parametrize("asked, done", [
+    ("Игорёк, который час?", ["hold"]), ("Игорёк, дальше", ["hold", ("next", "")]),
+    ("Игорёк, хватит", ["hold", "pause"])])
+def test_name_said_over_a_podcast_makes_it_wait(room, asked, done):
+    """Назвали — передача замолкает и ждёт; что с ней дальше, решает просьба. Закрывая хост, место запоминаем."""
+    room.hears = {"igorek": 0.97}
+    room.stand.rbx_player = player = _Player()
+
+    def call() -> None:
+        room.mic.media = True
+        room.mic.over_voice(0.6, LOUD)
+        room.mic.media = False
+        room.mic.phrase(1.0)
+
+    room.recognise = [("Игорёк, расскажи сказку", _nothing), (asked, _nothing)]
+    room.turn = [(["Жил-был пёс…"], call), (["Полдень."], _nothing)]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.5)
+
+    _serve(room)
+
+    assert player.done == [*done, "pause"]
+
+
+def test_factory_word_pauses_a_podcast(room, monkeypatch):
+    listener: dict = {}
+    monkeypatch.setattr(station_hearing, "Words", lambda program, said, log: listener.update(said=said))
+    room.mic.fronts = [station_hearing.Front("/hearing", 3)]
+    room.stand.rbx_player = player = _Player()
+
+    def tell() -> None:
+        room.mic.over.deaf = True  # колонка только что назвала себя — но звучит уже не она
+        room.mic.media = True
+        listener["said"]("пауза")
+
+    room.recognise = [("Игорёк, расскажи сказку", _nothing)]
+    room.turn = [(["Жил-был пёс…"], tell)]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.5)
+
+    _serve(room)
+
+    assert player.done == ["pause", "pause"]
+
+
+@pytest.mark.parametrize("asked, phone, done", [
+    ("Игорёк, включи подкаст про космос", None, [("start", "космос")]),
+    ("Игорёк, включи музыку", None, [("start", "")]), ("Игорёк, включи музыку", "/org/bluez/player0", [])])
+def test_podcast_is_turned_on_without_the_model(room, monkeypatch, asked, phone, done):
+    """Телефон подключён — «включи музыку» относится к нему."""
+    monkeypatch.setattr(_Bt, "phone", phone)
+    room.stand.rbx_player = player = _Player()
+    room.recognise = [(asked, _nothing)]
+    room.turn = [([], _nothing)]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.5)
+
+    _serve(room)
+
+    assert player.done == [*done, "pause"] and len(room.heard) == (0 if done else 1)
+
+
+def test_podcast_goes_on_only_when_nobody_talks(room):
+    room.stand.rbx_player = player = _Player()
+    states: list = []
+
+    def look() -> None:
+        states.append(("ход", player.quiet()))
+
+    room.recognise = [("Игорёк, как дела?", look)]
+    room.turn = [(["Хорошо."], look)]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.5)
+    frame = room.mic.frame
+
+    def heard() -> bytes:
+        if len(states) == 2:
+            states.append(("тишина", player.quiet()))
+        return frame()
+
+    room.mic.frame = heard
+
+    _serve(room)
+
+    assert states == [("ход", False), ("ход", False), ("тишина", True)] and player.mic is room.mic
 
 
 def test_own_voice_after_an_answer_is_not_heard(room):

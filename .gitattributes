@@ -1,7 +1,9 @@
 * text=auto eol=lf
 *.tar.gz binary
 *.raw binary
+*.mp3 binary
 assets/chimera/chimera-live binary
 assets/echo/echo binary
 assets/hearing/hearing binary
 assets/kws/* binary
+assets/player/player binary

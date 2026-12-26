@@ -1,0 +1,207 @@
+"""Каталоги: что выбирает колонка из найденного и как читает ленты. Ответы серверов — настоящие, укороченные."""
+import email.message
+import io
+import json
+import sys
+import types
+import urllib.error
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import station_media as media  # noqa: E402
+
+FOLDER = Path(__file__).resolve().parents[1] / "assets" / "player"
+TODAY = datetime(2026, 12, 26, tzinfo=timezone.utc)
+FEED = """<?xml version="1.0" encoding="UTF-8"?>
+<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" version="2.0"><channel>
+<title>Передача</title>{kind}
+<item><title>Анонс</title><itunes:episodeType>trailer</itunes:episodeType>
+  <enclosure url="https://x.ru/0.mp3" type="audio/mpeg"/></item>
+<item><title> Второй
+  выпуск </title><guid>b</guid><pubDate>Wed, 02 Dec 2026 13:00:05 +0300</pubDate>
+  <itunes:duration>43:45</itunes:duration>
+  <enclosure url="https://x.ru/2.mp3?a=1&amp;b=2" type="audio/mpeg" length="42022683"/></item>
+<item><title>Видео</title><guid>v</guid><enclosure url="https://x.ru/v.mp4" type="video/mp4"/></item>
+<item><title>Первый выпуск</title><guid>a</guid><pubDate>Thu, 19 Nov 2026 13:00:00 +0300</pubDate>
+  <enclosure url="https://x.ru/1.mp3" type=""/></item>
+</channel></rss>"""
+
+
+def _answer(body, status: int = 200) -> io.BytesIO:
+    answer = io.BytesIO(body if isinstance(body, bytes) else body.encode("utf-8"))
+    answer.status, answer.headers = status, {}
+    return answer
+
+
+@pytest.fixture
+def served(monkeypatch) -> dict:
+    """Начало адреса → тело ответа; чего нет — сеть не ответила. ``asked`` — какие адреса спрашивали."""
+    pages: dict = {"asked": []}
+
+    def fetch(url, *args, **given):
+        pages["asked"].append(url)
+        body = next((body for start, body in pages.items() if start != "asked" and url.startswith(start)), None)
+        if body is None:
+            raise media.Offline(url)
+        return _answer(body)
+
+    monkeypatch.setattr(media, "fetch", fetch)
+    return pages
+
+
+def _found(*rows) -> str:
+    return json.dumps({"results": [
+        {"collectionName": name, "feedUrl": f"https://feed/{number}", "trackCount": count, "artistName": "Автор",
+         "releaseDate": f"{day}T10:00:00Z", "primaryGenreName": genre}
+        for number, (name, count, day, genre) in enumerate(rows)]}, ensure_ascii=False)
+
+
+ABOUT_AI = _found(("Искусственный интеллект: вред или польза?", 1, "2026-12-08", "Технологии"),
+                  ("Искусственный интеллект", 6, "2021-04-04", "Бионауки"),
+                  ("СИНТЕТИК", 1510, "2026-12-25", "Бионауки"))
+
+
+def test_subject_takes_a_show_that_still_comes_out(served):
+    served[media.SEARCH] = ABOUT_AI
+    assert [show.title for show in media.podcasts("искусственный интеллект", topic=True, today=TODAY)][0] == "СИНТЕТИК"
+
+
+def test_named_show_is_taken_even_if_it_is_over(served):
+    served[media.SEARCH] = ABOUT_AI
+    assert media.podcasts("искусственный интеллект", today=TODAY)[0].title == "Искусственный интеллект"
+
+
+def test_subject_is_searched_the_way_shows_call_it(served):
+    """На «искусственный интеллект» у Apple три ответа, на «ИИ» — двадцать три (26.12)."""
+    served[media.SEARCH] = ABOUT_AI
+    media.podcasts("искусственный интеллект", topic=True)
+    assert "term=%D0%98%D0%98&" in served["asked"][0]
+
+
+@pytest.mark.parametrize("words, topic, titles", [
+    ("запуск завтра", False, ["Запуск завтра"]), ("технологиях", True, ["Запуск завтра", "Технологии и жизнь"]),
+    ("ии", True, ["ИИ — не новости", "Радио РБК. ИИ в деле"]), ("историю", True, ["Виват история"]),
+    ("искусственный интеллект", True, ["ИИ — не новости", "Радио РБК. ИИ в деле"]),
+    ("космосе", True, ["Космос", "Просто космос"]),
+    ("вязание", True, []), ("технологии", False, [])])
+def test_known_shows(words, topic, titles):
+    assert [show.title for show in media.known_podcasts(FOLDER, words, topic)][:2] == titles
+
+
+def test_any_show_is_not_a_tale():
+    known = media.known_podcasts(FOLDER, "")
+    assert known[0].title == "Запуск завтра" and not any("казк" in show.title for show in known)
+
+
+@pytest.mark.parametrize("words, title", [
+    ("джаз", "Радио Джаз"), ("наше", "Наше Радио"), ("европу плюс", "Европа Плюс"), ("спокойную", "Релакс ФМ"),
+    ("для сна", "Релакс ФМ"), ("классическую", "Орфей"), ("новогоднюю", "Новогоднее радио"), ("", "Европа Плюс"),
+    ("русский рок", "Наше Радио"), ("rock fm", "Рок ФМ"), ("для работы", "Лоу-фай")])
+def test_station_by_name_or_genre(words, title):
+    found = media.radios(FOLDER, words)
+    assert found[0].title == title and len(found) == len(set(found))
+
+
+def test_unknown_station_is_looked_up(served):
+    served[media.STATIONS[1]] = json.dumps([{"name": " Эхо  online", "url": "http://a", "url_resolved": "http://b"}])
+    assert media.radios(FOLDER, "эхо") == [media.Show("radio", "Эхо online", "http://b")]  # первый каталог молчит
+
+
+@pytest.mark.parametrize("words, known", [
+    ("джаз", True), ("европу плюс", True), ("релакс фм", True), ("новости", True), ("спокойную классическую", False),
+    ("звезду", False), ("маяк", False), ("огонь", False), ("лампу", False), ("звёздное небо", False), ("радио", False)])
+def test_radio_nobody_called_radio(words, known):
+    """«Включи звезду» — скорее лампе: такую станцию надо назвать радио."""
+    assert media.known_radio(FOLDER, words) is known
+
+
+@pytest.mark.parametrize("words, title", [
+    ("белые ночи", "Белые ночи"), ("чехова", "Человек в футляре"), ("щелкунчик", "Щелкунчик и мышиный царь"),
+    ("тургенев записки охотника", "Записки охотника"), ("конек горбунок", "Конёк-Горбунок")])
+def test_book_by_title_or_author(words, title):
+    assert media.books(FOLDER, words)[0].title == title
+
+
+def test_book_not_in_the_list_is_looked_for_among_shows_that_read_aloud(served):
+    served[media.SEARCH] = _found(
+        ("Фрэнк Герберт. Аудиокнига «Дюна»", 53, "2024-11-02", "Книги"), ("Книжный клуб", 90, "2026-12-01", "Книги"),
+        ("Дюна: разбор фильма", 9, "2026-12-01", "ТВ и кино"))
+    assert [show.title for show in media.books(FOLDER, "дюна")] == ["Фрэнк Герберт. Аудиокнига «Дюна»"]
+
+
+def test_feed_is_read_in_order_without_what_cannot_be_played(served):
+    served["https://feed"] = FEED.format(kind="")
+    items = list(media.items(media.Show("podcast", "Передача", "https://feed")))
+    assert items == [media.Item("Второй выпуск", "https://x.ru/2.mp3?a=1&b=2", "b", 2625, "2026-12-02"),
+                     media.Item("Первый выпуск", "https://x.ru/1.mp3", "a", 0, "2026-11-19")]
+
+
+def test_story_in_parts_starts_from_the_first(served):
+    served["https://feed"] = FEED.format(kind="<itunes:type>serial</itunes:type>")
+    assert [item.key for item in media.items(media.Show("podcast", "Рассказ", "https://feed"))] == ["a", "b"]
+
+
+def test_broken_feed_is_no_network(served):
+    served["https://feed"] = "<rss><channel><item>"
+    with pytest.raises(media.Offline):
+        list(media.items(media.Show("podcast", "Передача", "https://feed")))
+
+
+def test_tale_is_found_by_the_title_of_an_episode(served):
+    lines = (FOLDER / "shows.txt").read_text(encoding="utf-8").splitlines()
+    links = [line.split("|")[1] for line in lines if line.endswith("|сказки")]
+    served[links[1]] = FEED.format(kind="").replace("Второй\n  выпуск", "Золушка (Новая версия)")
+    served[links[3]] = FEED.format(kind="").replace("Первый выпуск", "Золушка")
+    found = media.tales(FOLDER, "золушку")
+    assert [(show.link, item.title) for show, item in found] == [
+        (links[3], "Золушка"), (links[1], "Золушка (Новая версия)")]  # остальные ленты молчат, и это не беда
+    assert media.tales(FOLDER, "колобок") == []
+    assert [show.kind for show, item in media.tales(FOLDER, "")] == ["tale"] * len(links)
+
+
+def test_chapters_of_a_book(served):
+    files = [{"name": f"nuts_{part}{light}.mp3", "format": kind, "title": f"{part} - Глава {part}", "length": length}
+             for part in ("02", "01")
+             for light, kind, length in (("", "VBR MP3", "17:01"), ("_64kb", "64Kbps MP3", "1021.28"))]
+    served[f"{media.BOOKS}/metadata/nuts/files"] = json.dumps({"result": [{"name": "nuts.jpg"}, *files]})
+    assert list(media.items(media.Show("book", "Щелкунчик", "nuts"))) == [
+        media.Item("Глава 01", f"{media.BOOKS}/download/nuts/nuts_01_64kb.mp3", "nuts_01_64kb.mp3", 1021),
+        media.Item("Глава 02", f"{media.BOOKS}/download/nuts/nuts_02_64kb.mp3", "nuts_02_64kb.mp3", 1021)]
+
+
+@pytest.mark.parametrize("text, seconds", [
+    ("2625", 2625), ("43:45", 2625), ("1:02:03", 3723), ("", 0), ("17:01.5", 1021)])
+def test_length_of_an_episode(text, seconds):
+    assert media._seconds(text) == seconds
+
+
+@pytest.mark.parametrize("troubles, came, tries", [
+    ([OSError("имя не нашлось")], True, 2), ([503, OSError("тайм-аут")], True, 3), ([404], False, 1),
+    ([OSError()] * 99, False, 3), ([OSError("DNS ждал 11 с"), None], True, 2)])
+def test_network_is_asked_again_but_not_forever(monkeypatch, troubles, came, tries):
+    asked, now, slow = [], [0.0], "DNS" in str(troubles[0])
+    monkeypatch.setitem(sys.modules, "certifi", types.SimpleNamespace(where=lambda: None))  # в CI его нет
+
+    def urlopen(request, **given):
+        asked.append(request)
+        now[0] += 11 if slow else 5
+        trouble = troubles[len(asked) - 1] if len(asked) <= len(troubles) else None
+        if isinstance(trouble, int):
+            raise urllib.error.HTTPError(request.full_url, trouble, "нет", email.message.Message(), None)
+        if trouble:
+            raise trouble
+        return "ответ"
+
+    monkeypatch.setattr(media.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(media.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(media.time, "sleep", lambda seconds: None)
+    if came:
+        assert media.fetch("https://x.ru/выпуск 1.mp3", 100) == "ответ"
+        assert asked[0].full_url.endswith("%201.mp3") and asked[0].headers["Range"] == "bytes=100-"
+    else:
+        with pytest.raises(media.Offline):
+            media.fetch("https://x.ru/")
+    assert len(asked) == tries

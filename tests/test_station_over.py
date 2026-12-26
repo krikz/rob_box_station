@@ -30,10 +30,13 @@ class _Ear:
         return {"igorek": 0.97 if NAME in self.fed else 0.01}
 
 
+def _named(answers: list) -> str:
+    return "igorek" if any(heard["igorek"] > 0.9 for heard in answers) else ""
+
+
 def _over(**given) -> tuple:
     calls: list = []
-    over = station_over.Over([_Ear()], lambda heard: "igorek" if heard["igorek"] > 0.9 else "",
-                             lambda word, frames: calls.append((word, frames)))
+    over = station_over.Over([_Ear()], _named, lambda word, frames: calls.append((word, frames)))
     for name, value in given.items():
         setattr(over, name, value)
     return over, calls
@@ -76,13 +79,21 @@ def test_own_name_in_own_mouth_is_not_a_call():
     assert calls == []
 
 
-@pytest.mark.parametrize("heard, ringing, word", [
-    ({"igorek": 0.7, "stop": 0.9}, False, "igorek"), ({"igorek": 0.5, "stop": 0.85}, False, "stop"),
-    ({"igorek": 0.5, "stop": 0.7}, False, ""), ({"igorek": 0.5, "stop": 0.55}, True, "stop"),
-    ({"igorek": 0.5, "stop": 0.4}, True, "")])
-def test_bare_stop_must_be_clearer_when_nothing_rings(heard, ringing, word):
-    """Под звонок «стоп» ждут, а рассказ похожее слово по телевизору обрывать не должно."""
-    assert station_over.word_for_me(heard, sh.WAKE_WORDS, ringing) == word
+@pytest.mark.parametrize("stop, ringing, word", [
+    (0.85, False, "stop"), (0.7, False, ""), (0.55, True, "stop"), (0.4, True, "")])
+def test_bare_stop_must_be_clearer_when_nothing_rings(stop, ringing, word):
+    """Под звонок «стоп» ждут, а рассказ похожее слово по телевизору обрывать не должно. Хватит и одного уха."""
+    for answers in ([{"igorek": 0.4, "stop": stop}], [{"stop": 0.1}, {"igorek": 0.4, "stop": stop}]):
+        assert station_over.word_for_me(answers, sh.WAKE_WORDS, ringing) == word
+
+
+@pytest.mark.parametrize("names, called", [
+    ((0.65,), True), ((0.55,), False), ((0.7, 0.3), False), ((0.85, 0.1), True), ((0.1, 0.55), True),
+    ((0.1, 0.45), False)])
+def test_ears_are_trusted_differently(names, called):
+    """Обработанный канал слышал имя в песнях и сказках до 0,7, «без шума» — никогда (26.12, 16 минут передач вслух)."""
+    answers = [{"igorek": name, "stop": 0.0} for name in names]
+    assert (station_over.word_for_me(answers, sh.WAKE_WORDS, False) == "igorek") is called
 
 
 @pytest.mark.parametrize("text, hush", [
@@ -107,8 +118,7 @@ def _queued(mic: sh.Mic) -> list:
 
 
 def test_request_said_over_the_voice_reaches_the_queue_whole(mic):
-    mic.over = station_over.Over([_Ear()], lambda heard: "igorek" if heard["igorek"] > 0.9 else "",
-                                 lambda word, frames: mic.catch(frames))
+    mic.over = station_over.Over([_Ear()], _named, lambda word, frames: mic.catch(frames))
     mic.muted = True
     for number, frame in enumerate((HUM, HUM, NAME, HUM)):
         mic._take(frame, float(number))
@@ -131,6 +141,20 @@ def test_without_the_program_own_voice_is_not_listened_to(mic, fronts, listens):
     assert bool(heard) is listens and mic.q.empty()
 
 
+def test_podcast_is_heard_through_like_own_voice(mic):
+    """Передача глушит микрофон сама по себе: реплика колонки кончилась — а он всё ещё заглушён, и ухо не глухо."""
+    over, calls = _over(deaf=True)
+    mic.over, mic.media, mic.muted = over, True, True
+    mic.muted = False
+    assert mic.muted and over.deaf is False and over.fresh
+    mic._take(HUM, 0.0)
+    mic._take(NAME, 1.0)
+    assert [word for word, _ in calls] == ["igorek"] and mic.q.empty()
+    mic.media = False
+    mic._take(HUM, 2.0)
+    assert not mic.muted and _queued(mic) == [(2.0, HUM)]
+
+
 def _three(*channels) -> bytes:
     """Кадр, где каналы идут вперемешку."""
     return b"".join(struct.pack("<3h", *channels) for _ in range(sh.FRAME_IN // 2))
@@ -140,7 +164,7 @@ def test_each_channel_goes_to_its_own_listener(mic):
     """Обработанный — первому уху и в просьбу, «без шума» — второму, все три — заводским словам. Колонка молчит —
     слушать нечего."""
     words: list = []
-    over = station_over.Over([_Ear(), _Ear()], lambda heard: "", lambda word, frames: None,
+    over = station_over.Over([_Ear(), _Ear()], lambda answers: "", lambda word, frames: None,
                              words=types.SimpleNamespace(hear=words.append))
     mic.fronts, mic.over, mic.muted = [HEARING], over, True
     mic._take(_three(1, 2, 3), 0.0)
