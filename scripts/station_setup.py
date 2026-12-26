@@ -404,12 +404,29 @@ STYLE = """body{font:16px system-ui;margin:0 auto;max-width:560px;padding:16px;b
 label{display:block;margin:12px 0}input,select,textarea{display:block;width:100%;box-sizing:border-box;padding:8px;
 font:inherit;margin-top:4px}textarea{font:13px ui-monospace,monospace;min-height:10em}button{padding:10px 16px;
 font:inherit}.note{background:#fff3c4;padding:8px}small{color:#666}h2{margin-top:28px}
+ul{padding:0}li{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:8px 0}
+li button,.note button{padding:4px 10px}
 .check{display:flex;gap:8px;align-items:center}.check input{width:auto;display:inline}
 @media(prefers-color-scheme:dark){body{background:#1b1b1b;color:#eee}.note{background:#4a4020}small{color:#aaa}}"""
 
 
+def render_alarms(alarms) -> str:
+    """Что стоит (``station_alarm.Alarms``) и как это снять; поставить — теми же словами, что вслух."""
+    if alarms is None:
+        return ""
+    rows = "".join(f'<li>{html.escape(title)} <button name="drop" value="{html.escape(key)}">Отменить</button></li>'
+                   for key, title in alarms.rows())
+    listed = f"<ul>{rows}</ul>" if rows else "<p>Ничего не стоит.</p>"
+    if alarms.ringing:
+        listed = '<p class="note">Звонит! <button name="say" value="стоп">Стоп</button></p>' + listed
+    return f"""<h2>Таймеры, будильники, напоминания</h2><form method="post" action="/alarm">{listed}</form>
+<form method="post" action="/alarm"><label>Поставить <small>как сказал бы вслух: «разбуди по будням в семь тридцать»,
+«таймер на десять минут», «напомни завтра в три позвонить маме». Кнопку на колонке нажимать не надо</small>
+<input name="say" autocomplete="off"></label><button type="submit">Поставить</button></form>"""
+
+
 def render_page(settings: Dict[str, str], env: Dict[str, str], note: str = "", prompts: Optional[Prompts] = None,
-                wifi: Optional[Dict[str, object]] = None) -> str:
+                wifi: Optional[Dict[str, object]] = None, alarms=None) -> str:
     def field(label: str, name: str, value: str, kind: str = "text") -> str:
         return f'<label>{label}<input name="{name}" type="{kind}" value="{html.escape(value)}"></label>'
 
@@ -449,9 +466,10 @@ def render_page(settings: Dict[str, str], env: Dict[str, str], note: str = "", p
     return f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Колонка Игорёк</title>
 <style>{STYLE}</style></head><body><h1>Колонка «Игорёк»</h1>{msg}
-<p>Чтобы сохранить что-либо: нажми любую кнопку на колонке, потом кнопку на странице (на это минута).</p>
-<p><a href="/log">Лог колонки</a> — что она слышала, что ответила, что сломалось.</p>
-<h2>Основное</h2><form method="post" action="/save">
+<p><a href="/log">Лог колонки</a> — что она слышала, что ответила, что сломалось.</p>{render_alarms(alarms)}
+<h2>Настройки</h2>
+<p>Чтобы сохранить: нажми любую кнопку на колонке, потом кнопку на странице (на это минута).</p>
+<h3>Основное</h3><form method="post" action="/save">
 {field("Вейк-слова (через запятую)", "wake", settings.get("RBX_WAKE", ""))}
 <label>Голос<select name="voice">{voices}</select></label>
 {field("Громкость (60–255)", "volume", settings.get("RBX_VOLUME", "230"), "number")}
@@ -703,6 +721,7 @@ class SettingsServer:
     """Страница настроек: ``GET /`` — формы; ``POST /save`` (основное), ``/prompt`` (промпт), ``/wifi`` (сеть).
     Запись настроек — только в окно после нажатия любой кнопки колонки (``Auth``). «Завести баг» (``/bug``,
     ``/bug/hold``, issue #30) кнопки не требует, но ничего не публикует чаще паузы жалоб (``station_report.GAP_S``).
+    Будильники (``/alarm``) её не требуют тоже: снять звонок хотят из другой комнаты.
     Любой ``POST`` с чужой страницы (:func:`foreign_origin`) — отказ."""
 
     BODY_MAX = 262144  # промпт кириллицей в urlencoded раздувается ×6
@@ -712,8 +731,9 @@ class SettingsServer:
                  on_prompt: Optional[Callable[[], None]] = None,
                  on_wifi: Optional[Callable[[bool], None]] = None,
                  base: Optional[Path] = None, log_path: Optional[Path] = None,
-                 token: Optional[Callable[[], str]] = None) -> None:
+                 token: Optional[Callable[[], str]] = None, alarms=None) -> None:
         self.settings_path, self.env_path, self.auth = settings_path, env_path, auth
+        self.alarms = alarms
         self.on_saved, self.log = on_saved, log
         self.prompts, self.on_prompt, self.on_wifi = prompts, on_prompt, on_wifi
         self.wifi_last = ""
@@ -764,7 +784,7 @@ class SettingsServer:
         current = {k: os.environ.get(k, "") for k in
                         ("RBX_WAKE", "RBX_VOLUME", "RBX_LED", "RBX_VOICE", "RBX_RING_STYLE", "RBX_TZ")}
         settings = {**current, **load_settings(self.settings_path)}
-        return render_page(settings, read_env(self.env_path), note, self.prompts, await self._wifi_info())
+        return render_page(settings, read_env(self.env_path), note, self.prompts, await self._wifi_info(), self.alarms)
 
     async def _handle(self, method: str, target: str, body: bytes,
                       headers: Optional[Dict[str, str]] = None) -> Tuple[str, str]:
@@ -782,9 +802,12 @@ class SettingsServer:
             return await self._bug(method, target, body)
         if target.split("?")[0] == "/bug/hold":
             return await self._bug_hold(method)
-        if method != "POST" or target not in ("/save", "/prompt", "/wifi"):
+        if method != "POST" or target not in ("/save", "/prompt", "/wifi", *(["/alarm"] if self.alarms else [])):
             return "404 Not Found", "not found"
         form = {k: v[0] for k, v in urllib.parse.parse_qs(body.decode("utf-8"), keep_blank_values=True).items()}
+        if target == "/alarm":
+            drop, say = form.get("drop"), form.get("say", "")
+            return "200 OK", await self._page(self.alarms.drop(drop) if drop else self.alarms.typed(say))
         if not self.auth.ok():
             return "403 Forbidden", await self._page("Не сохранено: нажми любую кнопку на колонке и повтори.")
         try:

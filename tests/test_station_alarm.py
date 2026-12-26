@@ -344,3 +344,29 @@ def test_tool_asks_for_the_time_it_did_not_get(home, tool, args):
 def test_tool_refuses_what_it_cannot(tool):
     done, data = tool({"do": "sing"})
     assert not done and data["status"] == "rejected"
+
+
+def test_page_sets_and_cancels_with_the_same_words(home):
+    """Страница настроек: что стоит, снять кнопкой, поставить — написав то, что сказал бы вслух."""
+    assert home.alarms.typed("разбуди по будням в 7:30") == "Будильник поставил: по будням в семь тридцать утра."
+    assert home.alarms.typed("таймер для пиццы на 10 минут") == "Таймер для пиццы на десять минут поставил."
+    pizza, morning = home.alarms.rows()
+    assert (pizza[1], morning[1]) == ("Таймер для пиццы: ещё десять минут", "Будильник по будням в семь тридцать утра")
+
+    assert home.alarms.drop(pizza[0]) == "Отменил: таймер для пиццы."
+    assert home.alarms.drop(pizza[0]) == "Этого уже нет."  # нажали в другой вкладке
+    assert home.alarms.rows() == [morning]
+    home.start()
+    assert home.alarms.rows() == [morning]  # и после перезапуска
+
+
+def test_page_answers_what_it_did_not_understand(home):
+    for text in ("включи свет", "поставь будильник", ""):
+        assert home.alarms.typed(text).startswith("Не понял.")
+    assert home.alarms.rows() == []
+
+
+def test_page_stops_the_ringing(home):
+    home.say("разбуди меня завтра в семь")
+    home.rings(datetime(2026, 12, 26, 7).timestamp() - home.now)
+    assert home.alarms.typed("стоп") == "Доброе утро!" and not home.alarms.ringing

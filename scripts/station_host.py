@@ -2630,7 +2630,8 @@ async def start_setup(stand, mic: Mic, ring: Ring, buttons: "Buttons") -> None:
                                    prompts=station_prompts(setup),
                                    on_prompt=lambda: asyncio.get_running_loop().call_later(
                                        1.0, restart_self, mic, "промпт"),
-                                   on_wifi=lambda ok: wifi_done(ok, ring, mic)).start()
+                                   on_wifi=lambda ok: wifi_done(ok, ring, mic),
+                                   alarms=getattr(stand, "rbx_alarms", None)).start()
     except OSError as exc:
         log(f"⚙ страница настроек не поднялась: {exc}")
     improv = setup.Improv(auth, identify, log)

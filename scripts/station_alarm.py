@@ -79,6 +79,10 @@ def _capital(text: str) -> str:
     return text[:1].upper() + text[1:]
 
 
+def _key(alarm: Alarm) -> str:
+    return f"{alarm.kind} {alarm.at or alarm.due} {alarm.days} {alarm.text}"
+
+
 class Alarms:
     """Что поставлено. ``ringing`` — кто звонит сейчас: пусто — никто, так звонок и останавливают."""
 
@@ -124,6 +128,28 @@ class Alarms:
         self.told = getattr(self, f"_{order.do}")(order)
         self.log(f"⏰ {order.do}: {quoted(self.told)}")
         return self.told
+
+    # ---------------------------------------------------------------- страница настроек
+
+    def rows(self) -> list:
+        """Что стоит, по порядку: (ключ для :meth:`drop`, как это назвать)."""
+        return [(_key(alarm), _capital(self._title(alarm, left=True))) for alarm in self._of("")]
+
+    def typed(self, text: str) -> str:
+        """Просьба, написанная теми же словами, какими её говорят."""
+        order = self.asked(text)
+        if not order:
+            return "Не понял. Напиши, как сказал бы вслух, и когда: «разбуди завтра в семь»."
+        return self.do(order) or "Готово."
+
+    def drop(self, key: str) -> str:
+        """Снять один звонок по ключу."""
+        gone = [alarm for alarm in self.items if _key(alarm) == key]
+        if not gone:
+            return "Этого уже нет."
+        self._keep([alarm for alarm in self.items if alarm not in gone])
+        self.log(f"⏰ снято со страницы: {quoted(self._title(gone[0]))}")
+        return f"Отменил: {self._title(gone[0])}."
 
     # ---------------------------------------------------------------- список
 
