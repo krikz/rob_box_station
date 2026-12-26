@@ -669,3 +669,39 @@ def test_log_page_is_rendered_off_the_event_loop(tmp_path, monkeypatch):
 
     assert asyncio.run(server._handle("GET", "/log?all=1", b"")) == ("200 OK", "ok")
     assert seen and seen[0] is not threading.main_thread()
+
+
+def test_alarms_on_the_page_need_no_button(tmp_path, monkeypatch):
+    """Снять будильник хотят из другой комнаты: кнопки на колонке для этого не нажимают. Слова хозяина — не разметка."""
+    import asyncio
+    import re
+    import urllib.parse
+
+    import station_alarm
+
+    server = _server(tmp_path)
+    server.alarms = station_alarm.Alarms(tmp_path, lambda line: None)
+
+    async def no_wifi():
+        return {}
+
+    monkeypatch.setattr(server, "_wifi_info", no_wifi)
+
+    def post(**form) -> str:
+        status, page = asyncio.run(server._handle("POST", "/alarm", urllib.parse.urlencode(form).encode()))
+        assert status == "200 OK"
+        return page
+
+    assert "Ничего не стоит." in asyncio.run(server._page())
+    page = post(say="таймер для <b>пиццы</b> на 10 минут")
+    assert "Таймер для" in page and "<b>пиццы" not in page
+    key = re.search(r'name="drop" value="([^"]+)"', page)[1]
+    page = post(drop=key.replace("&lt;", "<").replace("&gt;", ">"))
+    assert "Отменил: таймер для" in page and "Ничего не стоит." in page
+
+
+def test_page_without_alarms_has_no_such_section(tmp_path):
+    import asyncio
+
+    assert ss.render_alarms(None) == ""
+    assert asyncio.run(_server(tmp_path)._handle("POST", "/alarm", b"say=1"))[0] == "404 Not Found"
