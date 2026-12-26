@@ -122,12 +122,13 @@ async def turn(text, steps):
     # Одна реплика человека и ответы модели по шагам; возвращает то, что видно снаружи.
     script[:] = steps
     del asked[:]
-    before = len(lines)
+    before, stand.rbx_asked = len(lines), False
     del stand.tools.calls[:]  # журнал исполненных тулов стенда — с чистого листа, чтобы видеть только этот ход
     sh.remember_heard(text)  # как цикл serve перед ходом
     result = await stand.hear(text, chat.CONSOLE_VOICE, source=chat.SOURCE_VOICE)
     await asyncio.sleep(0.05)  # фоновая задача звонка
     return {"addressed": bool(result.addressed), "said": list(result.said or ()), "model_calls": len(asked),
+            "asks": stand.rbx_asked or stand.rbx_alarms.asking(),
             "offered": sorted(set(asked[0])) if asked else [], "unused_steps": len(script),
             "executed": [name for name, _args in stand.tools.calls],  # кто бы ни позвал: модель или код ядра
             "host_log": lines[before:], "core_log": result.log}
@@ -161,6 +162,9 @@ async def turns():
     out["no_such_deed"] = await turn("Игорёк, пусть лампа споёт", [
         ToolCall("c1", "lamp", {"do": "sing"}),
         ToolCall("c2", "command", {"speech": "Петь лампа не умеет."})])
+    question = {"text": "На какое время?", "expects": "free"}
+    for name, words in (("asked", {}), ("asked_aloud", {"speech": "Поставлю. На какое время?"})):
+        out[name] = await turn("Игорёк, поставь будильник", [ToolCall("c1", "command", {**words, "ask": question})])
     out["alarm"] = await turn("Игорёк, толкни меня минут через двадцать", [
         ToolCall("c1", "alarm", {"do": "alarm", "when": "через 20 минут"})])
     out["no_such_time"] = await turn("Игорёк, разбуди меня на рассвете", [
@@ -336,6 +340,14 @@ def test_model_can_control_the_lamp(contract):
     assert turn["said"] == ["color: тёплый белый"]
     assert "MYLAMP" in contract["facts"]
     assert _turn(contract, "no_such_deed")["said"] == ["Петь лампа не умеет."]  # чего нет в схеме, ядро вернёт
+
+
+def test_host_sees_that_the_model_has_asked(contract):
+    """Поле ``ask`` команды, одно или рядом с речью: ответ на вопрос колонка ждёт без имени. Ход его не помнит."""
+    assert [_turn(contract, name)["asks"] for name in ("asked", "asked_aloud", "alarm", "time")] == [
+        True, True, False, False]
+    assert _turn(contract, "asked")["said"] == ["На какое время?"]
+    assert _turn(contract, "no_such_time")["asks"]  # переспросил код
 
 
 def test_model_can_set_an_alarm(contract):

@@ -113,6 +113,8 @@ def volume_percent(value: int) -> int:
 
 #: Кнопка Алисы без речи: следующая фраза в это окно адресована колонке без вейка.
 ARM_S = 8.0
+#: Колонка спросила сама («на какое время?») — ответа без имени ждём дольше: человеку надо подумать.
+ANSWER_S = 12.0
 LED_BRIGHT = int(os.environ.get("RBX_LED", "255"))  # из 255; 255 — яркость анимаций Алисы
 #: Свой ``arecord`` умер сам — открыть заново через столько секунд × номер попытки, но не реже раза в
 #: ``MIC_RETRY_MAX_S`` секунд.
@@ -1328,6 +1330,31 @@ def llm_chain() -> list:
     return [item.strip() for item in os.environ.get("ROBBOX_LLM_PROVIDERS", "deepseek,minimax").split(",") if item.strip()]
 
 
+def watch_questions(stand) -> None:
+    """Замечать, что модель задала человеку вопрос: ``stand.rbx_asked`` после хода.
+
+    Она говорит об этом полем ``ask`` команды («поставь будильник» — «на какое время?»), но до хода оно не доходит:
+    мост ядра (``command_bridge.for_turn``) отдаёт вопрос простой речью. Поэтому смотрим в мост.
+    TODO: место этому — ядро, ``pending_ask`` сессии; там сказано, что включают его отдельной карточкой."""
+    import functools  # noqa: PLC0415
+
+    stand.rbx_asked = False
+    try:
+        from rob_box_dialog_host import command_bridge  # noqa: PLC0415
+
+        plain = command_bridge.for_turn
+    except (ImportError, AttributeError) as exc:
+        log(f"🎤 вопросы модели не видны ({type(exc).__name__}: {exc}) — ответа без имени не жду")
+        return
+
+    @functools.wraps(plain)
+    def watched(result):
+        stand.rbx_asked = bool(getattr(result, "ask", None)) and not getattr(result, "actions", ())
+        return plain(result)
+
+    command_bridge.for_turn = watched
+
+
 def make_stand(args: argparse.Namespace):
     import chat  # noqa: PLC0415
     import dry_stand  # noqa: PLC0415  (LiveClock — как у консоли)
@@ -1384,6 +1411,7 @@ def make_stand(args: argparse.Namespace):
         raise SystemExit(f"{exc}\nПроверь ключи в {CORE / 'scripts' / 'dialogue' / '.env'}.") from exc
     stand.wake = list(WAKE_WORDS)  # вейк из профиля колонки; поле стенда — для цепочки понимания
     widen_window(stand)
+    watch_questions(stand)
     install_station_tools(stand)
     import station_report  # noqa: PLC0415  (жалоба в GitHub: «пожалуйся» → issue с логом)
 
@@ -1943,16 +1971,18 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 elif ring.state == "think":
                     ring.idle()
                 continue  # очередь не чистим: после своего «Слушаю» её очистила озвучка, после шума в ней — человек
-            text = buttons.address(wake_fix(text, label, prob))
-            if station_kws.wake_position(text, WAKE_WORDS) == "start":
+            text = wake_fix(text, label, prob)
+            if station_kws.wake_position(text, WAKE_WORDS) == "start":  # назвал человек, а не код — ниже
                 tries = kws.promote_misses(now=t1)
                 if tries:
                     log(f"🔑 вейк с {tries + 1}-й попытки: до этого {tries} фраз(ы) без имени — в kws_real/miss")
+            text = buttons.address(text)
             if await safe_code_command(answer_to_bell(live, text), live, updater, reporter, bt, mic, hfp):
                 mic.flush()
                 continue
             log(f"🧠 окно до хода: записей {len(stand.engine.log.window())}, токенов {stand.engine.log.tokens()}")
             remember_heard(text)  # реплика человека — тулу звонка для сверки номера
+            stand.rbx_asked = False
             try:
                 result = await asyncio.wait_for(stand.hear(text, chat.CONSOLE_VOICE, source=chat.SOURCE_VOICE),
                                                 TURN_TIMEOUT_S)
@@ -1977,7 +2007,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                     log(f"   ядро: {line[:300]}")
             log(f"ход {t3 - t2:.2f} с: {result.said}")
             log(f"🧠 окно после хода: записей {len(stand.engine.log.window())}, токенов {stand.engine.log.tokens()}")
-            await finish_turn(live, mic, ring, result, buttons)
+            asks = bool(alarms and alarms.asking()) or stand.rbx_asked
+            await finish_turn(live, mic, ring, result, buttons, asks)
     finally:
         live.close()
         ring.idle()  # что бы ни случилось в цикле, кольцо не должно остаться в «думаю»/«говорю»
@@ -2650,8 +2681,10 @@ def wordless_tail(ring: "Ring | None", result, buttons: "Buttons | None" = None)
     return True
 
 
-async def finish_turn(live: "LiveOut", mic: Mic, ring: "Ring | None", result, buttons: "Buttons | None") -> None:
-    """Конец хода: дать договорить и убрать из микрофона свой голос — если он был.
+async def finish_turn(live: "LiveOut", mic: Mic, ring: "Ring | None", result, buttons: "Buttons | None",
+                      asks: bool = False) -> None:
+    """Конец хода: дать договорить и убрать из микрофона свой голос — если он был. ``asks`` — колонка задала вопрос:
+    ответ на него говорят без имени.
 
     23.12 на ``10.1.1.13``: «Игорёк… включи музыку» — после имени человек переводит дух, 0,8 с тишины кончают фразу,
     и ход «без слов» идёт над одним именем. Просьба тем временем уже лежит в очереди микрофона, а очередь после хода
@@ -2662,6 +2695,9 @@ async def finish_turn(live: "LiveOut", mic: Mic, ring: "Ring | None", result, bu
         log(f"🎤 ход без слов — слушаю дальше {ARM_S:.0f} с")
         return
     mic.flush()
+    if asks and buttons is not None:
+        buttons.arm(ring, ANSWER_S)
+        log(f"🎤 колонка спросила — ответ жду без имени {ANSWER_S:.0f} с")
 
 
 async def serve_setup_only() -> None:

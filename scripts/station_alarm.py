@@ -90,6 +90,7 @@ class Alarms:
         self.ringing: tuple = ()
         #: Список изменился: слова новых звонков пора озвучить заранее.
         self.fresh = True
+        self._asks = False
         self._gap = clock() - steady()
 
     # ---------------------------------------------------------------- просьба
@@ -105,6 +106,16 @@ class Alarms:
     def answered(self, text: str) -> bool:
         """Это ответ звонку, хотя колонку и не назвали: «стоп», «ещё пять минут»."""
         return bool(self.ringing and hushed(text, self._now()))
+
+    def ask(self, question: str) -> str:
+        """Переспросить: ответ человек скажет без имени (:meth:`asking`)."""
+        self._asks = True
+        return question
+
+    def asking(self) -> bool:
+        """Переспросили ли только что. Второй раз — уже нет."""
+        asked_now, self._asks = self._asks, False
+        return asked_now
 
     def do(self, order: Order) -> str:
         """Выполнить и сказать, что вышло. Пусто — говорить нечего."""
@@ -362,11 +373,11 @@ def install_tool(stand, alarms: Alarms) -> None:
             return True, {"status": "done", "say": alarms.do(order)}
         alarms.log(f"⏰ время не разобрано: {quoted(str(args))}")  # отказ тула ядро произнесло бы как «Не вышло.»
         if "кажд" in str(args.get("when")).lower():
-            say = "Повторять умею по дням: каждый день, по будням, по средам. Назови день и час."
+            question = "Повторять умею по дням: каждый день, по будням, по средам. В какие дни и во сколько?"
         elif args["do"] == "timer":
-            say = "Не понял, на сколько поставить таймер. Скажи, например, «на десять минут»."
+            question = "Не понял, на сколько. На сколько минут поставить таймер?"
         else:
-            say = "Не понял, на какое время. Скажи, например, «завтра в семь утра»."
-        return True, {"status": "done", "say": say}
+            question = "Не понял, на какое время. На когда поставить?"
+        return True, {"status": "done", "say": alarms.ask(question)}
 
     setattr(stand.tools, f"_t_{ALARM_TOOL}", alarm)
