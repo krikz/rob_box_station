@@ -1,7 +1,7 @@
-# Своё ухо колонки. Программы и веса лежат в комплекте готовыми (assets/kws, assets/echo): обновлятор кладёт файлы тега
-# как есть, собрать их на колонке нечем. Здесь проверяется, что лежит ровно то, что собирается из исходников, что
-# настоящая программа с настоящими весами слышит имя чужими голосами и не слышит его в прочих звуках и что эхо своего
-# динамика вычитается, а голос человека остаётся.
+# Своё ухо колонки. Программы и веса лежат в комплекте готовыми (assets/kws, assets/echo, assets/hearing): обновлятор
+# кладёт файлы тега как есть, собрать их на колонке нечем. Здесь проверяется, что лежит ровно то, что собирается из
+# исходников, что настоящая программа с настоящими весами слышит имя чужими голосами и не слышит его в прочих звуках и
+# что эхо своего динамика вычитается, а голос человека остаётся. hearing без прошивки колонки не запустить: только сборка.
 name: kws
 
 on:
@@ -9,6 +9,7 @@ on:
     paths:
       - ".github/workflows/kws.yml"
       - "assets/echo/**"
+      - "assets/hearing/**"
       - "assets/kws/**"
       - "scripts/station_ear.py"
       - "scripts/station_name.py"
@@ -16,13 +17,16 @@ on:
       - "tests/test_echo_program.py"
       - "tests/test_station_ear.py"
       - "tools/echo/**"
+      - "tools/hearing/**"
       - "training/kws/**"
   push:
     branches: [main]
     paths:
       - "assets/echo/**"
+      - "assets/hearing/**"
       - "assets/kws/**"
       - "tools/echo/**"
+      - "tools/hearing/**"
       - "training/kws/**"
   workflow_dispatch:
 
@@ -48,12 +52,15 @@ jobs:
         run: |
           bash training/kws/build_kws.sh
           bash tools/echo/build.sh
+          bash tools/hearing/build.sh
 
       - name: В комплекте — эти же программы
         run: |
-          sha256sum training/kws/out/kws_run.aarch64 assets/kws/kws_run tools/echo/out/echo.aarch64 assets/echo/echo
+          sha256sum training/kws/out/kws_run.aarch64 assets/kws/kws_run tools/echo/out/echo.aarch64 assets/echo/echo \
+            tools/hearing/out/hearing assets/hearing/hearing
           cmp training/kws/out/kws_run.aarch64 assets/kws/kws_run
           cmp tools/echo/out/echo.aarch64 assets/echo/echo
+          cmp tools/hearing/out/hearing assets/hearing/hearing
 
       - name: Имя, шум и своё эхо настоящими программами
         env:

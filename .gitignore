@@ -4,6 +4,7 @@ __pycache__/
 *.raw
 training/kws/out/
 tools/echo/out/
+tools/hearing/out/
 training/kws/data/
 training/kws/venv/
 dl_runtime/
