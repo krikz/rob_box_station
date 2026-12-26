@@ -1,0 +1,68 @@
+// Гроза над городом | гроза, грозу, молния над городом, буря, ночной город в грозу
+effect "Гроза над городом"
+
+clock {
+  enabled = 0
+}
+
+sprite dot {
+  bitmap """
+  #
+  """
+}
+
+sprite bolt {
+  bitmap """
+  ..##
+  .##.
+  ####
+  ..#.
+  .#..
+  #...
+  """
+}
+
+layer clouds {
+  use dot
+  scale = 32
+  color rgb(46 + 110 * step(0.9, fract(t * 0.4)), 50 + 110 * step(0.9, fract(t * 0.4)), 84 + 90 * step(0.9, fract(t * 0.4)))
+  alpha = step(y, 2.5 + 1.5 * sin(nx * 2 * pi * 3 + t * 0.5) + sin(nx * 2 * pi * 5 - t * 0.3))
+  z = 3
+}
+
+for k = 0; k < 32; k = k + 16 {
+  layer bolts {
+    use bolt
+    color rgb(255, 210, 60)
+    x = k + 4 + 7 * step(0.5, fract(t * 0.2))
+    y = 4
+    visible = step(0.88, fract(t * 0.4))
+    z = 2
+  }
+}
+
+for k = 0; k < 20; k = k + 1 {
+  layer rain {
+    use dot
+    color rgb(40, 100, 220)
+    x = k * 13 - t * 2
+    y = 3 + fmod(t * (11 + k % 4) + k * 7, 13)
+    z = 1
+  }
+}
+
+layer houses {
+  use dot
+  scale = 32
+  color rgb(14, 16, 48)
+  alpha = step(9 + 3 * sin(floor(x / 4) * 2.4), y)
+  z = 4
+}
+
+layer windows {
+  use dot
+  scale = 32
+  color rgb(230, 150, 30)
+  alpha = step(10 + 3 * sin(floor(x / 4) * 2.4), y) * step(1, x % 4) * step(x % 4, 2) * step(y % 2, 0) * step(0.4, fract(sin(floor(x / 4) * 5 + floor(y / 2) * 3) * 7))
+  z = 5
+}

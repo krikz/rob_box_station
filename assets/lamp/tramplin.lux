@@ -1,0 +1,74 @@
+// Прыжок с трамплина | сноубордист прыгает, сноубордист с трамплина, трамплин, сальто на сноуборде
+effect "Прыжок с трамплина"
+
+clock {
+  enabled = 0
+}
+
+sprite dot {
+  bitmap """
+  #
+  """
+}
+
+sprite ramp {
+  bitmap """
+  .....##
+  ...####
+  .######
+  #######
+  """
+}
+
+layer sky {
+  use dot
+  scale = 32
+  color rgb(0, 6 + 16 * ny, 36 + 30 * ny)
+  z = -9
+}
+
+layer mountains {
+  use dot
+  scale = 32
+  color rgb(26, 30, 70)
+  alpha = step(5 + abs(fmod(x + t * 1.5, 16) - 8), y)
+  z = -8
+}
+
+layer snow {
+  use dot
+  scale = 32
+  y = 13
+  color rgb(80, 95, 125)
+  z = -5
+}
+
+// Мир едет навстречу, и трамплин оказывается под героем, когда тот взлетает
+for k = 0; k < 32; k = k + 16 {
+  layer ramps {
+    use ramp
+    x = k + 13 - fract(t / 3) * 16
+    y = 9
+    color rgb(140, 155, 180)
+    z = -4
+  }
+  layer rider {
+    use fig_snowboarder_right
+    x = k + 2
+    y = 3 - 48 * max(0, fract(t / 3) - 0.5) * (1 - fract(t / 3))
+    rotation = 2 * pi * max(0, 2 * fract(t / 3) - 1)
+    smooth = 1
+    z = 5
+  }
+}
+
+for k = 0; k < 6; k = k + 1 {
+  layer powder {
+    use dot
+    color rgb(150, 160, 185)
+    x = k * 9 - t * (7 + k % 3 * 3)
+    y = 4 + fmod(k * 5, 9)
+    alpha = 0.6
+    z = 6
+  }
+}

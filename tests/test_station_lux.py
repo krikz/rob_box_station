@@ -115,7 +115,7 @@ def test_every_ready_picture_is_signed():
         first = picture.source.partition("\n")[0]
         assert re.fullmatch(r"// [А-ЯЁ][^|]* \| [^|]+", first), first
         assert picture.names and all(picture.names), picture.name
-        assert f'effect "' in picture.source
+        assert 'effect "' in picture.source
 
 
 def test_one_name_means_one_picture():
@@ -152,33 +152,38 @@ def test_kept_picture_reads_back_and_replaces_its_namesake(tmp_path):
 def test_every_figure_can_be_drawn():
     assert len(FIGURES) > 1400 and len({figure.slug for figure in FIGURES}) == len(FIGURES)
     for figure in FIGURES:
-        paints = {chr(65 + place) for place in range(len(figure.colours))}
         assert re.fullmatch(r"[a-z0-9_]+", figure.slug), figure.slug
         assert figure.names and all(name.strip() for name in figure.names), figure.slug
-        assert len({len(row) for row in figure.rows}) == 1, figure.slug
-        assert len(figure.rows) <= 16 and len(figure.rows[0]) <= 16, figure.slug
-        assert set("".join(figure.rows)) <= paints | {"."}, figure.slug
-        assert 0 < len(paints) <= 26, figure.slug
+        assert 1 <= len(figure.sizes) <= 4, figure.slug
+        areas = [len(drawing.rows) * len(drawing.rows[0]) for drawing in figure.sizes]
+        assert areas == sorted(areas) and len(figure.big.rows) <= 14, figure.slug
+        for drawing in figure.sizes:
+            paints = {chr(65 + place) for place in range(len(drawing.colours))}
+            assert len({len(row) for row in [*drawing.rows, *drawing.step]}) == 1, figure.slug
+            assert len(drawing.rows[0]) <= 16 and len(drawing.step) in (0, len(drawing.rows)), figure.slug
+            assert set("".join([*drawing.rows, *drawing.step])) <= paints | set(".ox"), figure.slug
+            assert 0 < len(paints) <= 26, figure.slug
 
 
 def test_painter_is_told_the_truth_about_figures():
-    told = re.findall(r"fig_(\w+) (\d+)×(\d+)", (KIT / "painter.txt").read_text(encoding="utf-8"))
-    sizes = {figure.slug: (len(figure.rows[0]), len(figure.rows)) for figure in FIGURES}
+    told = re.findall(r"fig_(\w+) (\d+×\d+)", (KIT / "painter.txt").read_text(encoding="utf-8"))
+    sizes = {figure.slug: lux.boxed(figure.small) for figure in FIGURES}
     assert len(told) >= 20
-    for name, width, height in told:
-        assert (int(width), int(height)) == sizes[name], name
+    for name, size in told:
+        assert size == sizes[name], name
 
 
 @pytest.mark.parametrize("what, slug", [
     ("льва", "lion"), ("большую ракету", "rocket"), ("дракона", "dragon"), ("ёлку", "evergreen_tree"),
     ("елку", "evergreen_tree"), ("большой палец вверх", "thumbs_up"), ("палец вверх", "thumbs_up"),
     ("белого медведя", "polar_bear"), ("картинку с жирафом", "giraffe"), ("мне один трактор", "tractor"),
+    ("лыжника", "skier"), ("скорую помощь", "ambulance"), ("бегемота", "hippopotamus"), ("мотоцикл", "motorcycle"),
 ])
 def test_figure_by_name_in_any_form(what, slug):
     assert lux.figure_called(BOOK, what).slug == slug
 
 
-@pytest.mark.parametrize("what", ["", "квадратуру круга", "мне", "жирафа, который ест листья"])
+@pytest.mark.parametrize("what", ["", "квадратуру круга", "мне", "жирафа, который ест листья", "так, чтобы он прыгал"])
 def test_no_such_figure(what):
     assert lux.figure_called(BOOK, what) is None
 
@@ -188,6 +193,7 @@ def test_no_such_figure(what):
     ("голубой кит и зелёная черепаха", ["whale", "turtle"]),
     ("две красивые ракеты и луна", ["rocket", "full_moon"]),
     ("что-нибудь уютное", []),
+    ("так чтобы он прыгал с трамплина", []),  # «так» — не «тако»
 ])
 def test_everyone_named_in_the_scene(scene, slugs):
     assert [figure.slug for figure in lux.figures_in(BOOK, scene)] == slugs
@@ -197,7 +203,7 @@ def test_program_gets_only_the_figures_it_uses():
     source = 'effect "Двое"\n' + "".join(f"layer {name} {{\n  use fig_{who}\n}}\n" for name, who in (
         ("a", "dragon"), ("b", "dragon"), ("c", "lion")))
     ready = lux.equipped(source, BOOK)
-    assert ready.startswith(source)
+    assert [line for line in source.splitlines() if line not in ready.splitlines()] == []
     assert sorted(re.findall(r"^sprite (\w+)", ready, re.M)) == ["fig_dragon", "fig_lion"]
     assert lux.equipped(ready, BOOK) == ready  # второй раз не кладём
     assert lux.equipped('effect "Пусто"', BOOK) == 'effect "Пусто"'
@@ -208,40 +214,97 @@ def test_unknown_figure_is_left_to_the_lamp_to_reject():
     assert lux.equipped(source, BOOK) == source
 
 
-@pytest.mark.parametrize("slug, scale, copies", [("rocket", 2, 2), ("dragon", 1, 2), ("fish", 2, 1)])
-def test_figure_walks_around_the_lamp(slug, scale, copies):
-    figure = next(figure for figure in FIGURES if figure.slug == slug)
+def _sprite(program: str, name: str) -> tuple:
+    """Палитра и кадры спрайта из программы: ``({буква: цвет}, [[ряд, …], …])``."""
+    palette = dict(re.findall(r"^  (\w) = rgb\((.*?)\)", re.search(
+        rf"^palette {name} \{{\n(.*?)^\}}", program, re.M | re.S)[1], re.M))
+    body = re.search(rf"^sprite {name} palette {name} \{{\n(.*?)^\}}", program, re.M | re.S)[1]
+    return palette, [frame.split() for frame in re.findall(r'bitmap """\n(.*?)"""', body, re.S)]
+
+
+def _use(name: str) -> str:
+    return lux.equipped(f'effect "А"\nlayer a {{\n  use {name}\n}}', BOOK)
+
+
+def test_figure_has_a_black_rim_everywhere_but_below():
+    _, frames = _sprite(_use("fig_dog"), "fig_dog")
+    rows, inner = frames[0], lux.figure_by_slug(BOOK, "dog").small.rows
+    assert len(rows) == len(inner) + 1 and {len(row) for row in rows} == {len(inner[0]) + 2}
+    for top, row in enumerate(inner):
+        for left, dot in enumerate(row):
+            if dot != ".":
+                assert rows[top + 1][left + 1] == dot
+                near = "".join(line[left:left + 3] for line in rows[top:top + 3])
+                assert "." not in near, (top, left)
+
+
+def test_the_living_blink_by_themselves():
+    program = _use("big_cat")
+    palette, (looks, shut, step) = _sprite(program, "big_cat")
+    assert palette["o"] == palette["x"] == "0, 0, 0"
+    assert any("o" in row for row in looks) and not any("o" in row for row in shut)
+    assert looks[:9] == step[:9] and looks != step  # шагает одними лапами
+    assert f"use big_cat\n  {lux.BLINK}\n" in program
+    own = lux.equipped('effect "А"\nlayer a {\n  use big_cat\n  frame = 1\n}', BOOK)
+    assert own.count("frame = ") == 1  # модель решила сама
+    assert "frame" not in _use("big_birthday_cake")  # а торту моргать нечем
+
+
+def test_figure_turns_and_changes_colour():
+    _, left = _sprite(_use("fig_tractor"), "fig_tractor")
+    palette, right = _sprite(_use("fig_tractor_blue_right"), "fig_tractor_blue_right")
+    assert right[0] == [row[::-1] for row in left[0]]
+    dots = "".join(right[0])
+    main = max((letter for letter in palette if letter.isupper()), key=dots.count)
+    red, green, blue = map(int, palette[main].split(", "))
+    assert blue > 2 * max(red, green)
+    # Имя может само кончаться на right: это не поворот
+    assert "sprite fig_backhand_index_pointing_right " in _use("fig_backhand_index_pointing_right")
+
+
+def test_every_colour_a_figure_can_be_asked_for():
+    for paint, rgb in lux.PAINTS.items():
+        palette, _ = _sprite(_use(f"fig_cat_{paint}"), f"fig_cat_{paint}")
+        assert ", ".join(map(str, rgb)) in palette.values(), paint
+
+
+@pytest.mark.parametrize("width, height, rows", [(16, 15, 14), (14, 14, 9), (12, 10, 9), (9, 9, 7), (3, 3, 7)])
+def test_the_largest_drawing_that_fits(width, height, rows):
+    assert len(lux.fitting(lux.figure_by_slug(BOOK, "robot"), width, height).rows) == rows
+
+
+@pytest.mark.parametrize("slug, frame", [("cat", 2), ("automobile", 1)])
+def test_second_frame_is_a_step(slug, frame):
+    """У живых между ними ещё закрытые глаза."""
+    drawing = lux.figure_by_slug(BOOK, slug).small
+    assert lux.stepping(drawing, 3) == f"frame = {frame} * step(0.5, fract(t * 3))"
+    assert len(_sprite(lux.declared("hero", drawing), "hero")[1]) == frame + 1
+
+
+@pytest.mark.parametrize("slug, copies", [("rocket", 2), ("dragon", 2), ("fish", 2), ("flag_ru", 2)])
+def test_figure_walks_around_the_lamp(slug, copies):
+    figure = lux.figure_by_slug(BOOK, slug)
     program = lux.figure_show(figure)
-    assert f"use fig_{slug}\n  scale = {scale}\n" in program
-    assert f"for k = 0; k < {copies}; k = k + 1" in program
-    assert program.count(f"sprite fig_{slug} ") == 1
+    assert f"use big_{slug}\n" in program and f"for k = 0; k < {copies}; k = k + 1" in program
+    assert program.count(f"sprite big_{slug} ") == 1
 
 
-def test_figure_stands_in_the_middle_of_the_height():
+def test_figure_stands_on_the_screen_whole():
     for figure in FIGURES:
         program = lux.figure_show(figure)
-        scale = int(re.search(rf"use fig_{figure.slug}\n  scale = (\d)", program)[1])
-        top = float(re.search(r"y = (-?[\d.]+) \+ sin\(t \* 1.6", program)[1])
-        assert top >= 0 and top + scale * len(figure.rows) <= 16, figure.slug
+        top, sway = map(float, re.search(r"y = (-?[\d.]+) \+ sin\(t \* 1.6 \+ k \* 2\) \* ([\d.]+)", program).groups())
+        assert top - sway >= 0 and top + sway + len(figure.big.rows) + 1 <= 16, figure.slug
 
 
 # ------------------------------------------------------------------ разговор с моделью
 
 
 def test_painter_is_shown_programs_and_not_our_labels():
-    text = lux.painter(KIT)
-    assert text.startswith("Ты — художник лампы")
-    samples = [(KIT / name).read_text(encoding="utf-8") for name in ("kotik.lux", "more.lux", "les.lux")]
-    for sample in samples:
-        first, _, program = sample.partition("\n")
-        assert program.strip() in text and first not in text
-
-
-def test_order_names_the_figures_that_fit():
-    lion = lux.figure_called(BOOK, "льва")
-    assert lux.order_for("ночь", []) == "Нарисуй: ночь."
-    assert lux.order_for("льва", [lion]) == (
-        "Нарисуй: льва.\nГотовые фигурки к этой просьбе: лев — fig_lion, 7×10. Рисуй ими.")
+    shown = lux.painter(KIT)
+    assert shown.startswith("Ты — художник лампы")
+    for name in ("tramplin.lux", "drakon.lux", "zakat.lux", "groza.lux", "kolobok.lux"):
+        first, _, program = (KIT / name).read_text(encoding="utf-8").partition("\n")
+        assert program.strip() in shown and first not in shown
 
 
 @pytest.mark.parametrize("answer, code", [
@@ -265,4 +328,3 @@ def test_title_the_model_gave(source, name):
 def test_lamp_faults_go_back_to_the_model():
     told = lux.complaint([{"line": 3, "column": 5, "message": "unknown function tan"}, {"message": "oops"}])
     assert "строка 3, столбец 5: unknown function tan" in told and "oops" in told
-    assert told.endswith("Исправь и верни программу целиком.")

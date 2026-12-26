@@ -1,0 +1,87 @@
+// Закат на море | закат, закат над морем, море на закате, кораблик на закате
+effect "Закат на море"
+
+clock {
+  enabled = 0
+}
+
+sprite dot {
+  bitmap """
+  #
+  """
+}
+
+sprite disc {
+  bitmap """
+  ..#####..
+  .#######.
+  #########
+  #########
+  #########
+  #########
+  .#######.
+  ..#####..
+  """
+}
+
+palette boat {
+  W = rgb(165, 170, 185)
+  R = rgb(255, 40, 0)
+  H = rgb(170, 70, 10)
+}
+
+sprite boat palette boat {
+  bitmap """
+  ...W...
+  ..WWR..
+  .WWWRR.
+  WWWWRRR
+  ...H...
+  HHHHHHH
+  .HHHHH.
+  """
+}
+
+layer sky {
+  use dot
+  scale = 32
+  color rgb(24 + 90 * ny, 30 * ny, 54 - 44 * ny)
+  z = -9
+}
+
+for k = 0; k < 32; k = k + 16 {
+  layer sun {
+    use disc
+    color rgb(255, 90 + 6 * (y - 4), 0)
+    x = k + 7
+    y = 4
+    z = -8
+  }
+}
+
+layer sea {
+  use dot
+  scale = 32
+  color rgb(10, 14, 60)
+  alpha = step(10, y)
+  z = -5
+}
+
+// Солнечная дорожка дрожит на воде
+layer path {
+  use dot
+  scale = 32
+  color rgb(230, 90, 0)
+  alpha = step(10, y) * step(abs(fmod(x + 4, 16) - 7.5), 3.5 - 0.3 * (y - 10)) * step(0.45, fract(sin(floor(y) * 5 + floor(t * 3) * 2 + floor(x / 2) * 3) * 7))
+  z = -4
+}
+
+for k = 0; k < 32; k = k + 16 {
+  layer boat {
+    use boat
+    x = k + 0.5 + 0.5 * sin(t * 0.4)
+    y = 5 + 0.7 * sin(t * 1.4)
+    smooth = 1
+    z = 3
+  }
+}

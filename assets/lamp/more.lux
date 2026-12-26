@@ -5,32 +5,6 @@ clock {
   enabled = 0
 }
 
-palette goldfish {
-  O = rgb(255, 110, 0)
-  Y = rgb(255, 190, 30)
-}
-
-sprite fish palette goldfish {
-  frame one {
-    bitmap """
-    ..OOO..O
-    .O.OOOOO
-    YOOOOOO.
-    .OOOOOOO
-    ..OYO..O
-    """
-  }
-  frame two {
-    bitmap """
-    ..OOO...
-    .O.OOOOO
-    YOOOOOO.
-    .OOOOOO.
-    ..OYO...
-    """
-  }
-}
-
 sprite dot {
   bitmap """
   #
@@ -39,26 +13,24 @@ sprite dot {
 
 layer water {
   use dot
-  color rgb(0, 26 - 22 * ny + 10 * sin(nx * 2 * pi * 2 + t), 90 - 60 * ny)
   scale = 32
+  color rgb(0, 40 - 32 * ny + 8 * sin(nx * 2 * pi * 2 + t), 110 - 66 * ny)
   alpha = step(1.6 + sin(nx * 2 * pi * 2 + t * 1.3) + 0.5 * sin(nx * 2 * pi * 3 - t * 0.9), y)
 }
 
 layer foam {
   use dot
-  color rgb(90, 150, 190)
   scale = 32
+  color rgb(90, 150, 190)
   alpha = step(abs(y - 1.8 - sin(nx * 2 * pi * 2 + t * 1.3) - 0.5 * sin(nx * 2 * pi * 3 - t * 0.9)), 0.6)
   z = 1
 }
 
 for k = 0; k < 2; k = k + 1 {
   layer shoal {
-    use fish
-    x = -t * 2.6 + k * 16
-    y = 5 + k * 4 + sin(t * 0.8 + k * 2)
-    smooth = 1
-    frame = t * 5
+    use fig_tropical_fish_orange
+    x = k * 16 + 1 - t * 2.6
+    y = 4 + k * 2 + sin(t * 0.8 + k * 2)
     z = 3
   }
 }
@@ -75,11 +47,11 @@ for k = 0; k < 8; k = k + 1 {
   }
 }
 
-for k = 0; k < 8; k = k + 1 {
+for k = 0; k < 16; k = k + 1 {
   layer weed {
     use dot
-    color rgb(0, 110, 30)
-    x = 5 + floor(k / 4) * 16 + sin(t * 1.2 + k % 4 * 0.8) * 0.3 * (k % 4)
+    color rgb(0, 120, 40)
+    x = floor(k / 4) * 8 + 2 + sin(t * 1.3 + k % 4 * 0.8) * 0.3 * (k % 4)
     y = 15 - k % 4
     smooth = 1
     z = 2
