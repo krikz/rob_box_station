@@ -115,8 +115,9 @@ PAUSE_S = 0.3
 TTS_FORMAT, TTS_RATE = "pcm_24000", 24000
 #: Потоковый синтез (SSE MiniMax): звук играет с первого куска, а не после всей фразы. 0 — целым куском (сравнение).
 TTS_STREAM = os.environ.get("RBX_TTS_STREAM", "1") != "0"
-#: Запас звука перед стартом ``aplay`` в потоке: куски SSE приходят неровно, без запаса речь рвётся.
-PREBUF_S = float(os.environ.get("RBX_PREBUF_S", "0.3"))
+#: Запас звука перед стартом ``aplay`` в потоке: куски приходят неровно, без запаса речь рвётся. Первый у MiniMax —
+#: 0,35 с, второй (ещё 0,8 с) обычно через 0,08 с, но раз в десяток фраз — через секунду (замер 26.12).
+PREBUF_S = float(os.environ.get("RBX_PREBUF_S", "1.0"))
 #: Earcon «услышал»: ``sound_pack/button_click.mp3`` робота → s16le 24 кГц моно (ffmpeg на ПК, mp3 колонка не играет).
 HEARD_PCM = BASE / "assets" / "heard.raw"
 #: Хедж запроса LLM: DeepSeek на тот же промпт отвечает то за 2 с, то за 12 с (замер 07.11, ~4 из 15 запросов
@@ -521,7 +522,7 @@ class Voice:
 
         self.tts = MiniMaxTTSProvider(
             client=station_net.steady("AsyncClient", MiniMaxTTSProvider.DEFAULT_TIMEOUT))
-        self.spare = station_tts.Yandex.maybe_from_env()
+        self.spare, self.voices = station_tts.Yandex.maybe_from_env(), station_tts.Voices(log)
         self.stt = station_stt.SttChain.from_env()
         if not self.stt.providers:
             raise SystemExit("нет ключа STT (MINIMAX_API_KEY или YANDEX_API_KEY)")
@@ -686,7 +687,7 @@ class Voice:
         if self.spare:
             voices.append(("Яндекс", lambda: self.spare.stream(text)))
         try:
-            async for chunk in station_tts.first_to_speak(voices, log):
+            async for chunk in self.voices.speech(voices):
                 if chunk.finish_reason == "error":
                     log("поток TTS оборвался посреди фразы — остаток не прозвучит")
                     break

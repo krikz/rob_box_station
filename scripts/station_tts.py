@@ -14,8 +14,9 @@ import station_net
 URL = "https://tts.api.cloud.yandex.net/speech/v1/tts:synthesize"
 #: Втрое меньше данных, чем у MiniMax: запасной нужен как раз тогда, когда с сетью плохо.
 RATE = 16000
-#: Столько ждём первого звука, с. Обычно он через 0,5–1,2 с, самый поздний за день 25.12 — через 2,4.
-PATIENCE_S = 4.0
+#: Столько ждём первого звука от MiniMax, с: обычно он через 0,5–1,2 с, самый поздний за день 25.12 — через 2,4.
+#: Тормозит он полосами (26.12 — по 3,3–5,5 с на каждую фразу), поэтому после опоздания следующую фразу ждём меньше.
+PATIENCE_S, HASTE_S = 2.5, 0.8
 
 
 class Piece(NamedTuple):
@@ -59,31 +60,39 @@ async def _until_sound(stream):
     raise RuntimeError("синтез кончился без звука")
 
 
-async def first_to_speak(voices: Sequence[tuple], log: Callable[[str], None]) -> AsyncIterator:
-    """Речь того голоса, что зазвучал первым. ``voices`` — (имя, поток); следующего зовём, когда прежний молчит
-    :data:`PATIENCE_S` или отказал. Отказали все — исключение первого."""
-    left, waiting, error = list(voices), {}, None
-    try:
-        while left or waiting:
-            if left:
-                name, begin = left.pop(0)
-                stream = begin()
-                waiting[asyncio.ensure_future(_until_sound(stream))] = name, stream
-            done, _ = await asyncio.wait(waiting, timeout=PATIENCE_S if left else None,
-                                         return_when=asyncio.FIRST_COMPLETED)
-            for task in done:
-                name, stream = waiting.pop(task)
-                if task.exception():
-                    error = error or task.exception()
-                    log(f"🔊 {name} не говорит: {type(task.exception()).__name__}: {str(task.exception())[:120]}")
-                    continue
-                if name != voices[0][0]:
-                    log(f"🔊 {voices[0][0]} молчит — говорит {name}")
-                yield task.result()
-                async for piece in stream:
-                    yield piece
-                return
-        raise error
-    finally:
-        for task in waiting:
-            task.cancel()
+class Voices:
+    """Фразу говорит голос, который зазвучал первым; запасного зовём, когда основной молчит или отказал."""
+
+    def __init__(self, log: Callable[[str], None]) -> None:
+        self.log, self.patience = log, PATIENCE_S
+
+    async def speech(self, voices: Sequence[tuple]) -> AsyncIterator:
+        """Куски речи. ``voices`` — (имя, поток) по порядку; отказали все — исключение первого."""
+        left, waiting, error = list(voices), {}, None
+        try:
+            while left or waiting:
+                if left:
+                    name, begin = left.pop(0)
+                    stream = begin()
+                    waiting[asyncio.ensure_future(_until_sound(stream))] = name, stream
+                done, _ = await asyncio.wait(waiting, timeout=self.patience if left else None,
+                                             return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    name, stream = waiting.pop(task)
+                    if task.exception():
+                        said = task.exception()
+                        error = error or said
+                        self.log(f"🔊 {name} не говорит: {type(said).__name__}: {str(said)[:120]}")
+                        continue
+                    late = name != voices[0][0]
+                    if late:
+                        self.log(f"🔊 {voices[0][0]} молчит — говорит {name}")
+                    self.patience = HASTE_S if late or not left else PATIENCE_S
+                    yield task.result()
+                    async for piece in stream:
+                        yield piece
+                    return
+            raise error
+        finally:
+            for task in waiting:
+                task.cancel()
