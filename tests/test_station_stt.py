@@ -156,34 +156,47 @@ def test_hedge_loser_does_not_block_return():
     assert heard.text == "есть"
 
 
-def test_sprinter_is_yandex_only_as_fallback():
-    m, y = _Fake("minimax", ["a"]), _Fake("yandex", ["b"])
+def test_called_phrase_asks_both_at_once():
+    """Колонку звали: Яндекс отвечает втрое быстрее, и ждать молчания MiniMax незачем — какой бы длины ни была фраза."""
+    slow, y = _Fake("minimax", ["поздно"], delay=0.8), _Fake("yandex", ["быстро"])
+    t0 = time.time()
+    heard = st.SttChain([slow, y], hedge_s=5).hear(LONG, rush=True)
 
-    assert st.SttChain([m, y]).sprinter() == "yandex"
-    assert st.SttChain([y, m]).sprinter() == ""  # Яндекс и так первый
-    assert st.SttChain([m]).sprinter() == ""
-
-
-def test_hear_one_returns_error_not_raise():
-    chain = st.SttChain([_Fake("minimax", ["a"]), _Fake("yandex", [st.SttError("offline", "dns")])])
-
-    assert chain.hear_one("yandex", PCM).error == "offline"
-    assert chain.hear_one("minimax", PCM).text == "a"
-    assert chain.hear_one("vosk", PCM).ok is False
+    assert (heard.text, heard.provider) == ("быстро", "yandex")
+    assert time.time() - t0 < 0.6
+    assert (slow.calls, y.calls) == (1, 1)  # запрос платный: второй раз хедж его не зовёт
+    assert st.SttChain([y], hedge_s=5).hear(LONG, rush=True).text == "быстро"  # запасного нет — как обычно
 
 
-def test_chain_does_not_hedge_to_provider_already_racing():
-    """09.11 живьём: хост пустил Яндекс наперегонки, а хедж цепочки позвал его второй раз — платный дубль."""
-    slow, y = _Fake("minimax", ["поздно"], delay=0.3), _Fake("yandex", ["быстро"])
-    chain = st.SttChain([slow, y], hedge_s=0.05)
-    out = {}
-    worker = threading.Thread(target=lambda: out.setdefault("h", chain.hear(PCM)))
-    worker.start()
-    time.sleep(0.01)
-    assert chain.hear_one("yandex", PCM).text == "быстро"
-    worker.join(2)
+def test_called_phrases_do_not_spend_the_hourly_allowance():
+    """Запас «сразу, но не чаще» — на короткие фразы без имени: обращений столько, сколько человек обратился."""
+    y = _Fake("yandex", [""])
+    chain = st.SttChain([_Fake("minimax", [""]), y], hedge_s=5, short_s=2.0, short_per_hour=1)
+    for _ in range(3):
+        chain.hear(SHORT, rush=True)
+    chain.hear(SHORT)
+    chain.hear(SHORT)
 
-    assert y.calls == 1 and out["h"].text == "поздно"
+    assert y.calls == 4  # три обращения и одна короткая из запаса; на вторую короткую запаса уже нет
+
+
+def test_hanging_losers_do_not_hold_the_next_phrase():
+    """MiniMax завис на десятки секунд (08.11): потоки заняты им, а следующую фразу распознать надо сразу."""
+    release = threading.Event()
+
+    class _Hang:
+        name = "minimax"
+
+        def recognize(self, _pcm):
+            release.wait(5)
+            return "поздно"
+
+    chain = st.SttChain([_Hang(), _Fake("yandex", ["есть"])], hedge_s=5)
+    t0 = time.time()
+    said = [chain.hear(LONG, rush=True).text for _ in range(5)]
+    release.set()
+
+    assert said == ["есть"] * 5 and time.time() - t0 < 2
 
 
 # -- пустой ответ — не тишина, пока спрошен кто-то ещё (07.12: голое «Игорёк» доходило с четвёртой попытки) ---------
@@ -288,17 +301,6 @@ def test_short_rule_is_off_without_a_fallback_or_when_disabled():
     assert st.SttChain([a, b], hedge_s=5, short_s=0).hear(SHORT).text == "" and b.calls == 0
 
 
-def test_sprinter_skips_the_provider_the_chain_already_asked():
-    """Короткую фразу цепочка отдала Яндексу сама — хост не должен пускать его наперегонки вторым платным запросом."""
-    a, b = _Fake("minimax", [""]), _Fake("yandex", [""])
-    chain = st.SttChain([a, b], hedge_s=5, short_s=2.0)
-
-    chain.hear(SHORT)
-    assert chain.sprinter() == ""
-    chain.hear(LONG)
-    assert chain.sprinter() == "yandex"
-
-
 def test_from_env_turns_the_short_rule_on(monkeypatch):
     for name in ("RBX_STT_SHORT_S", "RBX_STT_SHORT_PER_HOUR", "RBX_STT_EMPTY_WAIT_S", "RBX_STT_ORDER"):
         monkeypatch.delenv(name, raising=False)
@@ -360,7 +362,7 @@ def test_loud_keeps_the_wav_header_and_an_odd_tail():
 
 
 def test_chain_sends_the_amplified_phrase_to_every_provider():
-    """Усиленный звук получают и цепочка, и гонщик хоста (``hear_one``); выключатель — ``gain_max``."""
+    """Усиленный звук получают все, кого спросили; выключатель — ``gain_max``."""
     got = {}
 
     class _Ear:
@@ -369,11 +371,11 @@ def test_chain_sends_the_amplified_phrase_to_every_provider():
 
         def recognize(self, pcm):
             got.setdefault(self.name, []).append(_peak(pcm))
-            return "игорёк"
+            return "" if self.name == "minimax" else "игорёк"
 
     quiet = _voice(1200, seconds=1.3)
     chain = st.SttChain([_Ear("minimax"), _Ear("yandex")], hedge_s=5)
-    assert chain.hear(quiet).text == "игорёк" and chain.hear_one("yandex", quiet).text == "игорёк"
+    assert chain.hear(quiet, rush=True).text == "игорёк"
     assert got["minimax"][0] >= 28500 and got["yandex"][0] >= 28500
 
     off = st.SttChain([_Ear("minimax")], hedge_s=5, gain_max=0)

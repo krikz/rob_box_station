@@ -455,49 +455,6 @@ def test_play_click_remembers_when_it_sounded(monkeypatch, tmp_path):
     assert sh.own_click(begin - 0.05, 1.11) is True and sh.own_click(begin + 5, 1.11) is False
 
 
-def test_first_heard_prefers_words_over_an_earlier_empty_answer():
-    """07.12: пустой ответ MiniMax на голое «Игорёк» приходил раньше Яндекса — и слова Яндекса выбрасывались."""
-    import station_stt as st
-
-    async def run(first, second, delay_first, delay_second, wait=1.0):
-        async def later(value, delay):
-            await asyncio.sleep(delay)
-            return value
-
-        return await sh.first_heard(asyncio.ensure_future(later(first, delay_first)),
-                                    asyncio.ensure_future(later(second, delay_second)), empty_wait_s=wait)
-
-    empty, words = st.Heard("", "minimax"), st.Heard("игорёк", "yandex")
-    assert asyncio.run(run(empty, words, 0.0, 0.1)).text == "игорёк"
-    assert asyncio.run(run(words, empty, 0.1, 0.0)).text == "игорёк"
-    both = asyncio.run(run(empty, st.Heard("", "yandex"), 0.0, 0.05))
-    assert both.ok and both.text == ""  # слов нет ни у кого — тишина
-    # второй не успел за отведённое — остаёмся с пустым ответом, а не ждём зависшее облако
-    late = asyncio.run(run(empty, words, 0.0, 2.0, wait=0.05))
-    assert late.ok and late.text == ""
-    # отказ и пустой ответ — тишина, а не сбой: «не слышу» говорить не о чем
-    assert asyncio.run(run(st.Heard(error="offline"), empty, 0.0, 0.02)).ok is True
-    assert asyncio.run(run(empty, st.Heard(error="offline"), 0.0, 0.02)).ok is True
-
-
-def test_first_heard_takes_first_ok_and_waits_past_failure():
-    import station_stt as st
-
-    async def run(first, second, delay_first, delay_second):
-        async def later(value, delay):
-            await asyncio.sleep(delay)
-            return value
-
-        return await sh.first_heard(
-            asyncio.ensure_future(later(first, delay_first)), asyncio.ensure_future(later(second, delay_second))
-        )
-
-    slow_ok, fast_ok = st.Heard("цепочка", "minimax"), st.Heard("гонщик", "yandex")
-    assert asyncio.run(run(slow_ok, fast_ok, 0.05, 0.0)).text == "гонщик"
-    assert asyncio.run(run(slow_ok, st.Heard(error="offline"), 0.05, 0.0)).text == "цепочка"
-    assert asyncio.run(run(st.Heard(error="error"), st.Heard(error="offline"), 0.0, 0.01)).ok is False
-
-
 def test_ring_leds_get_different_colors(monkeypatch):
     """Шифу 09.11: «три светодиода, а горят одним цветом». Стиль color — у диодов разные цвета, alice — один."""
     shown = []

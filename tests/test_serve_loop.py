@@ -154,10 +154,12 @@ class _Room:
         self.bell: dict = {}  # что цикл дал звонку
         self.hears: dict = {}  # что слышит своё ухо; пусто — его нет
         self.phrases: list = []  # длина каждой фразы, ушедшей в распознавание, с
+        self.rushed: list = []  # какие из них колонке спешно: спросить оба облака сразу
         self.heard: list = []  # текст каждого хода
 
-    def hear(self, pcm: bytes) -> station_stt.Heard:
+    def hear(self, pcm: bytes, rush: bool) -> station_stt.Heard:
         self.phrases.append(len(pcm) / 2 / sh.RATE)
+        self.rushed.append(rush)
         text, meanwhile = self.recognise.pop(0)
         meanwhile()
         return station_stt.Heard(text, "yandex", self.error)
@@ -239,7 +241,7 @@ def room(monkeypatch, tmp_path) -> _Room:
 
 def _serve(room: _Room) -> None:
     """Прокрутить цикл до конца ленты."""
-    voice = types.SimpleNamespace(hear=room.hear, synth_pcm=None, stt=types.SimpleNamespace(sprinter=lambda: ""))
+    voice = types.SimpleNamespace(hear=room.hear, synth_pcm=None)
     with pytest.raises(_TapeOver):
         asyncio.run(asyncio.wait_for(sh.serve(voice, None), 20))
     assert room.mic.closed
@@ -367,6 +369,19 @@ def test_request_is_heard_though_the_cloud_lost_the_name(room, name, turns):
     assert len(list(sh.KWS_DIR.glob("miss/*.wav"))) == turns  # промах облака — на нём модель и учится
 
 
+@pytest.mark.parametrize("name, ringing, rushed", [(0.97, False, True), (0.03, False, False), (0.03, True, True)])
+def test_both_clouds_are_asked_at_once_only_when_the_speaker_was_called(room, name, ringing, rushed):
+    """25.12: ухо стало отвечать раньше распознавания, и второе облако спрашивали по следам прошлой фразы — ответ
+    ждали 2,2–2,9 с вместо 0,6–0,9. Второе — платное: на разговор в комнате его сразу не зовут."""
+    room.hears = {"igorek": name}
+    if ringing:
+        _ring(room)
+    room.turn = [([], _nothing)]
+    _say(room, "который час")
+    _serve(room)
+    assert room.rushed == [rushed]
+
+
 def _then_say(room: _Room, *texts: str) -> None:
     """Следующие фразы, каждая — когда ход кончился: сказанное при нём из очереди микрофона вычищено."""
     flush, later = room.mic.flush, list(texts)
@@ -393,6 +408,7 @@ def test_answer_to_a_question_needs_no_name(room, who_asks):
     _then_say(room, "На семь утра", "Пойдём ужинать")
     _serve(room)
     assert room.heard == ["Игорёк, поставь будильник", "Игорёк, На семь утра", "Пойдём ужинать"]
+    assert room.rushed == [False, True, False]  # ответа колонка ждёт — и облако спрашивает сразу второе
     assert not list(sh.KWS_DIR.glob("miss/*.wav"))  # имя подставил код: ответ — не промах распознавания имени
 
 
