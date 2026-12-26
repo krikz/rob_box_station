@@ -68,11 +68,12 @@ import rob_box_harness.core.assembly as assembly
 from rob_box_llm.provider import LLMResponse, ProviderCapabilities, ToolCall
 from rob_box_llm.providers.fake import FakeLLMProvider
 
-asked, script, about_face = [], [], []
+asked, script, about_face, shown = [], [], [], []
 
 
 async def on_complete(msgs, tools, settings):
     asked.append([tool["function"]["name"] for tool in tools])
+    shown[:] = [str(message.content) for message in msgs]
     about_face.extend(re.findall(".{0,80}expression.{0,40}", str([msgs, tools])))
     if not script:
         raise AssertionError("модель позвали больше раз, чем в сценарии")
@@ -141,6 +142,9 @@ async def turns():
     out["time"] = await turn("Игорёк, который час?", [
         ToolCall("c1", "get_current_time", {}),
         ToolCall("c2", "command", {"speech": "Сейчас полдень."})])
+    sh.remember_answer(stand, "который час", "Сейчас полдень.")  # ответил код
+    out["after_code"] = await turn("Игорёк, а в Лондоне?", [ToolCall("c1", "command", {"speech": "Девять утра."})])
+    out["after_code"]["shown"] = shown[-3:]
     out["complaint"] = await turn("Игорёк, у тебя сломалась страница, сообщи об этом кому следует", [
         ToolCall("c1", sh.REPORT_TOOL, {"complaint": "сломалась страница", "title": "страница не открывается"}),
         ToolCall("c2", "command", {"speech": "Завёл."})])
@@ -332,6 +336,14 @@ def test_dry_turn_goes_through_the_real_bridge(contract):
     turn = _turn(contract, "time")
     assert turn["model_calls"] == 2 and turn["said"] == ["Сейчас полдень."]
     assert "get_current_time" in turn["offered"] and "command" in turn["offered"]
+
+
+def test_model_knows_what_the_code_has_answered(contract):
+    """«Который час?» ответил код, а «а в Лондоне?» — уже модели: без прошлого вопроса ей не понять, о чём это."""
+    turn = _turn(contract, "after_code")
+    question, answer, now = turn["shown"]
+    assert question.endswith("который час") and answer == "Сейчас полдень." and now.endswith("а в Лондоне?")
+    assert turn["said"] == ["Девять утра."]
 
 
 def test_model_is_not_asked_for_a_face(contract):

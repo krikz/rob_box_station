@@ -661,6 +661,9 @@ class _Live:
     def earcon(self):
         pass
 
+    def answer(self, asked, said):
+        self.speak(said)
+
     def speak(self, text, key=""):
         self.said.append(text)
 

@@ -1353,6 +1353,14 @@ def said_in_log(said, alarms) -> str:
     return quoted(" ".join(said)) if told and any(told in line for line in said) else str(said)
 
 
+def remember_answer(stand, asked: str, said: str) -> None:
+    """Вопрос, на который ответил код, — в окно прошлых ходов: следом спросят «а в Лондоне?», и модели надо знать, о чём
+    речь. Только вопросы: о сделанном окно помнит действием, а «Лампа горит.» без действия научило бы модель обещать."""
+    turn = f"code-{time.monotonic_ns()}"
+    stand.engine.log.begin(turn, stand.session.snapshot.epoch, asked)
+    stand.engine.log.said(turn, turn, said, delivered=True)
+
+
 def watch_questions(stand) -> None:
     """Замечать, что модель задала человеку вопрос: ``stand.rbx_asked`` после хода.
 
@@ -1557,7 +1565,7 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         said = f"Громкость {volume_percent(STATION_STATE['volume'])} из ста."
     if said:  # «который час», «какое завтра число», «какая громкость»: код знает и так
         live.earcon()
-        live.speak(said)
+        live.answer(rest, said)
         await live.drain()
         return True
     command = station_update.update_command(rest)
@@ -2209,6 +2217,11 @@ class LiveOut:
     def speak(self, text: str, key: str = "") -> None:
         """Фраза кода (не хода модели) — в ту же очередь динамика; ``key`` — офлайн-фраза, если она уже есть."""
         self._queue.put_nowait((text, self.voice(), key))
+
+    def answer(self, asked: str, said: str) -> None:
+        """Ответить на вопрос кодом — вслух и в память разговора."""
+        remember_answer(self._stand, asked, said)
+        self.speak(said)
 
     def say_offline(self, key: str) -> None:
         """Офлайн-фраза по ключу, случайным вариантом: файл есть — звучит сразу, нет — синтезом или тоном."""
