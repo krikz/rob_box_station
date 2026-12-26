@@ -3,6 +3,7 @@
 //! Every phrase gets a voice of its own, so phrases can be computed side by side on several cores
 //! and played one after another. A breath separates phrases, so nothing audible is lost at the seam.
 
+use crate::diction::swell;
 use chimera::anatomy::human::{BODY_CHILD, BODY_FEMALE, BODY_MALE, BodyMix, HumanBody};
 use chimera::control::beat_player::BeatPlayer;
 use chimera::control::score::Gesture;
@@ -90,6 +91,8 @@ pub struct Phrase {
     pub start: usize,
     pub len: usize,
     pub gain: f32,
+    /// where it is louder, from and to (samples from its start)
+    pub noises: Vec<(f32, f32)>,
 }
 
 /// How many samples a piece takes.
@@ -138,8 +141,8 @@ impl Phrase {
                 }
                 voice.render(block);
             }
-            for sample in samples.iter_mut() {
-                *sample *= self.gain;
+            for (at, sample) in (done..).zip(samples.iter_mut()) {
+                *sample *= self.gain * swell(&self.noises, at as f32);
             }
             done += samples.len();
             if !emit(samples) {

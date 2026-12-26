@@ -188,7 +188,7 @@ mod tests {
 
     fn quiet(start: f64, seconds: f64) -> Phrase {
         let sound = Sound::Voice { source: SourcePatch::f0(110.0), gestures: Vec::new() };
-        Phrase { body: Body::Male, sound, start: (start * FS) as usize, len: (seconds * FS) as usize, gain: 1.0 }
+        Phrase { body: Body::Male, sound, start: (start * FS) as usize, len: (seconds * FS) as usize, gain: 1.0, noises: Vec::new() }
     }
 
     #[test]

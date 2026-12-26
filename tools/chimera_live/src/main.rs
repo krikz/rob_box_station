@@ -13,6 +13,7 @@
 //! piece, before any of it is computed — or a refusal, one sentence and exit code 2. A second line
 //! at the end reports how the work went.
 
+mod diction;
 mod english;
 mod song;
 mod speech;

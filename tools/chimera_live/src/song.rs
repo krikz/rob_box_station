@@ -15,11 +15,13 @@
 //! `at` in beats. A part with `beat` instead of `notes` is a beatboxer: engine beat notation,
 //! looped for `beats` beats.
 
+use crate::diction::{clear, clear_vowel, hold, noises};
 use crate::english::english;
 use crate::voices::{Body, Phrase, Sound, length};
 use chimera::phonetics::Syllable;
 use chimera::phonetics::beatbox::parse_beat;
 use chimera::phonetics::mandarin::MandarinLexicon;
+use chimera::phonetics::russian;
 use chimera::phonetics::sing::{SongOptions, SungNote, midi_to_hz, plan_song};
 use chimera::phonetics::syllables::{Lang, lyrics_in};
 use chimera::voice::human_voice::SourcePatch;
@@ -118,7 +120,20 @@ fn runs(notes: &[[f64; 2]]) -> (Vec<Run>, f64) {
 }
 
 fn syllables(text: &str, lang: Lang) -> Vec<Syllable> {
-    lyrics_in(text, english(), &MandarinLexicon::new(), lang)
+    let mut words = lyrics_in(text, english(), &MandarinLexicon::new(), lang);
+    for word in words.chunk_by_mut(|before, _| !before.word_end) {
+        // the text of a word is not always split between its notes: «Чижик ~» is all on the first one
+        if word.iter().any(|syllable| russian::contains_russian(&syllable.text)) {
+            for syllable in word {
+                for consonants in [&mut syllable.onset, &mut syllable.coda] {
+                    clear(consonants);
+                    hold(consonants);
+                }
+                clear_vowel(&mut syllable.nucleus);
+            }
+        }
+    }
+    words
 }
 
 /// Carries the vowel before onto a further note.
@@ -316,6 +331,7 @@ fn part_phrases(part: &Part, bpm: f64, beat: f64, gain: f64, fs: f64, out: &mut 
             start: ((part.at * beat + LEAD - chimera::control::beat_player::BeatPlayer::HORIZON) * fs) as usize,
             len: ((part.beats * beat + 0.3) * fs) as usize,
             gain: gain as f32,
+            noises: Vec::new(),
         });
         return Ok(());
     }
@@ -329,8 +345,10 @@ fn part_phrases(part: &Part, bpm: f64, beat: f64, gain: f64, fs: f64, out: &mut 
             gesture.t0 -= skip;
             gesture.t1 -= skip;
         }
+        let in_phrase = |t: f64| ((t - skip) * fs) as f32;
         out.push(Phrase {
             body: part.body,
+            noises: noises(&plan).into_iter().map(|(from, to)| (in_phrase(from), in_phrase(to))).collect(),
             sound: Sound::Voice {
                 source: SourcePatch { f0: Some(midi_to_hz(notes[0].midi)), voiced: Some(true), pressure: Some(9.0), tension: Some(0.55), ..Default::default() },
                 gestures: plan.gestures,
@@ -373,6 +391,18 @@ mod tests {
     fn russian_words_become_one_syllable_per_vowel() {
         assert_eq!(words("Во поле берёза стояла").len(), 9);
         assert!(words("Игорёк")[2].word_end);
+    }
+
+    #[test]
+    fn russian_is_sung_for_russian_ears_and_the_rest_as_it_was() {
+        let sounds = |text: &str| {
+            let voiced = |syllable: &Syllable| crate::diction::written(syllable.onset.iter().chain([&syllable.nucleus]).chain(&syllable.coda));
+            words(text).iter().map(voiced).collect::<Vec<String>>().join(" ")
+        };
+        assert_eq!(sounds("Есть и ситцы, и парча"), "jestʲ i sʲi ttsɪ i paɾ tʃʲa");
+        // a word with a hyphen keeps all of its text on the first syllable of each part
+        assert_eq!(sounds("Чижик-пыжик"), "tʃʲi ʐɪk pɪ ʐɪk");
+        assert_eq!(sounds("take two"), "tʰeɪkʰ tʰu");
     }
 
     #[test]
