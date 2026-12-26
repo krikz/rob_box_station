@@ -348,6 +348,10 @@ def _dated(number: int, month: int, today: date) -> Optional[date]:
 
 _ON_DAY = "в понедельник|во вторник|в среду|в четверг|в пятницу|в субботу|в воскресенье".split("|")
 _ON_DAYS = "понедельникам вторникам средам четвергам пятницам субботам воскресеньям".split()
+_WEEKDAYS = "понедельник вторник среда четверг пятница суббота воскресенье".split()
+_NUMBER_OF = ("первое второе третье четвёртое пятое шестое седьмое восьмое девятое десятое одиннадцатое двенадцатое "
+              "тринадцатое четырнадцатое пятнадцатое шестнадцатое семнадцатое восемнадцатое девятнадцатое "
+              "двадцатое").split()
 
 
 #: Единица срока: сколько в ней секунд; «на минуту», «ещё минута», «две минуты», «пять минут».
@@ -407,6 +411,13 @@ def day_words(day: date, today: date) -> str:
     ordinal = _ORDER[day.day - 1] if day.day < 21 else "тридцатого" if day.day == 30 else (
         f"{TENS[day.day // 10 - 2]} {_ORDER[day.day % 10 - 1]}")
     return f"{ordinal} {_MONTHS[day.month - 1]}"
+
+
+def date_words(day: date) -> str:
+    """«суббота, двадцать шестое декабря»."""
+    number = _NUMBER_OF[day.day - 1] if day.day < 21 else "тридцатое" if day.day == 30 else (
+        f"{TENS[day.day // 10 - 2]} {_NUMBER_OF[day.day % 10 - 1]}")
+    return f"{_WEEKDAYS[day.weekday()]}, {number} {_MONTHS[day.month - 1]}"
 
 
 def days_words(days: str) -> str:

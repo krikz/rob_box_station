@@ -31,6 +31,7 @@ import sys
 import threading
 import time
 import wave
+from datetime import datetime
 from pathlib import Path
 from typing import NamedTuple
 
@@ -71,6 +72,7 @@ for pkg in ("rob_box_core", "rob_box_dialog", "rob_box_dialog_host", "rob_box_ha
 
 import station_alarm  # noqa: E402  (таймеры, будильники и напоминания)
 import station_bell  # noqa: E402  (как они звонят)
+import station_clock  # noqa: E402  (который час и какое сегодня число)
 import station_ear  # noqa: E402  (своё ухо: имя и «стоп» без облака)
 import station_kws  # noqa: E402  (записи обращений — учить свою модель)
 import station_light  # noqa: E402  (лампа mylamp в домашней сети)
@@ -1500,6 +1502,9 @@ def volume_question(text: str) -> bool:
     return about_volume and bool(words & VOLUME_ASK) and words <= VOLUME_ASK | VOLUME_REST
 
 
+CLOCK = station_clock.Clock()
+
+
 async def sing_now(live: "LiveOut", order: tuple) -> None:
     """Песня по прямой просьбе. Пока колонка говорит, что сейчас споёт, программа уже считает."""
     live.earcon()
@@ -1524,8 +1529,8 @@ async def reply_of(live: "LiveOut", work, *args) -> None:
 
 
 async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: Mic, hfp=None) -> bool:
-    """Команды, которые решает код (ADR-0148), — после вейка: будильник, лампа, громкость, обновление, песня, жалоба,
-    звонок, Bluetooth. Выполнил — ``True``."""
+    """Команды, которые решает код (ADR-0148), — после вейка: будильник, лампа, время, громкость, обновление, песня,
+    жалоба, звонок, Bluetooth. Выполнил — ``True``."""
     import station_report  # noqa: PLC0415
     import station_update  # noqa: PLC0415
 
@@ -1547,9 +1552,12 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
     if wish:  # «включи лампу», «нарисуй на лампе кота», следом «а ярче» — модель не нужна
         await reply_of(live, light.do, wish)
         return True
+    said = CLOCK.answer(rest, datetime.now())
     if volume_question(rest):
+        said = f"Громкость {volume_percent(STATION_STATE['volume'])} из ста."
+    if said:  # «который час», «какое завтра число», «какая громкость»: код знает и так
         live.earcon()
-        live.speak(f"Громкость {volume_percent(STATION_STATE['volume'])} из ста.")
+        live.speak(said)
         await live.drain()
         return True
     command = station_update.update_command(rest)

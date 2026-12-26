@@ -279,14 +279,14 @@ def test_request_that_outlasts_the_nameless_turn_is_not_cut(room):
 
 def test_request_after_noise_is_heard(room):
     """Хлопнула дверь, в распознавании пусто; человек заговорил, пока облако разбирало хлопок, — его слышно."""
-    room.recognise = [("", lambda: room.mic.phrase(1.5)), ("Игорёк, который час?", _nothing)]
-    room.turn = [(["Десять часов."], _nothing)]
+    room.recognise = [("", lambda: room.mic.phrase(1.5)), ("Игорёк, как дела?", _nothing)]
+    room.turn = [(["Хорошо."], _nothing)]
     room.mic.record(1.0, QUIET)
     room.mic.phrase(0.4)
 
     _serve(room)
 
-    assert room.heard == ["Игорёк, который час?"]
+    assert room.heard == ["Игорёк, как дела?"]
 
 
 def test_breath_after_the_name_does_not_split_the_request(room):
@@ -307,14 +307,14 @@ def test_breath_after_the_name_does_not_split_the_request(room):
 
 def test_own_voice_after_an_answer_is_not_heard(room):
     """Ход со словами: в очереди микрофона голос самой колонки — он не фраза и в распознавание не идёт."""
-    room.recognise = [("Игорёк, который час?", _nothing)]
-    room.turn = [(["Десять часов."], lambda: room.mic.phrase(1.5))]
+    room.recognise = [("Игорёк, как дела?", _nothing)]
+    room.turn = [(["Хорошо."], lambda: room.mic.phrase(1.5))]
     room.mic.record(1.0, QUIET)
     room.mic.phrase(1.5)
 
     _serve(room)
 
-    assert room.heard == ["Игорёк, который час?"] and len(room.phrases) == 1
+    assert room.heard == ["Игорёк, как дела?"] and len(room.phrases) == 1
 
 
 def test_own_click_left_in_the_queue_is_not_a_phrase(room):
@@ -393,7 +393,7 @@ def test_both_clouds_are_asked_at_once_only_when_the_speaker_was_called(room, na
     if ringing:
         _ring(room)
     room.turn = [([], _nothing)]
-    _say(room, "который час")
+    _say(room, "как дела")
     _serve(room)
     assert room.rushed == [rushed]
 
@@ -465,10 +465,10 @@ def test_talk_in_the_room_does_not_stop_the_bell(room):
 
 def test_any_request_to_the_speaker_stops_the_bell(room):
     _ring(room)
-    room.turn = [(["Семь утра."], _nothing)]
-    _say(room, "Игорёк, который час?")
+    room.turn = [(["Хорошо."], _nothing)]
+    _say(room, "Игорёк, как дела?")
     _serve(room)
-    assert room.alarms.ringing == () and room.heard == ["Игорёк, который час?"]
+    assert room.alarms.ringing == () and room.heard == ["Игорёк, как дела?"]
 
 
 def test_bell_knows_when_a_person_is_talking(room):
