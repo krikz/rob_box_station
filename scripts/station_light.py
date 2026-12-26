@@ -42,6 +42,10 @@ TRIES = 3
 _ALSO = {"noise-fire": ("камин", "костёр", "пламя"), "fire-particles": ("искры", "светлячки"), "rain": ("ливень",),
          "starfield": ("звёзды", "космос", "звёздное небо"), "aurora": ("сияние",), "snake": ("змея",),
          "nyan-cat": ("нянкэт", "нян кэт"), "dna": ("спираль", "днк")}
+#: Рассвет к будильнику: картинка из комплекта и её ход — сама по себе она светает и темнеет по кругу.
+_SUNRISE, _PACE = "Рассвет", "(0.5 - 0.5 * cos(t * 2 * pi / 120))"
+#: Прежняя картинка гаснет плавно, и рано прибавить свет — вспыхнет она. После будильника лампа горит ещё час.
+_FADE_S, _MORNING_MIN = 2.0, 60
 #: Список, который колонка заводит в лампе, если своего у неё нет, и сколько секунд горит каждый эффект.
 _CYCLE, _CYCLE_MOST, _CYCLE_S = "igor-cycle", 15, 60
 
@@ -114,6 +118,7 @@ class Light:
         try:
             with self._lock:
                 lamp, seen = self._reach()
+                self._after_dawn(lamp, order.do)
                 said = getattr(self, f"_{order.do}")(lamp, seen, order.what.strip())
         except Exception as exc:  # noqa: BLE001 — человек ждёт ответа, чем бы лампа ни удивила
             self.log(f"💡 {order.do}: {type(exc).__name__}: {exc}")
@@ -131,6 +136,10 @@ class Light:
         except TimeoutError:
             job.add_done_callback(lambda done: self.tell(done.result()))
             return "Ищу лампу, сейчас скажу."
+
+    def known(self) -> bool:
+        """Лампа в этом доме уже отзывалась."""
+        return bool(self._book.get("url"))
 
     def names(self) -> list:
         """Имена всех готовых картинок: тех, что просили запомнить, из лампы и из комплекта колонки."""
@@ -247,6 +256,7 @@ class Light:
         self._ticket += 1
         shown, _ = self._light(lamp, picture, looks)
         self._remember(shown, dark=False)
+        self._keep(dawned=False)
         return picture["line"]
 
     def _remember(self, shown: Optional[dict], dark: bool) -> None:
@@ -269,7 +279,7 @@ class Light:
     def _on(self, lamp: Lamp, seen: dict, _what: str) -> str:
         if not self._dark(lamp, seen):
             return "Лампа уже горит."
-        if "power" in seen and lamp.switch(True):  # какая картинка была, лампа помнит сама
+        if "power" in seen and not self._book.get("dawned") and lamp.switch(True):  # картинку лампа помнит сама
             self._keep(dark=False)
             return self._phrase("lamp_on")
         try:
@@ -383,7 +393,8 @@ class Light:
     def _now(self, lamp: Lamp, seen: dict, _what: str) -> str:
         if self._dark(lamp, seen):
             return "Лампа не горит."
-        line = (self._burning(seen) or {"line": "Лампа горит, а что на ней, я не знаю."})["line"]
+        shown = _named(_SUNRISE) if self._book.get("dawned") and not _on_air(seen) else self._burning(seen)
+        line = (shown or {"line": "Лампа горит, а что на ней, я не знаю."})["line"]
         left = seen.get("power", {}).get("offInSeconds")
         return f"{line} Погаснет через {span_words(MINUTE * math.ceil(left / MINUTE))}." if left else line
 
@@ -417,6 +428,25 @@ class Light:
         warmth, damp = round(warmth), round(damp or 0)
         said = f"Датчик в лампе показывает {warmth} {plural(warmth, 'градус', 'градуса', 'градусов')}"
         return said + (f", влажность {damp} {plural(damp, 'процент', 'процента', 'процентов')}." if damp else ".")
+
+    def _dawn(self, lamp: Lamp, _seen: dict, what: str) -> str:
+        """Рассвет к будильнику: от темноты до утреннего света за ``what`` секунд. Прежняя картинка и яркость вернутся,
+        когда лампу о чём-нибудь попросят, а сама она погаснет через час после будильника."""
+        self._ticket += 1
+        picture = next(picture for picture in self._pictures if picture.name == _SUNRISE)
+        lamp.run(picture.source.replace(_PACE, f"clamp(t / {what}, 0, 1)"))
+        self._keep(dawned=True, dark=False, before_dawn=self._book.get("before_dawn") or lamp.brightness())
+        self._pause(_FADE_S)
+        lamp.set_brightness(BRIGHTNESS_MAX)
+        lamp.sleep_in(int(what) // 60 + _MORNING_MIN)
+        return "Светает."
+
+    def _after_dawn(self, lamp: Lamp, do: str) -> None:
+        """Рассвет светит во всю силу. Попросили лампу о другом — вернуть ей прежнюю яркость."""
+        if self._book.get("before_dawn") and do not in ("dawn", "now", "list", "climate"):
+            if do not in ("brighter", "dimmer", "brightness"):
+                lamp.set_brightness(self._book["before_dawn"])
+            self._keep(before_dawn=None)
 
     # ---------------------------------------------------------------- рисует модель
 
