@@ -6,6 +6,7 @@ import re
 from typing import NamedTuple, Optional
 
 from station_lux import colour
+from station_when import MINUTE, Phrase, spans
 from station_words import TENS, UNITS, words_of
 
 
@@ -115,56 +116,23 @@ def _closed(text: str, near: bool) -> Optional[Order]:
 
 # ------------------------------------------------------------------ «погаси свет через полчаса»
 
-_AMOUNTS = {**{word: str(value) for word, value in _VALUES.items()}, "одну": "1", "две": "2", "пару": "2",
-            "полтора": "1.5"}
-_NUMBER = r"\d+(?:\.5)?"
-_MINUTES, _HOURS = r"минут(?:у|ы|ку|ок)?", r"час(?:а|ов|ик)?"
-#: Через сколько: «через полчаса», «через 1.5 часа», «через час 20», «через минут 20», «минут через 20».
-_SPAN = re.compile(
-    rf"(?:(?P<early>{_MINUTES}|{_HOURS}) )?(?:через|на) (?:(?P<half>полчас\w*|пол часа)|(?P<number>{_NUMBER})(?: "
-    rf"(?P<unit>{_MINUTES}|{_HOURS}))?|(?P<bare>{_MINUTES}|{_HOURS}))(?: (?P<more>\d+)(?: {_MINUTES})?)?(?= |$)")
 _TIMER = re.compile(r"(?:таймер|сна|сон|поставь(?:те)?|включи(?:те)?|заведи(?:те)?|установи(?:те)?|запусти(?:те)?)")
 _CALL_OFF = re.compile(r"(?:отмени(?:те)?|сбрось(?:те)?|убери(?:те)?|выключи(?:те)?|отключи(?:те)?)")
 
 
-def _minutes(span: re.Match) -> int:
-    """Сколько это минут; 0 — так не говорят."""
-    units = [word for word in (span["early"], span["unit"], span["bare"]) if word]
-    more = int(span["more"] or 0)
-    if span["half"]:
-        return 0 if units or more else 30
-    if len(units) != 1:  # «через двадцать», «минут через два часа»
-        return 0
-    unit = 60 if units[0].startswith("час") else 1
-    if span["bare"] and more and units[0] != "час":  # «через минут двадцать», «через часа два»
-        return more * unit
-    if more and unit == 1:
-        return 0
-    return round(float(span["number"] or 1) * unit) + more
-
-
 def _sleepy(text: str, near: bool) -> Optional[Order]:
-    """Погаснуть позже: «выключи лампу через полчаса», «таймер сна на час», «отмени таймер лампы»."""
-    words = [_AMOUNTS.get(word, word) for word in words_of(text)]
-    sums: list = []
-    for word in words:  # «двадцать пять» → 25
-        if word.isdigit() and sums and sums[-1].isdigit() and int(sums[-1]) % 10 == 0 and int(word) < 10:
-            sums[-1] = str(int(sums[-1]) + int(word))
-        else:
-            sums.append(word)
-    said = " ".join(sums)
-    timer = "таймер" in sums
-    span = _SPAN.search(said)
-    if span and (timer or "через" in span[0]):
-        rest, minutes = [*said[:span.start()].split(), *said[span.end():].split()], _minutes(span)
-        if not 0 < minutes <= 720:
-            return None
-        if not timer:
-            put_out = _closed(" ".join(rest), near)
-            return Order("sleep", str(minutes)) if put_out == Order("off") else None
-        return Order("sleep", str(minutes)) if _about_sleep(rest, near) else None
-    rest = [word for word in sums if not _CALL_OFF.fullmatch(word)]
-    called_off = timer and len(rest) < len(sums) and _about_sleep(rest, near)
+    """Погаснуть позже: «выключи лампу через полчаса», «таймер сна на час», «отмени таймер лампы». Просто «таймер на
+    пять минут» — не о лампе, даже если только что говорили о ней: таймеры у колонки свои."""
+    phrase = Phrase(text)
+    words = phrase.line.split()
+    timer = "таймер" in words
+    span = next((span for span in spans(phrase.line) if span.link == "через" or timer and span.link), None)
+    if span:
+        rest, minutes = phrase.cut(span.start, span.end).line, round(span.seconds / MINUTE)
+        about = _about_sleep(rest.split(), False) if timer else _closed(rest, near) == Order("off")
+        return Order("sleep", str(minutes)) if about and 0 < minutes <= 720 else None
+    rest = [word for word in words if not _CALL_OFF.fullmatch(word)]
+    called_off = timer and len(rest) < len(words) and _about_sleep(rest, near)
     return Order("sleep", "0") if called_off else None
 
 

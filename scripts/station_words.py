@@ -1,4 +1,4 @@
-"""Слова просьбы: общее у тех, кто разбирает речь кодом, — песни и лампа."""
+"""Слова просьбы: общее у тех, кто разбирает речь кодом, — песни, лампа и будильник."""
 
 from __future__ import annotations
 
@@ -9,6 +9,19 @@ from os.path import commonprefix
 UNITS = ("ноль один два три четыре пять шесть семь восемь девять десять одиннадцать двенадцать тринадцать "
          "четырнадцать пятнадцать шестнадцать семнадцать восемнадцать девятнадцать").split()
 TENS = "двадцать тридцать сорок пятьдесят шестьдесят семьдесят восемьдесят девяносто".split()
+
+
+def spelled(number: int, one: str = "один", two: str = "два") -> str:
+    """Число до девяноста девяти словами. ``one`` и ``two`` — в нужном роде: «двадцать одну», «две»."""
+    tens, units = divmod(number, 10) if number > 19 else (0, number)
+    word = {1: one, 2: two}.get(units, UNITS[units])
+    return " ".join([TENS[tens - 2]] * bool(tens) + [word] * bool(units or not tens))
+
+
+def plural(number: int, one: str, few: str, many: str) -> str:
+    """Слово при числе: «21 градус», «22 градуса», «25 градусов»."""
+    last, tens = abs(number) % 10, abs(number) % 100
+    return many if 10 < tens < 20 or last > 4 or not last else one if last == 1 else few
 
 
 def words_of(text: str) -> list:

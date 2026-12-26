@@ -88,8 +88,10 @@ def test_go_out_later(phrase, minutes):
 
 
 def test_a_timer_right_after_the_lamp_is_about_the_lamp():
-    for phrase, minutes in (("выключи через час", "60"), ("таймер на 5 минут", "5"), ("отмени таймер", "0")):
+    """А новый таймер — нет: они у колонки свои."""
+    for phrase, minutes in (("выключи через час", "60"), ("отмени таймер", "0")):
         assert asked(phrase) != Order("sleep", minutes) == asked(phrase, near=True)
+    assert asked("таймер на 5 минут", near=True) is None
 
 
 @pytest.mark.parametrize("phrase", [

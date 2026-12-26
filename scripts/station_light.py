@@ -20,7 +20,8 @@ import station_lux as lux
 from station_lamp import BRIGHTNESS_MAX, DARK, SLEEP_MAX_MIN, Lamp, LampError, find_lamp, is_lamp, lan_transport
 from station_lamp_ask import Order, asked
 from station_offline import PHRASES
-from station_words import alike, words_of
+from station_when import MINUTE, span_words
+from station_words import alike, plural, words_of
 
 #: Ступени «ярче» и «темнее»: на глаз соседние отличаются одинаково.
 STEPS = (1, 2, 4, 8, 16, 32, 48, 64, BRIGHTNESS_MAX)
@@ -73,21 +74,6 @@ def _on_air(seen: dict) -> Optional[dict]:
         return {"playlist": seen["activePlaylistId"], "name": name,
                 "line": "Картинки на лампе сменяют друг друга" + (f", сейчас — {name}." if name else ".")}
     return _named(name, preset=preset) if preset else None
-
-
-def _counted(number: int, one: str, few: str, many: str) -> str:
-    """«21 градус», «22 градуса», «25 градусов»."""
-    last, tens = abs(number) % 10, abs(number) % 100
-    word = many if 10 < tens < 20 or last > 4 or not last else one if last == 1 else few
-    return f"{number} {word}"
-
-
-def _in(minutes: int) -> str:
-    """«через полчаса», «через 2 часа 10 минут»."""
-    hours, rest = divmod(minutes, 60)
-    whole = [_counted(hours, "час", "часа", "часов")] if hours else []
-    part = [_counted(rest, "минуту", "минуты", "минут")] if rest else []
-    return "через " + {30: "полчаса", 60: "час", 90: "полтора часа"}.get(minutes, " ".join(whole + part))
 
 
 class Light:
@@ -312,7 +298,7 @@ class Light:
         if not minutes:
             return "Хорошо, сама лампа не погаснет."
         self._keep(dark=False)
-        return f"Лампа погаснет {_in(minutes)}."
+        return f"Лампа погаснет через {span_words(MINUTE * minutes)}."
 
     def _brighter(self, lamp: Lamp, seen: dict, _what: str) -> str:
         if self._dark(lamp, seen):
@@ -399,7 +385,7 @@ class Light:
             return "Лампа не горит."
         line = (self._burning(seen) or {"line": "Лампа горит, а что на ней, я не знаю."})["line"]
         left = seen.get("power", {}).get("offInSeconds")
-        return f"{line} Погаснет {_in(math.ceil(left / 60))}." if left else line
+        return f"{line} Погаснет через {span_words(MINUTE * math.ceil(left / MINUTE))}." if left else line
 
     def _save(self, _lamp: Lamp, seen: dict, what: str) -> str:
         """Запомнить рисунок у себя. Лампе его не отдать: её список эффектов обрывается на третьем десятке."""
@@ -428,8 +414,9 @@ class Light:
         warmth, damp = seen.get("temperatureC"), seen.get("humidityPercent")
         if warmth is None:
             return "У лампы нет датчика температуры."
-        said = "Датчик в лампе показывает " + _counted(round(warmth), "градус", "градуса", "градусов")
-        return said + (f", влажность {_counted(round(damp), 'процент', 'процента', 'процентов')}." if damp else ".")
+        warmth, damp = round(warmth), round(damp or 0)
+        said = f"Датчик в лампе показывает {warmth} {plural(warmth, 'градус', 'градуса', 'градусов')}"
+        return said + (f", влажность {damp} {plural(damp, 'процент', 'процента', 'процентов')}." if damp else ".")
 
     # ---------------------------------------------------------------- рисует модель
 

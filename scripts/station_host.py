@@ -66,6 +66,8 @@ for pkg in ("rob_box_core", "rob_box_dialog", "rob_box_dialog_host", "rob_box_ha
             "rob_box_mcp_tools"):
     sys.path.insert(0, str(CORE / "src" / pkg))
 
+import station_alarm  # noqa: E402  (таймеры, будильники и напоминания)
+import station_bell  # noqa: E402  (как они звонят)
 import station_kws  # noqa: E402  (живые примеры вейка и промахи облака)
 import station_light  # noqa: E402  (лампа mylamp в домашней сети)
 import station_offline  # noqa: E402  (фразы заранее — звучат без сети)
@@ -318,6 +320,8 @@ class Vad:
 
     def __init__(self) -> None:
         self.noise = 300.0
+        #: Жду, пока заговорят. Нет — человек говорит или его фразу ещё разбирают.
+        self.idle = False
         self.dbg = os.environ.get("RBX_DEBUG") == "1"
         self.n, self.peak, self.t = 0, 0, time.time()
 
@@ -331,6 +335,7 @@ class Vad:
 
     def utterance(self, mic: Mic) -> bytes:
         hits, pre, buf, silent = [], [], [], 0.0
+        self.idle = True
         while True:
             fr = mic.frame()
             rms = audioop.rms(fr, 2)
@@ -342,7 +347,7 @@ class Vad:
                 pre = (pre + [fr])[-10:]
                 hits = (hits + [rms > thr])[-10:]
                 if sum(hits) >= START_FRAMES:  # речь рваная: 5 кадров из 10 выше порога
-                    buf = list(pre)
+                    buf, self.idle = list(pre), False
                 continue
             buf.append(fr)
             silent = silent + FRAME_S if rms <= thr else 0.0
@@ -805,6 +810,9 @@ KWS_EARLY_P = float(os.environ.get("RBX_KWS_EARLY_P", "0.6"))
 KWS_HEARD_P = float(os.environ.get("RBX_KWS_HEARD_P", "0.95"))
 #: …и только на фразу не длиннее (голое «Игорёк» — 1–2 с; 12 с — это шум или телевизор).
 KWS_HEARD_MAX_S = float(os.environ.get("RBX_KWS_HEARD_MAX_S", "3"))
+#: Облако молчит, а будильник звонит: своя модель знает «стоп» и имя. Порог — по дню 25.12 на ``10.1.1.13``: из 234
+#: чужих фраз за «стоп» не ниже него сошли три.
+KWS_BELL, KWS_BELL_P = ("stop", KWS_WAKE_LABEL), 0.8
 
 
 def _lev(a: str, b: str) -> int:
@@ -934,7 +942,9 @@ def device_facts(offered=()) -> str:
     state = STATE_FACT if STATUS_TOOL in offered else ""
     singing = station_song.SINGING_FACTS if station_song.SING_TOOL in offered else ""
     lamp = station_light.LAMP_FACTS if station_light.LAMP_TOOL in offered else ""
+    alarms = station_alarm.ALARM_FACTS if station_alarm.ALARM_TOOL in offered else ""
     not_here = NOT_HERE.replace(OTHER_DEVICES, "home devices other than the lamp") if lamp else NOT_HERE
+    not_here = not_here.replace(ALARMS, "") if alarms else not_here
     return (f"- Wi-Fi network: {net['ssid'] or 'none'}; IP address: {net['ip'] or 'none'}.\n" + state +
             f"- Settings page (keys, prompt, Wi-Fi, voice): {page}. Saving needs the Alice button press first.\n"
             "- Say an IP address by its number groups, as people read it aloud (10.1.1.13 → «десять, один, один, "
@@ -942,7 +952,7 @@ def device_facts(offered=()) -> str:
             "- Your code (not you) handles these phrases; if asked, tell the person the exact words: «Игорёк, проверь "
             "обновление» (tells what is new), «Игорёк, обновись» (installs it), «Игорёк, включи блютуз» (music from a "
             "phone).\n"
-            + report + phone + not_here + lamp + singing + JOKE_RULES)
+            + report + phone + not_here + alarms + lamp + singing + JOKE_RULES)
 
 
 #: Состояние колонки по просьбе: в каталоге ядра тул описан как «батарея и датчики робота», о громкости там ни слова.
@@ -954,9 +964,9 @@ STATE_FACT = (
 
 #: Чего нет ни у модели, ни у кода колонки. 23.12 на «включи музыку» модель в двух ходах из четырёх говорила
 #: «Включаю», на «включи радио» обещала «музыку из библиотеки» и выдумывала слова «Игорёк, включи радио».
-OTHER_DEVICES = "lights or other devices"
+OTHER_DEVICES, ALARMS = "lights or other devices", "timers, alarms, "
 NOT_HERE = (
-    "- What this speaker does NOT have, neither you nor your code: a music player or library, radio, timers, alarms, "
+    f"- What this speaker does NOT have, neither you nor your code: a music player or library, radio, {ALARMS}"
     f"control of {OTHER_DEVICES}. Asked for any of these, say plainly that you cannot; never say «включаю», "
     "«ставлю» or «запускаю» — 23.12 you said «Включаю» to a request for music and nothing played. Music comes only "
     "from the person's phone: tell them to say «Игорёк, включи блютуз» and start the song on the phone. Quote only "
@@ -1335,7 +1345,7 @@ def make_stand(args: argparse.Namespace):
     singer = station_song.open_singer(BASE, log)
     light = station_light.open_light(BASE, log, lambda: wifi_now()["ip"])
     rows = station_song.tool_table(singer.songs, singer.library) if singer else ()
-    for name, *tool in (*rows, *([station_light.tool_row(light)] if light else ())):
+    for name, *tool in (station_alarm.tool_row(), *rows, *([station_light.tool_row(light)] if light else ())):
         if register_tool(name, *tool):
             host_tools.append(name)
     owners = tuple(setup.PROFILE_OWNERS) + ((HOST_OWNER,) if host_tools and adopt_host_tools(host_tools) else ())
@@ -1357,7 +1367,8 @@ def make_stand(args: argparse.Namespace):
     t0 = time.time()
     # что из тулов хоста модель реально увидит: по этому факты устройства и говорят «вызови тул» или «скажи слова»
     offered = offered_tools(owners)
-    own = sorted({REPORT_TOOL, PHONE_TOOL, station_light.LAMP_TOOL, *station_song.TOOLS} & offered)
+    own = sorted({REPORT_TOOL, PHONE_TOOL, station_alarm.ALARM_TOOL, station_light.LAMP_TOOL, *station_song.TOOLS}
+                 & offered)
     log(f"🧰 тулы хоста у модели: {', '.join(own) if own else 'нет — жалобу и звонок делает код по словам'}")
     # Как chat.build_stand, но с нашей правкой системного промпта (дополнение + факты устройства): у консоли шов
     # system_patch, PROMPT_DIR в ядре v0.7.2 выпилен.
@@ -1387,6 +1398,8 @@ def make_stand(args: argparse.Namespace):
     stand.rbx_light = light
     if light:
         station_light.install_tool(stand, light)
+    stand.rbx_alarms = station_alarm.Alarms(BASE, log)
+    station_alarm.install_tool(stand, stand.rbx_alarms)
     log(f"ядро готово за {time.time() - t0:.1f} с (вейк: {', '.join(WAKE_WORDS)})")
     return chat, stand
 
@@ -1491,16 +1504,26 @@ async def reply_of(live: "LiveOut", work, *args) -> None:
 
 
 async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: Mic, hfp=None) -> bool:
-    """Команды, которые решает код (ADR-0148), — после вейка: лампа, громкость, обновление, песня, жалоба, звонок,
-    Bluetooth. Выполнил — ``True``."""
+    """Команды, которые решает код (ADR-0148), — после вейка: будильник, лампа, громкость, обновление, песня, жалоба,
+    звонок, Bluetooth. Выполнил — ``True``."""
     import station_report  # noqa: PLC0415
     import station_update  # noqa: PLC0415
 
     rest = without_wake(text)
     if rest is None:
         return False
-    light = getattr(live, "light", None)
-    wish = light.asked(rest) if light else None
+    alarms, light = getattr(live, "alarms", None), getattr(live, "light", None)
+    bell = alarms.asked(rest) if alarms else None
+    wish = light.asked(rest) if light else None  # лампа слышит всё: заговорили о другом — «выключи» уже не о ней
+    if bell:  # «разбуди меня в семь», «сколько осталось», а пока звонит — «стоп» и «ещё пять минут»
+        live.earcon()
+        said = alarms.do(bell)
+        if said:
+            live.speak(said)
+        await live.drain()
+        return True
+    if alarms:
+        alarms.ringing = ()  # заговорили о другом — звонок услышан
     if wish:  # «включи лампу», «нарисуй на лампе кота», следом «а ярче» — модель не нужна
         await reply_of(live, light.do, wish)
         return True
@@ -1577,6 +1600,13 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         await live.drain()
         return True
     return False
+
+
+def answer_to_bell(live: "LiveOut", text: str) -> str:
+    """Пока звонит будильник, «стоп» и «ещё пять минут» говорят без имени колонки: его подставляет код."""
+    alarms = getattr(live, "alarms", None)
+    named = without_wake(text) is not None
+    return f"{WAKE_WORDS[0]}, {text}" if alarms and not named and alarms.answered(text) else text
 
 
 async def safe_code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: Mic, hfp=None) -> bool:
@@ -1716,7 +1746,7 @@ async def fifo_phrase(fd, buttons, live, updater, reporter, bt, mic, hfp, stand,
     phrase = read_mic_fifo(fd)
     if not phrase:
         return False
-    text = buttons.address(phrase)
+    text = buttons.address(answer_to_bell(live, phrase))
     log(f"🎤 fifo: «{text}»")
     if await safe_code_command(text, live, updater, reporter, bt, mic, hfp):
         return True
@@ -1782,6 +1812,17 @@ async def start_hfp(live: "LiveOut", mic: Mic, ring: "Ring"):
     return hfp
 
 
+#: Звонок не тише этого из 255: на тридцати процентах голос слышно за столом, а будильник во сне — нет.
+RING_VOLUME = 205
+
+
+def ring_volume(ringing: bool) -> None:
+    """Зазвонил — прибавить громкость, если она мала, замолчал — вернуть, какая стоит."""
+    volume = STATION_STATE["volume"]
+    if volume < RING_VOLUME:
+        subprocess.run(["amixer", "-q", "sset", "Master", str(RING_VOLUME if ringing else volume)], check=False)
+
+
 def announce_start(live: "LiveOut", version: str) -> None:
     """Голосом сказать, что колонка поднялась (#15: «когда стартуешь, ничего не говоришь, непонятно, запустился ли»).
 
@@ -1843,6 +1884,11 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     fifo = open_mic_fifo()  # None, пока нет явного RBX_MIC_FIFO: живой хост не меняется (#5027)
     announce_start(live, version)
     live.refresh_offline(delay=8.0)  # пока сеть есть — досинтезировать фразы на случай, когда её не будет
+    alarms = getattr(live, "alarms", None)
+    if alarms:
+        bell = station_bell.Bell(alarms, live, BASE / "alarm_lines", log, synth=voice.synth_pcm, loud=ring_volume,
+                                 heard=lambda: not vad.idle, calling=lambda: bool(hfp and hfp.in_call))
+        asyncio.ensure_future(bell.run())
     try:
         while True:
             if await fifo_phrase(fifo, buttons, live, updater, reporter, bt, mic, hfp, stand, chat):
@@ -1860,7 +1906,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             early = named and prob >= KWS_EARLY_P
             if early and ring.state in ("off", "listen"):
                 ring.set("think")  # своя модель слышит имя: показать сразу, а не через 2–3 с облака
-            sprint = voice.stt.sprinter() if (early or buttons.armed()) and not stt_task.done() else ""
+            ringing = bool(alarms and alarms.ringing)
+            sprint = voice.stt.sprinter() if (early or ringing or buttons.armed()) and not stt_task.done() else ""
             heard = await first_heard(stt_task, asyncio.ensure_future(
                 asyncio.to_thread(voice.stt.hear_one, sprint, pcm))) if sprint else await stt_task
             text, t2 = heard.text, time.time()
@@ -1868,7 +1915,11 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 + (f"  🔑 kws {label} {prob:.2f}" if label else ""))
             armed = buttons.armed()
             if not heard.ok:  # сбой облака — не тишина: если звали колонку, сказать, что не так
-                if early or armed or (named and kws_wake(label, prob)):
+                if ringing and prob >= KWS_BELL_P and label in KWS_BELL and station_kws.loud(pcm):
+                    log(f"⏰ звонок остановлен голосом, без облака: {label} {prob:.2f}")
+                    alarms.ringing = ()
+                    live.earcon()
+                elif early or armed or (named and kws_wake(label, prob)):
                     key = {"limited": "stt_limited"}.get(heard.error) or (
                         "stt_fail" if await asyncio.to_thread(net_ok) else "no_net")
                     await live.trouble(key)
@@ -1897,7 +1948,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 tries = kws.promote_misses(now=t1)
                 if tries:
                     log(f"🔑 вейк с {tries + 1}-й попытки: до этого {tries} фраз(ы) без имени — в kws_real/miss")
-            if await safe_code_command(text, live, updater, reporter, bt, mic, hfp):
+            if await safe_code_command(answer_to_bell(live, text), live, updater, reporter, bt, mic, hfp):
                 mic.flush()
                 continue
             log(f"🧠 окно до хода: записей {len(stand.engine.log.window())}, токенов {stand.engine.log.tokens()}")
@@ -1955,11 +2006,13 @@ class LiveOut:
 
         self._voice, self._mic, self._ring = voice, mic, ring
         self.singer = getattr(stand, "rbx_singer", None)  # нет программы пения — нет и команды «спой»
+        self.alarms = getattr(stand, "rbx_alarms", None)
         self.light = getattr(stand, "rbx_light", None)
         if self.light:  # «рисунок готов» — через секунды после ответа и из своего потока
             loop = asyncio.get_running_loop()
             self.light.tell = lambda line: loop.call_soon_threadsafe(self.speak, line)
-        self._queue: asyncio.Queue = asyncio.Queue()  # (текст, голос, офлайн-ключ | Path клипа | Render песни)
+        #: (текст, голос, офлайн-ключ | Path клипа | Render песни | готовый звук)
+        self._queue: asyncio.Queue = asyncio.Queue()
         self._stand = stand
         self._t1 = 0.0
         self.offline = station_offline.OfflinePhrases(OFFLINE_DIR, log)
@@ -2037,6 +2090,8 @@ class LiveOut:
                 if song:
                     await self._voice.play_render(key, self._mic, mark)
                     log(f"🎵 {line}, от конца фразы до звука {self._gap(started)} с; {key.report}")
+                elif isinstance(key, bytes):  # звонок будильника
+                    await self._voice.play_pcm(key, self._mic, mark)
                 elif isinstance(key, Path):  # локальный клип: тот же проигрыватель, тот же stop
                     await self._voice.play_wav(key, self._mic, mark)
                     log(f"🔊 клип {key.name}, от конца фразы до звука {self._gap(started)} с")
@@ -2113,6 +2168,21 @@ class LiveOut:
 
     def tone(self, kind: str) -> None:
         self._queue.put_nowait((kind, None, "tone"))
+
+    def sound(self, pcm: bytes, what: str) -> None:
+        """Готовый звук — в ту же очередь."""
+        self._queue.put_nowait((what, None, pcm))
+
+    def played(self):
+        """Дождаться, пока доиграет всё, что в очереди."""
+        return self._queue.join()
+
+    def listen(self, on: bool) -> None:
+        """Кольцо «слушаю», пока ответа ждут без имени."""
+        if self._ring and on:
+            self._ring.set("listen")
+        elif self._ring and self._ring.state == "listen":
+            self._ring.idle()
 
     async def trouble(self, key: str) -> None:
         """Сбой, о котором человек должен узнать: кольцо «ошибка» и фраза, что именно не так (офлайн, без сети)."""
@@ -2399,6 +2469,12 @@ class Buttons:
             # окно настройки (Improv по Bluetooth, страница) — любой кнопкой: важно, что человек рядом с колонкой;
             # 07.11 Шифу искал «авторизационную кнопку» и нажал микрофон
             self.auth.grant()
+        alarms = getattr(self._live, "alarms", None)
+        if alarms and alarms.ringing:  # спросонья попадают в любую
+            alarms.ringing = ()
+            self._live.stop()
+            log("🔘 звонок остановлен кнопкой")
+            return
         if code in (KEY_VOL_UP, KEY_VOL_DOWN):
             self.volume = STATION_STATE["volume"]  # голосом её мог поменять set_volume
             self._volume(VOL_STEP if code == KEY_VOL_UP else -VOL_STEP)

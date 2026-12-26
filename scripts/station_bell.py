@@ -1,0 +1,185 @@
+"""Звонок: мелодия и слова, потом тишина — послушать, не скажет ли человек «стоп», — и так, пока не услышат.
+
+Эхоподавления у колонки нет: пока она звонит, она глуха. Поэтому звонит кругами, а заговорил человек посреди паузы —
+ждёт, что он скажет. Что звонит и до каких пор, знает :mod:`station_alarm`; всё нужное для звонка лежит на колонке:
+мелодию считает код, слова озвучены заранее."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import math
+import time
+from array import array
+from pathlib import Path
+from typing import Awaitable, Callable, NamedTuple, Optional
+
+from station_alarm import Alarms, quoted
+from station_offline import RATE, OfflinePhrases
+
+#: Как часто смотрим на часы.
+TICK_S = 0.5
+#: Человек заговорил в паузу — новый круг ждёт его слов и ответа на них, но не дольше: телевизор не умолкает.
+PATIENCE_S = 8.0
+#: Слова скольких ближайших звонков озвучены заранее и как часто проверяем, что все на месте.
+SPOKEN, CHECK_S = 8, 60.0
+
+
+class Manner(NamedTuple):
+    """Как звонит: ноты (когда, частота), громкость по кругам (последняя — до конца), пауза и сколько звонит, с;
+    с какого круга и через сколько кругов повторяет слова."""
+
+    notes: tuple
+    gains: tuple
+    pause: float
+    lasts: float
+    says: tuple
+
+
+#: Чем раньше в списке, тем важнее: звонят вместе — мелодия у них первая.
+MANNERS = {
+    # будит издалека: негромко, без слов, потом громче
+    "alarm": Manner(((0.0, 784), (0.25, 1047), (0.5, 1319), (0.75, 1568), (1.0, 2093)),
+                    (0.1, 0.2, 0.4, 0.7, 1.0), 4.0, 600.0, (1, 2)),
+    "timer": Manner(((0.0, 1047), (0.12, 1319), (0.24, 1568), (0.36, 2093)), (0.5, 1.0), 4.0, 180.0, (0, 3)),
+    "reminder": Manner(((0.0, 1319), (0.35, 1047)), (0.4,), 10.0, 60.0, (0, 1)),
+}
+#: Призвуки металлической пластинки: во сколько раз выше ноты, какой доли громкости, за сколько секунд стихают в e раз.
+_OVERTONES = ((1.0, 1.0, 0.25), (2.76, 0.4, 0.12), (5.4, 0.15, 0.05))
+#: Сколько звенит последняя нота. Дольше нельзя: пока звенит, колонка не слышит «стоп».
+_TAIL_S, _PEAK = 0.9, 28000
+
+
+def chime(notes: tuple) -> bytes:
+    """Мелодия на металлофоне, s16le: каждая нота — несколько затухающих колебаний."""
+    size = int(RATE * (notes[-1][0] + _TAIL_S))
+    out = array("d", bytes(8 * size))
+    for start, pitch in notes:
+        for ratio, share, fade in _OVERTONES:
+            turn, shrink = 2 * math.pi * pitch * ratio / RATE, math.exp(-1 / (fade * RATE))
+            now, last = share * math.sin(turn), 0.0
+            ahead, back = 2 * shrink * math.cos(turn), -shrink * shrink
+            first = int(start * RATE)
+            for place in range(first, min(size, first + int(5 * fade * RATE))):
+                out[place] += now
+                now, last = ahead * now + back * last, now
+    quiet = RATE // 20
+    for place in range(quiet):  # остаток звона гаснет, а не обрывается щелчком
+        out[size - 1 - place] *= place / quiet
+    loudest = max(map(abs, out))
+    return array("h", (int(_PEAK * value / loudest) for value in out)).tobytes()
+
+
+def _louder(pcm: bytes, gain: float) -> bytes:
+    import audioop  # noqa: PLC0415  (в 3.12 ещё есть, как и в station_host)
+
+    return audioop.mul(pcm, 2, gain)
+
+
+def _key(line: str) -> str:
+    return hashlib.sha256(line.encode("utf-8")).hexdigest()[:16]
+
+
+class Bell:
+    """Звонит по списку ``alarms`` через динамик ``live``. ``synth`` — озвучить слова, ``heard`` — человек говорит или
+    его слова ещё разбираются, ``calling`` — идёт разговор по телефону, ``loud`` — звонок начался или кончился."""
+
+    def __init__(self, alarms: Alarms, live, folder: Path, log: Callable[[str], None], *,
+                 synth: Callable[[str, str], Awaitable[bytes]], heard: Callable[[], bool] = lambda: False,
+                 calling: Callable[[], bool] = lambda: False, loud: Callable[[bool], None] = lambda on: None,
+                 clock: Callable[[], float] = time.monotonic, pause=asyncio.sleep) -> None:
+        self._alarms, self._live, self._log = alarms, live, log
+        self._synth, self._heard, self._calling, self._loud = synth, heard, calling, loud
+        self._clock, self._pause = clock, pause
+        self._spoken = OfflinePhrases(folder, log, {})
+        self._chimes: dict = {}
+        self._making: Optional[asyncio.Future] = None
+        self._check_at = 0.0
+
+    async def run(self) -> None:
+        """Смотреть на часы, пока жив хост."""
+        while True:
+            try:
+                await self.look()
+            except Exception as exc:  # noqa: BLE001 — сбой одного звонка не отменяет остальных
+                self._log(f"⏰ звонок упал: {type(exc).__name__}: {exc}")
+                self._alarms.ringing = ()
+            await self._pause(TICK_S)
+
+    async def look(self) -> None:
+        """Пора — звонить; разговор по телефону звонком не перебиваем."""
+        self._make_ready()
+        if self._calling():
+            return
+        due, missed = self._alarms.tick()
+        for alarm in missed:
+            self._live.speak(self._alarms.missed(alarm))
+        if due:
+            await self._ring(due)
+
+    # ---------------------------------------------------------------- заранее
+
+    def _make_ready(self) -> None:
+        """Список изменился или пора проверить — озвучить слова в фоне."""
+        if (self._alarms.fresh or self._clock() >= self._check_at) and (not self._making or self._making.done()):
+            self._alarms.fresh, self._check_at = False, self._clock() + CHECK_S
+            self._making = asyncio.ensure_future(self._prepare())
+
+    async def _prepare(self) -> None:
+        nearest = [*self._alarms.ringing, *sorted(self._alarms.items, key=lambda alarm: alarm.when())[:SPOKEN]]
+        self._spoken.phrases = {_key(line): [line] for line in map(self._alarms.line, nearest)}
+        if nearest:
+            await self._melodies()
+        await self._spoken.refresh(self._synth, self._live.voice() or "")
+        self._spoken.prune()
+
+    async def _melodies(self) -> dict:
+        """Мелодии звонков: на колонке их счёт занимает секунды, поэтому один раз и в своём потоке."""
+        if not self._chimes:
+            self._chimes = await asyncio.to_thread(lambda: {kind: chime(way.notes) for kind, way in MANNERS.items()})
+        return self._chimes
+
+    # ---------------------------------------------------------------- пора
+
+    async def _ring(self, due: tuple) -> None:
+        self._log(f"⏰ звоню: {quoted(' '.join(map(self._alarms.line, due)))}")
+        if self._live.performing():  # песню можно спеть ещё раз, а пиццу спасти — только сейчас
+            self._live.stop()
+        self._alarms.ringing, began, turn = due, self._clock(), 0
+        chimes = await self._melodies()
+        self._loud(True)
+        try:
+            while self._alarms.ringing:
+                kind = next(kind for kind in MANNERS if any(alarm.kind == kind for alarm in self._alarms.ringing))
+                manner = MANNERS[kind]
+                if self._calling() or self._clock() - began > manner.lasts:
+                    self._log("⏰ никто не ответил, замолкаю")
+                    break
+                gain = manner.gains[min(turn, len(manner.gains) - 1)]
+                first, every = manner.says
+                says = turn >= first and (turn - first) % every == 0
+                self._live.sound(_louder(chimes[kind], gain) + (self._words() if says else b""), "звонок")
+                await self._live.played()
+                await self._listen(manner.pause)
+                turn += 1
+                more, _missed = self._alarms.tick()  # пока звонил один, подошёл другой
+                if more:
+                    self._alarms.ringing, began, turn = self._alarms.ringing + more, self._clock(), 0
+        finally:
+            self._alarms.ringing = ()
+            self._loud(False)
+
+    def _words(self) -> bytes:
+        """Слова всех, кто звонит. Не озвучены (сети не было) — общие слова колонки."""
+        said = [self._spoken.pcm(_key(self._alarms.line(alarm))) or self._live.offline.pcm(f"rings_{alarm.kind}") or b""
+                for alarm in self._alarms.ringing]
+        gap = bytes(2 * int(0.3 * RATE))
+        return b"".join(gap + pcm for pcm in said if pcm)
+
+    async def _listen(self, seconds: float) -> None:
+        """Пауза между кругами. Человек говорит — ждём, что скажет."""
+        self._live.listen(True)
+        enough = self._clock() + seconds
+        while self._alarms.ringing and self._clock() < enough + PATIENCE_S * self._heard():
+            await self._pause(0.1)
+        self._live.listen(False)

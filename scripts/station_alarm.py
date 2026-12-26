@@ -1,0 +1,372 @@
+"""Таймеры, будильники и напоминания: что поставлено, когда звонить и что об этом сказать (ADR-0148).
+
+Слова разбирает :mod:`station_alarm_ask`, звонит :mod:`station_bell`. Список лежит в ``alarms.json``: ни перезапуск
+колонки, ни её обновление его не теряют."""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Callable, NamedTuple, Optional
+
+from station_alarm_ask import Order, asked, hushed
+from station_when import DAY, HOUR, MINUTE, Moment, Phrase, hour_words, moment, moment_words, span_words, spans
+from station_words import plural, same, spelled, words_of
+
+#: Опоздали больше — звонить незачем: колонка была выключена.
+LATE_S = 30 * MINUTE
+#: Столько звонков колонка помнит, и столько называет за раз.
+MOST, TOLD = 20, 5
+#: Часы прыгнули (колонка узнала время из сети) — таймеры прыгают вместе с ними.
+JUMP_S = 5.0
+#: Что добавить к часу, когда будит: каждый день своё.
+_GET_UP = ("пора вставать!", "подъём!", "просыпайся!")
+#: Раньше этого года часы колонки ещё не сверены: своих, которые идут без питания, у неё нет.
+YEAR = 2026
+
+
+class Alarm(NamedTuple):
+    """Один звонок. ``due`` — его секунда, если сказали «через»; ``at`` — местное время, если назвали час: сменился
+    пояс колонки, а будильник на семь остался на семь. ``span`` — на сколько таймер, ``days`` — дни недели повтора."""
+
+    kind: str
+    text: str = ""
+    due: float = 0.0
+    at: str = ""
+    days: str = ""
+    span: int = 0
+
+    def when(self) -> float:
+        return datetime.fromisoformat(self.at).timestamp() if self.at else self.due
+
+    def after(self, second: float) -> Optional["Alarm"]:
+        """Он же в следующий раз после этой секунды; одноразовому следующего нет."""
+        if not self.days:
+            return None
+        at = datetime.fromisoformat(self.at) + timedelta(days=1)
+        while str(at.weekday()) not in self.days or at.timestamp() <= second:
+            at += timedelta(days=1)
+        return self._replace(at=at.isoformat())
+
+
+#: Один, два, пять, все.
+_NAMES = {"timer": ("таймер", "таймера", "таймеров", "таймеры"),
+          "alarm": ("будильник", "будильника", "будильников", "будильники"),
+          "reminder": ("напоминание", "напоминания", "напоминаний", "напоминания")}
+_SMALL = frozenset("про о об обо насчет для на под в во с к по и".split())
+_FOR = re.compile(r"(?:про|о|об|обо|насч[её]т|для|на|под)\s", re.I)
+
+
+def _plain(text: str) -> list:
+    """Слова для сравнения: удвоенных букв распознавание не различает — «для пицы»."""
+    return words_of(re.sub(r"(\w)\1", r"\1", text))
+
+
+def _about(text: str) -> str:
+    """О чём: «про врача» — как есть, «позвонить маме» — после двоеточия."""
+    return f" {text}" if _FOR.match(text) else f": {text}" if text else ""
+
+
+def _capital(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def quoted(said: str) -> str:
+    """Слова для журнала. О чём напомнить — дело хозяина, а журнал уходит с жалобой в открытый GitHub: всё, что в
+    кавычках, из него вырезают."""
+    return "«" + said.replace("«", "“").replace("»", "”") + "»"
+
+
+class Alarms:
+    """Что поставлено. ``ringing`` — кто звонит сейчас: пусто — никто, так звонок и останавливают."""
+
+    def __init__(self, base: Path, log: Callable[[str], None], *, clock=time.time, steady=time.monotonic) -> None:
+        self.log, self._clock, self._steady = log, clock, steady
+        self._path = base / "alarms.json"
+        self.items: list = self._read()
+        self.ringing: tuple = ()
+        #: Список изменился: слова новых звонков пора озвучить заранее.
+        self.fresh = True
+        self._gap = clock() - steady()
+
+    # ---------------------------------------------------------------- просьба
+
+    def asked(self, text: str) -> Optional[Order]:
+        """Фраза человека → просьба или ``None``: решит модель. Пока звонит — ещё и ответ звонку."""
+        now = self._now()
+        order = (hushed(text, now) if self.ringing else None) or asked(text, now)
+        if order and order.do in ("cancel", "list") and order.kind == "timer" and not self._of("timer"):
+            return None  # таймер есть и у лампы, а «сколько осталось» бывает о чём угодно
+        return order
+
+    def answered(self, text: str) -> bool:
+        """Это ответ звонку, хотя колонку и не назвали: «стоп», «ещё пять минут»."""
+        return bool(self.ringing and hushed(text, self._now()))
+
+    def do(self, order: Order) -> str:
+        """Выполнить и сказать, что вышло. Пусто — говорить нечего."""
+        said = getattr(self, f"_{order.do}")(order)
+        self.log(f"⏰ {order.do}: {quoted(said)}")
+        return said
+
+    # ---------------------------------------------------------------- список
+
+    def _now(self) -> datetime:
+        return datetime.fromtimestamp(self._clock()).replace(microsecond=0)
+
+    def _of(self, kind: str) -> list:
+        """Такие звонки по порядку; пусто — все."""
+        return sorted((alarm for alarm in self.items if kind in ("", alarm.kind)), key=Alarm.when)
+
+    def _read(self) -> list:
+        try:
+            rows = json.loads(self._path.read_text(encoding="utf-8"))
+            # поле из версии поновее, с которой колонка откатилась, — не повод забыть весь список
+            return [Alarm(**{name: row[name] for name in Alarm._fields if name in row}) for row in rows]
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError, TypeError) as exc:
+            self.log(f"⏰ alarms.json не читается, начинаю с пустого: {exc}")
+            return []
+
+    def _keep(self, items: list) -> None:
+        self.items, self.fresh = items, True
+        spare = self._path.with_suffix(".tmp")
+        try:
+            spare.write_text(json.dumps([alarm._asdict() for alarm in items], ensure_ascii=False), encoding="utf-8")
+            spare.replace(self._path)
+        except OSError as exc:  # не записалось — забудем только после перезапуска
+            self.log(f"⏰ alarms.json не записан: {exc}")
+
+    def _set(self, order: Order, said: str) -> str:
+        """Поставить. Такой же уже стоит — второго не нужно."""
+        when = order.when
+        if not when.after and self._now().year < YEAR:
+            return "Не знаю, который час: без интернета я его ещё не сверил. Таймер поставить могу."
+        if when.at <= self._now() and not when.after:
+            return "Это время уже прошло. Назови другое."
+        absolute = not when.after or when.after >= DAY
+        alarm = Alarm(order.do, order.text, days=when.days, at=when.at.isoformat() if absolute else "",
+                      due=0.0 if absolute else self._clock() + when.after,
+                      span=when.after if order.do == "timer" else 0)
+        if absolute and self._title(alarm) in map(self._title, self.items):
+            return said
+        if len(self.items) >= MOST:
+            return f"Больше {MOST} я не запомню. Отмени что-нибудь лишнее."
+        self._keep([*self.items, alarm])
+        return said
+
+    # ---------------------------------------------------------------- что умеет: просьба → ответ
+
+    def _timer(self, order: Order) -> str:
+        what = f" {order.text}" if _FOR.match(order.text) else f" «{order.text}»" if order.text else ""
+        return self._set(order, f"Таймер{what} на {span_words(order.when.after)} поставил.")
+
+    def _alarm(self, order: Order) -> str:
+        return self._set(order, f"Будильник поставил: {moment_words(order.when, self._now())}.")
+
+    def _reminder(self, order: Order) -> str:
+        how = "Буду напоминать" if order.when.days else "Напомню"
+        return self._set(order, f"{how} {moment_words(order.when, self._now())}{_about(order.text)}.")
+
+    def _list(self, order: Order) -> str:
+        kin = self._of(order.kind)
+        if not kin:
+            return self._none(order.kind)
+        if order.kind == "timer" and len(kin) == 1:
+            return f"Ещё {self._left(kin[0])}."
+        told = [_capital(self._title(alarm, left=True)) for alarm in kin[:TOLD]]
+        more = len(kin) - TOLD
+        return ". ".join(told) + (f". И ещё {spelled(more, 'одно', 'два')}." if more > 0 else ".")
+
+    def _cancel(self, order: Order) -> str:
+        kin, now = self._of(order.kind), self._now()
+        if not kin:
+            return self._none(order.kind)
+        day, rest = moment(Phrase(f"{order.text} в полдень"), now)
+        if not order.text or order.kind != "alarm" or rest.words:  # не «завтра» и не «по будням», а «на самолёт»
+            day = None
+        meant = [alarm for alarm in kin if self._meant(alarm, order, day)]
+        count, names = len(meant), ", ".join(self._title(alarm) for alarm in (meant or kin)[:TOLD])
+        if not meant:
+            return f"Такого нет. Стоит: {names}."
+        if count > 1 and not order.every:
+            return f"Их {spelled(count)}: {names}. Скажи, что отменить, или «отмени все {_NAMES[meant[0].kind][3]}»."
+        if day and not day.days and meant[0].days:  # «не буди меня завтра» — а в остальные дни буди
+            later = meant[0].after(meant[0].when())
+            self._keep([later if alarm == meant[0] else alarm for alarm in self.items])
+            return f"Этот раз пропущу. Следующий — {self._on(later._replace(days=''))}."
+        self._keep([alarm for alarm in self.items if alarm not in meant])
+        if count > 1:
+            words = _NAMES[order.kind][:3] if order.kind else ("звонок", "звонка", "звонков")
+            return f"Отменил {spelled(count)} {plural(count, *words)}."
+        return f"Отменил: {names}."
+
+    def _cancel_all(self, order: Order) -> str:
+        return self._cancel(order._replace(every=True))
+
+    def _stop(self, _order: Order) -> str:
+        """Человек услышал. Проснувшемуся утром — доброе утро."""
+        woken = any(alarm.kind == "alarm" for alarm in self.ringing) and 4 <= self._now().hour < 12
+        self.ringing = ()
+        return "Доброе утро!" if woken else ""
+
+    def _snooze(self, order: Order) -> str:
+        again = [alarm._replace(due=self._clock() + order.when.after, at="", days="") for alarm in self.ringing]
+        self.ringing = ()
+        self._keep([*self.items, *again])
+        return f"Хорошо, ещё {span_words(order.when.after)}."
+
+    # ---------------------------------------------------------------- как их назвать
+
+    def _none(self, kind: str) -> str:
+        return f"{_capital(_NAMES[kind][2])} нет." if kind else "Ни таймеров, ни будильников, ни напоминаний нет."
+
+    def _on(self, alarm: Alarm) -> str:
+        return moment_words(Moment(datetime.fromtimestamp(alarm.when()), alarm.days), self._now())
+
+    def _title(self, alarm: Alarm, left: bool = False) -> str:
+        """«таймер для пиццы», «будильник завтра в семь утра», «напоминание по средам в девять утра: вынести мусор»."""
+        if alarm.kind == "timer":
+            what = alarm.text if _FOR.match(alarm.text) else f"«{alarm.text}»" if alarm.text else ""
+            name = f"таймер {what or 'на ' + span_words(alarm.span)}"
+            return f"{name}: ещё {self._left(alarm)}" if left else name
+        return f"{_NAMES[alarm.kind][0]} {self._on(alarm)}{_about(alarm.text)}"
+
+    def _left(self, alarm: Alarm) -> str:
+        """Сколько осталось — с той точностью, с какой это говорят."""
+        seconds = max(1, round(alarm.when() - self._clock()))
+        step = 5 if seconds < 2 * MINUTE else MINUTE if seconds < 2 * HOUR else 5 * MINUTE
+        return span_words(max(step, step * round(seconds / step)), left=True)
+
+    def _meant(self, alarm: Alarm, order: Order, day: Optional[Moment]) -> bool:
+        """О нём ли речь: по сроку таймера, по часу, по дню или по словам."""
+        at = datetime.fromtimestamp(alarm.when())
+        if order.when and alarm.kind == "timer":
+            return alarm.span == order.when.after
+        if order.when and (at.hour % 12, at.minute) != (order.when.at.hour % 12, order.when.at.minute):
+            return False
+        if day:
+            return alarm.days == day.days if day.days else at.date() == day.at.date()
+        told = _plain(alarm.text)
+        return all(any(same(word, other) for other in told) for word in _plain(order.text) if word not in _SMALL)
+
+    # ---------------------------------------------------------------- пора
+
+    def tick(self) -> tuple:
+        """Кому звонить сейчас и о каких напоминаниях сказать, что пропущены. Повторный переходит на следующий раз."""
+        now = self._clock()
+        self._follow(now)
+        due = [alarm for alarm in self.items if alarm.when() <= now]
+        if not due:
+            return (), ()
+        self._keep([later for alarm in self.items if (later := alarm.after(now) if alarm in due else alarm)])
+        late = [alarm for alarm in due if now - alarm.when() > LATE_S]
+        for alarm in late:
+            self.log(f"⏰ пропущено, колонка была выключена: {quoted(self._title(alarm))}")
+        return tuple(alarm for alarm in due if alarm not in late), tuple(a for a in late if a.kind == "reminder")
+
+    def _follow(self, now: float) -> None:
+        """Часы колонки сверились с сетью и прыгнули: «через десять минут» — это через десять минут, а не сразу."""
+        gap = now - self._steady()
+        jump, self._gap = gap - self._gap, gap
+        if abs(jump) > JUMP_S and any(alarm.due for alarm in self.items):
+            self.log(f"⏰ часы перевели на {jump:.0f} с, таймеры переставлены")
+            self._keep([alarm._replace(due=alarm.due + jump) if alarm.due else alarm for alarm in self.items])
+
+    def line(self, alarm: Alarm) -> str:
+        """Что сказать, когда он звонит. Слова известны заранее: их успевают озвучить."""
+        if alarm.kind == "timer":
+            return f"{_capital(self._title(alarm))}: время вышло!"
+        if alarm.kind == "alarm":
+            at = datetime.fromtimestamp(alarm.when())
+            said = f"{_capital(hour_words(at.hour, at.minute))}, {_GET_UP[at.toordinal() % len(_GET_UP)]}"
+            return f"{said} {_capital(alarm.text)}." if alarm.text else said
+        return f"Напоминаю{_about(alarm.text)}." if alarm.text else "Напоминаю, как договаривались."
+
+    def missed(self, alarm: Alarm) -> str:
+        return f"Пока я был выключен, пропустил {self._title(alarm)}."
+
+
+# ------------------------------------------------------------------ тул модели
+
+ALARM_TOOL = "alarm"
+ALARM_FACTS = (
+    f"- Timers, alarms and reminders are yours to set: the `{ALARM_TOOL}` tool; never say you cannot, and never "
+    "promise to wake or remind without calling it. One rings until the person says «стоп» (your name is not needed "
+    "then) or presses any button; «ещё пять минут» puts it off. Asked whether you can, just say yes. There is no "
+    "stopwatch.\n")
+
+
+def tool_row() -> tuple:
+    """Тул в каталог ядра, как в :func:`station_song.tool_table`."""
+    text = (
+        "Timers, alarms and reminders of this speaker: it rings and speaks by itself at that moment, also without the "
+        "internet. Call it whenever the person wants to be woken, reminded or told when some time has passed, however "
+        "they put it («толкни меня в семь», «через двадцать минут скажи, что пора выходить»), or asks about or cancels "
+        "what is set, and say nothing yourself: the speaker does it and names the exact time. No time given — ask for "
+        "it first, do not invent one.")
+    return ALARM_TOOL, text, {"type": "object", "required": ["do"], "properties": {
+        "do": {"type": "string", "enum": ["timer", "alarm", "reminder", "cancel", "cancel_all", "list"]},
+        "when": {"type": "string", "description": (
+            "In Russian. For `timer` how long: «10 минут», «полтора часа». For `alarm` and `reminder` the moment, in "
+            "one of these forms: «через 20 минут», «завтра в 7 утра», «в пятницу в 18:30», «25 декабря в 9 утра», "
+            "«каждый день в 21:00», «по будням в 7:30», «по выходным в 11 утра», «по средам и пятницам в 19:00»; it "
+            "repeats by days only. For `cancel` the time of the one to cancel, if it was named.")},
+        "text": {"type": "string", "description": (
+            "In Russian, without the time. For `reminder` what to say at that moment, addressing the person: "
+            "«позвонить маме», «пицца в духовке», «про врача». For `timer` and `alarm` what for, if named: «для "
+            "пиццы», «самолёт в десять». For `cancel` words of the one to cancel.")},
+        "kind": {"type": "string", "enum": list(_NAMES),
+                 "description": "For `cancel`, `cancel_all` and `list`: which sort; omit for all of them."},
+    }}, "action.local", "say"
+
+
+def order_of(args: dict, now: datetime) -> Optional[Order]:
+    """Вызов тула → просьба. Время не разобрать — ``None``."""
+    do, kind = str(args.get("do") or ""), str(args.get("kind") or "")
+    said, text = str(args.get("when") or "").strip(), str(args.get("text") or "").strip(" .")
+    if do in ("list", "cancel_all") or do == "cancel" and not said:
+        return Order(do, text=text, kind=kind)
+    sort = kind if do == "cancel" else do
+    if sort == "timer":
+        span = next(spans(Phrase(f"{said} минут" if said.isdigit() else said).line), None)
+        when = Moment(now + timedelta(seconds=span.seconds), after=span.seconds) if span else None
+    else:
+        when = _moment(said, now, sort == "alarm")
+    return Order(do, when, text, kind) if when else None
+
+
+def _moment(said: str, now: datetime, waking: bool) -> Optional[Moment]:
+    exact = re.fullmatch(r"(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d)(?::\d\d)?", said)
+    if exact:
+        return Moment(datetime.fromisoformat(f"{exact[1]}T{exact[2]}"))
+    for form in (said, f"в {said}", f"через {said}"):  # «7» и «20 минут» — тоже ответ на «когда»
+        when, _ = moment(Phrase(form), now, waking)
+        if when:
+            return when
+    return None
+
+
+def install_tool(stand, alarms: Alarms) -> None:
+    """Обработчик тула: человеку отвечает сама колонка (``say``), а не модель."""
+
+    def alarm(args: dict) -> tuple:
+        if args.get("do") not in ("timer", "alarm", "reminder", "cancel", "cancel_all", "list"):
+            return False, {"status": "rejected", "detail": f"будильник не умеет «{args.get('do')}»"}
+        order = order_of(args, alarms._now())  # noqa: SLF001
+        if order:
+            return True, {"status": "done", "say": alarms.do(order)}
+        alarms.log(f"⏰ время не разобрано: {quoted(str(args))}")  # отказ тула ядро произнесло бы как «Не вышло.»
+        if "кажд" in str(args.get("when")).lower():
+            say = "Повторять умею по дням: каждый день, по будням, по средам. Назови день и час."
+        elif args["do"] == "timer":
+            say = "Не понял, на сколько поставить таймер. Скажи, например, «на десять минут»."
+        else:
+            say = "Не понял, на какое время. Скажи, например, «завтра в семь утра»."
+        return True, {"status": "done", "say": say}
+
+    setattr(stand.tools, f"_t_{ALARM_TOOL}", alarm)

@@ -1,0 +1,301 @@
+"""Что поставлено, когда звонить и что об этом сказать. Часы — подставные."""
+
+import json
+import sys
+import time
+import types
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import station_alarm  # noqa: E402
+
+NOON = datetime(2026, 12, 25, 12, 5)  # пятница
+
+
+class _Home:
+    """Колонка: часы, которые идут, когда скажут, и список звонков в файле."""
+
+    def __init__(self, folder: Path, now: datetime = NOON) -> None:
+        self.folder, self.now, self.steady, self.log = folder, now.timestamp(), 1000.0, []
+        self.start()
+
+    def start(self) -> None:
+        """Включить; второй раз — перезапуск."""
+        self.alarms = station_alarm.Alarms(
+            self.folder, self.log.append, clock=lambda: self.now, steady=lambda: self.steady)
+
+    def wait(self, seconds: float) -> None:
+        self.now, self.steady = self.now + seconds, self.steady + seconds
+
+    def say(self, text: str) -> str:
+        order = self.alarms.asked(text)
+        return self.alarms.do(order) if order else "модель"
+
+    def rings(self, seconds: float = 0) -> list:
+        """Что прозвучит через столько секунд."""
+        self.wait(seconds)
+        due, missed = self.alarms.tick()
+        self.alarms.ringing = due
+        return [self.alarms.line(alarm) for alarm in due] + [self.alarms.missed(alarm) for alarm in missed]
+
+
+@pytest.fixture
+def home(tmp_path) -> _Home:
+    return _Home(tmp_path)
+
+
+def test_timer_rings_once(home):
+    assert home.say("Поставь таймер для пиццы на 10 минут") == "Таймер для пиццы на десять минут поставил."
+    home.wait(390)
+    assert home.say("сколько осталось") == "Ещё четыре минуты."  # три с половиной: до минуты
+    assert home.rings(205) == []
+    assert home.rings(5) == ["Таймер для пиццы: время вышло!"]
+    assert home.rings(600) == [] and home.say("какие таймеры стоят") == "модель"
+
+
+def test_alarm_on_workdays_rings_again_and_again(home):
+    assert home.say("разбуди меня по будням в 7:30") == "Будильник поставил: по будням в семь тридцать утра."
+    monday = datetime(2026, 12, 28, 7, 30).timestamp()
+    assert home.rings(monday - home.now - 1) == []
+    assert home.rings(1) == ["Семь тридцать утра, подъём!"]
+    assert home.say("стоп") == "Доброе утро!"
+    assert home.rings(86400) == ["Семь тридцать утра, просыпайся!"]  # вторник: каждый день другими словами
+
+
+def test_reminder_says_what_for(home):
+    assert home.say("напомни через час выключить духовку") == "Напомню через час: выключить духовку."
+    assert home.say("завтра в девять напомни мне про врача") == "Напомню завтра в девять утра про врача."
+    assert home.say("напоминай по средам в 19:00 вынести мусор") == (
+        "Буду напоминать по средам в семь вечера: вынести мусор.")
+    assert home.rings(3600) == ["Напоминаю: выключить духовку."]
+    assert home.say("ещё пять минут") == "Хорошо, ещё пять минут."
+    assert home.rings(300) == ["Напоминаю: выключить духовку."]
+    assert home.say("спасибо") == ""
+    assert home.say("о чём ты мне напомнишь") == (
+        "Напоминание завтра в девять утра про врача. Напоминание по средам в семь вечера: вынести мусор.")
+
+
+def test_stop_and_put_off_need_a_ringing_bell(home):
+    assert home.say("стоп") == home.say("ещё пять минут") == "модель"
+    assert not home.alarms.answered("стоп")
+    home.say("таймер на минуту")
+    home.rings(60)
+    assert home.alarms.answered("стоп") and not home.alarms.answered("который час")
+
+
+def test_putting_off_a_daily_alarm_keeps_it(home):
+    home.say("разбуди меня каждый день в 13:00")
+    home.rings(55 * 60)
+    home.say("дай поспать")
+    assert home.rings(600) == ["Час десять дня, подъём!"]
+    home.say("встаю")
+    assert home.say("какие будильники стоят") == "Будильник каждый день в час дня."
+
+
+@pytest.mark.parametrize("asked, told", [
+    ("отмени таймер", "Их два: таймер на десять минут, таймер для яиц. Скажи, что отменить, или «отмени все таймеры»."),
+    ("отмени таймер для яиц", "Отменил: таймер для яиц."),
+    ("отмени таймер на 10 минут", "Отменил: таймер на десять минут."),
+    ("отмени таймер на 7 минут", "Такого нет. Стоит: таймер на десять минут, таймер для яиц."),
+    ("отмени все таймеры", "Отменил два таймера."), ("отмени будильник", "Отменил: будильник по будням в семь утра."),
+    ("убери будильник на семь", "Отменил: будильник по будням в семь утра."),
+    ("убери будильник на восемь", "Такого нет. Стоит: будильник по будням в семь утра."),
+    ("не буди меня в понедельник", "Этот раз пропущу. Следующий — во вторник в семь утра."),
+    ("не буди меня завтра", "Такого нет. Стоит: будильник по будням в семь утра."),  # завтра суббота
+    ("отмени будильник по будням", "Отменил: будильник по будням в семь утра."),
+    ("отмени напоминание", "Напоминаний нет."), ("удали все таймеры и будильники", "Отменил три звонка."),
+])
+def test_cancel(home, asked, told):
+    for said in ("таймер на 10 минут", "таймер на 11 минут для яиц", "разбуди меня по будням в 7"):
+        home.say(said)
+    assert home.say(asked) == told
+
+
+def test_double_letters_do_not_matter(home):
+    """25.12 MiniMax писал «для пицы», Яндекс — «для пиццы»."""
+    home.say("таймер на 10 минут для пиццы")
+    assert home.say("отмени таймер для пицы") == "Отменил: таймер для пиццы."
+
+
+def test_reminder_is_found_by_its_words(home):
+    home.say("напомни в шесть позвонить врачу")
+    home.say("напомни в семь выключить суп")
+    assert home.say("отмени напоминание про врача") == "Отменил: напоминание сегодня в шесть вечера: позвонить врачу."
+    assert home.say("отмени напоминание про кошку") == (
+        "Такого нет. Стоит: напоминание сегодня в семь вечера: выключить суп.")
+
+
+def test_the_same_alarm_is_not_set_twice(home):
+    for _ in range(2):
+        assert home.say("будильник по будням на 7") == "Будильник поставил: по будням в семь утра."
+        home.rings(3 * 86400)  # и когда первый раз уже прозвонил
+    assert len(home.alarms.items) == 1
+    home.say("таймер на 5 минут")
+    home.say("таймер на 5 минут")
+    assert len(home.alarms.items) == 3  # а таймеров на пять минут бывает и два
+
+
+def test_list_survives_a_restart(home):
+    home.say("таймер на 10 минут")
+    home.say("разбуди меня завтра в 7")
+    home.wait(300)
+    home.start()
+    assert home.say("сколько осталось") == "Ещё пять минут."
+    assert home.say("какие будильники стоят") == "Будильник завтра в семь утра."
+    assert home.rings(300) == ["Таймер на десять минут: время вышло!"]
+
+
+def test_what_was_due_while_the_speaker_was_off(home):
+    home.say("таймер на 20 минут")
+    home.say("напомни через 5 минут про суп")
+    home.say("разбуди меня через час")
+    home.say("напоминай каждый день в 12:07 пить воду")
+    home.wait(1500)  # опоздали на пять минут — звоним, на двадцать — тоже
+    home.start()
+    assert home.rings() == [
+        "Таймер на двадцать минут: время вышло!", "Напоминаю про суп.", "Напоминаю: пить воду."]
+    home.wait(7200)
+    home.start()
+    assert home.rings() == []  # проспали час — будильник уже ни к чему
+    assert any("пропущено" in line and "будильник" in line for line in home.log)
+    home.wait(86400)
+    home.start()
+    assert home.rings() == [
+        "Пока я был выключен, пропустил напоминание каждый день в двенадцать ноль семь дня: пить воду."]
+
+
+def test_timer_does_not_jump_with_the_clock(home):
+    """Питание пропало, часы колонки отстали; сеть вернулась, и время прыгнуло."""
+    home.say("таймер на 10 минут")
+    home.say("разбуди меня в 15:00")
+    home.alarms.tick()
+    home.now += 40000  # только часы: прошло мгновение
+    assert home.rings() == []  # будильник опоздал на часы, таймеру ждать все десять минут
+    assert home.rings(600) == ["Таймер на десять минут: время вышло!"]
+
+
+def test_time_zone_changed_the_alarm_did_not(home, monkeypatch):
+    if not hasattr(time, "tzset"):
+        pytest.skip("на Windows пояса процесса не сменить")
+    home.say("разбуди меня завтра в 7")
+    home.say("таймер на 10 минут")
+    before = [alarm.when() for alarm in home.alarms.items]
+    try:
+        monkeypatch.setenv("TZ", "XXX-9")
+        time.tzset()
+        after = [alarm.when() for alarm in home.alarms.items]
+        assert datetime.fromtimestamp(after[0]).hour == 7
+        assert after[0] != before[0] and after[1] == before[1]
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+@pytest.mark.parametrize("content", ["", "{", "[1, 2]", '[{"text": "без вида"}]'])
+def test_spoilt_file_is_an_empty_list(tmp_path, content):
+    (tmp_path / "alarms.json").write_text(content, encoding="utf-8")
+    home = _Home(tmp_path)
+    assert home.alarms.items == [] and len(home.log) == 1
+    home.say("таймер на 10 минут")
+    assert json.loads((tmp_path / "alarms.json").read_text(encoding="utf-8"))[0]["span"] == 600
+
+
+def test_list_of_a_newer_version_is_read(tmp_path):
+    """Обновление откатили, а в списке уже есть поле, которого прежняя версия не знает."""
+    row = {"kind": "alarm", "at": "2026-12-26T07:00:00", "song": "ёлочка"}
+    (tmp_path / "alarms.json").write_text(json.dumps([row]), encoding="utf-8")
+    assert _Home(tmp_path).say("какие будильники стоят") == "Будильник завтра в семь утра."
+
+
+def test_what_to_remind_of_does_not_leave_in_a_complaint(home):
+    """Хвост журнала уходит в открытый GitHub, и слова человека вырезаются из него по кавычкам."""
+    import station_setup
+
+    home.say("напомни через час забрать анализы")
+    home.say("поставь таймер на 5 минут для сюрприза")
+    home.say("отмени напоминание про кошку")
+    home.wait(10 ** 5)
+    home.rings()
+    log = "\n".join(map(station_setup.mask_speech, home.log))
+    assert len(home.log) == 5 and "⏰ reminder: «…»" in log
+    assert not any(word in log for word in ("анализ", "сюрприз", "кошк"))
+
+
+def test_there_are_limits(home):
+    assert home.say("напомни сегодня в 9 утра позвонить") == "Это время уже прошло. Назови другое."
+    for minutes in range(1, 21):
+        home.say(f"таймер на {minutes} минут")
+    assert home.say("таймер на 30 минут") == "Больше 20 я не запомню. Отмени что-нибудь лишнее."
+    assert home.say("какие таймеры стоят").endswith("И ещё пятнадцать.")
+
+
+def test_clock_without_the_internet_knows_only_how_long(tmp_path):
+    home = _Home(tmp_path, datetime(2020, 1, 1))
+    assert home.say("разбуди меня в 7").startswith("Не знаю, который час")
+    assert home.say("таймер на 5 минут") == "Таймер на пять минут поставил."
+
+
+# ------------------------------------------------------------------ тул модели
+
+
+@pytest.fixture
+def tool(home):
+    stand = types.SimpleNamespace(tools=types.SimpleNamespace())
+    station_alarm.install_tool(stand, home.alarms)
+    return stand.tools._t_alarm
+
+
+_NOTHING = "Ни таймеров, ни будильников, ни напоминаний нет."
+
+
+@pytest.mark.parametrize("args, say", [
+    ({"do": "timer", "when": "10 минут", "text": "для пиццы"}, "Таймер для пиццы на десять минут поставил."),
+    ({"do": "timer", "when": "10"}, "Таймер на десять минут поставил."),
+    ({"do": "timer", "when": "8 минут", "text": "макароны"}, "Таймер «макароны» на восемь минут поставил."),
+    ({"do": "reminder", "when": "каждый час", "text": "пить воду"},
+     "Повторять умею по дням: каждый день, по будням, по средам. Назови день и час."),
+    ({"do": "alarm", "when": "завтра в 7 утра"}, "Будильник поставил: завтра в семь утра."),
+    ({"do": "alarm", "when": "7:30"}, "Будильник поставил: завтра в семь тридцать утра."),
+    ({"do": "alarm", "when": "2026-12-27 08:00"}, "Будильник поставил: послезавтра в восемь утра."),
+    ({"do": "reminder", "when": "20 минут", "text": "пицца в духовке."},
+     "Напомню через двадцать минут: пицца в духовке."),
+    ({"do": "reminder", "when": "по будням в 18:30", "text": "про таблетки"},
+     "Буду напоминать по будням в шесть тридцать вечера про таблетки."),
+    ({"do": "list"}, _NOTHING), ({"do": "cancel_all"}, _NOTHING), ({"do": "cancel", "kind": "timer"}, "Таймеров нет."),
+])
+def test_tool(tool, args, say):
+    assert tool(args) == (True, {"status": "done", "say": say})
+
+
+def test_bell_says_what_for(home, tool):
+    tool({"do": "timer", "when": "8 минут", "text": "макароны"})
+    tool({"do": "alarm", "when": "завтра в 7", "text": "самолёт в десять"})
+    tool({"do": "alarm", "when": "завтра в 6", "text": "рыбалка"})
+    assert tool({"do": "cancel", "kind": "alarm", "text": "рыбалка"})[1]["say"] == (
+        "Отменил: будильник завтра в шесть утра: рыбалка.")
+    assert home.rings(480) == ["Таймер «макароны»: время вышло!"]
+    assert home.rings(19 * 3600 - 300 - 480) == ["Семь утра, просыпайся! Самолёт в десять."]
+
+
+def test_tool_cancels_by_time_and_words(home, tool):
+    home.say("разбуди меня завтра в 7")
+    home.say("напомни в шесть позвонить врачу")
+    for args, told in (({"kind": "alarm", "when": "7 утра"}, "Отменил: будильник завтра в семь утра."),
+                       ({"kind": "alarm", "text": "на рыбалку"}, "Будильников нет."),
+                       ({"kind": "reminder", "text": "врач"}, "Отменил: напоминание сегодня в шесть вечера")):
+        assert tool({"do": "cancel", **args})[1]["say"].startswith(told)
+
+
+@pytest.mark.parametrize("args", [{"do": "alarm"}, {"do": "timer", "when": "скоро"},
+                                  {"do": "reminder", "when": "когда придёт Катя", "text": "про ключи"}])
+def test_tool_asks_for_the_time_it_did_not_get(home, tool, args):
+    done, data = tool(args)
+    assert done and data["say"].startswith("Не понял, на ") and home.alarms.items == []
+
+
+def test_tool_refuses_what_it_cannot(tool):
+    done, data = tool({"do": "sing"})
+    assert not done and data["status"] == "rejected"

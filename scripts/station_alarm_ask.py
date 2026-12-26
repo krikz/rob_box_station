@@ -1,0 +1,201 @@
+"""Просьба о таймере, будильнике или напоминании словами: то, что понятно без модели (ADR-0148).
+
+Остальное решает модель: у неё есть тул. Поэтому каждое слово здесь должно быть понятно, а своими словами можно
+сказать только, о чём напомнить и для чего таймер."""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime, timedelta
+from typing import NamedTuple, Optional
+
+from station_when import HOUR, MINUTE, Moment, Phrase, Span, moment, spans
+
+
+class Order(NamedTuple):
+    """Что сделать: поставить ``timer``, ``alarm`` или ``reminder``, ``cancel`` или ``list``, а звонящему — ``stop``
+    или ``snooze``. ``kind`` — что снять или назвать (пусто — всё), ``every`` — снять все такие."""
+
+    do: str
+    when: Optional[Moment] = None
+    text: str = ""
+    kind: str = ""
+    every: bool = False
+
+
+NOUNS = {"timer": r"таймер\w*", "alarm": r"будильник\w*", "reminder": r"напоминани\w+|напоминалк\w+"}
+_NOUN = "|".join(NOUNS.values())
+_SET = ("поставь(?:те)?|поставить|заведи(?:те)?|завести|включи(?:те)?|запусти(?:те)?|установи(?:те)?|сделай(?:те)?"
+        "|засеки(?:те)?|создай(?:те)?|добавь(?:те)?|нужен|нужно|хочу")
+_WAKE = "разбуди(?:те|шь)?|разбудить|буди(?:те)?|подними(?:те)?"
+_REMIND = "напомни(?:те|шь)?|напомнить|напоминай(?:те)?|напоминать"
+_OFF = ("отмени(?:те|ть)?|выключи(?:те|ть)?|отключи(?:те|ть)?|убери(?:те)?|убрать|удали(?:те|ть)?|сними(?:те)?|снять"
+        "|сбрось(?:те)?|сбросить|останови(?:те|ть)?|сотри(?:те)?")
+_FILL = ("а|и|ну|ка|же|да|бы|мне|меня|нам|нас|мой|мою|моего|пожалуйста|давай|можешь|можете|сможешь|теперь|тогда|лучше"
+         "|сейчас|вот|это|этот|время|тоже")
+
+
+def _only(line: str, *kinds: str) -> bool:
+    """Все слова — из этих."""
+    return all(re.fullmatch("|".join(kinds), word) for word in line.split())
+
+
+def _has(line: str, words: str) -> Optional[re.Match]:
+    return re.search(rf"(?<!\S)(?:{words})(?!\S)", line)
+
+
+# ------------------------------------------------------------------ поставить
+
+#: Просят погасить лампу: таймер у неё свой.
+_LAMP = re.compile(r"\b(?:ламп|светильник)|(?<!\S)(?:сна|сон)(?!\S)")
+_LABEL = re.compile(r"(?<!\S)(?:для|под|на) \S.*")
+
+
+def _timer(phrase: Phrase, now: datetime) -> Optional[Order]:
+    """«поставь таймер на десять минут», «таймер для пиццы на четверть часа», «засеки пять минут»."""
+    span = next(spans(phrase.line), None) or _hours_and_minutes(phrase.line)
+    if not span or not _has(phrase.line, rf"{NOUNS['timer']}|засеки(?:те)?"):
+        return None
+    rest = phrase.cut(span.start, span.end)
+    label = _LABEL.search(rest.line)
+    known = rest.line[:label.start()] if label else rest.line
+    if not _only(known, _SET, NOUNS["timer"], _FILL) or label and re.search(r"\d|(?: \S+){4}", label[0]):
+        return None
+    when = Moment(now + timedelta(seconds=span.seconds), after=span.seconds)
+    return Order("timer", when, rest.cut(0, len(known) - 1).spoken() if label and known else "")
+
+
+def _hours_and_minutes(line: str) -> Optional[Span]:
+    """«на час двадцать» распознавание пишет и так: «на 1:20»."""
+    said = re.search(r"(?<!\S)на ([1-3]) ([0-5]\d)(?!\S)", line)
+    return said and Span(HOUR * int(said[1]) + MINUTE * int(said[2]), "на", *said.span())
+
+
+def _alarm(phrase: Phrase, now: datetime) -> Optional[Order]:
+    """«разбуди меня завтра в семь», «будильник по будням на полвосьмого», «подними меня через час»."""
+    if not _has(phrase.line, f"{NOUNS['alarm']}|{_WAKE}"):
+        return None
+    when, rest = moment(phrase, now, waking=True)
+    return Order("alarm", when) if when and _only(rest.line, _SET, _WAKE, NOUNS["alarm"], _FILL) else None
+
+
+_ABOUT_WHAT = re.compile(rf"(?<!\S)(?:(?:{_SET}) )?(?:{_REMIND}|{NOUNS['reminder']})(?: (?:{_FILL}))*(?!\S)")
+#: Просят не напомнить, а вспомнить: «напомни, как зовут кошку». И «я», «моей маме» — переиначит только модель.
+_QUESTION = "как|какой|какая|какое|какие|какого|кто|кого|кому|где|куда|откуда|когда|почему|зачем|сколько|чей|чья|чем|ли"
+_OF_MINE = r"я|мной|мы|чтобы?|(?:мо|наш|сво)(?:й|я|е|а|и|ю|у|его|ей|ему|ем|им|их|ими)?"
+
+
+def _reminder(phrase: Phrase, now: datetime) -> Optional[Order]:
+    """«напомни через час выключить духовку», «завтра в девять напомни про врача», «напомни в шесть, что пора»."""
+    asked_for = _ABOUT_WHAT.search(phrase.line)
+    if not asked_for:
+        return None
+    began = phrase.words[phrase.line.count(" ", 0, asked_for.start())].start
+    body = phrase.cut(*asked_for.span())
+    said = re.search(r"(?<!\S)что(?!\S)", body.line)  # «напомни в шесть, что завтра экзамен»: когда — только до «что»
+    place = body.line.count(" ", 0, said.start()) if said else len(body.words)
+    when, rest = moment(Phrase(phrase.text, body.words[:place]), now, free=True)
+    text = Phrase(phrase.text, [*_trimmed(rest.words), *_trimmed(body.words[place + 1:])])
+    ahead = any(word.end <= began for word in text.words)  # «Катя просила напомнить» — не нам
+    doubt = _has(text.line, _OF_MINE) or re.match(rf"(?:\w+ )?(?:{_QUESTION})\b", text.line)
+    return Order("reminder", when, text.spoken()) if when and not ahead and not doubt else None
+
+
+def _trimmed(words: list) -> list:
+    """Без вежливых слов в начале."""
+    while words and re.fullmatch(_FILL, words[0].said):
+        words = words[1:]
+    return words
+
+
+# ------------------------------------------------------------------ снять и спросить
+
+_NOT = re.compile(r"(?<!\S)не (?:надо |нужно )?(?:меня |нас |мне |нам )?"
+                  r"(?:буди(?:те)?|будить|напоминай(?:те)?|напоминать)")
+_ALL = "все|всех|вообще"
+#: Какой из будильников: «по будням», «на завтра», «в субботу».
+_SOME_DAY = (r"по|на|в|во|сегодня|завтра|послезавтра|кажд\w+|ежедневн\w+|день|дни|дням|будн\w+|рабоч\w+|выходн\w+"
+             r"|понедельник\w*|вторник\w*|сред[ауы]\w?|четверг\w*|пятниц\w+|суббот\w+|воскресень\w+")
+
+
+def _kinds(line: str) -> list:
+    return [kind for kind, noun in NOUNS.items() if _has(line, noun)]
+
+
+def _cancel(phrase: Phrase, now: datetime) -> Optional[Order]:
+    """«отмени таймер», «убери будильник на семь», «удали все напоминания», «не буди меня»."""
+    stop = _NOT.search(phrase.line)
+    kinds = ["alarm" if "буди" in stop[0] else "reminder"] if stop else _kinds(phrase.line)
+    if not kinds or not (stop or _has(phrase.line, _OFF)):
+        return None
+    if stop:
+        phrase = phrase.cut(*stop.span())
+    every = bool(_has(phrase.line, _ALL)) or len(kinds) > 1
+    kind = kinds[0] if len(kinds) == 1 else ""
+    words = [word for word in phrase.words if not re.fullmatch(f"{_OFF}|{_NOUN}|{_ALL}|{_FILL}", word.said)]
+    rest = Phrase(phrase.text, words)
+    if not words:
+        return Order("cancel", kind=kind, every=every)
+    span = next(spans(rest.line), None) if kind == "timer" else None
+    when = None
+    if span:
+        when, rest = Moment(now, after=span.seconds), rest.cut(span.start, span.end)
+    elif kind in ("alarm", "reminder"):
+        when, rest = moment(rest, now, waking=kind == "alarm", free=True)
+    known = (kind == "reminder" or kind == "timer" and re.match("(?:для|на|про) ", rest.line)
+             or kind == "alarm" and _only(rest.line, _SOME_DAY))
+    return Order("cancel", when, rest.spoken(), kind, every) if known or not rest.words else None
+
+
+_ASK = ("какой|какая|какое|какие|что|чем|есть|сколько|когда|покажи(?:те)?|перечисли(?:те)?|назови(?:те)?"
+        "|расскажи(?:те)?|скажи(?:те)?|прочитай(?:те)?|проверь(?:те)?|список")
+_ASK_REST = (r"ли|или|во|на|в|о|об|с|у|про|до|за|ты|тебя|мои|моих|все|всех|еще|там|сегодня|завтра|стоит|стоят"
+             r"|(?:завед|поставл|установл|включ)ен\w*|работа\w+|сработает|прозвенит|зазвонит|звонит|должен|должна"
+             r"|времени|осталось|остался|конца|ближайший|следующий|следующее|разбудишь|напомнишь|напомнить")
+
+
+def _list(phrase: Phrase) -> Optional[Order]:
+    """«сколько осталось», «какие будильники стоят», «во сколько ты меня разбудишь», «о чём ты мне напомнишь»."""
+    line = phrase.line
+    if not _has(line, _ASK) or not _only(line, _ASK, _ASK_REST, _NOUN, _FILL):
+        return None
+    kinds = _kinds(line)
+    if not kinds:
+        said = _has(line, "разбудишь|напомнишь|напомнить|осталось")
+        kinds = [{"р": "alarm", "н": "reminder", "о": "timer"}[said[0][0]]] if said else []
+    return Order("list", kind=kinds[0] if len(kinds) == 1 else "") if kinds else None
+
+
+def asked(text: str, now: datetime) -> Optional[Order]:
+    """Фраза без имени колонки → просьба или ``None``: решит модель."""
+    phrase = Phrase(text)
+    phrase = Phrase(text, [word for word in phrase.words if word.said != "пожалуйста"])
+    if _LAMP.search(phrase.line) and _has(phrase.line, NOUNS["timer"]):
+        return None
+    return (_cancel(phrase, now) or _list(phrase) or _timer(phrase, now) or _reminder(phrase, now)
+            or _alarm(phrase, now))
+
+
+# ------------------------------------------------------------------ пока звонит
+
+_ENOUGH = (r"стоп|хватит|выключи\w*|выключай\w*|отключи\w*|тихо|тише|замолчи|замолкни|молчи|заткнись|перестань|прекрати"
+           r"|достаточно|отбой|отмена|отмени|убери|сбрось|останови\w*|отстань")
+_HEARD = ("все|ладно|понял|поняла|понятно|спасибо|слышу|встаю|встал|встала|проснулся|проснулась|ок|окей|хорошо|готово"
+          "|сделал|сделала|принято|иду|бегу")
+_LATER = "еще|отложи|отложить|позже|попозже|потом|поспать|посплю|чуть|чуток|чуточку|немного|немножко|через|не"
+#: На столько откладываем, если не сказали, на сколько.
+SNOOZE = 10 * MINUTE
+
+
+def hushed(text: str, now: datetime) -> Optional[Order]:
+    """Ответ звонку: «стоп», «спасибо, встаю», «ещё пять минут». Имени колонки в нём можно не говорить."""
+    phrase = Phrase(text)
+    about, count = f"{_NOUN}|{_FILL}|{_REMIND}|звон\\w+|я|уже|дай|тебя|ага|угу", len(phrase.words)
+    span = next(spans(phrase.line), None)
+    rest = phrase.cut(span.start, span.end).line if span else phrase.line
+    if _only(rest, _LATER, about, "на") and (span or _has(rest, "еще|отложи|отложить|позже|попозже|потом|поспать")):
+        after = span.seconds if span else SNOOZE
+        return Order("snooze", Moment(now + timedelta(seconds=after), after=after))
+    if _has(phrase.line, _ENOUGH) and count < 7 or _has(phrase.line, _HEARD) and _only(phrase.line, _HEARD, about):
+        return Order("stop")
+    return None
