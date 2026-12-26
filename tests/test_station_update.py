@@ -2,6 +2,9 @@
 import hashlib
 import io
 import json
+import os
+import shutil
+import subprocess
 import sys
 import tarfile
 import urllib.error
@@ -311,7 +314,7 @@ def test_install_restores_file_whose_write_was_cut_short(tmp_path, monkeypatch):
     real = Path.write_bytes
 
     def cut(self, data):
-        if self.name == "station_host.py" and self.parent == tmp_path:
+        if self.name.startswith("station_host.py") and self.parent == tmp_path:
             real(self, data[:3])
             raise OSError(28, "No space left on device")
         return real(self, data)
@@ -320,7 +323,63 @@ def test_install_restores_file_whose_write_was_cut_short(tmp_path, monkeypatch):
 
     assert up.install("v0.2.5").startswith("Не смог поставить обновление")
     assert (tmp_path / "station_host.py").read_text(encoding="utf-8") == "old host"
-    assert up.current() == "v0.2.4"
+    assert up.current() == "v0.2.4" and not list(tmp_path.glob("*.new"))
+
+
+@pytest.fixture
+def ear(tmp_path):
+    """Программа установки, которая работает прямо сейчас."""
+    if os.name == "nt":
+        pytest.skip("на Windows занятость файла устроена иначе")
+    program = tmp_path / "assets" / "kws" / "kws_run"
+    program.parent.mkdir(parents=True)
+    shutil.copy2("/bin/sleep", program)
+    running = subprocess.Popen([str(program), "60"])
+    yield program
+    alive = running.poll() is None
+    running.kill()
+    running.wait()
+    assert alive, "обновление не должно ронять работающую программу"
+
+
+def test_running_program_is_replaced(tmp_path, monkeypatch, ear):
+    """v0.3.2 обновиться сама не могла: своё ухо и echo работают всё время, и запись поверх кончалась ETXTBSY."""
+    before = ear.read_bytes()
+    up = _updater(tmp_path, monkeypatch, _tarball({"assets/kws/kws_run": b"new ear", "scripts/station_ear.py": b"new"}))
+
+    assert su.should_restart(up.install("v0.3.4")) and up.current() == "v0.3.4"
+    assert ear.read_bytes() == b"new ear" and os.access(ear, os.X_OK)
+    assert (tmp_path / "prev" / "assets" / "kws" / "kws_run").read_bytes() == before
+
+
+def test_running_program_comes_back_when_install_fails(tmp_path, monkeypatch, ear):
+    before = ear.read_bytes()
+    up = _updater(tmp_path, monkeypatch, _tarball({"assets/kws/kws_run": b"new ear", "scripts/station_ear.py": b"new"}))
+    real = tarfile.TarFile.extractfile
+
+    def broken(self, member):
+        if member.name.endswith("station_ear.py"):
+            raise tarfile.ReadError("unexpected end of data")
+        return real(self, member)
+
+    monkeypatch.setattr(tarfile.TarFile, "extractfile", broken)
+
+    assert not su.should_restart(up.install("v0.3.4"))
+    assert ear.read_bytes() == before and os.access(ear, os.X_OK)
+
+
+def test_same_file_is_left_alone(tmp_path, monkeypatch):
+    """Из семидесяти файлов выпуск меняет десяток: остальные ни переписывать, ни хранить дважды незачем."""
+    (tmp_path / "station_words.py").write_bytes(b"same")
+    (tmp_path / "station_host.py").write_bytes(b"old")
+    logs: list = []
+    raw = _tarball({"scripts/station_words.py": b"same", "scripts/station_host.py": b"new"})
+    up = _updater(tmp_path, monkeypatch, raw)
+    up.log = logs.append
+    up.install("v0.3.4")
+
+    assert not (tmp_path / "prev" / "station_words.py").exists() and (tmp_path / "prev" / "station_host.py").exists()
+    assert logs == ["⬆ поставлена v0.3.4: 1 файлов, старое — в prev/"]
 
 
 def test_install_refuses_corrupt_archive_without_touching_files(tmp_path, monkeypatch):

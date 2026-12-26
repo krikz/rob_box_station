@@ -89,6 +89,20 @@ def _extract_core(raw: bytes, target: Path, ref: str) -> None:
         raise ValueError(f"архив ядра не соответствует пину {ref}")
 
 
+def _put(dest: Path, data: bytes) -> None:
+    """Файл — на место целиком: записан рядом и переименован, права прежние. Поверх писать нельзя: своё ухо и ``echo``
+    работают всё время, а работающую программу Linux перезаписать не даёт («Text file busy») — v0.3.2 из-за этого сама
+    не обновлялась. Переименование её не трогает: она доработает со своим файлом."""
+    fresh = dest.with_name(f"{dest.name}.new")
+    try:
+        fresh.write_bytes(data)
+        if dest.exists():
+            shutil.copymode(dest, fresh)
+        fresh.replace(dest)
+    finally:
+        fresh.unlink(missing_ok=True)
+
+
 class Updater:
     def __init__(self, base: Path, token: Callable[[], str], log: Callable[[str], None]) -> None:
         self.base, self.token, self.log = base, token, log
@@ -242,22 +256,24 @@ class Updater:
 
     def _replace(self, prev: Path, dest: Path, data: bytes, touched: list) -> None:
         """Записать файл установки: прежний — в ``prev/`` (его же берёт сторож отката), запись — в ``touched``
-        ДО записи на диск: оборванная запись тоже должна откатиться."""
+        ДО записи на диск: оборванная запись тоже должна откатиться. Тот же самый файл не трогаем."""
         existed = dest.exists()
+        if existed and dest.read_bytes() == data:
+            return
         if existed:
             backup = prev / dest.relative_to(self.base)
             backup.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(dest, backup)
         touched.append((dest, existed))
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(data)
+        _put(dest, data)
 
     def _undo(self, prev: Path, touched: list) -> None:
         """Вернуть всё, что установка успела тронуть: прежние файлы — из ``prev/``, новые — убрать."""
         for dest, existed in reversed(touched):
             try:
                 if existed:
-                    shutil.copy2(prev / dest.relative_to(self.base), dest)
+                    _put(dest, (prev / dest.relative_to(self.base)).read_bytes())
                 else:
                     dest.unlink(missing_ok=True)
             except OSError as exc:
@@ -274,7 +290,8 @@ class Updater:
 
     def _watchdog(self) -> None:
         """Отдельный процесс: нет метки здоровья за ``WATCH_S`` от перезапуска — вернуть ``prev/`` и перезапустить."""
-        script = (f"sleep {WATCH_S}; [ -f {OK_MARK} ] && exit 0; "
+        # сначала остановить: программы, которые хост держит запущенными, поверх не перезаписать
+        script = (f"sleep {WATCH_S}; [ -f {OK_MARK} ] && exit 0; /etc/init.d/S99zzzrbxhost stop; sleep 2; "
                   f"cp -a {self.base}/prev/. {self.base}/ && echo \"$(date) откат обновления\" >> /tmp/station.log; "
                   "/etc/init.d/S99zzzrbxhost restart")
         subprocess.Popen(["setsid", "sh", "-c", script], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
