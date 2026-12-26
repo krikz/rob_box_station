@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
-# Сборка kws_run в Docker на песочнице: out/kws_run.armv7 (статически, NEON — для колонки) и out/kws_run.x86 (сверка
-# с PyTorch на песочнице). Компилятор ставится внутри контейнера, хост не трогается.
+# Сборка kws_run: статически, без зависимостей (musl) — aarch64 для колонки и x86-64 для проверки. Нужен только docker.
+# Программа для колонки лежит готовой в assets/kws/kws_run; CI (kws.yml) сверяет, что она собрана из этого исходника.
+#
+#   bash training/kws/build_kws.sh   →  out/kws_run.aarch64, out/kws_run.x86_64
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "${BASH_SOURCE[0]}")"
 mkdir -p out
-docker run --rm -v "$PWD":/w -w /w debian:bookworm bash -c '
-  set -e
-  apt-get update -qq >/dev/null && apt-get install -y -qq gcc gcc-arm-linux-gnueabihf libc6-dev-armhf-cross >/dev/null
-  arm-linux-gnueabihf-gcc -O3 -march=armv7-a -mfpu=neon-vfpv4 -mfloat-abi=hard -ffast-math -static \
-      -o out/kws_run.armv7 kws_run.c -lm
-  gcc -O3 -ffast-math -o out/kws_run.x86 kws_run.c -lm
-  chown '"$(id -u):$(id -g)"' out/kws_run.armv7 out/kws_run.x86
-'
-ls -la out/kws_run.armv7 out/kws_run.x86
+# shellcheck disable=SC2016  # подставляется внутри контейнера
+docker run --rm -v "$PWD:/w" -v kws-run-pip:/root/.cache/pip -w /w python:3.12-slim bash -euc '
+  pip install --quiet --root-user-action=ignore --disable-pip-version-check ziglang==0.13.0
+  for target in "aarch64 cortex_a53" "x86_64 x86_64_v2"; do
+    set -- $target
+    python -m ziglang cc -target "$1-linux-musl" -mcpu="$2" -O3 -ffast-math -static -s -w -o "out/kws_run.$1" kws_run.c -lm
+  done
+  chown "$0" out/kws_run.*
+' "$(id -u):$(id -g)"
+ls -l out/kws_run.*

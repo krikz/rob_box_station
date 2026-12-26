@@ -2,3 +2,4 @@
 *.tar.gz binary
 *.raw binary
 assets/chimera/chimera-live binary
+assets/kws/* binary

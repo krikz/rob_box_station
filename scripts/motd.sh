@@ -15,7 +15,7 @@ _t=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)
 _temp=$([ -n "$_t" ] && awk -v t="$_t" 'BEGIN {printf "%.1f°C", t/1000}' || echo "—")
 if pidof python3.12 >/dev/null; then _host="$(_c 32)✓ слушает$(_c 0)"; else _host="$(_c 31)✗ не запущен$(_c 0)"; fi
 [ -f /data/opt/yandex_off ] && _alice="заглушена" || _alice="$(_c 33)работает$(_c 0)"
-[ -f $RBX/kws/kws_model.bin ] && _kws="своя модель вейка (тень)" || _kws="нет"
+[ -f $RBX/assets/kws/igorek.bin ] && _kws="облако, имя — ещё и своя модель" || _kws="облако"
 _wake=$(grep -m1 '"RBX_WAKE"' $RBX/settings.json 2>/dev/null | sed 's/.*: *"\(.*\)".*/\1/' | cut -d, -f1-4)
 
 _c 36

@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_alarm  # noqa: E402
 import station_bell  # noqa: E402
 import station_bt  # noqa: E402
+import station_ear  # noqa: E402
 import station_host as sh  # noqa: E402
 import station_stt  # noqa: E402
 import station_update  # noqa: E402
@@ -151,6 +152,7 @@ class _Room:
         self.error = ""  # чем отказало распознавание; пусто — работает
         self.alarms: "station_alarm.Alarms | None" = None
         self.bell: dict = {}  # что цикл дал звонку
+        self.hears: dict = {}  # что слышит своё ухо; пусто — его нет
         self.phrases: list = []  # длина каждой фразы, ушедшей в распознавание, с
         self.heard: list = []  # текст каждого хода
 
@@ -177,6 +179,17 @@ def _nothing_said(line: str) -> None:
 
 async def _done(*args, **kwargs) -> None:
     pass
+
+
+class _Ear:
+    """Своё ухо: что ему слышится в звуке громче комнаты, решает тест (``room.hears``). Судит о последней секунде."""
+
+    def __init__(self, room) -> None:
+        self.room, self.levels = room, []
+
+    def hear(self, frame: bytes) -> dict:
+        self.levels = [*self.levels, max(array.array("h", frame))][-33:]
+        return self.room.hears if max(self.levels) > QUIET else dict.fromkeys(self.room.hears, 0.01)
 
 
 class _Bell:
@@ -217,7 +230,7 @@ def room(monkeypatch, tmp_path) -> _Room:
     monkeypatch.setattr(sh, "Keys", lambda *args: None)
     monkeypatch.setattr(sh, "start_setup", _done)
     monkeypatch.setattr(sh, "announce_start", lambda *args: None)
-    monkeypatch.setattr(sh, "kws_score", lambda pcm: ("", 0.0))
+    monkeypatch.setattr(station_ear, "Ear", lambda *args: _Ear(room))
     monkeypatch.setattr(station_bell, "Bell", lambda *args, **given: _Bell(room, *args, **given))
     monkeypatch.setattr(station_bt, "BtMedia", _Bt)
     monkeypatch.setattr(station_update, "Updater", lambda *args: types.SimpleNamespace(current=lambda: "v0.0.0"))
@@ -324,13 +337,12 @@ def test_short_request_under_the_click_is_not_lost(room):
 
 
 @pytest.mark.parametrize("error, answer", [("", "heard"), ("offline", "no_net")])
-@pytest.mark.parametrize("level, label, called",
-                         [(LOUD, "igorek", True), (NOISE, "igorek", False), (LOUD, "_unknown_", False)])
+@pytest.mark.parametrize("level, name, called", [(LOUD, 0.97, True), (NOISE, 0.97, False), (LOUD, 0.03, False)])
 def test_name_heard_only_by_own_model_must_be_louder_than_the_room(
-        room, monkeypatch, level, label, called, error, answer):
+        room, monkeypatch, level, name, called, error, answer):
     """Облако слов не дало (или не ответило), а своя модель уверена, что это имя. Голосу колонка отвечает — «Слушаю»
     или «нет интернета», — шуму комнаты нет: за имя модель принимает и его. Громкий стук именем не назван — тоже нет."""
-    monkeypatch.setattr(sh, "kws_score", lambda pcm: (label, 0.97))
+    room.hears = {"igorek": name}
     monkeypatch.setattr(sh, "net_ok", lambda: False)
     room.error = error
     room.recognise = [("", _nothing)]
@@ -342,6 +354,17 @@ def test_name_heard_only_by_own_model_must_be_louder_than_the_room(
 
     assert len(room.phrases) == 1  # фраза была в обоих случаях
     assert room.live.said == ([answer] if called else [])
+
+
+@pytest.mark.parametrize("name, turns", [(0.95, 1), (0.03, 0)])
+def test_request_is_heard_though_the_cloud_lost_the_name(room, name, turns):
+    """25.12: «Чек выведи на лампу часы» — имя слышала только своя модель, колонка молчала, и человек звал снова."""
+    room.hears = {"igorek": name}
+    room.turn = [(["Вывожу."] if turns else [], _nothing)]
+    _say(room, "Чек выведи на лампу часы")
+    _serve(room)
+    assert room.heard == [f"{sh.WAKE_WORDS[0]}, выведи на лампу часы" if turns else "Чек выведи на лампу часы"]
+    assert len(list(sh.KWS_DIR.glob("miss/*.wav"))) == turns  # промах облака — на нём модель и учится
 
 
 def _then_say(room: _Room, *texts: str) -> None:
@@ -425,14 +448,14 @@ def test_bell_knows_when_a_person_is_talking(room):
     assert talking == [True]
 
 
-@pytest.mark.parametrize("label, prob, level, stopped", [
+@pytest.mark.parametrize("word, prob, level, stopped", [
     ("stop", 0.9, LOUD, True), ("igorek", 0.9, LOUD, True), ("stop", 0.6, LOUD, False), ("stop", 0.9, NOISE, False),
-    ("_unknown_", 0.99, LOUD, False)])
-def test_bell_is_stopped_by_voice_without_the_internet(room, monkeypatch, label, prob, level, stopped):
+    ("louder", 0.99, LOUD, False)])
+def test_bell_is_stopped_by_voice_without_the_internet(room, monkeypatch, word, prob, level, stopped):
     """Облака нет — «стоп» и имя слышит своя модель; шёпот и шум комнаты за них не сходят."""
-    monkeypatch.setattr(sh, "kws_score", lambda pcm: (label, prob))
+    room.hears = {word: prob}
     monkeypatch.setattr(sh, "net_ok", lambda: False)
-    monkeypatch.setattr(sh, "KWS_EARLY_P", 2.0)  # не о том, как колонка отвечает на имя
+    monkeypatch.setattr(sh, "NAME_EARLY", 2.0)  # не о том, как колонка отвечает на имя
     room.error = "offline"
     _ring(room)
     room.recognise = [("", _nothing)]

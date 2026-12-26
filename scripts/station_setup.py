@@ -843,7 +843,7 @@ class SettingsServer:
     def _save(self, form: Dict[str, str]) -> str:
         new = check_settings(form)
         check_keys(form)  # до записи: негодный ключ не должен оставить настройки сохранёнными наполовину
-        # Дополняем файл, а не заменяем: в нём живут и настройки, которых нет в форме (RBX_KWS_DECIDE,
+        # Дополняем файл, а не заменяем: в нём живут и настройки, которых нет в форме (RBX_HEDGE_S,
         # RBX_WINDOW_TOKENS, ROBBOX_LLM_PROVIDERS…), — до 07.12 «Сохранить» их молча стирало.
         merged = {**load_settings(self.settings_path), **new}
         tmp = self.settings_path.with_suffix(".tmp")

@@ -539,13 +539,13 @@ def test_save_keeps_settings_that_are_not_in_the_form(tmp_path):
 
     saved = []
     server = _server(tmp_path, saved)
-    server.settings_path.write_text(json.dumps({"RBX_WAKE": "старый", "RBX_KWS_DECIDE": "1",
+    server.settings_path.write_text(json.dumps({"RBX_WAKE": "старый", "RBX_HEDGE_S": "6",
                                                 "ROBBOX_LLM_PROVIDERS": "deepseek"}), encoding="utf-8")
 
     assert server._save(dict(_FORM)) == "Сохранено."
 
     data = json.loads(server.settings_path.read_text(encoding="utf-8"))
-    assert data["RBX_KWS_DECIDE"] == "1" and data["ROBBOX_LLM_PROVIDERS"] == "deepseek"
+    assert data["RBX_HEDGE_S"] == "6" and data["ROBBOX_LLM_PROVIDERS"] == "deepseek"
     assert data["RBX_WAKE"] == "игорёк" and data["RBX_VOLUME"] == "200"
     assert saved == [(ss.check_settings(_FORM), [])]  # хосту уходят только поля формы, как раньше
 

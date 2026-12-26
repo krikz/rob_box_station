@@ -1,4 +1,4 @@
-"""Сборщики ассетов установки: ядро из коммита, рунтайм по lock, модель вейка (#4547, #4549, #4552 rob_box_project)."""
+"""Сборщики ассетов установки: ядро из коммита, рунтайм по lock (#4547, #4549 rob_box_project)."""
 import subprocess
 import sys
 import tarfile
@@ -8,7 +8,6 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import build_core as bc  # noqa: E402
-import build_kws as bk  # noqa: E402
 import build_runtime as br  # noqa: E402
 
 ENTRIES = ["src/pkg/pkg/", "scripts/dialogue/chat.py", "migrations/"]
@@ -102,29 +101,3 @@ def test_lock_pins_python_and_every_package():
     pinned = {r[0] for r in rows[1:]}
     assert pinned == set(br.PINS)
     assert all(len(r[2]) == 64 for r in rows)
-
-
-def test_kws_bundle_rejects_non_arm(tmp_path):
-    fake = tmp_path / "kws_run"
-    fake.write_bytes(b"\x7fELF" + b"\x00" * 14 + bytes([62]) + b"\x00" * 40)  # x86-64
-    with pytest.raises(SystemExit):
-        bk.build(fake, tmp_path / "k.tar.gz")
-
-
-def test_kws_bundle_is_deterministic_and_executable(tmp_path):
-    arm = tmp_path / "kws_run"
-    arm.write_bytes(b"\x7fELF" + b"\x00" * 14 + bytes([40]) + b"\x00" * 40)
-    model = tmp_path / "m.bin"
-    model.write_bytes(b"weights")
-    a, b = tmp_path / "a.tar.gz", tmp_path / "b.tar.gz"
-    assert bk.build(arm, a, model) == bk.build(arm, b, model)
-    with tarfile.open(a) as t:
-        assert t.getmember("rbx/kws/kws_run").mode == 0o755
-        assert t.extractfile("rbx/kws/kws_model.bin").read() == b"weights"
-
-
-def test_committed_model_is_v3():
-    """Модель в репозитории — v3 08.11 (на отложенных живых записях 100 % вейка против 58 % у v2)."""
-    import hashlib
-
-    assert hashlib.md5(bk.MODEL.read_bytes()).hexdigest() == "6504b4e8dea597f9e7f6e73995d0e8e2"  # noqa: S324

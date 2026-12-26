@@ -304,7 +304,7 @@ def test_from_env_turns_the_short_rule_on(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     providers = {"minimax": _Fake("minimax", [""]), "yandex": _Fake("yandex", [""])}
     chain = st.SttChain.from_env(providers)
-    assert (chain.short_s, chain.short_per_hour, chain.empty_wait_s) == (2.0, 30, 1.5)
+    assert (chain.short_s, chain.short_per_hour, chain.empty_wait_s) == (3.0, 30, 1.5)
 
     monkeypatch.setenv("RBX_STT_SHORT_S", "0")
     monkeypatch.setenv("RBX_STT_SHORT_PER_HOUR", "5")
