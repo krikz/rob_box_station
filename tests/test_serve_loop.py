@@ -147,6 +147,7 @@ class _Room:
         self.live: "_Live | None" = None
         self.recognise: list = []
         self.turn: list = []
+        self.stand: "types.SimpleNamespace | None" = None
         self.error = ""  # чем отказало распознавание; пусто — работает
         self.alarms: "station_alarm.Alarms | None" = None
         self.bell: dict = {}  # что цикл дал звонку
@@ -196,6 +197,7 @@ def room(monkeypatch, tmp_path) -> _Room:
     room.alarms = station_alarm.Alarms(tmp_path, _nothing_said)
     stand = types.SimpleNamespace(rbx_reporter=None, rbx_alarms=room.alarms, engine=types.SimpleNamespace(log=log),
                                   hear=room.take_turn, close=_nothing)
+    room.stand = stand
     chat = types.SimpleNamespace(CONSOLE_VOICE="console", SOURCE_VOICE="voice")
 
     def live(*args) -> _Live:
@@ -340,6 +342,35 @@ def test_name_heard_only_by_own_model_must_be_louder_than_the_room(
 
     assert len(room.phrases) == 1  # фраза была в обоих случаях
     assert room.live.said == ([answer] if called else [])
+
+
+def _then_say(room: _Room, *texts: str) -> None:
+    """Следующие фразы, каждая — когда ход кончился: сказанное при нём из очереди микрофона вычищено."""
+    flush, later = room.mic.flush, list(texts)
+
+    def ended() -> None:
+        flush()
+        if later:
+            _say(room, later.pop(0))
+
+    room.mic.flush = ended
+
+
+@pytest.mark.parametrize("who_asks", ["модель", "код"])
+def test_answer_to_a_question_needs_no_name(room, who_asks):
+    """«Поставь будильник» — «На какое время?» — «На семь»: звать колонку ещё раз не надо. Но только один раз."""
+    def ask() -> None:
+        if who_asks == "модель":
+            room.stand.rbx_asked = True
+        else:
+            room.alarms.ask("На какое время?")
+
+    room.turn = [(["На какое время?"], ask), (["Поставил."], _nothing), ([], _nothing)]
+    _say(room, "Игорёк, поставь будильник")
+    _then_say(room, "На семь утра", "Пойдём ужинать")
+    _serve(room)
+    assert room.heard == ["Игорёк, поставь будильник", "Игорёк, На семь утра", "Пойдём ужинать"]
+    assert not list(sh.KWS_DIR.glob("miss/*.wav"))  # имя подставил код: ответ — не промах распознавания имени
 
 
 def _ring(room: _Room) -> None:

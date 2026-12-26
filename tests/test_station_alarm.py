@@ -256,7 +256,7 @@ _NOTHING = "Ни таймеров, ни будильников, ни напом�
     ({"do": "timer", "when": "10"}, "Таймер на десять минут поставил."),
     ({"do": "timer", "when": "8 минут", "text": "макароны"}, "Таймер «макароны» на восемь минут поставил."),
     ({"do": "reminder", "when": "каждый час", "text": "пить воду"},
-     "Повторять умею по дням: каждый день, по будням, по средам. Назови день и час."),
+     "Повторять умею по дням: каждый день, по будням, по средам. В какие дни и во сколько?"),
     ({"do": "alarm", "when": "завтра в 7 утра"}, "Будильник поставил: завтра в семь утра."),
     ({"do": "alarm", "when": "7:30"}, "Будильник поставил: завтра в семь тридцать утра."),
     ({"do": "alarm", "when": "2026-12-27 08:00"}, "Будильник поставил: послезавтра в восемь утра."),
@@ -292,8 +292,10 @@ def test_tool_cancels_by_time_and_words(home, tool):
 @pytest.mark.parametrize("args", [{"do": "alarm"}, {"do": "timer", "when": "скоро"},
                                   {"do": "reminder", "when": "когда придёт Катя", "text": "про ключи"}])
 def test_tool_asks_for_the_time_it_did_not_get(home, tool, args):
+    assert not home.alarms.asking()
     done, data = tool(args)
-    assert done and data["say"].startswith("Не понял, на ") and home.alarms.items == []
+    assert done and data["say"].startswith("Не понял, на ") and data["say"].endswith("?")
+    assert home.alarms.items == [] and home.alarms.asking() and not home.alarms.asking()  # спросили один раз
 
 
 def test_tool_refuses_what_it_cannot(tool):
