@@ -279,6 +279,9 @@ DEFAULT_PERSONA = """You are Игорёк — a friendly smart speaker companion
   until told «выход из роли» / «ты снова Игорёк».
 """
 
+#: Предложение промпта о лице: «Emotions — `expression`.» Лица у колонки нет (``station_host.drop_face``).
+ABOUT_FACE = re.compile(r"(?<=\.) [^.]*`expression`\)?\.")
+
 #: У колонки нет агента-оператора, а формат профиля (4) требует файл персоны оператора рядом с assistant.yaml —
 #: нейтральная заглушка.
 DEFAULT_OPERATOR_PERSONA = """You are the operator agent of this speaker.
@@ -331,10 +334,11 @@ class Prompts:
         return self._read(self.own_dir / self.EXTRA)
 
     def system_patch(self, facts: str = "") -> Callable[[str], str]:
-        """Правка системного промпта хода (шов ``build_real_stand``): дополнение колонки, потом факты устройства."""
+        """Правка системного промпта хода (шов ``build_real_stand``): без слов о лице, потом дополнение колонки и
+        факты устройства."""
 
         def patch(system: str) -> str:
-            text = system.rstrip()
+            text = ABOUT_FACE.sub("", system).rstrip()
             if self.extra().strip():
                 text += "\n\n# STATION (колонка «Игорёк»)\n" + self.extra().strip()
             if facts.strip():
