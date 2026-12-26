@@ -913,6 +913,22 @@ def test_alarm_is_asked_first_and_any_request_silences_it(phrase, done, said):
     assert len(light.heard) == 1
 
 
+def test_words_of_a_person_do_not_leave_with_a_complaint(tmp_path):
+    """«Завести баг» уносит хвост журнала в открытый GitHub. Что делал будильник — видно, о чём напомнить — нет."""
+    import station_setup
+
+    log = []
+    alarms = sh.station_alarm.Alarms(tmp_path, log.append)
+    said = alarms.do(alarms.asked("напомни через час забрать анализы"))
+    log += [f"ход 1.20 с: {sh.said_in_log([said], alarms)}", f"ход 1.10 с: {sh.said_in_log(['Полдень.'], alarms)}"]
+    path = tmp_path / "station.log"
+    path.write_text("\n".join(log), encoding="utf-8")
+
+    assert "анализы" in path.read_text(encoding="utf-8")
+    assert station_setup.bug_lines(path, everything=False) == [
+        "⏰ reminder: «…»", "ход 1.20 с: «…»", "ход 1.10 с: ['Полдень.']"]
+
+
 @pytest.mark.parametrize("key", [sh.KEY_ACTION, sh.KEY_VOL_UP, sh.KEY_VOL_DOWN, sh.KEY_MUTE])
 def test_any_button_stops_the_bell_and_does_nothing_else(monkeypatch, key):
     """Спросонья попадают в любую: громкость и микрофон остаются как были."""

@@ -14,7 +14,7 @@ from typing import Callable, NamedTuple, Optional
 
 from station_alarm_ask import Order, asked, hushed
 from station_when import DAY, HOUR, MINUTE, Moment, Phrase, hour_words, moment, moment_words, span_words, spans
-from station_words import plural, same, spelled, words_of
+from station_words import plural, quoted, same, spelled, words_of
 
 #: Опоздали больше — звонить незачем: колонка была выключена.
 LATE_S = 30 * MINUTE
@@ -74,12 +74,6 @@ def _capital(text: str) -> str:
     return text[:1].upper() + text[1:]
 
 
-def quoted(said: str) -> str:
-    """Слова для журнала. О чём напомнить — дело хозяина, а журнал уходит с жалобой в открытый GitHub: всё, что в
-    кавычках, из него вырезают."""
-    return "«" + said.replace("«", "“").replace("»", "”") + "»"
-
-
 class Alarms:
     """Что поставлено. ``ringing`` — кто звонит сейчас: пусто — никто, так звонок и останавливают."""
 
@@ -90,6 +84,8 @@ class Alarms:
         self.ringing: tuple = ()
         #: Список изменился: слова новых звонков пора озвучить заранее.
         self.fresh = True
+        #: Последний ответ: в нём слова человека, и журнал хода их прячет.
+        self.told = ""
         self._asks = False
         self._gap = clock() - steady()
 
@@ -119,9 +115,9 @@ class Alarms:
 
     def do(self, order: Order) -> str:
         """Выполнить и сказать, что вышло. Пусто — говорить нечего."""
-        said = getattr(self, f"_{order.do}")(order)
-        self.log(f"⏰ {order.do}: {quoted(said)}")
-        return said
+        self.told = getattr(self, f"_{order.do}")(order)
+        self.log(f"⏰ {order.do}: {quoted(self.told)}")
+        return self.told
 
     # ---------------------------------------------------------------- список
 

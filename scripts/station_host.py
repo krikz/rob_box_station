@@ -73,6 +73,7 @@ import station_light  # noqa: E402  (лампа mylamp в домашней се�
 import station_offline  # noqa: E402  (фразы заранее — звучат без сети)
 import station_song  # noqa: E402  (пение CHIMERA — тоже без сети)
 import station_stt  # noqa: E402  (STT: MiniMax → Яндекс, хедж)
+from station_words import quoted  # noqa: E402
 
 RATE = 16000
 FRAME_S = 0.03
@@ -1330,6 +1331,13 @@ def llm_chain() -> list:
     return [item.strip() for item in os.environ.get("ROBBOX_LLM_PROVIDERS", "deepseek,minimax").split(",") if item.strip()]
 
 
+def said_in_log(said, alarms) -> str:
+    """Ответ хода для журнала. О чём напомнить — слова человека, а журнал уходит с жалобой в открытый GitHub: такой
+    ответ — в кавычках, их содержимое оттуда вырезают."""
+    told = alarms.told if alarms else ""
+    return quoted(" ".join(said)) if told and any(told in line for line in said) else str(said)
+
+
 def watch_questions(stand) -> None:
     """Замечать, что модель задала человеку вопрос: ``stand.rbx_asked`` после хода.
 
@@ -2005,7 +2013,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             for line in result.log.splitlines():
                 if any(k in line for k in ("violation", "bad_", "repair", "rejected", "fields_dropped")):
                     log(f"   ядро: {line[:300]}")
-            log(f"ход {t3 - t2:.2f} с: {result.said}")
+            log(f"ход {t3 - t2:.2f} с: {said_in_log(result.said, alarms)}")
             log(f"🧠 окно после хода: записей {len(stand.engine.log.window())}, токенов {stand.engine.log.tokens()}")
             asks = bool(alarms and alarms.asking()) or stand.rbx_asked
             await finish_turn(live, mic, ring, result, buttons, asks)
