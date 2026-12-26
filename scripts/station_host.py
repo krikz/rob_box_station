@@ -19,6 +19,7 @@ import argparse
 import asyncio
 import audioop  # в 3.12 ещё есть (удалён в 3.13); numpy на колонке нет
 import collections
+import concurrent.futures
 import io
 import itertools
 import json
@@ -105,6 +106,9 @@ TAIL_FRAMES = round(0.36 / FRAME_S)
 #: Говорят дольше этого, а имени не было — это не просьба, а разговор или телевизор: прозвучало имя — фраза с него и
 #: начинается. Короче — «который час, Игорёк?»: имя бывает и в конце.
 TALK_S = 4.0
+#: Столько тишины — и облако уже спрошено: чаще всего человек договорил, а до конца фразы ещё почти полсекунды. Если
+#: он только перевёл дух, ответ выбрасывается, и целую фразу спрашивают заново.
+PAUSE_S = 0.3
 TTS_FORMAT, TTS_RATE = "pcm_24000", 24000
 #: Потоковый синтез (SSE MiniMax): звук играет с первого куска, а не после всей фразы. 0 — целым куском (сравнение).
 TTS_STREAM = os.environ.get("RBX_TTS_STREAM", "1") != "0"
@@ -333,12 +337,13 @@ class Mic:
 
 class Phrase(NamedTuple):
     """Фраза с микрофона: звук с запасом до начала; сколько она звучала сама; насколько слышны слова в её начале; звучало
-    ли имя хоть где-то."""
+    ли имя хоть где-то; распознавание, начатое ещё в паузе, — его дал ``on_pause``."""
 
     pcm: bytes
     seconds: float
     heard: dict
     named: bool
+    ahead: object = None
 
 
 class Vad:
@@ -348,13 +353,15 @@ class Vad:
     Порог = шум × 4, не ниже 150. Замер 07.11 (PDM Gain 0): шум 13–45 RMS, голос Шифу с метра — до ~200, свой динамик —
     200–350. У фразы вполголоса он ниже: шум × 2, не ниже 60; он же и начинает фразу, если колонка её ждёт."""
 
-    def __init__(self, ear=None, name=lambda heard: 0.0, on_name=lambda: None, expects=lambda: False) -> None:
+    def __init__(self, ear=None, name=lambda heard: 0.0, on_name=lambda: None, expects=lambda: False,
+                 on_pause=lambda pcm, seconds: None) -> None:
         """``ear`` — своё ухо (``station_ear.Ear``), ``name`` — насколько имя слышно в его ответе, ``on_name`` — имя
-        прозвучало, человек ещё договаривает, ``expects`` — колонку уже позвали, или она спросила сама, или звонит."""
+        прозвучало, человек ещё договаривает, ``expects`` — колонку уже позвали, или она спросила сама, или звонит,
+        ``on_pause`` — говорили колонке и замолчали: что он вернёт, придёт с фразой, если больше ничего не сказали."""
         self.noise = 300.0
         #: Жду, пока заговорят. Нет — человек говорит или его фразу ещё разбирают.
         self.idle = False
-        self.ear, self.name, self.on_name, self.expects = ear, name, on_name, expects
+        self.ear, self.name, self.on_name, self.expects, self.on_pause = ear, name, on_name, expects, on_pause
         self.dbg = os.environ.get("RBX_DEBUG") == "1"
         self.n, self.peak, self.t = 0, 0, time.time()
 
@@ -371,6 +378,7 @@ class Vad:
         told: list = []  # ответы своего уха: (сколько тогда было кадров, слова)
         levels: list = []  # громкость последних кадров
         start, loud, named, silent = 0, False, False, 0.0  # start — кадр, с которого фраза звучит; 0 — пока молчат
+        still, ahead = 0.0, None  # сколько не слышно и шёпота; что начато в этой паузе
         self.idle = True
         for passed in itertools.count():
             fr = mic.frame()
@@ -400,16 +408,21 @@ class Vad:
                 cut = max(0, len(frames) - LEAD_FRAMES)
                 frames, told = frames[cut:], [(at - cut, heard) for at, heard in told if at > cut]
             if begin:
-                start, silent, self.idle = max(1, len(frames) - begin), 0.0, False
+                start, silent, still, ahead, self.idle = max(1, len(frames) - begin), 0.0, 0.0, None, False
                 continue
             if not start:
                 continue
             silent = silent + FRAME_S if rms <= (thr if loud else low) else 0.0
+            still = still + FRAME_S if rms <= low else 0.0  # конец фразы бывает и ниже порога громкой речи
             seconds = (len(frames) - start) * FRAME_S
+            if not still:
+                ahead = None
+            elif still >= PAUSE_S and ahead is None and (named or self.expects()):
+                ahead = self.on_pause(b"".join(frames), seconds)
             if (silent >= END_SILENCE_S and seconds >= MIN_S) or seconds >= MAX_S:
                 head = [heard for at, heard in told if at * FRAME_S <= station_name.HEAD_S]
                 best = {word: max(heard[word] for heard in head) for word in (head[0] if head else ())}
-                return Phrase(b"".join(frames), seconds, best, named)
+                return Phrase(b"".join(frames), seconds, best, named, ahead)
 
 
 def aplay_cmd(rate: int = TTS_RATE) -> list[str]:
@@ -1873,8 +1886,14 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
 
     live = LiveOut(stand, voice, mic, ring)
     buttons = Buttons(mic, ring, live)
+    listeners = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="ahead")
+
+    def on_pause(pcm: bytes, seconds: float) -> "concurrent.futures.Future | None":
+        """Кажется, договорил: облако спрашиваем уже сейчас. Своего щелчка («услышал») распознавать незачем."""
+        return None if own_click(mic.heard_at - seconds, seconds) else listeners.submit(voice.hear, pcm, True)
+
     vad = Vad(station_ear.Ear(BASE, log), name=lambda heard: station_name.in_sound(heard, WAKE_WORDS),
-              on_name=lambda: loop.call_soon_threadsafe(on_name),
+              on_name=lambda: loop.call_soon_threadsafe(on_name), on_pause=on_pause,
               expects=lambda: buttons.armed() or bool(getattr(live.alarms, "ringing", ())))
     bt = station_bt.BtMedia(log)
     asyncio.ensure_future(bt.ensure_alias())  # имя для телефонов слетает с перезагрузкой
@@ -1916,7 +1935,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         while True:
             if await fifo_phrase(fifo, buttons, live, updater, reporter, bt, mic, hfp, stand, chat):
                 continue  # фраза из fifo ушла в ту же ветку, что heard.text после STT (#5027)
-            pcm, seconds, own, named = await asyncio.to_thread(vad.utterance, mic)
+            pcm, seconds, own, named, ahead = await asyncio.to_thread(vad.utterance, mic)
             t1 = mic.heard_at  # конец фразы по записи: из очереди она читается позже, чем сказана
             if own_click(t1 - seconds, seconds):
                 log(f"🔔 в микрофоне свой щелчок ({seconds:.1f} с) — не фраза, в облако не идёт")
@@ -1927,7 +1946,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             if early and ring.state in ("off", "listen"):
                 ring.set("think")  # своя модель слышит имя: показать сразу, а не через 2–3 с облака
             ringing, asked = bool(alarms and alarms.ringing), time.time()
-            heard = await asyncio.to_thread(voice.hear, pcm, early or ringing or buttons.armed())
+            heard = await (asyncio.wrap_future(ahead) if ahead else asyncio.to_thread(
+                voice.hear, pcm, early or ringing or buttons.armed()))
             text, t2 = heard.text, time.time()
             log(f"🎤 {seconds:.1f} с → STT {heard.provider or heard.error} {t2 - asked:.2f} с: «{text}»"
                 + (f"  🔑 kws {station_name.loudest(own)}" if own else ""))

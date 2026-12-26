@@ -87,6 +87,41 @@ def test_person_sees_at_once_that_the_name_was_heard():
     assert heard_at == tape.said and phrase.named  # сразу, как сказано, — просьбе ещё две секунды
 
 
+def _with_pauses(*parts, **more) -> tuple:
+    """Фраза и сколько кадров речи было в каждом вопросе облаку, заданном в паузе."""
+    asked: list = []
+
+    def on_pause(pcm: bytes, seconds: float) -> int:
+        asked.append(sum(level > ROOM for level in array.array("h", pcm)[::sh.FRAME_IN // 2]))
+        return len(asked)
+
+    return _phrase(_Tape(*parts), on_pause=on_pause, **more)[0], asked
+
+
+def test_cloud_is_asked_while_the_phrase_is_still_ending():
+    """Договорил — облако спрошено сразу, со всей речью, а не через 0,8 с тишины."""
+    phrase, asked = _with_pauses((LOUD, 0.6, "имя"), (LOUD, 1.5), (ROOM, 2.0))
+    assert asked == [70] and phrase.ahead == 1
+    phrase, asked = _with_pauses((LOUD, 1.5), (ROOM, 2.0), expects=lambda: True)  # имени не было, но ответа ждут
+    assert asked == [50] and phrase.ahead == 1
+
+
+def test_person_who_only_took_a_breath_is_heard_to_the_end():
+    phrase, asked = _with_pauses((LOUD, 0.6, "имя"), (ROOM, 0.5), (LOUD, 1.5), (ROOM, 2.0))
+    assert asked == [20, 70] and phrase.ahead == 2  # начатое в первой паузе выброшено
+
+
+def test_last_word_said_quietly_is_not_lost():
+    """Конец фразы тише порога: вопрос, заданный до него, не годится — фразу спросят целиком."""
+    phrase, asked = _with_pauses((LOUD, 0.6, "имя"), (ROOM, 0.35), (QUIET, 0.3), (ROOM, 2.0))
+    assert asked == [20] and phrase.ahead is None
+
+
+def test_talk_in_the_room_is_not_asked_about_twice():
+    phrase, asked = _with_pauses((LOUD, 1.5), (ROOM, 2.0))
+    assert asked == [] and phrase.ahead is None
+
+
 def test_name_in_the_middle_of_a_talk_starts_the_phrase_anew():
     """Телевизор говорит шестую секунду — и тут звучит имя: просьба — то, что с имени, а не всё подряд."""
     phrase, levels = _phrase(_Tape((LOUD, 6.0), (LOUD, 0.6, "имя"), (LOUD, 1.5), (ROOM, 2.0)))
