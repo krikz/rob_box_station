@@ -29,6 +29,8 @@ class Plan(NamedTuple):
 
     charge: tuple
     state: tuple
+    #: Берёт ли он ток с базы.
+    dock: tuple
     fault: tuple
     power: tuple
     brush: tuple
@@ -42,10 +44,10 @@ class Plan(NamedTuple):
     whole: tuple = ()
 
 
-_1C = Plan(charge=(2, 1), state=(3, 2), fault=(3, 1), power=(18, 6), brush=(26, 2), side=(28, 2), filter=(27, 1),
-           start=(3, 1), stop=(3, 2), home=(2, 1), locate=(17, 1), whole=(18, 18))
-_F9 = Plan(charge=(3, 1), state=(2, 1), fault=(2, 2), power=(4, 4), brush=(9, 2), side=(10, 2), filter=(11, 1),
-           start=(4, 1), stop=(4, 2), home=(3, 1), locate=(7, 1))
+_1C = Plan(charge=(2, 1), state=(3, 2), dock=(2, 2), fault=(3, 1), power=(18, 6), brush=(26, 2), side=(28, 2),
+           filter=(27, 1), start=(3, 1), stop=(3, 2), home=(2, 1), locate=(17, 1), whole=(18, 18))
+_F9 = Plan(charge=(3, 1), state=(2, 1), dock=(3, 2), fault=(2, 2), power=(4, 4), brush=(9, 2), side=(10, 2),
+           filter=(11, 1), start=(4, 1), stop=(4, 2), home=(3, 1), locate=(7, 1))
 #: Модель → где у неё что. Числа — из https://home.miot-spec.com и python-miio. ``…1808`` — это STYTJ01ZHM, Mi Robot
 #: Vacuum-Mop 1C: ``mc`` — китайский, остальные — для других стран (на наклейке SKV4093GL он ``mb``).
 PLANS = {f"dreame.vacuum.{model}": plan for plan, models in (
@@ -54,6 +56,8 @@ PLANS = {f"dreame.vacuum.{model}": plan for plan, models in (
 ) for model in models}
 #: Чем он занят. ``HALTED`` — тоже пауза: у ``mc1808`` её зовут так же, а остальные встают в неё с жалобой.
 CLEANS, IDLE, PAUSED, HALTED, RETURNS, CHARGES, MOPS = range(1, 8)
+#: ``dock``: берёт ток — значит, на базе. Наевшийся доверху ``mb1808`` про себя говорит ``IDLE``, а здесь — 4.
+DOCKED = (1, 4)
 #: На что жалуется: коды одни у всей семьи. Чего здесь нет — назовём номером.
 _FAULTS = {1: "его подняли или он повис", 2: "под ним обрыв", 3: "заклинило бампер", 5: "заклинило бампер",
            6: "его подняли или он повис", 7: "он не видит пол под собой", 8: "нет контейнера для пыли",
@@ -208,7 +212,11 @@ class Vacuum:
     def _seen(self, device: Device, *what: str) -> dict:
         """Свойства по именам из :class:`Plan`; без имён — как у него дела."""
         what = what or ("state", "charge", "fault", *(["whole"] if self._plan.whole else []))
-        return device.get({name: getattr(self._plan, name) for name in what})
+        what += ("dock",) if "state" in what else ()
+        seen = device.get({name: getattr(self._plan, name) for name in what})
+        if seen.get("state") == IDLE and seen.get("dock") in DOCKED:
+            seen["state"] = CHARGES
+        return seen
 
     # ---------------------------------------------------------------- что умеет: слова → ответ
 

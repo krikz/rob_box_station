@@ -15,8 +15,8 @@ from station_miio import HEAD, HELLO, MAGIC, PORT, MiioError, Sealer  # noqa: E4
 TOKEN = "00112233445566778899aabbccddeeff"
 MODEL = "dreame.vacuum.mc1808"
 #: Где у него что (https://home.miot-spec.com/spec/dreame.vacuum.mc1808): свойства — чего он касается словами.
-CHARGE, STATE, FAULT, POWER, BRUSH, SIDE, FILTER, WHOLE = (
-    (2, 1), (3, 2), (3, 1), (18, 6), (26, 2), (28, 2), (27, 1), (18, 18))
+CHARGE, STATE, DOCK, FAULT, POWER, BRUSH, SIDE, FILTER, WHOLE = (
+    (2, 1), (3, 2), (2, 2), (3, 1), (18, 6), (26, 2), (28, 2), (27, 1), (18, 18))
 DEEDS = {(3, 1): "start", (3, 2): "stop", (2, 1): "home", (17, 1): "locate"}
 
 
@@ -26,7 +26,7 @@ class Robot(threading.Thread):
     def __init__(self, token: str = TOKEN, device: int = 0x1A2B3C4D, model: str = MODEL, port: int = 0) -> None:
         super().__init__(daemon=True)
         self.device, self.model, self.sealer = device, model, Sealer(token)
-        self.props = {CHARGE: 100, STATE: 6, FAULT: 0, POWER: 1, BRUSH: 90, SIDE: 80, FILTER: 40, WHOLE: 1}
+        self.props = {CHARGE: 100, STATE: 6, DOCK: 1, FAULT: 0, POWER: 1, BRUSH: 90, SIDE: 80, FILTER: 40, WHOLE: 1}
         self.done, self.asked, self.refuses, self.deaf, self._stamp = [], [], set(), 0, 5000
         self._link = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._link.bind(("0.0.0.0", port))

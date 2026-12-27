@@ -15,9 +15,9 @@ from station_offline import PHRASES  # noqa: E402
 from station_vacuum import (LEAVES_IN, NEAR_S, OFFER_S, WATCH_MOST_S, Order, Vacuum, deed, install_tool,  # noqa: E402
                             tool_row)
 from station_xiaomi import Found  # noqa: E402
-from vacuum_kit import BRUSH, CHARGE, FAULT, POWER, SIDE, STATE, TOKEN, WHOLE, Robot  # noqa: E402
+from vacuum_kit import BRUSH, CHARGE, DOCK, FAULT, POWER, SIDE, STATE, TOKEN, WHOLE, Robot  # noqa: E402
 
-CLEANS, PAUSED, HALTED, RETURNS, CHARGES = 1, 3, 4, 5, 6
+CLEANS, IDLE, PAUSED, HALTED, RETURNS, CHARGES = 1, 2, 3, 4, 5, 6
 
 
 class _Home:
@@ -149,6 +149,8 @@ def test_it_is_stopped_and_goes_on(home):
 def test_nothing_to_stop_and_nowhere_to_go(home):
     assert home.say("останови пылесос") == "Пылесос и так стоит."
     assert home.say("пылесос, на базу") == "Пылесос уже на базе."
+    home.robot.props.update({STATE: IDLE, DOCK: 4})  # зарядился доверху
+    assert home.say("пылесос, на базу") == "Пылесос уже на базе."
     assert home.robot.done == []
 
 
@@ -216,7 +218,8 @@ def test_nobody_watches_what_the_person_stopped(home):
     ({STATE: CLEANS, CHARGE: 73}, "Пылесос убирает, зарядки 73 процента."),
     ({STATE: HALTED, CHARGE: 55}, "Пылесос на паузе, зарядки 55 процентов."),
     ({STATE: RETURNS, CHARGE: 20}, "Пылесос едет на базу, зарядки 20 процентов."),
-    ({STATE: 2, CHARGE: 90}, "Пылесос стоит не на базе, зарядки 90 процентов."),
+    ({STATE: IDLE, DOCK: 2, CHARGE: 90}, "Пылесос стоит не на базе, зарядки 90 процентов."),
+    ({STATE: IDLE, DOCK: 4}, "Пылесос на базе, заряжен полностью."),  # так отвечает настоящий mb1808
     ({STATE: PAUSED, FAULT: 8}, "Пылесос остановился: нет контейнера для пыли.")])
 def test_it_tells_how_things_are(home, props, said):
     home.robot.props.update(props)
@@ -225,7 +228,7 @@ def test_it_tells_how_things_are(home, props, said):
 
 def test_it_gives_a_sound_when_looked_for(home):
     assert home.say("где пылесос") == "Пылесос на базе, заряжен полностью." and home.robot.done == []
-    home.robot.props.update({STATE: 2, CHARGE: 50})
+    home.robot.props.update({STATE: IDLE, DOCK: 2, CHARGE: 50})
     assert home.say("где пылесос") == (
         "Пылесос стоит не на базе, зарядки 50 процентов. Слушай, сейчас он подаст голос.")
     assert home.say("пылесос, отзовись") == "Слушай, он сейчас подаст голос." and home.robot.done == ["locate"] * 2
