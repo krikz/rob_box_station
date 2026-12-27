@@ -11,6 +11,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_media  # noqa: E402
 import station_player  # noqa: E402
+import station_radio  # noqa: E402
 from station_media import BOOK, PODCAST, RADIO, TALE, Item, Show  # noqa: E402
 from station_media_ask import Order  # noqa: E402
 
@@ -44,9 +45,6 @@ class _Catalogue:
 
     def podcasts(self, words, topic=False):
         return []
-
-    def online(self):
-        return not self.down
 
     def radios(self, folder, words):
         return {"": [FM, JAZZ], "джаз": [JAZZ]}.get(words, [])
@@ -152,6 +150,7 @@ class _Stand:
     def start(self) -> None:
         self.player = station_player.Player(self.base, self.log.append, ["aplay"], self.finder,
                                             catalogue=self.catalogue, stream=_Stream,
+                                            online=lambda: not self.catalogue.down,
                                             nap=lambda seconds: time.sleep(0.001))
         self.player.mic, self.player.quiet, self.player.tell = self.mic, lambda: self.quiet, self.told.append
 
@@ -376,6 +375,12 @@ def test_station_that_is_not_in_the_kit(stand):
     stand.do("start", RADIO, "джаз")
     stand.do("start", RADIO)
     assert finder.asked == ["голос кореи"]  # своё — без поиска
+
+
+def test_another_station_instead_of_the_named_one(stand):
+    stand.finds(KOREA._replace(by=station_radio.NEARBY), PYONGYANG)
+    assert stand.do("start", RADIO, "свободная корея") == (
+        "Такой станции я не нашёл, но есть другая оттуда же. Включаю радио «Voice of Korea».")
 
 
 def test_no_such_station(stand):

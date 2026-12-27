@@ -3,9 +3,10 @@
 Ступени — от быстрой к долгой, до первой удачи:
 
 1. ``radio-browser.info`` по имени, как его сказали, и латиницей: семьдесят тысяч станций;
-2. модель говорит, как станция зовётся на своём языке, из какой она страны и что за музыка («Голос Кореи» — Voice of
-   Korea, KP), и каталог спрашивают снова;
-3. поиск в интернете: на страницах станции ищем ссылки на поток.
+2. модель говорит, как станция зовётся на своём языке («Голос Кореи» — Voice of Korea), а просили не станцию — что за
+   страна, язык и музыка, и каталог спрашивают снова;
+3. поиск в интернете: на страницах станции ищем ссылки на поток;
+4. заграничной станции нет нигде — другая из той же страны, и колонка так и скажет.
 
 Адрес из каталога проверен им самим, а из интернета — здесь: годится тот, по которому приходит звук. Найденное
 помнится."""
@@ -14,6 +15,7 @@ from __future__ import annotations
 import itertools
 import json
 import re
+from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Callable, Iterable, NamedTuple, Optional
@@ -26,24 +28,30 @@ from station_words import akin, words_of
 
 #: Сколько станций предлагать на «другую» и сколько найденных помнить.
 OFFERED, REMEMBERED = 8, 60
-#: Сколько страниц из поиска открыть и сколько ссылок проверить.
-PAGES, LINKS = 5, 12
-#: Сервер каталога думает дольше стольких секунд — спросить и следующий.
-HURRY_S = 1.5
+#: Сколько страниц из поиска открыть, сколько ссылок проверить и во скольких буквах от ссылки искать имя станции.
+PAGES, LINKS, AROUND = 6, 12, 200
+#: Сервер каталога думает дольше стольких секунд — спросить и следующий; столько ждём весь поиск.
+HURRY_S, SEARCH_S = 1.5, 30.0
+#: Станция не та, что назвали, а другая из той же страны (``Show.by``).
+NEARBY = "nearby"
 #: Что спросить у модели.
-ASK = """Человек попросил умную колонку включить радио. Назови станцию так, как она записана в международных каталогах.
+ASK = """Человек попросил умную колонку включить радио. Скажи, что искать в международном каталоге станций.
 Просьбу услышали на слух, в ней бывают ошибки. Верни только JSON, без пояснений:
-{"names": ["Voice of Korea", "조선의 소리"], "country": "KP", "language": "korean", "tag": ""}
-names — до пяти имён: настоящее, на языке станции и по-английски; короткие, как в каталоге, без «радио онлайн».
-country — код страны ISO, если просят радио страны или она ясна; language — язык вещания по-английски, если его назвали.
-tag — жанр по-английски, одним-двумя словами («death metal», «ambient»), если просят музыку, а не станцию: names пуст.
-Такой станции не знаешь — names с самым вероятным переводом."""
+{"names": [], "country": "", "language": "", "tag": ""}
+names — если назвали станцию: до пяти её имён, настоящее на языке станции и по-английски; короткие, как в каталоге.
+Просят не станцию, а страну, язык или музыку — names пуст.
+country — код страны ISO: просят её радио или станция оттуда. language — язык вещания по-английски, если он ясен.
+tag — жанр по-английски, одним-двумя словами, если просят музыку.
+Примеры:
+«голос кореи» — {"names": ["Voice of Korea", "조선의 소리"], "country": "KP", "language": "korean", "tag": ""}
+«японии» — {"names": [], "country": "JP", "language": "japanese", "tag": ""}
+«на испанском» — {"names": [], "country": "", "language": "spanish", "tag": ""}
+«бразильскую самбу» — {"names": [], "country": "BR", "language": "", "tag": "samba"}"""
 _LATIN = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
                   "a b v g d e e zh z i y k l m n o p r s t u f kh ts ch sh shch _ y _ e yu ya".split()))
+_LINK = re.compile(r"""https?:(?:\\?/){2}[^\s"'<>()\[\]{}|`*]+""", re.I)
 #: Так выглядят ссылки на эфир.
-_LINK = re.compile(r"""https?:(?:\\?/){2} [^\s"'<>()\[\]{}|]+?
-    (?: \.(?:mp3|aac|m3u8?|pls|ogg|opus)\b | :\d{4,5}/ | /(?:stream|live|listen|radio|;) ) [^\s"'<>()|]*""",
-                   re.I | re.X)
+_AIR = re.compile(r"\.(?:mp3|aac|m3u8?|pls|ogg|opus)\b|:\d{4,5}/|/(?:stream|live|listen|radio|;)|\d{2,3}k?$", re.I)
 #: А это не эфир: значки, страницы, скрипты и записи передач.
 _NOT_AIR = re.compile(r"\.(?:js|css|png|jpe?g|svg|webp|gif|ico|html?|php|json|xml|woff2?)(?:[?#]|$)|podcast|/episode",
                       re.I)
@@ -86,10 +94,15 @@ def _show(row: dict) -> Show:
     return Show(RADIO, " ".join(row["name"].split())[:80], row.get("url_resolved") or row["url"])
 
 
+def _same(one: str, other: str) -> bool:
+    """Одно слово имени. Русские слова склоняют, а латиницей имя пишут как есть: «Free Korea» — не «freefm.lk Korea»."""
+    return one == other or bool(re.search("[а-я]", one)) and akin(one, other)
+
+
 def _near(asked: list, row: dict) -> bool:
     """В имени станции есть все слова просьбы: каталог ищет и по куску слова — «вера» нашлась бы в «севера»."""
     words = words_of(row["name"])
-    return all(any(akin(one, word) for word in words) for one in asked)
+    return all(any(_same(one, word) for word in words) for one in asked)
 
 
 def _called(name: str) -> list:
@@ -130,17 +143,23 @@ def hinted(answer: str) -> Hint:
                 country.upper() if re.fullmatch("[A-Za-z]{2}", country) else "", language.lower(), tag.lower())
 
 
-def by_hint(hint: Hint) -> list:
-    """Каталог — по подсказке: по именам, а не вышло — по жанру, стране и языку: сперва всё сразу, потом по одному."""
-    found = catalogue(hint.names)
-    about = {"tag": hint.tag, "countrycode": hint.country, "language": hint.language}
+def by_subject(hint: Hint) -> list:
+    """Станции по жанру, стране и языку: сперва всё сразу, потом по одному."""
+    found, about = [], {"tag": hint.tag, "countrycode": hint.country, "language": hint.language}
     known = [key for key, value in about.items() if value]
-    for keys in ([known] if len(known) > 1 else []) + [[key] for key in known]:
+    alone = [[key] for key in known if len(known) == 1 or (key, about[key]) != ("countrycode", "RU")]
+    for keys in ([known] if len(known) > 1 else []) + alone:  # «бурятское» — не любое из России
         if not found:
             exact = {"tagExact": "true"} if "tag" in keys else {}
             rows = _asked(**{key: about[key] for key in keys}, **exact)
             found = _different(map(_show, _fitting(hint.tag, rows)))
     return found
+
+
+def _abroad(hint: Hint) -> list:
+    """Другие станции той же страны. Своих это не касается: их знают по именам, и чужая вместо «Эха» — не ответ."""
+    there = hint.country not in ("", "RU")
+    return [show._replace(by=NEARBY) for show in by_subject(hint)] if there else []
 
 
 def _fitting(genre: str, rows: list) -> list:
@@ -154,9 +173,10 @@ def _fitting(genre: str, rows: list) -> list:
 
 
 def links_in(page: str) -> list:
-    """Ссылки на эфир в тексте страницы, по порядку и без повторов."""
-    found = (match[0].replace("\\/", "/").replace("&amp;", "&").rstrip(".,;\\") for match in _LINK.finditer(page))
-    return [link for link in dict.fromkeys(found) if not _NOT_AIR.search(link)]
+    """Всё, что на странице похоже на адрес: ссылка и где она. Не похоже — картинки, скрипты, записи передач."""
+    found = ((match[0].replace("\\/", "/").replace("&amp;", "&").rstrip(".,;\\"), match.start(), match.end())
+             for match in _LINK.finditer(page))
+    return [(link, start, end) for link, start, end in found if not _NOT_AIR.search(link)]
 
 
 def sounds(url: str) -> bool:
@@ -180,29 +200,35 @@ def _page(url: str) -> str:
         return ""
 
 
-def on_the_web(title: str, search: Callable[[str], list]) -> list:
+def on_the_web(names: list, search: Callable[[str], list]) -> list:
     """Поток со страниц, которые нашёл поиск. ``search`` — запрос → ``[{"title", "body", "url"}]``."""
-    rows = search(f"{title} radio live stream url mp3 m3u8")[:PAGES]
+    rows = {row.get("url", "").partition("#")[0]: row  # одна страница приходит и несколькими кусками
+            for row in search(f"{names[0]} radio live stream url mp3 m3u8")}
     with ThreadPoolExecutor(PAGES) as crew:
-        pages = list(crew.map(_page, (row.get("url", "").partition("#")[0] for row in rows)))
-        texts = [f"{row.get('body', '')} {page}" for row, page in zip(rows, pages)]
-        # по ссылке с каждой страницы по очереди: на одной бывает сотня чужих станций
-        found = itertools.chain.from_iterable(itertools.zip_longest(*(_about(title, text) for text in texts)))
-        links = list(dict.fromkeys(filter(None, found)))[:LINKS]
+        pages = crew.map(_page, list(rows)[:PAGES])
+        told = Counter(link for url, page in zip(rows, pages)
+                       for link in _about(names, f"{url} {rows[url].get('title', '')}", page))
+        # на поток похоже больше — раньше, а из них — тот, о котором говорит больше страниц
+        links = sorted(told, key=lambda link: (not _AIR.search(link), -told[link]))[:LINKS]
         good = list(crew.map(sounds, links))
-    return [Show(RADIO, title[:80], link) for link, fine in zip(links, good) if fine][:OFFERED]
+    return [Show(RADIO, names[0][:80], link) for link, fine in zip(links, good) if fine][:OFFERED]
 
 
-def _about(title: str, text: str) -> list:
-    """Ссылки на эфир рядом с именем станции; имени на странице нет — все, какие есть, если их немного."""
-    words, near = words_of(title), []
-    for link in links_in(text):
-        at = text.find(link)
-        around = words_of(text[max(0, at - 400):at + len(link) + 200]) if at >= 0 else []
-        if all(any(akin(word, one) for one in around) for word in words):
-            near.append(link)
-    everything = links_in(text)
-    return near or (everything if len(everything) <= 3 else [])
+def _about(names: list, title: str, page: str) -> set:
+    """Ссылки рядом с именем станции, а страница целиком о ней — все, что похожи на эфир, если их немного."""
+    called = [media._bare(words_of(name)) or words_of(name) for name in names]
+    links = links_in(page)
+    near = {link for link, start, end in links
+            if _named(called, page[max(0, start - AROUND):end + AROUND // 2])}
+    likely = {link for link, *_ in links if _AIR.search(link)}
+    return near or (likely if len(likely) <= 3 and _named(called, title) else set())
+
+
+def _named(called: list, text: str) -> bool:
+    """В тексте есть имя целиком, слово за словом: порознь «free» и «korea» найдутся в любом списке станций."""
+    words = words_of(text)
+    return any(all(map(_same, name, words[at:at + len(name)]))
+               for name in called for at in range(len(words) - len(name) + 1))
 
 
 # ------------------------------------------------------------------ всё вместе
@@ -214,19 +240,31 @@ class Finder:
     def __init__(self, path: Path, log: Callable[[str], None], think: Optional[Callable[[str], str]] = None,
                  search: Optional[Callable[[str], list]] = None) -> None:
         self._path, self._log, self._think, self._search = path, log, think, search
+        self._crew = ThreadPoolExecutor(2)
 
     def __call__(self, words: str) -> list:
-        """Станции на эту просьбу, лучшая — первой. Не ответил каталог — :class:`Offline`."""
+        """Станции на эту просьбу, лучшая — первой. Каталог не ответил или поиск затянулся — :class:`Offline`; но что
+        найдётся потом, запомнится, и на вторую просьбу станция включится сразу."""
         key = " ".join(words_of(words))
-        kept = self._read()
-        if key in kept:
-            return [Show(RADIO, *row) for row in kept[key]]
+        kept = self._read().get(key)
+        if kept:
+            return [Show(RADIO, *row) for row in kept]
+        try:
+            return self._crew.submit(self._look, key, words).result(SEARCH_S)
+        except TimeoutError as exc:
+            raise Offline(f"радио «{words}»: ищу дольше {SEARCH_S:.0f} с") from exc
+
+    def _look(self, key: str, words: str) -> list:
         found = catalogue((words, latin(words)))
-        if not found:
-            hint = self._hint(words)
-            found = by_hint(hint) or self._web(next(iter(hint.names), words), words)
-            if found:
-                self._keep({**kept, key: [[show.title, show.link] for show in found]})
+        if found:
+            return found
+        hint = self._hint(words)
+        if hint.names:
+            found = catalogue(hint.names) or self._web([*hint.names, words]) or _abroad(hint)
+        else:
+            found = by_subject(hint) or self._web([words])
+        if found:
+            self._keep({**self._read(), key: [[show.title, show.link, show.by] for show in found]})
         return found
 
     def forget(self, link: str) -> None:
@@ -247,19 +285,16 @@ class Finder:
         self._log(f"📻 может быть, это {hint}")
         return hint
 
-    def _web(self, title: str, words: str) -> list:
+    def _web(self, names: list) -> list:
         if not self._search:
             return []
-        for name in dict.fromkeys((title, words)):
-            try:
-                found = on_the_web(name, self._search)
-            except Exception as exc:  # noqa: BLE001 — поиск не ответил
-                self._log(f"📻 поиск в интернете: {type(exc).__name__}: {exc}")
-                return []
-            if found:
-                self._log(f"📻 нашёл в интернете: {[show.link for show in found]}")
-                return found
-        return []
+        try:
+            found = on_the_web(names, self._search)
+        except Exception as exc:  # noqa: BLE001 — поиск не ответил
+            self._log(f"📻 поиск в интернете: {type(exc).__name__}: {exc}")
+            return []
+        self._log(f"📻 нашёл в интернете: {[show.link for show in found]}")
+        return found
 
     def _read(self) -> dict:
         try:

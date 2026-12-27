@@ -191,7 +191,6 @@ def test_length_of_an_episode(text, seconds):
     ([OSError()] * 99, False, 3), ([OSError("DNS ждал 11 с"), None], True, 2)])
 def test_network_is_asked_again_but_not_forever(monkeypatch, troubles, came, tries):
     asked, now, slow = [], [0.0], "DNS" in str(troubles[0])
-    monkeypatch.setitem(sys.modules, "certifi", types.SimpleNamespace(where=lambda: None))  # в CI его нет
 
     def answer(request, **given):
         asked.append(request)
@@ -203,7 +202,7 @@ def test_network_is_asked_again_but_not_forever(monkeypatch, troubles, came, tri
             raise trouble
         return "ответ"
 
-    monkeypatch.setattr(media.urllib.request, "build_opener", lambda *_: types.SimpleNamespace(open=answer))
+    monkeypatch.setattr(media, "_opener", lambda: types.SimpleNamespace(open=answer))
     monkeypatch.setattr(media.time, "monotonic", lambda: now[0])
     monkeypatch.setattr(media.time, "sleep", lambda seconds: None)
     if came:
@@ -219,7 +218,7 @@ def test_network_is_asked_again_but_not_forever(monkeypatch, troubles, came, tri
     (b"ICY 200 OK", {"icy-name": "Radio"}), (b"HTTP/1.0 200 OK", {"Content-Type": "audio/mpeg"})])
 def test_old_server_that_does_not_speak_http(monkeypatch, status, headers):
     """SHOUTcast первых версий отвечает «ICY 200 OK»: четверть старых станций вещает так."""
-    monkeypatch.setitem(sys.modules, "certifi", types.SimpleNamespace(where=lambda: None))
+    monkeypatch.setitem(sys.modules, "certifi", types.SimpleNamespace(where=lambda: None))  # в CI его нет
     lines = b"".join(f"{name}: {value}\r\n".encode() for name, value in headers.items())
     with socket.create_server(("127.0.0.1", 0)) as server:
         def serve():
@@ -232,9 +231,3 @@ def test_old_server_that_does_not_speak_http(monkeypatch, status, headers):
         with media.fetch(f"http://127.0.0.1:{server.getsockname()[1]}/", headers={"Icy-MetaData": "1"}) as answer:
             name, value = next(iter(headers.items()))
             assert answer.status == 200 and answer.headers[name] == value and answer.read1(100) == b"sound"
-
-
-def test_internet_is_there_if_anybody_answers(served):
-    assert media.online() is False and len(served["asked"]) == 2
-    served[media.STATIONS[0]] = "[]"
-    assert media.online() is True

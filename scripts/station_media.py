@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import functools
 import http.client
 import itertools
 import json
@@ -94,18 +95,24 @@ class _Station(urllib.request.HTTPHandler):
         return self.do_open(_Plain, request)
 
 
+@functools.lru_cache(maxsize=1)
+def _opener():
+    """Один на всех: прочесть корневые сертификаты стоит колонке 0,07–0,11 с."""
+    import certifi  # noqa: PLC0415  (у Питона колонки нет системных корневых сертификатов)
+
+    secure = ssl.create_default_context(cafile=certifi.where())
+    return urllib.request.build_opener(_Station, urllib.request.HTTPSHandler(context=secure))
+
+
 def fetch(url: str, start: int = 0, timeout: float = WAIT_S, patience: float = PATIENCE_S,
           headers: Optional[dict] = None):
     """Ответ сервера, с байта ``start``. Не ответил — повторить; не вышло — :class:`Offline`."""
-    import certifi  # noqa: PLC0415  (у Питона колонки нет системных корневых сертификатов)
-
     about = {"User-Agent": AGENT, **({"Range": f"bytes={start}-"} if start else {}), **(headers or {})}
     request = urllib.request.Request(urllib.parse.quote(url, safe="%/:=&?~#+!$,;'@()*[]"), headers=about)
-    secure = urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=certifi.where()))
     began = time.monotonic()
     for attempt in itertools.count(1):
         try:
-            return urllib.request.build_opener(_Station, secure).open(request, timeout=timeout)
+            return _opener().open(request, timeout=timeout)
         except urllib.error.HTTPError as exc:
             if exc.code < 500:  # такого адреса нет — повтор не поможет
                 raise (TooFar if exc.code == 416 else Offline)(
@@ -116,17 +123,6 @@ def fetch(url: str, start: int = 0, timeout: float = WAIT_S, patience: float = P
         if attempt > 1 and time.monotonic() - began > patience:
             raise Offline(f"{urllib.parse.urlsplit(url).netloc}: {trouble}") from trouble
         time.sleep(0.3 * attempt)
-
-
-def online() -> bool:
-    """Есть ли интернет: молчит одна станция — или всё сразу."""
-    for url in (SEARCH, STATIONS[0]):
-        try:
-            with fetch(url, timeout=4, patience=0):
-                return True
-        except Offline:
-            pass
-    return False
 
 
 def _json(url: str, **query):

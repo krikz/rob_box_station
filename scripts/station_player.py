@@ -22,6 +22,7 @@ from typing import Callable, Optional
 
 import station_deepseek
 import station_media as media
+import station_net
 import station_radio
 from station_media import BOOK, PODCAST, RADIO, TALE, Item, Offline, Show
 from station_media_ask import Order, asked
@@ -68,10 +69,11 @@ class Player:
     tell: Callable[[str], object] = staticmethod(lambda said: None)
 
     def __init__(self, base: Path, log: Callable[[str], None], command: list, finder=None, *, catalogue=media,
-                 stream=Stream, clock=time.monotonic, nap=time.sleep) -> None:
+                 stream=Stream, online=station_net.online, clock=time.monotonic, nap=time.sleep) -> None:
         """``command`` — чем играть звук: s16le моно 48 кГц; ``finder`` — кто ищет станции, которых нет в комплекте."""
         self.log, self._command, self._finder = log, command, finder
         self._folder, self._catalogue, self._stream = base / "assets" / "player", catalogue, stream
+        self._online = online
         self._program, self._path = str(base / PROGRAM), base / "player.json"
         self._clock, self._nap = clock, nap
         self._book = self._read()
@@ -169,7 +171,9 @@ class Player:
         if not found:
             return _NONE[kind]
         self._others = found
-        return self._open(*found[0])
+        said = self._open(*found[0])
+        nearby = found[0][0].by == station_radio.NEARBY
+        return f"Такой станции я не нашёл, но есть другая оттуда же. {said}" if nearby else said
 
     def _find(self, kind: str, what: str, topic: bool) -> list:
         """``[(передача, выпуск или None)]``, лучшая — первой."""
@@ -523,7 +527,7 @@ class Player:
 
     def _troubled(self, show: Show, trouble: str) -> str:
         """Почему тихо. Молчит сама станция — включить следующую из найденных на ту же просьбу."""
-        if trouble == "offline" and not (show.kind == RADIO and self._catalogue.online()):
+        if trouble == "offline" and not (show.kind == RADIO and self._online()):
             return "Интернет пропал. Появится — скажи «продолжи», и я продолжу" + (
                 "." if show.kind == RADIO else " с этого места.")
         if show.kind != RADIO:
