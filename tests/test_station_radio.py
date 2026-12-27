@@ -4,6 +4,7 @@ import io
 import json
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -22,13 +23,14 @@ class _Net:
 
     def __init__(self) -> None:
         self.stations, self.pages, self.asked, self.down, self.slow = [], {}, [], (), ()
+        self.most = 1000  # длиннее ответ не проходит
         self.over, self.waited = threading.Event(), False
 
     def rows(self, url: str, **query) -> list:
         self.asked.append(query)
         if any(url.startswith(f"https://{host}") for host in self.slow):
             self.waited = not self.over.wait(20)
-        if any(url.startswith(f"https://{host}") for host in self.down):
+        if any(url.startswith(f"https://{host}") for host in self.down) or query["limit"] > self.most:
             raise media.Offline(url)
         return [row for row in self.stations if all(
             str(query[key]).lower() in str(row.get(key, "")).lower()
@@ -92,7 +94,7 @@ def test_same_stream_under_two_names_is_one_station(net):
 
 
 @pytest.mark.parametrize("down, slow, answers", [
-    (("de1",), (), True), ((), ("de1",), True), (("de1", "fi1"), (), True), (("de1", "de2", "fi1"), (), False)])
+    (("at1",), (), True), ((), ("at1",), True), (("at1", "fi1"), (), True), (("at1", "de1", "fi1"), (), False)])
 def test_catalogue_that_is_silent_is_not_waited_for(net, down, slow, answers):
     net.stations, net.down, net.slow = [_row("Эхо")], down, slow
     if answers:
@@ -100,6 +102,12 @@ def test_catalogue_that_is_silent_is_not_waited_for(net, down, slow, answers):
     else:
         with pytest.raises(media.Offline):
             radio.catalogue(["эхо"])
+
+
+def test_long_answer_does_not_get_through(net):
+    """27.12, новое место: ответ каталога обрывался на 14–33 КБ, и «радио Японии» кончалось словами про интернет."""
+    net.stations, net.most = [_row("NHK World", countrycode="JP")], 10
+    assert _titles(radio.by_subject(radio.Hint([], "JP"))) == ["NHK World"]
 
 
 # ------------------------------------------------------------------ подсказка модели
@@ -194,10 +202,27 @@ def test_page_of_the_station_itself_may_not_name_it(net):
 # ------------------------------------------------------------------ всё вместе
 
 
+class _Stream:
+    """Поток без сети: ``air`` — адрес → сколько кусков из него придёт и через сколько секунд; других не слышно."""
+
+    def __init__(self, link: str, air: dict, closed: list) -> None:
+        self.link, self.closed = link, closed
+        self.left, self.wait = air.get(link, (0, 0.0))
+
+    def read(self):
+        time.sleep(self.wait or 0.001)
+        self.wait, self.left = 0.0, self.left - 1
+        return b"sound" if self.left >= 0 else None
+
+    def close(self) -> None:
+        self.closed.append(self.link)
+
+
 @pytest.fixture
 def finder(net, tmp_path):
-    """Делает искателя: ``think`` — ответ модели или ошибка, ``rows`` — что находит поиск. ``log`` — что записал."""
-    def make(think=None, rows=None):
+    """Делает искателя: ``think`` — ответ модели или ошибка, ``rows`` — что находит поиск, ``air`` — откуда доходит
+    звук. ``log`` — что записал."""
+    def make(think=None, rows=None, air=None):
         def answer(question):
             make.thought.append(question)
             if isinstance(think, Exception):
@@ -208,9 +233,10 @@ def finder(net, tmp_path):
             if isinstance(rows, Exception):
                 raise rows
             return rows
-        return radio.Finder(tmp_path / "radio_found.json", make.log.append, think and answer, rows and search)
+        listen = None if air is None else lambda link: _Stream(link, air, make.closed)
+        return radio.Finder(tmp_path / "radio_found.json", make.log.append, think and answer, rows and search, listen)
 
-    make.log, make.thought = [], []
+    make.log, make.thought, make.closed = [], [], []
     return make
 
 
@@ -262,6 +288,15 @@ def test_not_in_the_catalogue_is_looked_for_on_the_web(net, finder):
     assert find("своё") == [Show("radio", "Own Radio", "https://own.ru/stream.mp3")]
 
 
+def test_without_the_catalogue_the_web_is_still_there(net, finder):
+    net.down = ("at1", "de1", "fi1")
+    net.pages = {"https://own.ru": ("text/html", "Own Radio https://own.ru/stream.mp3"),
+                 "https://own.ru/stream.mp3": ("audio/mpeg", MP3)}
+    assert _titles(finder(think={"names": ["Own Radio"]}, rows=[{"url": "https://own.ru"}])("своё")) == ["Own Radio"]
+    with pytest.raises(media.Offline):  # «не нашёл» — неправда: до каталога не дозвались
+        finder(think={"names": [], "country": "JP"}, rows=[])("японии")
+
+
 @pytest.mark.parametrize("think, rows", [
     (None, None), (TimeoutError("модель"), None), ({"names": []}, RuntimeError("поиск")), ({"names": ["X"]}, [])])
 def test_nothing_is_found_without_a_fuss(net, finder, think, rows):
@@ -278,6 +313,55 @@ def test_memory_is_not_endless_and_a_spoiled_one_is_new(net, finder, tmp_path, m
     for number in range(5):
         find(f"голос {number}")
     assert list(json.loads(path.read_text(encoding="utf-8"))) == ["голос 2", "голос 3", "голос 4"]
+
+
+WHOLE = 99
+
+
+@pytest.fixture
+def soon(monkeypatch):
+    monkeypatch.setattr(radio, "LISTEN_S", 0.4)
+    monkeypatch.setattr(radio, "GRACE_S", 0.2)
+
+
+def _japan(net, count: int) -> list:
+    net.stations = [_row(f"Станция {number}", f"http://{number}", countrycode="JP") for number in range(count)]
+    return [row["url"] for row in net.stations]
+
+
+def test_station_whose_sound_gets_here_goes_first(net, finder, soon):
+    """27.12, новое место: из восьми станций Японии звук доходил от одной, остальные обрывались на двух секундах."""
+    links = _japan(net, 4)
+    find = finder(think={"names": [], "country": "JP"}, air={links[1]: (12, 0.0), links[2]: (WHOLE, 0.05)})
+    assert [show.link for show in find("японии")][0] == links[2]
+    assert [show.link for show in find("японии")][0] == links[2] and len(finder.thought) == 1  # и запомнена она
+
+
+@pytest.mark.parametrize("wait, best", [(0.1, 0), (0.35, 1)])
+def test_better_station_is_waited_for_but_not_long(net, finder, soon, wait, best):
+    links = _japan(net, 2)
+    find = finder(think={"names": [], "country": "JP"}, air={links[0]: (WHOLE, wait), links[1]: (WHOLE, 0.0)})
+    assert [show.link for show in find("японии")] == [links[best], links[1 - best]]
+
+
+def test_none_of_the_first_eight_sounds(net, finder, soon):
+    links = _japan(net, 10)
+    find = finder(think={"names": [], "country": "JP"}, air={links[9]: (WHOLE, 0.0)})
+    assert [show.link for show in find("японии")][0] == links[9]
+    assert set(finder.closed) >= set(links[:8])
+
+
+def test_named_station_that_is_not_heard_gives_way_to_its_neighbour(net, finder, soon):
+    net.stations = [_row("NHK World", "http://nhk", countrycode="JP"), _row("City Pop", "http://pop", countrycode="JP")]
+    find = finder(think={"names": ["NHK World"], "country": "JP"}, rows=[], air={"http://pop": (WHOLE, 0.0)})
+    first = find("нхк")[0]
+    assert (first.link, first.by) == ("http://pop", radio.NEARBY)
+
+
+def test_nothing_is_heard_from_anywhere(net, finder, soon):
+    _japan(net, 3)
+    with pytest.raises(radio.Unheard):
+        finder(think={"names": [], "country": "JP"}, rows=[], air={})("японии")
 
 
 def test_long_search_is_not_waited_for_but_not_wasted(net, finder, monkeypatch):

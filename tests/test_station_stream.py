@@ -132,6 +132,17 @@ def test_radio_has_no_end(program):
     assert sound == "ABDE" and set(asked) == {0} and stream.trouble == "offline"
 
 
+def test_air_that_is_cut_again_and_again_is_silent(program, monkeypatch):
+    """27.12: провайдер пропускал первые килобайты зарубежной станции. Колонка подключалась снова и снова: две секунды
+    звука, пятнадцать тишины — без конца."""
+    cut = [_Answer(WHOLE, breaks=2000) for _ in range(5)]
+    sound, _, stream, asked = _play(program, cut, endless=True)
+    assert sound == "AB" * station_stream.CUT and stream.trouble == "offline" and len(asked) == station_stream.CUT
+    monkeypatch.setattr(station_stream, "GULP", 1999)  # пришло много — обрыв как обрыв: подключиться снова
+    sound, _, stream, asked = _play(program, [_Answer(WHOLE, breaks=2000) for _ in range(5)], endless=True)
+    assert sound == "AB" * 5 and len(asked) == 5 + station_stream.FAILURES
+
+
 def test_closed_stream_lets_the_reader_go(program):
     class _Silent(_Answer):
         def read1(self, size: int = -1) -> bytes:

@@ -22,6 +22,10 @@ BLOCK = HEAD + SOUND
 AHEAD_BYTES = 512 * 1024
 #: Столько раз подряд сеть не дала ни байта — её нет.
 FAILURES = 4
+#: Эфир обрывается, не дав и стольких байт, вот уже который раз подряд: дальше не пропускает провайдер.
+GULP, CUT = 64 * 1024, 2
+#: Эфир молчит столько секунд — подключиться снова.
+AIR_S = 8
 #: Станция не зазвучала за столько секунд — ждать её незачем: человек стоит и слушает тишину.
 SILENT_S = 15.0
 #: Сколько раз список ссылок может вести на другой список, какой длины он бывает и сколько весит кусок HLS.
@@ -122,8 +126,9 @@ class Stream:
                     return
                 except (media.Offline, OSError) as exc:
                     self.log(f"📻 поток: {type(exc).__name__}: {exc}")
-                failures = 0 if self._at > before else failures + 1
-                if failures >= FAILURES:
+                got = self._at - before
+                failures = 0 if got > (GULP if self.endless else 0) else failures + 1
+                if failures >= (CUT if got else FAILURES):
                     self.trouble = "offline"
                     return
                 if failures > 1:  # адрес списка мог устареть: снова спросить саму станцию
@@ -162,7 +167,7 @@ class Stream:
             return self._hls.pour(self._write, lambda: self._closed)
         url = self.url
         for _ in range(LISTS):
-            with self._fetch(url, 0, timeout=15, headers={"Icy-MetaData": "1"}) as answer:
+            with self._fetch(url, 0, timeout=AIR_S, headers={"Icy-MetaData": "1"}) as answer:
                 start = answer.read1(16384)
                 if not _LIST.match(start):
                     self._listen(answer, start)
@@ -188,7 +193,7 @@ class Stream:
         self.title = title
 
     def _whole(self, url: str) -> bytes:
-        with self._fetch(url, 0, timeout=15) as answer:
+        with self._fetch(url, 0, timeout=AIR_S) as answer:
             return answer.read(PART_BYTES)
 
     def _nap(self, seconds: float) -> None:
