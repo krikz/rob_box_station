@@ -35,7 +35,8 @@ AGENT = "rob_box_station (+https://github.com/krikz/rob_box_station)"
 #: а повторяем, пока не прошло столько: человек ждёт. Но второй раз пробуем всегда.
 WAIT_S, PATIENCE_S = 6.0, 10.0
 SEARCH = "https://itunes.apple.com/search"
-STATIONS = [f"https://{host}.api.radio-browser.info/json/stations/search" for host in ("de1", "fi1", "de2")]
+#: Австрийский — первым: немецкий и финский провайдеры в России обрывают на 14–33 КБ (27.12, на новом месте).
+STATIONS = [f"https://{host}.api.radio-browser.info/json/stations/search" for host in ("at1", "de1", "fi1")]
 BOOKS = "https://archive.org"
 #: Передача живая, если выпуски выходят: последний — не старше стольких дней, и их не меньше стольких.
 FRESH_DAYS, ENOUGH = 60, 5

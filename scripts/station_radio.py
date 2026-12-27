@@ -8,13 +8,14 @@
 3. поиск в интернете: на страницах станции ищем ссылки на поток;
 4. заграничной станции нет нигде — другая из той же страны, и колонка так и скажет.
 
-Адрес из каталога проверен им самим, а из интернета — здесь: годится тот, по которому приходит звук. Найденное
-помнится."""
+Из найденных впереди та, чей звук сюда доходит: провайдеры в России обрывают многие зарубежные серверы на первых
+килобайтах, и такая станция замолкает через две секунды. Найденное помнится."""
 from __future__ import annotations
 
 import itertools
 import json
 import re
+import time
 from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
@@ -27,11 +28,18 @@ from station_stream import listed
 from station_words import akin, words_of
 
 #: Сколько станций предлагать на «другую» и сколько найденных помнить.
-OFFERED, REMEMBERED = 8, 60
+OFFERED, REMEMBERED = 16, 60
+#: Сколько станций слушать разом — не играя: каждая занимает три мегабайта. Звук доходит, если пришло столько кусков
+#: по 0,1 с: обрыв случается на второй секунде. Ждём этого не дольше, с, а зазвучала одна — столько ещё ждём тех, кто
+#: в списке раньше неё.
+WAVE, SOUNDS, LISTEN_S, GRACE_S = 8, 40, 8.0, 1.5
 #: Сколько страниц из поиска открыть, сколько ссылок проверить и во скольких буквах от ссылки искать имя станции.
 PAGES, LINKS, AROUND = 6, 12, 200
 #: Сервер каталога думает дольше стольких секунд — спросить и следующий; столько ждём весь поиск.
 HURRY_S, SEARCH_S = 1.5, 30.0
+#: Сколько станций просить у каталога. Восемь — это десять килобайт: столько проходит и там, где провайдер обрывает
+#: длинный ответ.
+MANY, FEW = 30, 8
 #: Станция не та, что назвали, а другая из той же страны (``Show.by``).
 NEARBY = "nearby"
 #: Что спросить у модели.
@@ -57,6 +65,10 @@ _NOT_AIR = re.compile(r"\.(?:js|css|png|jpe?g|svg|webp|gif|ico|html?|php|json|xm
                       re.I)
 
 
+class Unheard(Offline):
+    """Станции нашлись, но звук ни одной из них сюда не доходит."""
+
+
 class Hint(NamedTuple):
     """Что о станции знает модель."""
 
@@ -72,14 +84,16 @@ def latin(words: str) -> str:
 
 
 def _asked(**query) -> list:
-    """Станции каталога, самые слушаемые — первыми. Сервер молчит — спросить и другой: чей ответ раньше, тот и взять."""
-    crew, places, waiting = ThreadPoolExecutor(len(media.STATIONS)), iter(media.STATIONS), set()
+    """Станции каталога, самые слушаемые — первыми. Сервер молчит — спросить и другой: чей ответ раньше, тот и взять.
+    Молчат все — спросить у них же покороче."""
+    asks = list(itertools.product((MANY, FEW), media.STATIONS))
+    crew, places, waiting = ThreadPoolExecutor(len(asks)), iter(asks), set()
     try:
         while True:
-            place = next(places, None)
+            limit, place = next(places, (0, None))
             if place:
                 waiting.add(crew.submit(media._json, place, hidebroken="true", order="clickcount", reverse="true",
-                                        limit=30, **query))
+                                        limit=limit, **query))
             elif not waiting:
                 raise Offline("каталог радио не отвечает")
             done, waiting = wait(waiting, HURRY_S if place else None, FIRST_COMPLETED)
@@ -238,8 +252,9 @@ class Finder:
     """Ищет станции и помнит найденные: ``radio_found.json``, имя просьбы → станции."""
 
     def __init__(self, path: Path, log: Callable[[str], None], think: Optional[Callable[[str], str]] = None,
-                 search: Optional[Callable[[str], list]] = None) -> None:
-        self._path, self._log, self._think, self._search = path, log, think, search
+                 search: Optional[Callable[[str], list]] = None, stream: Optional[Callable] = None) -> None:
+        """``stream`` — открыть поток по адресу (``station_stream.Stream``): послушать, доходит ли звук."""
+        self._path, self._log, self._think, self._search, self._stream = path, log, think, search, stream
         self._crew = ThreadPoolExecutor(2)
 
     def __call__(self, words: str) -> list:
@@ -255,17 +270,74 @@ class Finder:
             raise Offline(f"радио «{words}»: ищу дольше {SEARCH_S:.0f} с") from exc
 
     def _look(self, key: str, words: str) -> list:
-        found = catalogue((words, latin(words)))
+        troubles: list = []
+
+        def heard(look: Callable[..., list], *about) -> list:
+            """Каталог не отвечает или звук не доходит — искать дальше."""
+            try:
+                return self._heard(look(*about))
+            except Offline as exc:
+                troubles.append(exc)
+                return []
+
+        found = heard(catalogue, (words, latin(words)))
         if found:
             return found
         hint = self._hint(words)
         if hint.names:
-            found = catalogue(hint.names) or self._web([*hint.names, words]) or _abroad(hint)
+            found = heard(catalogue, hint.names) or heard(self._web, [*hint.names, words]) or heard(_abroad, hint)
         else:
-            found = by_subject(hint) or self._web([words])
+            found = heard(by_subject, hint) or heard(self._web, [words])
         if found:
             self._keep({**self._read(), key: [[show.title, show.link, show.by] for show in found]})
+        elif troubles:
+            raise troubles[-1]
         return found
+
+    def _heard(self, shows: list) -> list:
+        """Станции, чей звук доходит, а за ними — те, кого дослушать не успели."""
+        if self._stream is None or not shows:
+            return shows
+        for first in range(0, len(shows), WAVE):
+            sounding, unknown = self._listen(shows[first:first + WAVE])
+            if sounding:
+                return [*sounding, *unknown, *shows[first + WAVE:]]
+        self._log(f"📻 звук не доходит ни от одной из {len(shows)}")
+        raise Unheard("звук не доходит")
+
+    def _listen(self, shows: list) -> tuple:
+        """Послушать все разом: кто зазвучал и кто ещё нет. Замолчавших здесь нет."""
+        crew = ThreadPoolExecutor(len(shows))
+        jobs = [crew.submit(self._sounds, show.link) for show in shows]
+        crew.shutdown(wait=False)
+        late = None  # до этого часа ждём тех, кто в списке раньше зазвучавшей
+        while True:
+            best = next((job for job in jobs if not job.done() or job.result()), None)
+            if best is None or best.done() or late and time.monotonic() >= late:
+                break
+            if late is None and any(job.done() and job.result() for job in jobs):
+                late = time.monotonic() + GRACE_S
+            wait([job for job in jobs if not job.done()], late and max(0.0, late - time.monotonic()), FIRST_COMPLETED)
+        told = list(zip(shows, jobs))
+        return ([show for show, job in told if job.done() and job.result()],
+                [show for show, job in told if not job.done()])
+
+    def _sounds(self, link: str) -> bool:
+        """Звук оттуда идёт и дальше первых килобайт."""
+        got, until = 0, time.monotonic() + LISTEN_S
+        try:
+            stream = self._stream(link)
+        except OSError:
+            return False
+        try:
+            while got < SOUNDS and time.monotonic() < until:
+                block = stream.read()
+                if block == b"":
+                    break
+                got += bool(block)
+        finally:
+            stream.close()
+        return got >= SOUNDS
 
     def forget(self, link: str) -> None:
         """Станция больше не играет: в следующий раз искать заново."""

@@ -424,17 +424,39 @@ def test_no_internet_is_not_the_fault_of_the_station(stand):
 
 def test_station_that_went_silent_is_not_changed(stand):
     """Радио играло и смолкло: другую музыку никто не просил."""
-    _Stream.breaks, _Stream.ends = 50, "offline"
+    _Stream.breaks, _Stream.ends = 320, "offline"
     stand.finds(KOREA, PYONGYANG)
     stand.do("start", RADIO, "голос кореи")
-    stand.heard(50)
+    stand.heard(320)
     assert stand.until(lambda: stand.told) and stand.told == ["Радио замолчало."] and len(_Stream.opened) == 1
+
+
+def test_station_cut_at_the_second_second_gives_way(stand):
+    """27.12: провайдер обрывает зарубежный сервер на первых килобайтах — это не «радио играло и смолкло»."""
+    _Stream.breaks, _Stream.ends = 20, "offline"
+    finder = stand.finds(KOREA, PYONGYANG)
+    stand.do("start", RADIO, "голос кореи")
+    stand.heard(20)
+    assert stand.until(lambda: stand.told) and finder.forgotten[0] == KOREA.link
+    assert stand.told[0] == "Эта станция молчит. Включаю радио «Pyongyang FM Radio»."
 
 
 def test_no_network_while_searching(stand):
     stand.catalogue.down = True
     assert stand.do("start", PODCAST, "космос", topic=True) == "Интернет не отвечает. Попробуй чуть позже."
     assert not stand.player.playing and stand.do("resume").startswith("Продолжать пока нечего")
+
+
+def test_stations_whose_sound_does_not_get_here(stand, monkeypatch):
+    finder = stand.finds()
+    monkeypatch.setattr(_Finder, "__call__", lambda self, words: (_ for _ in ()).throw(station_radio.Unheard("нет")))
+    assert finder and stand.do("start", RADIO, "японии").startswith("Станции я нашёл, но звук от них сюда не доходит.")
+
+
+def test_silent_server_is_not_a_lost_internet(stand):
+    """27.12: каталог радио молчал, колонка сказала «интернет не отвечает», и человек пошёл чинить Wi-Fi."""
+    stand.catalogue.down, stand.player._online = True, lambda: True
+    assert stand.do("start", PODCAST, "космос", topic=True).startswith("Сервер, где я это ищу, не отвечает.")
 
 
 def test_nothing_found(stand):

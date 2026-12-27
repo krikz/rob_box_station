@@ -35,6 +35,8 @@ PROGRAM = "assets/player/player"
 #: Куски по 0,1 с. Столько копим, прежде чем зазвучать: сеть заминается; столько повторяем после паузы, чтобы не
 #: потерять оборванное слово.
 START, AGAIN = 10, 20
+#: Радио смолкло, не проиграв и полминуты, — виновата станция: включить другую.
+LASTED = 300
 #: Столько колонка должна молчать, прежде чем передача пойдёт дальше.
 SETTLE_S = 0.8
 #: Дольше этого поток на паузе не держим: сервер всё равно его закроет.
@@ -148,9 +150,13 @@ class Player:
         """Выполнить и сказать, что вышло; пусто — говорить нечего."""
         try:
             said = self._deeds[order.do](order)
+        except station_radio.Unheard as exc:
+            self.log(f"📻 {order.do}: {exc}")
+            said = "Станции я нашёл, но звук от них сюда не доходит. Попробуй другую."
         except Offline as exc:
             self.log(f"📻 {order.do}: {exc}")
-            said = "Интернет не отвечает. Попробуй чуть позже."
+            said = ("Сервер, где я это ищу, не отвечает. Попробуй чуть позже." if self._online()
+                    else "Интернет не отвечает. Попробуй чуть позже.")
         self.log(f"📻 {order.do}: {quoted(said)}")
         return said
 
@@ -532,7 +538,7 @@ class Player:
                 "." if show.kind == RADIO else " с этого места.")
         if show.kind != RADIO:
             return "Этот звук я играть не умею."
-        if self._played:
+        if self._played > LASTED:
             return "Радио замолчало."
         if self._finder:
             self._finder.forget(show.link)
@@ -575,7 +581,8 @@ def open_player(base: Path, log: Callable[[str], None], command: list,
     if not os.access(program, os.X_OK):
         program.chmod(0o755)  # обновление кладёт файлы без права запуска
     think = station_deepseek.asker(station_radio.ASK, timeout=15, temperature=0, max_tokens=200)
-    return Player(base, log, command, station_radio.Finder(base / "radio_found.json", log, think, search))
+    return Player(base, log, command, station_radio.Finder(
+        base / "radio_found.json", log, think, search, lambda link: Stream(str(program), link, 0, True, log)))
 
 
 # ------------------------------------------------------------------ тул модели
