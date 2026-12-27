@@ -70,11 +70,12 @@ import rob_box_harness.core.assembly as assembly
 from rob_box_llm.provider import LLMResponse, ProviderCapabilities, ToolCall
 from rob_box_llm.providers.fake import FakeLLMProvider
 
-asked, script, about_face, shown = [], [], [], []
+asked, script, about_face, shown, schemas = [], [], [], [], {}
 
 
 async def on_complete(msgs, tools, settings):
     asked.append([tool["function"]["name"] for tool in tools])
+    schemas.update({tool["function"]["name"]: tool["function"]["parameters"]["properties"] for tool in tools})
     shown[:] = [str(message.content) for message in msgs]
     about_face.extend(re.findall(".{0,80}expression.{0,40}", str([msgs, tools])))
     if not script:
@@ -213,7 +214,7 @@ async def turns():
         ToolCall("c1", "alarm", {"do": "alarm", "when": "на рассвете"})])
     if stand.rbx_singer:
         out["song"] = await turn("Игорёк, спой про кота", [
-            ToolCall("c1", "sing", {"piece": "", "tune": "kalinka", "words": ["Кот наш ходит по дорожке"]})])
+            ToolCall("c1", "sing", {"tune": "kalinka", "words": ["Кот наш ходит по дорожке"]})])
         out["foreign_song"] = await turn("Игорёк, спой токкату Баха", [
             ToolCall("c1", "sing", {"piece": "Токката и фуга ре минор", "by": "Бах"})])
         out["chimera_words"] = await turn("Игорёк, скажи химерой доброе утро", [
@@ -242,10 +243,13 @@ async def turns():
     out["who_am_i"] = await turn("Игорёк, ты меня узнал?", [])
     out["still_usual"] = await turn("Игорёк, верни обычный голос", [])
     out["still_usual"]["manner"] = [sh.Voice.manner(), stand.voice_now()]
-    out["voice"] = await turn("Игорёк, говори голосом Весельчак", [  # а расслышало его облако так
-        ToolCall("c1", "set_voice", {"voice": "Васильчак"})])
+    out["voice"] = await turn("Игорёк, говори голосом Весельчак", [])
+    out["misheard_voice"] = await turn("Игорёк, говорить голосом Васильчак", [  # так его расслышало облако
+        ToolCall("c1", "set_voice", {"voice": "Весельчак"})])
+    out["speak_as_chimera"] = await turn("Игорёк, говори химерой", [
+        ToolCall("c1", "command", {"speech": "Химерой я говорю отдельные фразы."})])
     out["no_such_voice"] = await turn("Игорёк, говори голосом Шаляпин", [
-        ToolCall("c1", "set_voice", {"voice": "Шаляпин"})])
+        ToolCall("c1", "command", {"speech": "Такого голоса у меня нет."})])
     for name, words in (("lower", "говори пониже"), ("usual_voice", "верни обычный голос"),
                         ("slower", "говори медленнее"), ("slower_yet", "говори медленнее"),
                         ("slowest", "говори медленнее"), ("usual_speed", "говори нормально")):
@@ -292,6 +296,7 @@ report = {
     "owners": list(owners),
     "offered": offered,
     "in_catalog": sorted(name for name in host_tools if name in tc._BY_NAME),
+    "handled": sorted(name for name in tc._BY_NAME if callable(getattr(stand.tools, "_t_" + name, None))),
     "handlers": {name: callable(getattr(stand.tools, "_t_" + name, None))
                  for name in ("get_robot_status", "get_battery_level", "set_volume", "search_web",
                               *(tool for tool in host_tools if tool in offered))},
@@ -320,6 +325,7 @@ report = {
     "log": list(lines),
     "turns": asyncio.run(turns()),
     "about_face": about_face,
+    "voice_choice": schemas.get("set_voice"),
     "phone_asked": phone.asked,
     "phone_said": live.said,
     "sung": live.sung,
@@ -393,6 +399,13 @@ def test_seams_the_host_relies_on_exist(contract):
     assert contract["in_catalog"] == HOST_TOOLS
     assert all(contract["handlers"].values()), contract["handlers"]
     assert all(contract["seams"].values()), contract["seams"]
+
+
+def test_every_tool_the_model_sees_does_something(contract):
+    """Показанный тул без обработчика кончается словами «Не вышло.»: 27.12 так вышло с «говори химерой»."""
+    for name, turn in contract["turns"].items():
+        assert set(turn["offered"]) <= {"command", *contract["handled"]}, name
+    assert {"set_voice", "set_speed", "set_pitch"} <= set(contract["turns"]["speak_as_chimera"]["offered"])
 
 
 def test_model_gets_the_station_slice_of_tools(contract):
@@ -522,7 +535,8 @@ def test_model_can_sing(contract):
     assert "SINGING" in contract["facts"]
     refused = _turn(contract, "foreign_song")
     assert len(refused["said"]) == 1 and refused["said"][0].startswith("Нот «Токката и фуга ре минор» у меня нет. ")
-    assert _turn(contract, "chimera_words")["said"] == []  # говорит Химера
+    by_chimera = _turn(contract, "chimera_words")
+    assert by_chimera["said"] == [] and "скажи химерой" in by_chimera["asked"]  # говорит она, и модель это слышит
     assert [title for title, _ in contract["sung"]] == ["«Калинка»", "Химера говорит: Доброе утро"]
     assert {sound for _, sound in contract["sung"]} == {"sound"}
     assert _turn(contract, "no_such_sound")["said"], "отказ человек слышит"
@@ -573,11 +587,13 @@ def test_it_does_not_pretend_to_know_the_voice(contract):
 
 def test_voice_is_changed_by_its_name(contract):
     """Голос зовут по имени каталога, и сменился он или нет — говорит код по исходу."""
-    changed, unknown, usual = (_turn(contract, name) for name in ("voice", "no_such_voice", "usual_voice"))
-    assert changed["executed"] == unknown["executed"] == ["set_voice"]
-    assert "Весельчак" in changed["said"][0], changed["said"]
+    changed, misheard, usual = (_turn(contract, name) for name in ("voice", "misheard_voice", "usual_voice"))
+    assert changed["executed"] == misheard["executed"] == ["set_voice"] and changed["model_calls"] == 0
+    assert all("Весельчак" in turn["said"][0] for turn in (changed, misheard))
     assert _turn(contract, "still_usual")["manner"][1] == "Russian_ReliableMan"  # не меняли — и возвращать нечего
-    assert unknown["said"] and unknown["said"] != changed["said"]
+    choice = contract["voice_choice"]  # расслышанное с ошибкой модель узнаёт по списку: имена, а не id чужих движков
+    assert list(choice) == ["voice"] and {"Весельчак", "Безумная королева", "default"} <= set(choice["voice"]["enum"])
+    assert _turn(contract, "no_such_voice")["executed"] == []
     assert usual["model_calls"] == 0 and "обычным голосом" in usual["said"][0], usual["said"]
     assert _turn(contract, "lower")["manner"][1] == "English_Jovialman"  # Весельчак, но пониже
     assert usual["manner"][1] == "Russian_ReliableMan"  # тот, что выбран на странице, а не заводской
