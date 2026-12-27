@@ -23,6 +23,7 @@ import station_ear  # noqa: E402
 import station_hearing  # noqa: E402
 import station_host as sh  # noqa: E402
 import station_media_ask  # noqa: E402
+import station_stand  # noqa: E402
 import station_stt  # noqa: E402
 import station_update  # noqa: E402
 
@@ -213,12 +214,12 @@ class _Room:
         meanwhile()
         return station_stt.Heard(text, "yandex", self.error)
 
-    async def take_turn(self, text: str, began: float, ended: float) -> types.SimpleNamespace:
+    async def take_turn(self, text: str, began: float, ended: float) -> station_stand.Turn:
         self.heard.append(text)
         self.times.append((began, ended))
         said, meanwhile = self.turn.pop(0)
         meanwhile()
-        return types.SimpleNamespace(addressed=said is not NOT_TO_US, said=said, reason="no_wake", log="")
+        return station_stand.Turn(said is not NOT_TO_US, "no_wake", said)
 
 
 def _nothing() -> None:

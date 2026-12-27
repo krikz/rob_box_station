@@ -107,11 +107,12 @@ class Journal:
 
 @dataclass
 class Turn:
-    """Чем кончилась фраза: колонке ли она, что сказано в ответ и что об этом пишет ядро."""
+    """Чем кончилась фраза: колонке ли она, что сказано в ответ, сделано ли что-нибудь и что об этом пишет ядро."""
 
     addressed: bool
     reason: str = ""
     said: list = field(default_factory=list)
+    acted: bool = False
     log: str = ""
 
 
@@ -337,7 +338,7 @@ class Stand:
         for turn_id, segments in self.ports.performed:
             self.engine.log.performance_ended(turn_id, "done", segments)
         self.ports.performed.clear()
-        return Turn(True, said=self.speech.said, log="\n".join(self.journal.lines))
+        return Turn(True, said=self.speech.said, acted=bool(self.tools.calls), log="\n".join(self.journal.lines))
 
     def close(self) -> None:
         self.memory.close()

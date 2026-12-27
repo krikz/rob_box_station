@@ -524,7 +524,7 @@ class _Stage:
     """Динамик, каким его видят тулы."""
 
     def __init__(self) -> None:
-        self.held, self.clips = None, []
+        self.held = None
 
     def performing(self):
         return self.held is not None
@@ -532,15 +532,12 @@ class _Stage:
     def hold(self, title, render):
         self.held = (title, render)
 
-    def clip(self, path):
-        self.clips.append(path)
-
 
 def _tools(singer=None, live=True, log=lambda line: None):
     stand = types.SimpleNamespace(tools=types.SimpleNamespace())
     if live:
         stand.rbx_live = _Stage()
-    ss.install_tools(stand, singer or _Singer(), ROOT, log)
+    ss.install_tools(stand, singer or _Singer(), log)
     return stand
 
 
@@ -616,21 +613,12 @@ def test_refused_song_is_not_silence():
     assert lines == ["🎵 не возьмусь: в строке 2 слогов 5, а нот 8"] and stand.rbx_live.held is None
 
 
-def test_creature_sound_plays_the_clip():
-    stand = _tools()
-    for creature, name in ss.CREATURES.items():
-        assert stand.tools._t_creature_sound({"creature": creature})[0]
-        assert stand.rbx_live.clips[-1] == ROOT / "assets" / "chimera" / name
-    ok, answer = stand.tools._t_creature_sound({"creature": "кот"})
-    assert not ok and answer["detail"] == "такого звука нет"
-
-
 def test_no_speaker_no_song():
     """Стенд без динамика (сухой прогон): тулы отказывают, программа не запускается."""
     singer = _Singer()
     stand = _tools(singer, live=False)
     for tool in ss.TOOLS:
-        assert getattr(stand.tools, f"_t_{tool}")({"tune": "birch", "text": "а", "creature": "слон"})[0] is False
+        assert getattr(stand.tools, f"_t_{tool}")({"tune": "birch", "text": "а"})[0] is False
     assert singer.started == []
 
 
@@ -644,7 +632,6 @@ def test_tool_table_shows_the_songbook():
     assert parameters["properties"]["tune"]["enum"] == list(SONGS)
     assert "yolochka — «Ёлочка»" in text and "syllables per line 8-6-8-6" in text
     assert all(map(_Singer().pick, parameters["properties"]["mood"]["enum"]))
-    assert table["creature_sound"][1]["properties"]["creature"]["enum"] == list(ss.CREATURES)
 
 
 def test_device_facts_promise_singing_only_with_the_tool(monkeypatch):

@@ -18,7 +18,6 @@ import textwrap
 import threading
 from pathlib import Path
 
-import station_chimera
 from station_library import Library, open_library
 from station_tune import MAX_S, VOICES, Song, load_songs
 from station_words import TENS, UNITS, akin, alike, words_of
@@ -311,11 +310,11 @@ class Singer:
 
 def _program(base: Path) -> Path:
     """Программа из комплекта колонки: тот самый файл, и на этом процессоре он запускается."""
-    meta = station_chimera.load_profile(base).get("program") or {}
-    path = base / "assets" / station_chimera.CLIPS_DIR / str(meta.get("file"))
+    meta = json.loads((base / "assets" / "chimera.json").read_text(encoding="utf-8"))["program"]
+    path = base / "assets" / "chimera" / meta["file"]
     if not path.is_file():
         raise ValueError("программы пения нет в комплекте")
-    if hashlib.sha256(path.read_bytes()).hexdigest() != meta.get("sha256"):
+    if hashlib.sha256(path.read_bytes()).hexdigest() != meta["sha256"]:
         raise ValueError("SHA256 программы пения не совпал с манифестом")
     path.chmod(0o755)  # обновление кладёт файлы без права запуска
     # без заказа программа называет свои команды и выходит с кодом 2
@@ -341,20 +340,10 @@ def open_singer(base: Path, log) -> "Singer | None":
 
 SING_TOOL = "sing"
 SAY_TOOL = "chimera_say"
-SOUND_TOOL = "creature_sound"
-TOOLS = (SING_TOOL, SAY_TOOL, SOUND_TOOL)
+TOOLS = (SING_TOOL, SAY_TOOL)
 
-#: Кого изображает готовый клип комплекта.
-CREATURES = {"птица": "bird.wav", "тюлень": "seal.wav", "слон": "elephant.wav", "аллигатор": "alligator.wav",
-             "рык": "growl.wav"}
-#: С этих слов просят Химеру сказать, а зверя — подать голос. Без них этих тулов у модели нет: на «чем отличается
-#: крокодил от аллигатора?» она рычала вместо ответа (27.12).
+#: С этих слов просят Химеру сказать. Без них тула у модели нет.
 SAY_WORDS = ("химер", "скрипуч")
-SOUND_WORDS = tuple(
-    "изобраз покаж сделай издай издает издаёт передразн подражай побудь звук голос говорит говорят крич крик рыч рык "
-    "порыч зарыч воет вой повой мяук лает лай полай гав пищ писк трещ стрекоч кряк хрюк мыч ржет ржёт карк щебе чирик "
-    "жужж квак поет поёт труб".split())
-NAMED_TOOLS = (SAY_TOOL, SAY_WORDS), (SOUND_TOOL, SOUND_WORDS)
 
 SINGING_FACTS = (
     "- SINGING: you have a singing voice of your own, «Химера» (CHIMERA) — a simulated throat that sings right on this "
@@ -363,8 +352,7 @@ SINGING_FACTS = (
     "announces the song, and when it has no notes for the one the person named, it says so and offers others. Never "
     "recite song words in your speech voice instead, and never sing another song in place of the named one. You sing "
     "alone or, when asked («хором»), as a whole choir. Singing is not playing music: «включи песню» still means a "
-    f"recording you do not have. «Скажи Химерой», «голосом Химеры» — the `{SAY_TOOL}` tool; to imitate a creature — "
-    f"`{SOUND_TOOL}`.\n")
+    f"recording you do not have. «Скажи Химерой», «голосом Химеры» — the `{SAY_TOOL}` tool.\n")
 
 
 def _tune_line(key: str, song: Song) -> str:
@@ -402,8 +390,6 @@ def tool_table(songs: dict, library: "Library | None" = None) -> list:
     say = ("Say a phrase with the voice CHIMERA: creaky, not quite human, hard to make out — that is the fun of it. "
            "Only when the person asks for this voice («скажи Химерой, что…», «голосом Химеры»); otherwise just speak. "
            "Do not repeat the phrase in your own voice.")
-    sound = ("Play the cry of a creature, made by CHIMERA. Call it when the person asks you to imitate one («изобрази "
-             "слона», «порычи»). It sounds at once, no words needed.")
     return [
         (SING_TOOL, sing, {"type": "object", "properties": {  # свои слова она поёт и без имени песни
             "piece": {**text, "description": "Real title of the song the person named, slips of speech recognition put "
@@ -422,8 +408,6 @@ def tool_table(songs: dict, library: "Library | None" = None) -> list:
                       "are set, `voice` does not change them."}}}, "action.local", "say"),
         (SAY_TOOL, say, {"type": "object", "required": ["text"], "properties": {
             "text": {**text, "description": "What to say, numbers spelled out."}, "voice": voice}}, "action.local", ""),
-        (SOUND_TOOL, sound, {"type": "object", "required": ["creature"], "properties": {
-            "creature": {**text, "enum": list(CREATURES)}}}, "action.local", ""),
     ]
 
 
@@ -444,7 +428,7 @@ def _refuse(why: str) -> tuple:
     return False, {"status": "rejected", "detail": why}
 
 
-def install_tools(stand, singer: Singer, base: Path, log) -> None:
+def install_tools(stand, singer: Singer, log) -> None:
     """Обработчики тулов. Динамик — ``stand.rbx_live``: песня считается сразу, а звучит после слов колонки."""
 
     def on_stage(tool):
@@ -484,16 +468,7 @@ def install_tools(stand, singer: Singer, base: Path, log) -> None:
         trouble = perform(live, lambda: singer.say(str(args.get("text") or ""), _voice(args)))
         return _refuse(trouble) if trouble else (True, {"status": "done"})
 
-    def sound(live, args: dict) -> tuple:
-        try:
-            path, _ = station_chimera.clip_file(base, CREATURES.get(str(args.get("creature")), ""))
-        except ValueError as exc:
-            log(f"CHIMERA не играет: {exc}")
-            return _refuse("такого звука нет")
-        live.clip(path)
-        return True, {"status": "done"}
-
-    for name, tool in zip(TOOLS, (sing, say, sound)):
+    for name, tool in zip(TOOLS, (sing, say)):
         setattr(stand.tools, f"_t_{name}", on_stage(tool))
 
 

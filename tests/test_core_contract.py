@@ -36,8 +36,9 @@ REQUIRED_TOOLS = {"get_current_time", "search_web", "memory_save", "set_volume",
                   "get_battery_level"}
 #: Тулы хоста: будильник, лампа, жалоба и звонок — всегда, пение — если комплект цел (на Windows подмена программы не
 #: запускается).
-HOST_TOOLS = ["alarm", "lamp", "memory_forget", "phone_call", "play", "report_issue"] if os.name == "nt" else [
-    "alarm", "chimera_say", "creature_sound", "lamp", "memory_forget", "phone_call", "play", "report_issue", "sing"]
+HOST_TOOLS = ["alarm", "chimera_perform", "lamp", "memory_forget", "phone_call", "play", "report_issue"]
+if os.name != "nt":
+    HOST_TOOLS = sorted([*HOST_TOOLS, "chimera_say", "sing"])
 #: Движение, лицо, камера, музыка — владельцев у колонки нет (ADR-0160 §8 К3): модель этих тулов видеть не должна.
 #: Поиска по памяти — тоже: все записи и так перед ней.
 FORBIDDEN_TOOLS = {"navigate_to_waypoint", "move_direction", "stop_navigation", "play_animation", "people_list",
@@ -108,9 +109,9 @@ class Phone:
 
 
 class Live:
-    # Динамик-заглушка: что сказано и что спето.
+    # Динамик-заглушка: что сказано, что спето и кто кричал.
     def __init__(self):
-        self.said, self.sung = [], []
+        self.said, self.sung, self.cried = [], [], []
 
     def speak(self, text, key=""):
         self.said.append(text)
@@ -123,6 +124,9 @@ class Live:
 
     def hold(self, title, render):
         self.sung.append([title, render.read().decode()])
+
+    def sound(self, pcm, what):
+        self.cried.append(what)
 
 
 phone, live = Phone(), Live()
@@ -219,10 +223,13 @@ async def turns():
             ToolCall("c1", "sing", {"piece": "Токката и фуга ре минор", "by": "Бах"})])
         out["chimera_words"] = await turn("Игорёк, скажи химерой доброе утро", [
             ToolCall("c1", "chimera_say", {"text": "Доброе утро"})])
-        for clip in (base / "assets").rglob("elephant.wav"):
-            clip.unlink()  # комплект без одного клипа
-        out["no_such_sound"] = await turn("Игорёк, изобрази слона", [
-            ToolCall("c1", "creature_sound", {"creature": "слон"})])
+    # Крик зверя заказывает код ядра; рядом просят ещё что-то — модель, и зверь в перечне один.
+    out["cry"] = await turn("Игорёк, пошипи крокодилом", [])
+    out["cry_louder"] = await turn("Игорёк, изобрази слона погромче", [
+        ToolCall("c1", "chimera_perform", {"creature": "слон", "text": "изобрази"})])
+    out["cry_louder"]["choice"] = schemas["chimera_perform"]["creature"]["enum"]
+    out["about_animals"] = await turn("Игорёк, чем отличается крокодил от аллигатора?", [
+        ToolCall("c1", "command", {"speech": "Мордой."})])
     # Память, голос и поиск: их обработчики — в station_stand и station_host.
     out["remember"] = await turn("Игорёк, запомни: код домофона тридцать восемь", [
         ToolCall("c1", "memory_save", {"fact": "Код домофона — 38"})])
@@ -289,7 +296,8 @@ once = DeepSeekProvider(api_key="x", timeout=1)  # вопрос вне разг�
 asyncio.run(once.aclose())
 offered = sorted(sh.offered_tools(owners))
 host_tools = (sh.REPORT_TOOL, sh.PHONE_TOOL, sh.station_alarm.ALARM_TOOL, sh.station_light.LAMP_TOOL,
-              sh.station_memory.FORGET_TOOL, sh.station_player.PLAY_TOOL, *sh.station_song.TOOLS)
+              sh.station_memory.FORGET_TOOL, sh.station_player.PLAY_TOOL, sh.station_chimera.CRY_TOOL,
+              *sh.station_song.TOOLS)
 source = dict(line.split(" ", 1) for line in (base / "core" / "SOURCE").read_text(encoding="utf-8").splitlines())
 report = {
     "core_ref": source.get("ref"),
@@ -329,6 +337,7 @@ report = {
     "phone_asked": phone.asked,
     "phone_said": live.said,
     "sung": live.sung,
+    "cried": live.cried,
 }
 stand.close()
 # Колонку перезапустили: беседа новая, память та же.
@@ -411,12 +420,14 @@ def test_every_tool_the_model_sees_does_something(contract):
 def test_what_could_sound_instead_of_an_answer_is_opened_by_words(contract):
     """27.12: на «чем отличается крокодил от аллигатора?» — рёв вместо ответа, на вопрос о калориях — жалоба в GitHub,
     о которой никто не просил. Такие тулы модель видит, когда о них сказали слово."""
-    opened = {"complaint": "report_issue", "dial_contact": "phone_call", "dial_said_number": "phone_call"}
-    if "creature_sound" in contract["offered"]:
-        opened.update(chimera_words="chimera_say", no_such_sound="creature_sound")
+    opened = {"complaint": "report_issue", "dial_contact": "phone_call", "dial_said_number": "phone_call",
+              "cry_louder": "chimera_perform"}
+    if "chimera_say" in contract["offered"]:
+        opened.update(chimera_words="chimera_say")
     for name, tool in opened.items():
         assert set(opened.values()) & set(_turn(contract, name)["offered"]) == {tool}, name
-    assert not set(opened.values()) & set(_turn(contract, "time")["offered"])
+    for name in ("time", "about_animals"):
+        assert not set(opened.values()) & set(_turn(contract, name)["offered"]), name
 
 
 def test_model_gets_the_station_slice_of_tools(contract):
@@ -551,7 +562,16 @@ def test_model_can_sing(contract):
     assert by_chimera["said"] == [] and "скажи химерой" in by_chimera["asked"]  # говорит она, и модель это слышит
     assert [title for title, _ in contract["sung"]] == ["«Калинка»", "Химера говорит: Доброе утро"]
     assert {sound for _, sound in contract["sung"]} == {"sound"}
-    assert _turn(contract, "no_such_sound")["said"], "отказ человек слышит"
+
+
+def test_animal_cries_at_once(contract):
+    """«Пошипи крокодилом»: зверь и крик названы в самой просьбе, модель не нужна. «…погромче» — решает модель, но зверя
+    не перепутает: в перечне он один."""
+    hiss, louder = _turn(contract, "cry"), _turn(contract, "cry_louder")
+    assert hiss["model_calls"] == 0 and hiss["executed"] == ["chimera_perform"] and hiss["said"] == []
+    assert louder["model_calls"] == 1 and louder["choice"] == ["слон"] and louder["said"] == []
+    assert contract["cried"][0] == "аллигатор: шипение" and contract["cried"][1].startswith("слон: ")
+    assert _turn(contract, "about_animals")["said"] == ["Мордой."]
 
 
 def test_core_code_runs_only_tools_the_station_owns(contract):

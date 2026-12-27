@@ -371,7 +371,7 @@ def test_tool_sings_from_the_library_and_repeats(singer, monkeypatch):
         orders.append(json.loads(order)) or types.SimpleNamespace(seconds=12.0)))
     stage = types.SimpleNamespace(performing=lambda: False, hold=lambda title, render: held.append(title))
     stand = types.SimpleNamespace(tools=types.SimpleNamespace(), rbx_live=stage)
-    ss.install_tools(stand, singer, ROOT, lambda line: None)
+    ss.install_tools(stand, singer, lambda line: None)
     ok, answer = stand.tools._t_sing({"piece": "Smells Like Teen Spirit", "by": "Nirvana", "choir": True})
     assert ok and answer["say"].endswith("«Smells Like Teen Spirit», хором.")
     assert held == ["«Smells Like Teen Spirit» хором"] and len(orders[0]["parts"]) == 4
