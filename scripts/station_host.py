@@ -77,6 +77,7 @@ import station_kws  # noqa: E402  (записи обращений — учит�
 import station_light  # noqa: E402  (лампа mylamp в домашней сети)
 import station_name  # noqa: E402  (звали ли колонку: имя в тексте и в звуке)
 import station_net  # noqa: E402  (соединения с облаками — заранее и надолго)
+import station_memory  # noqa: E402  (что просили запомнить: показать и забыть)
 import station_offline  # noqa: E402  (фразы заранее — звучат без сети)
 import station_over  # noqa: E402  (имя поверх своего голоса)
 import station_player  # noqa: E402  (подкасты, радио, книги и сказки)
@@ -1032,6 +1033,7 @@ def device_facts(offered=()) -> str:
     lamp = station_light.LAMP_FACTS if station_light.LAMP_TOOL in offered else ""
     alarms = station_alarm.ALARM_FACTS if station_alarm.ALARM_TOOL in offered else ""
     listening = station_player.PLAYER_FACTS if station_player.PLAY_TOOL in offered else ""
+    known = station_memory.MEMORY_FACTS if station_memory.FORGET_TOOL in offered else ""
     not_here = NO_SONGS if listening else NOT_HERE
     not_here = not_here.replace(OTHER_DEVICES, "home devices other than the lamp") if lamp else not_here
     not_here = not_here.replace(ALARMS, "") if alarms else not_here
@@ -1043,8 +1045,8 @@ def device_facts(offered=()) -> str:
             "- Your code (not you) handles these phrases; if asked, tell the person the exact words: «Игорёк, проверь "
             "обновление» (tells what is new), «Игорёк, обновись» (installs it), «Игорёк, включи блютуз» (music from a "
             "phone).\n"
-            + (HUSH_FACT if hears else BUTTON_FACT) + report + phone + not_here + alarms + lamp + listening + singing
-            + JOKE_RULES)
+            + (HUSH_FACT if hears else BUTTON_FACT) + known + report + phone + not_here + alarms + lamp + listening
+            + singing + JOKE_RULES)
 
 
 #: Слова человека — это то, что расслышало облако. Робот знает, насколько оно уверено, и ядро об ошибках слуха больше
@@ -1251,7 +1253,7 @@ REPORT_TOOL_PARAMETERS = {
 HOST_OWNER = "station"
 
 
-def adopt_host_tools(tools, owner: str = HOST_OWNER) -> bool:
+def adopt_host_tools(tools, owner: str = HOST_OWNER, hidden=()) -> bool:
     """Дать тулам хоста владельца в таблицах ядра: без владельца срез тулов (ADR-0167 Ш1в) не отдаёт их модели.
 
     07.12 на живой колонке модель получала 7 тулов без ``report_issue`` и ``phone_call``, хотя хост дописал их в
@@ -1260,7 +1262,7 @@ def adopt_host_tools(tools, owner: str = HOST_OWNER) -> bool:
 
     Таблицы ядра неизменяемые, поэтому — как и каталог в :func:`register_tool` — подменяются целиком: порт ``owner``
     в ``owners.TOOL_OWNERS`` / ``OWNERS`` / ``_OWNER_OF`` и сброс кэша ``_owned``. Удалось — ``True``, и владельца
-    можно называть ядру.
+    можно называть ядру. ``hidden`` — тулы ядра, которых модели видеть незачем: владельца у них не остаётся.
     Ядро другое и подмена не легла — таблицы возвращаются как были и ``False``: хост живёт как до правки, тулов у
     модели нет, факты устройства говорят «это делает код, скажи человеку слова». На настоящем ядре это проверяет
     ``tests/test_core_contract.py``.
@@ -1272,7 +1274,7 @@ def adopt_host_tools(tools, owner: str = HOST_OWNER) -> bool:
     try:
         from rob_box_dialog import owners as ow  # noqa: PLC0415
 
-        table = dict(ow.TOOL_OWNERS)
+        table = {port: tuple(tool for tool in owned if tool not in hidden) for port, owned in ow.TOOL_OWNERS.items()}
         table[owner] = tuple(dict.fromkeys(tuple(table.get(owner, ())) + tuple(tools)))
         owner_of = {tool: port for port, owned in table.items() for tool in owned}
         for name, value in (("TOOL_OWNERS", MappingProxyType(table)), ("OWNERS", tuple(table)),
@@ -1465,11 +1467,12 @@ def llm_chain() -> list:
     return [item.strip() for item in os.environ.get("ROBBOX_LLM_PROVIDERS", "deepseek,minimax").split(",") if item.strip()]
 
 
-def said_in_log(said, alarms) -> str:
-    """Ответ хода для журнала. О чём напомнить — слова человека, а журнал уходит с жалобой в открытый GitHub: такой
-    ответ — в кавычках, их содержимое оттуда вырезают."""
-    told = alarms.told if alarms else ""
-    return quoted(" ".join(said)) if told and any(told in line for line in said) else str(said)
+def said_in_log(stand, said) -> str:
+    """Ответ хода для журнала. О чём напомнить и что запомнено — слова человека, а журнал уходит с жалобой в открытый
+    GitHub: такой ответ — в кавычках, их содержимое оттуда вырезают."""
+    alarms, memory = getattr(stand, "rbx_alarms", None), getattr(stand, "rbx_memory", None)
+    reminds = bool(alarms and alarms.told) and any(alarms.told in line for line in said)
+    return quoted(" ".join(said)) if reminds or memory and memory.tells(said) else str(said)
 
 
 def remember_answer(stand, asked: str, said: str) -> None:
@@ -1519,13 +1522,15 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     singer = station_song.open_singer(BASE, log)
     light = station_light.open_light(BASE, log, lambda: wifi_now()["ip"])
     player = station_player.open_player(BASE, log, aplay_cmd(station_player.RATE))
-    rows = [station_alarm.tool_row(), *(station_song.tool_table(singer.songs, singer.library) if singer else ())]
+    rows = [station_alarm.tool_row(), station_memory.tool_row(),
+            *(station_song.tool_table(singer.songs, singer.library) if singer else ())]
     rows += [station_light.tool_row(light)] if light else []
     rows += [station_player.tool_row()] if player else []
     for name, *tool in rows:
         if register_tool(name, *tool):
             host_tools.append(name)
-    owners = tuple(setup.PROFILE_OWNERS) + ((HOST_OWNER,) if host_tools and adopt_host_tools(host_tools) else ())
+    adopted = adopt_host_tools(host_tools, hidden=station_memory.SEARCH_TOOLS)
+    owners = tuple(setup.PROFILE_OWNERS) + ((HOST_OWNER,) if adopted else ())
     if (BASE / "prompts" / "master_prompt_compact.txt").exists():
         log("⚠ prompts/master_prompt_compact.txt ядром не читается — перенеси персону в persona.txt (страница)")
     log(f"промпт: персона {'своя' if prompts.is_own() else 'заводская колонки'}"
@@ -1534,8 +1539,8 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     drop_face()
     # что из тулов хоста модель реально увидит: по этому факты устройства и говорят «вызови тул» или «скажи слова»
     offered = offered_tools(owners)
-    own = sorted({REPORT_TOOL, PHONE_TOOL, station_alarm.ALARM_TOOL, station_light.LAMP_TOOL, station_player.PLAY_TOOL,
-                  *station_song.TOOLS} & offered)
+    own = sorted({REPORT_TOOL, PHONE_TOOL, station_alarm.ALARM_TOOL, station_light.LAMP_TOOL, station_memory.FORGET_TOOL,
+                  station_player.PLAY_TOOL, *station_song.TOOLS} & offered)
     log(f"🧰 тулы хоста у модели: {', '.join(own) if own else 'нет — жалобу и звонок делает код по словам'}")
     providers, lines = llm_chain(), station_net.steady_brains()
     memory = Path(args.db or f"{args.workdir}/memory.db").expanduser().resolve()
@@ -1552,6 +1557,8 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     stand.rbx_lines = lines
     watch_questions(stand)
     install_station_tools(stand)
+    stand.rbx_memory = station_memory.Memory(stand.memory, log)
+    station_memory.install_tool(stand, stand.rbx_memory)
     import station_report  # noqa: PLC0415  (жалоба в GitHub: «пожалуйся» → issue с логом)
 
     stand.rbx_reporter = station_report.Reporter(BASE, lambda: os.environ.get("GH_ISSUE_TOKEN", ""), log,
@@ -1607,7 +1614,7 @@ async def one_turn(voice: Voice, args: argparse.Namespace) -> None:
         live.begin(t1)
         remember_heard(args.turn)
         result = await take_turn(stand, args.turn)
-        log(f"ход {time.time() - t1:.2f} с, адресовано={result.addressed} ({result.reason}): {result.said}")
+        log(f"ход {time.time() - t1:.2f} с, адресовано={result.addressed} ({result.reason}): {said_in_log(stand, result.said)}")
         await live.drain()
     finally:
         live.close()
@@ -1972,7 +1979,7 @@ async def fifo_phrase(fd, buttons, live, updater, reporter, bt, mic, hfp, stand)
     if not result.addressed:
         log(f"… не адресовано ({result.reason})")
         return True
-    log(f"ход: {result.said}")
+    log(f"ход: {said_in_log(stand, result.said)}")
     await live.drain()
     return True
 
@@ -2260,7 +2267,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             for line in result.log.splitlines():
                 if any(k in line for k in ("violation", "bad_", "repair", "rejected", "fields_dropped")):
                     log(f"   ядро: {line[:300]}")
-            log(f"ход {t3 - t2:.2f} с: {said_in_log(result.said, alarms)}")
+            log(f"ход {t3 - t2:.2f} с: {said_in_log(stand, result.said)}")
             log(f"🧠 окно после хода: записей {len(stand.engine.log.window())}, токенов {stand.engine.log.tokens()}")
             asks = bool(alarms and alarms.asking()) or stand.rbx_asked
             await finish_turn(live, mic, ring, result, buttons, asks)
@@ -2917,7 +2924,8 @@ async def start_setup(stand, mic: Mic, ring: Ring, buttons: "Buttons") -> None:
                                    on_prompt=lambda: asyncio.get_running_loop().call_later(
                                        1.0, restart_self, mic, "промпт"),
                                    on_wifi=lambda ok: wifi_done(ok, ring, mic),
-                                   alarms=getattr(stand, "rbx_alarms", None)).start()
+                                   alarms=getattr(stand, "rbx_alarms", None),
+                                   memory=getattr(stand, "rbx_memory", None)).start()
     except OSError as exc:
         log(f"⚙ страница настроек не поднялась: {exc}")
     improv = setup.Improv(auth, identify, log)

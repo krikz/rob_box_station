@@ -346,6 +346,14 @@ def test_host_tools_owner_refreshes_cached_slice(monkeypatch):
     assert ow.owned_tools(("web", "station")) == {"search_web", "report_issue", "phone_call"}
 
 
+def test_core_tools_the_model_need_not_see_are_hidden(monkeypatch):
+    """Поиск по памяти: записи и так перед моделью. У порта он пропал — срез его не отдаёт."""
+    ow = _fake_owner_tables(monkeypatch)
+    assert sh.adopt_host_tools(["report_issue"], hidden=("search_web",))
+    assert ow.owned_tools(("speech", "web", "station")) == {"set_volume", "report_issue"}
+    assert ow.owner_of("search_web") is None
+
+
 def test_host_tools_owner_fails_softly_on_another_core(monkeypatch):
     """Ядро другое (у среза нет кэша) — таблицы возвращаются как были, старт хоста не падает, в логе одна строка."""
     ow = _fake_owner_tables(monkeypatch)
@@ -831,7 +839,8 @@ def test_words_of_a_person_do_not_leave_with_a_complaint(tmp_path):
     log = []
     alarms = sh.station_alarm.Alarms(tmp_path, log.append)
     said = alarms.do(alarms.asked("напомни через час забрать анализы"))
-    log += [f"ход 1.20 с: {sh.said_in_log([said], alarms)}", f"ход 1.10 с: {sh.said_in_log(['Полдень.'], alarms)}"]
+    stand = types.SimpleNamespace(rbx_alarms=alarms)
+    log += [f"ход 1.20 с: {sh.said_in_log(stand, [said])}", f"ход 1.10 с: {sh.said_in_log(stand, ['Полдень.'])}"]
     path = tmp_path / "station.log"
     path.write_text("\n".join(log), encoding="utf-8")
 

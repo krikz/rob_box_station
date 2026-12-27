@@ -28,6 +28,8 @@ AGENT = "personality"
 MICROPHONE = "respeaker"
 #: Чья память. Голосов колонка не различает, поэтому всё, что ей велели запомнить, — память дома.
 HOME = "home"
+#: Сколько свежих записей модель видит в каждом вопросе. Больше дому не набрать, а сотня — это полторы тысячи токенов.
+FACTS_SHOWN = 100
 #: Скорость речи, знаков в секунду: столько времени занял ответ.
 SPEECH_CPS = 14.0
 PARTS_OF_DAY = ("ночь", "утро", "день", "вечер")
@@ -276,14 +278,12 @@ class Stand:
         return Busy(voices=roles, voice_genders=tuple((v, voices.gender_of(self.voice_provider, v)) for v in roles))
 
     def _sections(self, snapshot, _text: str) -> dict:
-        """Что модель знает о собеседнике: имени нет, а записанное о доме — всегда перед глазами."""
-        from rob_box_dialog import knowledge  # noqa: PLC0415
-        from rob_box_dialog.memory import speaker_memory_block  # noqa: PLC0415
+        """Что модель знает о собеседнике: имени нет, а записанное о доме — всегда перед глазами. «Забудь всё»
+        начинает разговор заново, но записей не стирает: код домофона спросят и после него."""
         from rob_box_dialog.speaker_adapter import speaker_block  # noqa: PLC0415
 
-        facts = self.memory.get_facts(limit=knowledge.SPEAKER_FACTS_MAX, speaker_id=HOME)
-        known = speaker_memory_block(None, [row["fact"] for row in facts]) if snapshot.speaker_memory_visible else None
-        return {"speaker": speaker_block(snapshot.speaker), **({"speaker_memory": known} if known else {})}
+        facts = [row["fact"] for row in self.memory.get_facts(limit=FACTS_SHOWN, speaker_id=HOME)]
+        return {"speaker": speaker_block(snapshot.speaker), **({"speaker_memory": {"facts": facts}} if facts else {})}
 
     async def hear(self, text: str, began: float, ended: float) -> Turn:
         """Фраза, которая звучала с ``began`` до ``ended``: ответ — или запись о том, что говорили рядом."""

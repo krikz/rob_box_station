@@ -1,0 +1,142 @@
+"""Память дома: что колонку просили запомнить — показать и забыть.
+
+Записывает ядро (тул ``memory_save``), а стереть записанное ему нечем. На «забудь код домофона» колонка обещала больше
+не произносить его вслух, а на вопрос о коде записала ещё и это (27.12).
+"""
+
+from __future__ import annotations
+
+import html
+import random
+from datetime import date
+from functools import lru_cache
+from typing import Callable
+
+from station_stand import HOME
+from station_words import plural, quoted, same, spelled, stem, words_of
+
+FORGET_TOOL = "memory_forget"
+#: Поиск по памяти модели не показывают: все записи и так перед ней. С ним на «какой код домофона?» она сначала шла
+#: искать — лишний круг, полторы секунды, — а его описание стоило пятисот токенов в каждом вопросе.
+SEARCH_TOOLS = ("memory_search", "memory_context")
+MEMORY_FACTS = (
+    "- All that this home asked you to remember is in `speaker_memory` of every turn: answer from it at once. The "
+    "person can see and erase it on the settings page, «Память дома».\n")
+#: Сколько записей показывать и перебирать: больше дому не набрать.
+FACTS_MAX = 1000
+#: Знаков в записи, вписанной на странице.
+FACT_CHARS = 300
+_GONE = ("Забыл: {}.", "Стёр: {}.")
+_NONE = ("Такого в моей памяти нет.", "Этого я и не помнил.")
+#: Короткие слова, по которым запись не узнать.
+_FILLERS = frozenset("что про это как для мой моя мое мои наш наша наше нас мне меня".split())
+
+
+def weighty(text: str) -> list:
+    """Слова, по которым узнают запись: числа и слова от трёх букв. Нет таких — все."""
+    words = words_of(text)
+    return [word for word in words if word.isdigit() or len(word) > 2 and word not in _FILLERS] or words
+
+
+@lru_cache(maxsize=256)
+def _stems(text: str) -> frozenset:
+    return frozenset(map(stem, weighty(text)))
+
+
+def meant(said: str, facts: list) -> list:
+    """Записи, о которых просят: та самая слово в слово, а нет её — самые похожие. Похожа — значит, нашлось больше
+    половины слов просьбы: «код от домофона» — это «Код домофона — тридцать восемь»."""
+    exact = [fact for fact in facts if words_of(fact["fact"]) == words_of(said)]
+    if exact or not words_of(said):
+        return exact
+    asked = weighty(said)
+    found = [sum(any(same(word, other) for other in weighty(fact["fact"])) for word in asked) for fact in facts]
+    best = max(found, default=0)
+    return [fact for fact, words in zip(facts, found) if words == best] if best * 2 > len(asked) else []
+
+
+class Memory:
+    """Записи дома. ``store`` — память ядра (``VoiceMemory``)."""
+
+    def __init__(self, store, log: Callable[[str], None]) -> None:
+        self._store, self._log = store, log
+
+    def facts(self) -> list:
+        """Все записи, свежие — первыми."""
+        return self._store.get_facts(limit=FACTS_MAX, speaker_id=HOME)
+
+    def outdate(self, said: str) -> None:
+        """Та же запись слово в слово сейчас запишется снова: прежняя не нужна."""
+        for fact in self.facts():
+            if words_of(fact["fact"]) == words_of(said):
+                self._store.delete_fact(fact["id"])
+
+    def forget(self, said: str) -> tuple:
+        """Стереть запись, о которой просят, и назвать её: ошибку услышат сразу. Второе — спрашивает ли колонка."""
+        found = meant(said, self.facts())
+        texts = list(dict.fromkeys(fact["fact"].rstrip(".") for fact in found))
+        if len(texts) > 1:
+            count = f"{spelled(len(texts), 'одна', 'две')} {plural(len(texts), 'запись', 'записи', 'записей')}"
+            return f"Про это у меня {count}: {'; '.join(texts)}. Какую забыть?", True
+        for fact in found:
+            self._store.delete_fact(fact["id"])
+        self._log(f"🧠 забыть {quoted(said)}: стёрто {len(found)}")
+        return random.choice(_GONE).format(texts[0]) if texts else random.choice(_NONE), False
+
+    def tells(self, said: list) -> bool:
+        """Есть ли в ответе слова записей: журнал уходит с жалобой в открытый GitHub, а код домофона — нет."""
+        spoken = _stems(" ".join(said))
+        return any(spoken & _stems(fact["fact"]) for fact in self.facts())
+
+    def page(self, form: dict) -> str:
+        """Страница «Память дома»: записи, у каждой — «Забыть»; своя запись — внизу."""
+        note, drop, say = "", form.get("drop", ""), " ".join(form.get("say", "").split())[:FACT_CHARS]
+        gone = next((fact for fact in self.facts() if str(fact["id"]) == drop), None)
+        if gone:
+            self._store.delete_fact(gone["id"])
+            back = html.escape(gone["fact"], quote=True)
+            note = (f'<form class="note" method="post">Забыл: {back} <button name="say" value="{back}">Вернуть</button>'
+                    "</form>")
+        elif say:
+            self.outdate(say)
+            self._store.save_fact(say, speaker_id=HOME)
+            note = f'<p class="note">Запомнил: {html.escape(say)}</p>'
+        if gone or say:
+            self._log(f"🧠 со страницы: {'забыл' if gone else 'запомнил'} {quoted(gone['fact'] if gone else say)}")
+        rows = "".join(
+            f"<li><span>{html.escape(fact['fact'])} <small>{date.fromtimestamp(fact['updated_at']):%d.%m.%Y}</small>"
+            f'</span> <button name="drop" value="{fact["id"]}">Забыть</button></li>' for fact in self.facts())
+        listed = f'<form method="post"><ul>{rows}</ul></form>' if rows else "<p>Пока ничего не просили.</p>"
+        return f"""<h1>Память дома</h1><p><a href="/">← настройки</a></p>{note}
+<p>Что колонку просили запомнить. Это она держит в голове в каждом разговоре.</p>
+{listed}<form method="post"><label>Запомнить <small>то же, что вслух: «Игорёк, запомни…»</small>
+<input name="say" maxlength="{FACT_CHARS}" autocomplete="off"></label><button type="submit">Запомнить</button></form>"""
+
+
+def tool_row() -> tuple:
+    """Тул в каталог ядра, как в :func:`station_song.tool_table`."""
+    text = (
+        "Erase one record from what you were told to remember. Call it when the person asks to forget something "
+        "(«забудь код домофона», «про кошек больше не помни») and when a record has gone out of date: «код домофона "
+        "теперь сорок пять» — forget the old record and save the new one with `memory_save` in the same answer. Say "
+        "nothing yourself: the speaker erases it and names what it has forgotten.")
+    return FORGET_TOOL, text, {"type": "object", "required": ["record"], "properties": {
+        "record": {"type": "string", "description": "The record word for word, as you see it in your memory."},
+    }}, "action.local", "say"
+
+
+def install_tool(stand, memory: Memory) -> None:
+    """Обработчик тула: отвечает человеку сама колонка (``say``), а не модель. Записывает по-прежнему ядро."""
+    write = stand.tools._t_memory_save  # noqa: SLF001
+
+    def save(args: dict) -> tuple:
+        memory.outdate(str(args.get("fact") or ""))
+        return write(args)
+
+    def forget(args: dict) -> tuple:
+        said, asks = memory.forget(str(args.get("record") or ""))
+        stand.rbx_asked = stand.rbx_asked or asks  # «какую забыть?» — ответа ждём без имени
+        return True, {"status": "done", "say": said}
+
+    stand.tools._t_memory_save = save  # noqa: SLF001
+    setattr(stand.tools, f"_t_{FORGET_TOOL}", forget)
