@@ -971,12 +971,14 @@ def save_setting(name: str, value: str) -> None:
 
 def wifi_now() -> dict:
     """Сеть и адрес колонки сейчас (``wpa_cli status``); нет утилиты или сети — пустые поля."""
+    import station_setup  # noqa: PLC0415
+
     try:
         out = subprocess.run(["wpa_cli", "-i", "wlan0", "status"], capture_output=True, text=True, timeout=3).stdout
     except (OSError, subprocess.TimeoutExpired):
         return {"ssid": "", "ip": ""}
-    status = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
-    return {"ssid": status.get("ssid", ""), "ip": status.get("ip_address", "")}
+    status = station_setup.wpa_status(out)
+    return {"ssid": status["ssid"], "ip": status.get("ip_address", "")}
 
 
 #: Агент ядра, которым говорит колонка: «Личность» (голос в динамик), а не оператор и не чат.
@@ -2942,6 +2944,9 @@ async def start_setup(stand, mic: Mic, ring: Ring, buttons: "Buttons") -> None:
             asyncio.get_running_loop().call_later(1.0, restart_self, mic, "новые ключи, имя или голос")
         return anew
 
+    def wifi_tried(outcome: str) -> None:
+        wifi_done(outcome, ring, mic, buttons._live)  # noqa: SLF001
+
     # страница первой и Improv под тайм-аутом: 09.11 BlueZ не ответил на регистрацию Improv (после перезапусков
     # bluealsa для звонков), ``await improv.start()`` повис — и вместе с ним страница, приветствие и весь слух колонки
     try:
@@ -2949,12 +2954,12 @@ async def start_setup(stand, mic: Mic, ring: Ring, buttons: "Buttons") -> None:
                                    prompts=station_prompts(setup),
                                    on_prompt=lambda: asyncio.get_running_loop().call_later(
                                        1.0, restart_self, mic, "промпт"),
-                                   on_wifi=lambda ok: wifi_done(ok, ring, mic),
+                                   on_wifi=wifi_tried,
                                    alarms=getattr(stand, "rbx_alarms", None),
                                    memory=getattr(stand, "rbx_memory", None), voices=station_stand.voices()).start()
     except OSError as exc:
         log(f"⚙ страница настроек не поднялась: {exc}")
-    improv = setup.Improv(auth, identify, log)
+    improv = setup.Improv(auth, identify, log, wifi_tried)
     try:
         await asyncio.wait_for(improv.start(), IMPROV_START_S)
     except asyncio.TimeoutError:
@@ -2963,11 +2968,12 @@ async def start_setup(stand, mic: Mic, ring: Ring, buttons: "Buttons") -> None:
         log(f"📶 Improv не поднялся: {type(exc).__name__}: {exc}")
 
 
-def wifi_done(ok: bool, ring: "Ring", mic: Mic) -> None:
-    """Итог смены сети: кольцо цветом; удача — перезапуск, чтобы факты устройства взяли новый адрес."""
-    ring.flash("speak" if ok else "muted")
-    if ok:
-        asyncio.get_running_loop().call_later(4.0, restart_self, mic, "сеть Wi-Fi")
+def wifi_done(outcome: str, ring: "Ring", mic: Mic, live: "LiveOut") -> None:
+    """Итог смены сети: кольцо цветом и голосом; удача — перезапуск, чтобы факты устройства взяли новый адрес."""
+    ring.flash("speak" if outcome == "joined" else "muted")
+    live.say_offline(f"wifi_{outcome}")
+    if outcome == "joined":
+        asyncio.get_running_loop().call_later(4.0, restart_self, mic, "сеть Wi-Fi", False)
 
 
 def wordless_tail(ring: "Ring | None", result, buttons: "Buttons | None" = None) -> bool:

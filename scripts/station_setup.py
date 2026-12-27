@@ -3,9 +3,9 @@
 * **Improv Wi-Fi по BLE** (https://www.improv-wifi.com/ble/): GATT-сервис через BlueZ D-Bus (``bluetoothd -E``,
   ``dbus-next``). С телефона на Android — Chrome, страница improv-wifi.com, кнопка «Connect». Колонка просит
   подтверждения любой кнопкой колонки (состояние «нужна авторизация»), потом принимает имя сети и пароль.
-* **Смена сети без риска потерять колонку**: новая сеть добавляется к сохранённым (``wpa_cli add_network``) с
-  приоритетом выше прочих; старые не выключаются. Не подключилась за ``WIFI_WAIT_S`` — сеть удаляется, колонка
-  возвращается в прежнюю сама.
+* **Смена сети без риска потерять колонку** (:func:`connect_wifi`): новая сеть добавляется к сохранённым. Не
+  подключилась за ``WIFI_WAIT_S`` — колонка сама вернётся в прежнюю. А новой рядом и нет — запомнит: сеть нового
+  места вписывают ещё из дома.
 * **Страница настроек** ``http://<колонка>:8080/``: вейк, голос, громкость, яркость кольца, часовой пояс, ключи
   LLM/TTS (видны только последние 4 знака), промпт (персона + дополнение колонки, свои копии — ``Prompts``; основа —
   в ядре), смена сети Wi-Fi (тем же безопасным ``connect_wifi``). Сохранение — только в окно после
@@ -34,9 +34,12 @@ AUTH_REQUIRED, AUTHORIZED, PROVISIONING, PROVISIONED = 1, 2, 3, 4
 ERR_NONE, ERR_INVALID, ERR_UNKNOWN_CMD, ERR_CONNECT, ERR_NOT_AUTHORIZED, ERR_UNKNOWN = 0, 1, 2, 3, 4, 0xFF
 CMD_WIFI, CMD_IDENTIFY = 1, 2
 CAP_IDENTIFY = 0x01
-#: Окно после нажатия любой кнопки колонки, когда можно настраивать (Improv и страница).
-AUTH_S = 60.0
+#: Окно после нажатия любой кнопки колонки, когда можно настраивать: страницу — и Improv, где имя сети и пароль ещё
+#: набирают на телефоне (27.12 минуты не хватило: форма пропала вместе с набранным).
+AUTH_S, IMPROV_S = 60.0, 180.0
 WIFI_WAIT_S = 30.0
+#: Чем кончилась смена сети: подключилась, не вышло, такой сети рядом нет — запомнила.
+JOINED, REFUSED, LATER = "joined", "refused", "later"
 HTTP_PORT = int(os.environ.get("RBX_HTTP_PORT", "8080"))
 #: Ключи, которые правятся со страницы (имена из ``scripts/dialogue/.env`` колонки).
 #: GH_ISSUE_TOKEN — жалоба в GitHub («пожалуйся»): fine-grained, право Issues: Read and write только на
@@ -116,8 +119,18 @@ async def wpa(*args: str) -> str:
     return out.decode("utf-8", "replace").strip()
 
 
+def wpa_name(text: str) -> str:
+    r"""Имя сети как есть. ``wpa_cli`` печатает русские буквы кодами: «Дом» у него — ``\xd0\x94\xd0\xbe\xd0\xbc``.
+    До 27.12 колонка сравнивала их с самим именем, не узнавала сеть, к которой подключилась, и удаляла её."""
+    plain = {b"n": b"\n", b"r": b"\r", b"t": b"\t", b"e": b"\x1b"}
+    return re.sub(rb"\\(?:x([0-9a-fA-F]{2})|(.))",
+                  lambda code: bytes.fromhex(code[1].decode()) if code[1] else plain.get(code[2], code[2]),
+                  text.encode("utf-8")).decode("utf-8", "replace")
+
+
 def wpa_status(text: str) -> Dict[str, str]:
-    return dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+    status = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+    return {**status, "ssid": wpa_name(status.get("ssid", ""))}
 
 
 def psk_value(password: str) -> str:
@@ -127,40 +140,55 @@ def psk_value(password: str) -> str:
     return f'"{password}"'
 
 
-async def connect_wifi(ssid: str, password: str, log: Callable[[str], None]) -> Optional[str]:
-    """Подключиться к сети, не теряя прежнюю: IP при успехе, ``None`` — сеть удалена, колонка вернулась в старую."""
+async def _address_in(ssid: str) -> str:
+    """Адрес колонки в этой сети; ещё не подключилась — пусто."""
     status = wpa_status(await wpa("status"))
-    if status.get("ssid") == ssid and status.get("wpa_state") == "COMPLETED" and status.get("ip_address"):
+    there = status["ssid"] == ssid and status.get("wpa_state") == "COMPLETED"
+    return status.get("ip_address", "") if there else ""
+
+
+async def connect_wifi(ssid: str, password: str, log: Callable[[str], None]) -> Tuple[str, str]:
+    """Подключиться к сети, не теряя прежнюю: чем кончилось и адрес. ``REFUSED`` — сеть рядом, но не пустила: пароль
+    не тот, забываем её; ``LATER`` — рядом её нет: помним, подключится сама, когда окажется там."""
+    ip = await _address_in(ssid)
+    if ip:
         log(f"📶 уже в сети «{ssid}»")
-        return status["ip_address"]
-    prios = []
+        return JOINED, ip
+    prios, before = [], []  # before — та же сеть, записанная раньше: теперь пароль у неё новый
     for line in (await wpa("list_networks")).splitlines()[1:]:
-        nid = line.split("\t")[0]
+        nid, name = (line.split("\t") + [""])[:2]
         if nid.isdigit():
             value = await wpa("get_network", nid, "priority")
             prios.append(int(value) if value.lstrip("-").isdigit() else 0)
+            before += [nid] if wpa_name(name) == ssid else []
     nid = await wpa("add_network")
-    steps = [("ssid", ssid.encode("utf-8").hex()), ("priority", str(max(prios, default=0) + 1))]
+    steps = [("ssid", ssid.encode("utf-8").hex()), ("priority", str(max(prios, default=0) + 1)),
+             ("scan_ssid", "1")]  # скрытую сеть иначе не найти
     steps += [("psk", psk_value(password))] if password else [("key_mgmt", "NONE")]
     for name, value in steps:
         if await wpa("set_network", nid, name, value) != "OK":
             await wpa("remove_network", nid)
             raise ValueError(f"wpa_cli не принял {name}")
-    await wpa("enable_network", nid)
-    await wpa("reassociate")
     log(f"📶 подключаюсь к «{ssid}» (сеть {nid})")
-    deadline = time.time() + WIFI_WAIT_S
-    while time.time() < deadline:
-        await asyncio.sleep(2)
-        status = wpa_status(await wpa("status"))
-        if status.get("ssid") == ssid and status.get("wpa_state") == "COMPLETED" and status.get("ip_address"):
-            await wpa("save_config")
-            log(f"📶 в сети «{ssid}», IP {status['ip_address']}, сохранено")
-            return status["ip_address"]
-    await wpa("remove_network", nid)
+    ip, near, deadline = "", False, time.time() + WIFI_WAIT_S
+    await wpa("select_network", nid)  # прочие пока молчат: иначе колонка могла остаться в прежней, и новую не искать
+    try:
+        while not ip and time.time() < deadline:
+            await asyncio.sleep(2)
+            near = near or ssid in scan_ssids(await wpa("scan_results"))
+            ip = await _address_in(ssid)
+    finally:
+        await wpa("enable_network", "all")  # до сохранения: в файл прочие уйдут включёнными
+    for useless in [nid] if near and not ip else before:
+        await wpa("remove_network", useless)
+    await wpa("save_config")
+    if ip:
+        log(f"📶 в сети «{ssid}», IP {ip}, сохранено")
+        return JOINED, ip
     await wpa("reassociate")
-    log(f"📶 «{ssid}» не подключилась за {WIFI_WAIT_S:.0f} с — сеть удалена, возвращаюсь в прежнюю")
-    return None
+    log(f"📶 «{ssid}» не подключилась за {WIFI_WAIT_S:.0f} с, возвращаюсь в прежнюю; "
+        + ("сеть рядом есть — забываю её" if near else "рядом её нет — запомнила на будущее"))
+    return (REFUSED if near else LATER), ""
 
 
 # ---------------------------------------------------------------- Авторизация кнопкой
@@ -170,16 +198,16 @@ class Auth:
     """Окно настройки после нажатия любой кнопки колонки: Improv и страница пишут только в него."""
 
     def __init__(self) -> None:
-        self.until = 0.0
+        self.pressed = 0.0
         self.listeners: List[Callable[[], None]] = []
 
     def grant(self) -> None:
-        self.until = time.time() + AUTH_S
+        self.pressed = time.time()
         for fn in self.listeners:
             fn()
 
-    def ok(self) -> bool:
-        return time.time() < self.until
+    def ok(self, within: float = AUTH_S) -> bool:
+        return time.time() < self.pressed + within
 
 
 # ---------------------------------------------------------------- Настройки
@@ -366,7 +394,7 @@ def scan_ssids(text: str) -> List[str]:
     for line in text.splitlines()[1:]:
         parts = line.split("\t")
         if len(parts) >= 5 and parts[4].strip() and parts[2].lstrip("-").isdigit():
-            rows.append((int(parts[2]), parts[4]))
+            rows.append((int(parts[2]), wpa_name(parts[4])))
     seen: List[str] = []
     for _level, ssid in sorted(rows, reverse=True):
         if ssid not in seen:
@@ -717,7 +745,7 @@ class SettingsServer:
                  on_saved: Callable[[Dict[str, str], List[str]], Optional[bool]], log,
                  prompts: Optional[Prompts] = None,
                  on_prompt: Optional[Callable[[], None]] = None,
-                 on_wifi: Optional[Callable[[bool], None]] = None,
+                 on_wifi: Optional[Callable[[str], None]] = None,
                  base: Optional[Path] = None, log_path: Optional[Path] = None,
                  token: Optional[Callable[[], str]] = None, alarms=None, memory=None,
                  voices: Optional[Dict[str, str]] = None) -> None:
@@ -900,25 +928,29 @@ class SettingsServer:
 
     async def _connect(self, ssid: str, password: str) -> None:
         try:
-            ip = await connect_wifi(ssid, password, self.log)
+            outcome, ip = await connect_wifi(ssid, password, self.log)
         except ValueError as exc:
             self.log(f"📶 {exc}")
-            ip = None
-        self.wifi_last = f"«{ssid}»: " + (f"подключилась, {ip}" if ip else "не вышло, осталась в прежней сети")
+            outcome, ip = REFUSED, ""
+        self.wifi_last = f"«{ssid}»: " + {
+            JOINED: f"подключилась, {ip}", REFUSED: "не вышло, осталась в прежней сети",
+            LATER: "рядом такой сети нет. Запомнила: окажется рядом — подключусь"}[outcome]
         if self.on_wifi:
-            self.on_wifi(ip is not None)
+            self.on_wifi(outcome)
 
 
 # ---------------------------------------------------------------- Improv по BLE (BlueZ D-Bus)
 
 
 class Improv:
-    """GATT-сервис Improv Wi-Fi + LE-реклама. ``identify`` — щелчок и мигание кольцом."""
+    """GATT-сервис Improv Wi-Fi + LE-реклама. ``identify`` — щелчок и мигание кольцом, ``on_wifi`` — чем кончилась
+    смена сети; подключилась — хост перезапустится, и состояние начнётся заново: сеть можно сменить ещё раз."""
 
     APP, ADV = "/rbx/improv", "/rbx/improv/adv0"
 
-    def __init__(self, auth: Auth, identify: Callable[[], None], log) -> None:
-        self.auth, self.identify, self.log = auth, identify, log
+    def __init__(self, auth: Auth, identify: Callable[[], None], log,
+                 on_wifi: Callable[[str], None] = lambda outcome: None) -> None:
+        self.auth, self.identify, self.log, self.on_wifi = auth, identify, log, on_wifi
         self.state = AUTH_REQUIRED
         self.error = ERR_NONE
         self.result = b""
@@ -941,13 +973,18 @@ class Improv:
         self.error = error
         self._set(CHAR_ERROR, bytes([error]))
 
+    def seen(self) -> None:
+        """Телефон подключился и подписался на состояние."""
+        self.log("📶 Improv: телефон на связи" + (", жду кнопку" if self.state == AUTH_REQUIRED else ""))
+
     def _on_grant(self) -> None:
         if self.state == AUTH_REQUIRED:
             self._set_state(AUTHORIZED)
-            asyncio.get_running_loop().call_later(AUTH_S, self._expire)
+        if self.state == AUTHORIZED:  # каждое нажатие отсчитывает окно заново
+            asyncio.get_running_loop().call_later(IMPROV_S + 1, self._expire)
 
     def _expire(self) -> None:
-        if self.state == AUTHORIZED and not self.auth.ok():
+        if self.state == AUTHORIZED and not self.auth.ok(IMPROV_S):
             self._set_state(AUTH_REQUIRED)
 
     # --- RPC
@@ -973,7 +1010,8 @@ class Improv:
         if command != CMD_WIFI:
             self._set_error(ERR_UNKNOWN_CMD)
             return
-        if self.state != AUTHORIZED or not self.auth.ok():
+        if self.state != AUTHORIZED or not self.auth.ok(IMPROV_S):
+            self.log(f"📶 Improv: сеть прислали без кнопки (состояние {self.state}) — отказ")
             self._set_error(ERR_NOT_AUTHORIZED)
             return
         try:
@@ -983,17 +1021,19 @@ class Improv:
             return
         self._set_state(PROVISIONING)
         try:
-            ip = await connect_wifi(ssid, password, self.log)
+            outcome, ip = await connect_wifi(ssid, password, self.log)
         except ValueError as exc:
             self.log(f"📶 Improv: {exc}")
-            ip = None
-        if ip is None:
-            self._set_state(AUTHORIZED)
+            outcome, ip = REFUSED, ""
+        if outcome == JOINED:
+            self.result = build_result(CMD_WIFI, [f"http://{ip}:{HTTP_PORT}/"])
+            self._set(CHAR_RESULT, self.result)
+            self._set_state(PROVISIONED)
+        else:  # поправить пароль можно сразу: окно — заново
+            self.state = AUTH_REQUIRED
+            self.auth.grant()
             self._set_error(ERR_CONNECT)
-            return
-        self.result = build_result(CMD_WIFI, [f"http://{ip}:{HTTP_PORT}/"])
-        self._set(CHAR_RESULT, self.result)
-        self._set_state(PROVISIONED)
+        self.on_wifi(outcome)
 
     # --- BlueZ
 
@@ -1070,7 +1110,8 @@ def _gatt_interfaces(improv: Improv, Variant) -> dict:
 
         @method()
         def StartNotify(self):  # noqa: N802
-            return
+            if self.uuid == CHAR_STATE:
+                improv.seen()
 
         @method()
         def StopNotify(self):  # noqa: N802

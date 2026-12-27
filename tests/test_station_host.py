@@ -1376,3 +1376,28 @@ def test_usual_voice_is_the_one_before_the_first_ask(monkeypatch, tmp_path):
         assert live.voice() == voice.applied
     assert json.loads(settings.read_text(encoding="utf-8")) == {
         "RBX_USUAL_VOICE": "Russian_ReliableMan", "RBX_VOICE": "Russian_AttractiveGuy"}
+
+
+@pytest.mark.parametrize("outcome, colour, anew", [
+    ("joined", "speak", True), ("refused", "muted", False), ("later", "muted", False)])
+def test_change_of_the_network_is_told_aloud(monkeypatch, outcome, colour, anew):
+    """Человек смотрит в телефон, а страница о сети, которой рядом нет, скажет лишь «не вышло»."""
+    said, flashed, later = [], [], []
+    monkeypatch.setattr(sh, "restart_self", lambda mic, why, announce: later.append(announce))
+    ring = types.SimpleNamespace(flash=flashed.append)
+
+    async def change():
+        loop = asyncio.get_running_loop()
+        monkeypatch.setattr(loop, "call_later", lambda seconds, what, *args: what(*args))
+        sh.wifi_done(outcome, ring, None, types.SimpleNamespace(say_offline=said.append))
+
+    asyncio.run(change())
+    assert flashed == [colour] and later == ([False] if anew else [])
+    assert said == [f"wifi_{outcome}"] and len(sh.station_offline.PHRASES[said[0]]) > 1
+
+
+def test_name_of_the_network_in_russian(monkeypatch):
+    """Имя сети идёт в факты устройства: «Мастерская», а не ``\\xd0\\x9c…``."""
+    printed = types.SimpleNamespace(stdout="ssid=\\xd0\\x94\\xd0\\xbe\\xd0\\xbc\nip_address=10.1.1.13\n")
+    monkeypatch.setattr(sh.subprocess, "run", lambda *args, **given: printed)
+    assert sh.wifi_now() == {"ssid": "Дом", "ip": "10.1.1.13"}
