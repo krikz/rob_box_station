@@ -92,6 +92,7 @@ class VacuumPage:
         try:
             account.wait(ticket, lambda: turn == self._turn)
             found, seen = account.vacuums()
+            self._log(f"🧹 в аккаунте Xiaomi: {', '.join(account.models) or 'пусто'}")
             self._entered = account
             if not found:
                 note = (f"Вошли, но пылесоса в аккаунте нет, всего устройств: {seen}. Он подключён в Mi Home под этим "

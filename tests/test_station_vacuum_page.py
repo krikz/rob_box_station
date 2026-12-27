@@ -34,6 +34,7 @@ class _Account:
     found: list = []
     trouble: "Exception | None" = None
     plans: list = []
+    models = ["yeelink.light", MODEL]
 
     def __init__(self) -> None:
         self.inside = threading.Event()
@@ -121,6 +122,7 @@ def test_signing_in_is_enough(site):
     page = _signed_in(site)
     assert "Готово, «Дрим &lt;1C&gt;» подключён. Пылесос на базе, заряжен полностью." in page and "refresh" not in page
     assert site.known.known() and site.joined == [True]
+    assert f"🧹 в аккаунте Xiaomi: yeelink.light, {MODEL}" in site.lines  # одни модели: журнал уходит с жалобой наружу
     assert TOKEN not in page + _open(site) + " ".join(site.lines)
 
 
