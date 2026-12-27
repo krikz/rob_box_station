@@ -124,6 +124,20 @@ class Player:
         """Что в эфире, по словам самой станции: обычно «Исполнитель - Песня»."""
         return self._source.title if self._source else ""
 
+    def about(self) -> dict:
+        """Что играет или чем продолжить — странице. ``at`` и ``long`` — секунды; у радио длины нет."""
+        last = self._book["last"].get(self._book.get("kind"))
+        show, item = (self.show, self.item) if self.show or not last else (Show(*last[0]), Item(*last[1]))
+        if show is None:
+            return {}
+        if show.kind == RADIO:
+            return {"playing": self.playing, "title": self.song or show.title,
+                    "show": f"Радио «{show.title}»" if self.song else "Радио"}
+        whose = {BOOK: f"Книга «{show.title}»", PODCAST: f"Подкаст «{show.title}»"}.get(show.kind, "Сказка")
+        long = self._size() / self._tempo() if self._size() else item.seconds
+        return {"playing": self.playing, "title": item.title, "show": whose, "at": round(self._at / self._tempo()),
+                "long": round(long)}
+
     def near(self) -> bool:
         """Передача играет или недавно стоит на паузе: «дальше» и «выключи» — о ней."""
         return self.playing or self.show is not None and self._clock() - self._since < NEAR_S

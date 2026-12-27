@@ -346,6 +346,22 @@ def test_what_is_playing(stand):
     assert stand.do("now") == "Подкаст «Запуск завтра», «Запуск завтра, часть 1». До конца — минута."
 
 
+def test_what_the_page_shows(stand):
+    assert stand.player.about() == {}
+    stand.do("start", PODCAST)
+    stand.heard(100)
+    seen = stand.player.about()
+    assert seen["playing"] and seen["title"] == "Запуск завтра, часть 1" and seen["show"] == "Подкаст «Запуск завтра»"
+    assert seen["long"] == 60 and 9 <= seen["at"] <= 11  # кусок — десятая секунды
+    stand.do("pause")
+    stand.start()  # колонку перезапустили: продолжить можно с того же
+    assert stand.player.about()["title"] == "Запуск завтра, часть 1" and not stand.player.about()["playing"]
+    _Stream.title = "Любэ - Конь"
+    stand.do("start", RADIO)
+    stand.heard(1)
+    assert stand.player.about() == {"playing": True, "title": "Любэ - Конь", "show": "Радио «Наше Радио»"}
+
+
 def test_last_sound_is_kept_when_asked_for(stand):
     stand.do("start", PODCAST)
     stand.heard(5)

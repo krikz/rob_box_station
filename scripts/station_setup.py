@@ -458,35 +458,27 @@ def scan_ssids(text: str) -> List[str]:
     return seen
 
 
-STYLE = """body{font:16px system-ui;margin:0 auto;max-width:560px;padding:16px;background:#f6f6f4;color:#222}
-label{display:block;margin:12px 0}input,select,textarea{display:block;width:100%;box-sizing:border-box;padding:8px;
-font:inherit;margin-top:4px}textarea{font:13px ui-monospace,monospace;min-height:10em}button{padding:10px 16px;
-font:inherit}.note{background:#fff3c4;padding:8px}small{color:#666}h2{margin-top:28px}
-ul{padding:0}li{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:8px 0}
-li button,.note button{padding:4px 10px}
-.check{display:flex;gap:8px;align-items:center}.check input{width:auto;display:inline}
-@media(prefers-color-scheme:dark){body{background:#1b1b1b;color:#eee}.note{background:#4a4020}small{color:#aaa}}"""
-
-
-def render_alarms(alarms) -> str:
-    """Что стоит (``station_alarm.Alarms``) и как это снять; поставить — теми же словами, что вслух."""
-    if alarms is None:
-        return ""
-    rows = "".join(f'<li>{html.escape(title)} <button name="drop" value="{html.escape(key)}">Отменить</button></li>'
-                   for key, title in alarms.rows())
-    listed = f"<ul>{rows}</ul>" if rows else "<p>Ничего не стоит.</p>"
-    if alarms.ringing:
-        listed = '<p class="note">Звонит! <button name="say" value="стоп">Стоп</button></p>' + listed
-    return f"""<h2>Таймеры, будильники, напоминания</h2><form method="post" action="/alarm">{listed}</form>
-<form method="post" action="/alarm"><label>Поставить <small>как сказал бы вслух: «разбуди по будням в семь тридцать»,
-«разбуди в восемь калинкой», «таймер на десять минут», «напомни завтра в три позвонить маме». Кнопку на колонке нажимать
-не надо</small>
-<input name="say" autocomplete="off"></label><button type="submit">Поставить</button></form>"""
+#: Вид остальных страниц — тот же, что у главной (``assets/page/index.html``).
+STYLE = """:root{--bg:#16120f;--card:#221c18;--line:#3a3029;--text:#f3ebe3;--dim:#a99a8c;--warm:#ffa552;--ink:#2a1804}
+@media(prefers-color-scheme:light){:root{--bg:#f4efe8;--card:#fffdfa;--line:#e4dacd;--text:#2a221b;--dim:#7d6f61;
+--warm:#e87f1e;--ink:#fff}}
+body{font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;margin:0 auto;max-width:600px;
+padding:16px 14px 40px;background:var(--bg);color:var(--text)}a{color:var(--warm)}h1{font-size:24px;margin:8px 0}
+h2{font-size:19px;margin:28px 0 8px}h3{font-size:16px;margin:20px 0 4px}small{color:var(--dim)}
+label{display:block;margin:14px 0}input,select,textarea,button{font:inherit;color:inherit;border-radius:14px;
+border:1px solid var(--line);background:var(--card);padding:10px 14px;box-sizing:border-box;min-height:44px}
+input,select,textarea{display:block;width:100%;margin-top:4px}
+textarea{font:13px/1.4 ui-monospace,monospace;min-height:10em}
+button{cursor:pointer}form>button[type=submit]{background:var(--warm);border-color:var(--warm);color:var(--ink);
+font-weight:600;padding:10px 22px}
+.note{background:var(--card);border:1px solid var(--warm);border-radius:14px;padding:12px 14px}
+ul{padding:0;list-style:none}li{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 0;
+border-bottom:1px solid var(--line)}.check{display:flex;gap:10px;align-items:center}
+.check input{width:22px;min-height:22px;margin:0}"""
 
 
 def render_page(settings: Dict[str, str], env: Dict[str, str], note: str = "", prompts: Optional[Prompts] = None,
-                wifi: Optional[Dict[str, object]] = None, alarms=None, memory=None, vacuum=None,
-                voices: Dict[str, str] = VOICES) -> str:
+                wifi: Optional[Dict[str, object]] = None, voices: Dict[str, str] = VOICES) -> str:
     def field(label: str, name: str, value: str, kind: str = "text") -> str:
         return f'<label>{label}<input name="{name}" type="{kind}" value="{html.escape(value)}"></label>'
 
@@ -502,8 +494,6 @@ def render_page(settings: Dict[str, str], env: Dict[str, str], note: str = "", p
                    f'<input name="{k}" type="password" placeholder="пусто — не менять" autocomplete="off"></label>'
                    for k in KEY_NAMES)
     msg = f'<p class="note">{html.escape(note)}</p>' if note else ""
-    known = '<p><a href="/memory">Память дома</a> — что колонку просили запомнить.</p>' if memory else ""
-    known += '<p><a href="/vacuum">Пылесос</a> — подключить, и он будет убирать по просьбе.</p>' if vacuum else ""
     prompt_form = ""
     if prompts is not None:
         whose = "своя (правлена здесь)" if prompts.is_own() else "заводская колонки"
@@ -526,10 +516,8 @@ def render_page(settings: Dict[str, str], env: Dict[str, str], note: str = "", p
 <button type="submit">Подключить</button> <small>старая сеть не забывается: не вышло за 30 с — колонка вернётся в
 неё; кольцо мигнёт зелёным (вышло) или красным (нет)</small></form>"""
     return f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Колонка Игорёк</title>
-<style>{STYLE}</style></head><body><h1>Колонка «Игорёк»</h1>{msg}
-<p><a href="/log">Лог колонки</a> — что она слышала, что ответила, что сломалось.</p>{known}{render_alarms(alarms)}
-<h2>Настройки</h2>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Настройки Игорька</title>
+<style>{STYLE}</style></head><body><p><a href="/">← к Игорьку</a></p><h1>Настройки</h1>{msg}
 <p>Чтобы сохранить: нажми любую кнопку на колонке, потом кнопку на странице (на это минута).</p>
 <h3>Основное</h3><form method="post" action="/save">
 {field("Вейк-слова (через запятую)", "wake", settings.get("RBX_WAKE", ""))}
@@ -720,7 +708,7 @@ monospace}}body{{max-width:900px}}
 #holdbar{{display:none;height:6px;background:#ddd;border-radius:3px;margin:6px 0;max-width:220px}}
 #holdbar>i{{display:block;height:100%;width:0;background:#c45c26;border-radius:3px}}
 @media(prefers-color-scheme:dark){{#holdbar{{background:#333}}}}</style></head><body><h1>Лог колонки</h1>
-<p><a href="/">← настройки</a> · {other}
+<p><a href="/">← к Игорьку</a> · {other}
 · <a href="/bug" id="bugbtn">Завести баг</a>
 · <small>свежее сверху, страница обновляется каждые 10 с; ключи скрыты.
 Удержание ссылки {hold} с заводит баг само, с хвостом лога.</small></p>
@@ -797,11 +785,17 @@ def form_of(body: bytes) -> Dict[str, str]:
     return {k: v[0] for k, v in urllib.parse.parse_qs(body.decode("utf-8"), keep_blank_values=True).items()}
 
 
+#: Что отдаём и какие адреса — у главной страницы.
+HTML, JSON = "text/html; charset=utf-8", "application/json; charset=utf-8"
+MAIN = {"GET": ("/", "/state", "/lamp/frame"), "POST": ("/do", "/say")}
+
+
 class SettingsServer:
     """Страница настроек: ``GET /`` — формы; ``POST /save`` (основное), ``/prompt`` (промпт), ``/wifi`` (сеть).
     Запись настроек — только в окно после нажатия любой кнопки колонки (``Auth``). «Завести баг» (``/bug``,
     ``/bug/hold``, issue #30) кнопки не требует, но ничего не публикует чаще паузы жалоб (``station_report.GAP_S``).
-    Будильники (``/alarm``) и память (``/memory``) её не требуют тоже: снять звонок хотят из другой комнаты.
+    Главная страница (``/``, ``/state``, ``/do``, ``/say`` — :class:`station_page.Page`) и память (``/memory``) её не
+    требуют тоже: это просьбы, которые в той же комнате сказали бы вслух, а снять звонок хотят и из другой.
     Любой ``POST`` с чужой страницы (:func:`foreign_origin`) — отказ."""
 
     BODY_MAX = 262144  # промпт кириллицей в urlencoded раздувается ×6
@@ -812,10 +806,10 @@ class SettingsServer:
                  on_prompt: Optional[Callable[[], None]] = None,
                  on_wifi: Optional[Callable[[str], None]] = None,
                  base: Optional[Path] = None, log_path: Optional[Path] = None,
-                 token: Optional[Callable[[], str]] = None, alarms=None, memory=None, vacuum=None,
+                 token: Optional[Callable[[], str]] = None, page=None, memory=None, vacuum=None,
                  voices: Optional[Dict[str, str]] = None) -> None:
         self.settings_path, self.env_path, self.auth = settings_path, env_path, auth
-        self.alarms, self.memory, self.vacuum = alarms, memory, vacuum
+        self.page, self.memory, self.vacuum = page, memory, vacuum
         self.voices = {**VOICES, **(voices or {})}
         self.on_saved, self.log = on_saved, log
         self.prompts, self.on_prompt, self.on_wifi = prompts, on_prompt, on_wifi
@@ -845,11 +839,11 @@ class SettingsServer:
             size = int(headers.get("content-length", "0") or 0)
             if 0 < size <= self.BODY_MAX:
                 body = await asyncio.wait_for(reader.readexactly(size), 20)
-            status, page = await self._handle(method, target, body, headers)
+            status, page, *kind = await self._handle(method, target, body, headers)
         except (asyncio.TimeoutError, asyncio.IncompleteReadError, ValueError, asyncio.LimitOverrunError):
-            status, page = "400 Bad Request", "bad request"
-        data = page.encode("utf-8")
-        writer.write(f"HTTP/1.0 {status}\r\nContent-Type: text/html; charset=utf-8\r\n"
+            status, page, kind = "400 Bad Request", "bad request", []
+        data = page if isinstance(page, bytes) else page.encode("utf-8")
+        writer.write(f"HTTP/1.0 {status}\r\nContent-Type: {kind[0] if kind else HTML}\r\n"
                      f"Content-Length: {len(data)}\r\nConnection: close\r\n\r\n".encode() + data)
         try:
             await writer.drain()
@@ -874,14 +868,43 @@ class SettingsServer:
 
     async def _page(self, note: str = "") -> str:
         return render_page(self._settings(), read_env(self.env_path), note, self.prompts, await self._wifi_info(),
-                           self.alarms, self.memory, self.vacuum, self._voices())
+                           self._voices())
+
+    def _links(self) -> List[List[str]]:
+        """Другие страницы — внизу главной."""
+        return [["/settings", "Настройки"], *([["/memory", "Память дома"]] if self.memory else []),
+                *([["/vacuum", "Пылесос"]] if self.vacuum else []), ["/log", "Журнал"]]
+
+    async def _main(self, method: str, path: str, body: bytes) -> tuple:
+        """Главная страница: сама она, что показать, что нажали и что написали."""
+        if method == "GET":
+            if path == "/":
+                return "200 OK", self.page.html()
+            if path == "/lamp/frame":
+                return "200 OK", await asyncio.to_thread(self.page.frame), "application/octet-stream"
+            seen = {**await asyncio.to_thread(self.page.state), "links": self._links()}
+            return "200 OK", json.dumps(seen, ensure_ascii=False), JSON
+        try:
+            wish = json.loads(body)
+            said = await (self.page.do(wish) if path == "/do" else
+                          self.page.say(str(wish.get("text", "")), bool(wish.get("aloud"))))
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            return "400 Bad Request", str(exc) or "не понял, что нажали"
+        except asyncio.TimeoutError:
+            return "504 Gateway Timeout", "думает слишком долго, спроси ещё раз"
+        seen = {**await asyncio.to_thread(self.page.state), "links": self._links()}
+        return "200 OK", json.dumps({"said": said, "state": seen}, ensure_ascii=False), JSON
 
     async def _handle(self, method: str, target: str, body: bytes,
-                      headers: Optional[Dict[str, str]] = None) -> Tuple[str, str]:
+                      headers: Optional[Dict[str, str]] = None) -> tuple:
+        """Статус, страница и её тип, если это не HTML."""
         if method == "POST" and foreign_origin(headers):
             self.log(f"⚙ POST {target.split('?')[0]} с чужой страницы ({(headers or {}).get('origin', '')}) — отказ")
             return "403 Forbidden", "Запрос с чужой страницы отклонён."
-        if method == "GET" and target.split("?")[0] == "/":
+        path = target.split("?")[0]
+        if self.page and path in MAIN.get(method, ()):
+            return await self._main(method, path, body)
+        if method == "GET" and path in ("/", "/settings"):
             return "200 OK", await self._page()
         if method == "GET" and target.split("?")[0] == "/log":
             query = urllib.parse.parse_qs(target.partition("?")[2])
@@ -896,12 +919,9 @@ class SettingsServer:
             return "200 OK", self._memory(form_of(body) if method == "POST" else {})
         if self.vacuum and target == "/vacuum":
             return "200 OK", await self._vacuum(form_of(body) if method == "POST" else {})
-        if method != "POST" or target not in ("/save", "/prompt", "/wifi", *(["/alarm"] if self.alarms else [])):
+        if method != "POST" or target not in ("/save", "/prompt", "/wifi"):
             return "404 Not Found", "not found"
         form = form_of(body)
-        if target == "/alarm":
-            drop, say = form.get("drop"), form.get("say", "")
-            return "200 OK", await self._page(self.alarms.drop(drop) if drop else self.alarms.typed(say))
         if not self.auth.ok():
             return "403 Forbidden", await self._page("Не сохранено: нажми любую кнопку на колонке и повтори.")
         try:

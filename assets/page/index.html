@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#16120f">
+<title>Игорёк</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%23231c17'/%3E%3Cpath d='M4 5h2v3H4zm6 0h2v3h-2zM5 11h6v1H5z' fill='%23ffa552'/%3E%3C/svg%3E">
+<style>
+:root{--bg:#16120f;--card:#221c18;--line:#3a3029;--text:#f3ebe3;--dim:#a99a8c;--warm:#ffa552;--warm-ink:#2a1804;--cool:#6fc7c0;--bad:#ff7a66;--r:20px}
+@media(prefers-color-scheme:light){:root{--bg:#f4efe8;--card:#fffdfa;--line:#e4dacd;--text:#2a221b;--dim:#7d6f61;--warm:#e87f1e;--warm-ink:#fff;--cool:#1d8f87;--bad:#c8402b}}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-tap-highlight-color:transparent}
+main{max-width:1160px;margin:0 auto;padding:max(12px,env(safe-area-inset-top)) 12px calc(28px + env(safe-area-inset-bottom))}
+header{display:flex;align-items:center;gap:14px;padding:6px 4px 18px}
+.cards{columns:330px;column-gap:12px}
+header canvas{width:56px;height:56px;border-radius:16px;background:#0d0a08;flex:none;image-rendering:pixelated}
+h1{font-size:24px;margin:0;line-height:1.15}
+header p{margin:2px 0 0;color:var(--dim)}
+header .side{margin-left:auto;text-align:right;color:var(--dim);font-size:13px;line-height:1.5}
+section{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:16px;margin:0 0 12px;break-inside:avoid;overflow:hidden}
+h2{font-size:15px;font-weight:600;margin:0 0 12px;display:flex;align-items:center;gap:8px;color:var(--dim)}
+h2 .right{margin-left:auto}
+button,input,select{font:inherit;color:inherit}
+button{border:1px solid var(--line);background:transparent;border-radius:14px;min-height:44px;padding:8px 14px;cursor:pointer;touch-action:manipulation}
+button:active{transform:scale(.97)}
+button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(--warm);outline-offset:2px}
+button.main{background:var(--warm);border-color:var(--warm);color:var(--warm-ink);font-weight:600}
+button[disabled]{opacity:.4;cursor:default}
+.row{display:flex;gap:8px;align-items:center}
+.row>input[type=text]{flex:1;min-width:0}
+input[type=text]{background:transparent;border:1px solid var(--line);border-radius:14px;min-height:44px;padding:8px 14px;width:100%}
+input[type=text]::placeholder{color:var(--dim)}
+.chips{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;margin:10px -16px 0;padding:0 16px}
+.chips::-webkit-scrollbar{display:none}
+.chips button{white-space:nowrap;min-height:38px;padding:6px 14px;border-radius:19px;font-size:15px}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:44px;background:transparent;margin:0;cursor:pointer}
+input[type=range]::-webkit-slider-runnable-track{height:10px;border-radius:5px;background:linear-gradient(90deg,var(--warm) var(--at,50%),var(--line) var(--at,50%))}
+input[type=range]::-moz-range-track{height:10px;border-radius:5px;background:linear-gradient(90deg,var(--warm) var(--at,50%),var(--line) var(--at,50%))}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:26px;height:26px;border-radius:50%;background:#fff;margin-top:-8px;box-shadow:0 1px 5px #0006}
+input[type=range]::-moz-range-thumb{width:26px;height:26px;border:0;border-radius:50%;background:#fff;box-shadow:0 1px 5px #0006}
+.switch{position:relative;width:52px;height:32px;min-height:0;border-radius:16px;padding:0;background:var(--line);border:0;flex:none;transition:background .15s}
+.switch::after{content:"";position:absolute;left:3px;top:3px;width:26px;height:26px;border-radius:50%;background:#fff;transition:transform .15s}
+.switch[aria-checked=true]{background:var(--warm)}
+.switch[aria-checked=true]::after{transform:translateX(20px)}
+.talk{max-height:260px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;margin-bottom:10px}
+.talk p{margin:0;padding:8px 13px;border-radius:16px;max-width:88%;white-space:pre-wrap;overflow-wrap:anywhere}
+.talk .me{align-self:flex-end;background:var(--warm);color:var(--warm-ink);border-bottom-right-radius:5px}
+.talk .he{align-self:flex-start;background:var(--line);border-bottom-left-radius:5px}
+.talk .wait{color:var(--dim)}
+.what{font-size:19px;font-weight:600;line-height:1.25;margin:0;overflow-wrap:anywhere}
+.sub{color:var(--dim);margin:2px 0 0;font-size:14px}
+.bar{height:6px;border-radius:3px;background:var(--line);margin:14px 0 4px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--warm);width:0}
+.time{display:flex;justify-content:space-between;color:var(--dim);font-size:13px;min-height:20px}
+.keys{display:flex;justify-content:center;align-items:center;gap:10px;margin-top:8px}
+.keys button{width:52px;height:52px;border-radius:50%;padding:0;display:grid;place-items:center;font-size:14px}
+.keys .go{width:68px;height:68px;background:var(--warm);border-color:var(--warm);color:var(--warm-ink)}
+svg{width:24px;height:24px;fill:currentColor;display:block}
+.lamp{display:block;width:100%;height:210px;border-radius:14px;background:radial-gradient(120% 90% at 50% 40%,#1a1512,#080605);touch-action:pan-y;cursor:grab}
+.name{margin:10px 0 0;font-weight:600;overflow-wrap:anywhere}
+.line{display:flex;align-items:center;gap:12px;min-height:48px;border-top:1px solid var(--line);margin-top:10px;padding-top:10px}
+.line span{flex:1;min-width:0}
+ul{list-style:none;margin:0 0 10px;padding:0}
+li{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
+li span{flex:1;min-width:0;overflow-wrap:anywhere}
+li button{min-height:36px;padding:4px 12px}
+.empty{color:var(--dim);margin:0 0 10px}
+.ring{border-color:var(--bad)}
+nav{display:flex;flex-wrap:wrap;gap:8px;padding-top:4px}
+nav a{color:var(--text);text-decoration:none;border:1px solid var(--line);border-radius:14px;padding:10px 16px}
+#toast{position:fixed;left:50%;bottom:calc(18px + env(safe-area-inset-bottom));transform:translate(-50%,24px);background:#0d0a08;color:#fff;border:1px solid var(--line);border-radius:14px;padding:11px 18px;max-width:min(92vw,520px);opacity:0;pointer-events:none;transition:.2s;z-index:5}
+#toast.on{opacity:1;transform:translate(-50%,0)}
+[hidden]{display:none!important}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <canvas id="face" width="16" height="16" role="img" aria-label="Лицо Игорька"></canvas>
+  <div><h1>Игорёк</h1><p id="doing">Соединяюсь…</p></div>
+  <div class="side"><div id="clock"></div><div id="net"></div></div>
+</header>
+
+<div class="cards">
+<section aria-labelledby="h-talk">
+  <h2 id="h-talk">Написать ему
+    <label class="right row" style="font-weight:400">вслух <button class="switch" id="aloud" role="switch" aria-checked="false" aria-label="Отвечать вслух"></button></label></h2>
+  <div class="talk" id="talk" aria-live="polite"></div>
+  <form class="row" id="say"><input type="text" id="phrase" placeholder="Как сказал бы голосом" autocomplete="off" maxlength="500" aria-label="Фраза"><button class="main" aria-label="Отправить"><svg viewBox="0 0 24 24"><path d="M3 20.5 21 12 3 3.5V10l12 2-12 2z"/></svg></button></form>
+  <div class="chips" id="asks"></div>
+</section>
+
+<section aria-labelledby="h-play">
+  <h2 id="h-play">Играет</h2>
+  <p class="what" id="p-title"></p><p class="sub" id="p-show"></p>
+  <div id="p-place"><div class="bar"><i id="p-bar"></i></div><div class="time"><span id="p-at"></span><span id="p-left"></span></div></div>
+  <div class="keys" id="p-keys">
+    <button data-do="previous" aria-label="Назад"><svg viewBox="0 0 24 24"><path d="M6 5h2.5v14H6zM20 5v14L9.5 12z"/></svg></button>
+    <button data-do="back" aria-label="На 30 секунд назад">−30</button>
+    <button class="go" id="p-go" aria-label="Играть"></button>
+    <button data-do="ahead" aria-label="На 30 секунд вперёд">+30</button>
+    <button data-do="next" aria-label="Дальше"><svg viewBox="0 0 24 24"><path d="M15.5 5H18v14h-2.5zM4 5v14l10.5-7z"/></svg></button>
+  </div>
+  <form class="row" id="find" style="margin-top:12px"><input type="text" id="p-find" placeholder="Радио джаз, подкаст про космос, сказка Золушка" autocomplete="off" aria-label="Что включить"><button>Включить</button></form>
+  <div class="chips" id="p-chips"></div>
+  <div class="line"><span>Громкость <b id="v-now"></b></span><button id="mic" aria-pressed="false"></button></div>
+  <input type="range" id="volume" min="0" max="100" step="5" aria-label="Громкость">
+</section>
+
+<section id="lamp-card" aria-labelledby="h-lamp">
+  <h2 id="h-lamp">Лампа <button class="switch right" id="l-on" role="switch" aria-checked="false" aria-label="Лампа"></button></h2>
+  <canvas class="lamp" id="lamp" role="img" aria-label="Что сейчас на лампе"></canvas>
+  <p class="name" id="l-name"></p><p class="sub" id="l-sub"></p>
+  <form class="row" id="draw" style="margin-top:10px"><input type="text" id="l-what" placeholder="Что нарисовать?" autocomplete="off" maxlength="300" aria-label="Что нарисовать"><button class="main">Нарисовать</button></form>
+  <div class="chips" id="l-chips"></div>
+  <div class="line"><span>Яркость <b id="b-now"></b></span></div>
+  <input type="range" id="bright" min="1" max="100" step="1" aria-label="Яркость лампы">
+  <div class="line" id="l-follow-line"><span>Рисовать самой под то, что играет<br><small class="sub">новая картинка раз в пять минут</small></span><button class="switch" id="l-follow" role="switch" aria-checked="false" aria-label="Рисовать самой"></button></div>
+</section>
+
+<section id="bells" aria-labelledby="h-bells">
+  <h2 id="h-bells">Таймеры и будильники</h2>
+  <button class="main" id="a-stop" hidden style="width:100%;margin-bottom:12px">Звонит! Стоп</button>
+  <ul id="a-list"></ul><p class="empty" id="a-none">Ничего не стоит.</p>
+  <form class="row" id="set"><input type="text" id="a-say" placeholder="Разбуди в семь тридцать" autocomplete="off" aria-label="Что поставить"><button>Поставить</button></form>
+  <div class="chips" id="a-chips"></div>
+</section>
+
+<section id="vacuum" hidden aria-labelledby="h-vac">
+  <h2 id="h-vac">Пылесос</h2>
+  <p class="what" id="vac-name"></p><p class="sub" id="vac-line"></p>
+  <div class="row" style="margin-top:12px;flex-wrap:wrap"><button class="main" data-vac="start">Убрать</button><button data-vac="pause">Стоп</button><button data-vac="home">На базу</button></div>
+</section>
+</div>
+
+<nav id="more"></nav>
+</main>
+<div id="toast" role="status"></div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const PLAY = '<svg viewBox="0 0 24 24"><path d="M7 4v16l13-8z"/></svg>', PAUSE = '<svg viewBox="0 0 24 24"><path d="M6 4h4.5v16H6zM13.5 4H18v16h-4.5z"/></svg>';
+const DOING = {off: "Слушает", listen: "Слушает тебя", think: "Думает", speak: "Говорит", muted: "Микрофон выключен", call: "На связи"};
+let now = null, busy = 0, held = {}, noted = -1;
+
+// ---------------------------------------------------------------- связь
+async function ask(path, body) {
+  const how = body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)};
+  const reply = await fetch(path, how);
+  if (!reply.ok) throw new Error(await reply.text() || reply.status);
+  return reply.json();
+}
+let toastTimer = 0;
+function toast(text) {
+  if (!text) return;
+  $("toast").textContent = text;
+  $("toast").classList.add("on");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $("toast").classList.remove("on"), 4200);
+}
+async function press(wish, quiet) {
+  busy++;
+  try {
+    const answer = await ask("/do", wish);
+    if (!quiet) toast(answer.said);
+    if (answer.state) show(answer.state);
+    return answer.said;
+  } catch (error) {
+    toast("Не вышло: " + (error.message || "колонка не отвечает"));
+  } finally { busy--; }
+}
+async function look() {
+  if (document.hidden || busy) return;
+  try { show(await ask("/state")); }
+  catch { $("doing").textContent = "Не отвечает: выключена или другой вайфай"; face("lost"); }
+}
+
+// ---------------------------------------------------------------- что видно
+const clock = seconds => {
+  const whole = Math.max(0, Math.round(seconds)), hours = Math.floor(whole / 3600), rest = `${Math.floor(whole / 60) % 60}`;
+  return (hours ? hours + ":" + rest.padStart(2, "0") : rest) + ":" + `${whole % 60}`.padStart(2, "0");
+};
+function slide(input, value, label) {
+  if (held[input.id]) return;
+  input.value = value;
+  paintSlide(input, label);
+}
+function paintSlide(input, label) {
+  input.style.setProperty("--at", 100 * (input.value - input.min) / (input.max - input.min) + "%");
+  if (label) label.textContent = input.value + "\u00a0%";
+}
+function chips(place, names, act) {
+  if (place.dataset.names === names.join("|")) return;
+  place.dataset.names = names.join("|");
+  place.replaceChildren(...names.map(name => {
+    const chip = document.createElement("button");
+    chip.type = "button"; chip.textContent = name; chip.onclick = () => act(name);
+    return chip;
+  }));
+}
+const check = (button, on) => button.setAttribute("aria-checked", !!on);
+
+function show(state) {
+  now = state;
+  const player = state.player || {}, lamp = state.lamp, playing = !!player.playing;
+  if (noted >= 0 && state.note[0] > noted) toast(state.note[1]);
+  noted = state.note[0];
+  $("doing").textContent = playing && state.doing === "off" ? "Играет" : DOING[state.doing] || "Слушает";
+  $("clock").textContent = state.time; $("net").textContent = [state.wifi, state.version].filter(Boolean).join(" · ");
+  face(state.muted ? "muted" : playing && state.doing === "off" ? "play" : state.doing);
+
+  const known = !!player.title;
+  $("p-title").textContent = known ? player.title : "Ничего не играет";
+  $("p-show").textContent = player.show || (known ? "" : "Радио, подкасты, книги и сказки");
+  $("p-keys").hidden = !known; $("p-place").hidden = !known || !player.long;
+  $("p-go").innerHTML = playing ? PAUSE : PLAY; $("p-go").setAttribute("aria-label", playing ? "Пауза" : "Играть");
+  for (const key of document.querySelectorAll("#p-keys [data-do=back],#p-keys [data-do=ahead]")) key.hidden = !player.long;
+  if (player.long) {
+    $("p-bar").style.width = 100 * Math.min(1, player.at / player.long) + "%";
+    $("p-at").textContent = clock(player.at); $("p-left").textContent = "−" + clock(player.long - player.at);
+  }
+  slide($("volume"), state.volume, $("v-now"));
+  $("mic").textContent = state.muted ? "Включить микрофон" : "Не слушать"; $("mic").setAttribute("aria-pressed", !!state.muted);
+
+  $("lamp-card").hidden = !lamp;
+  if (lamp) {
+    check($("l-on"), lamp.on); check($("l-follow"), lamp.follow);
+    $("l-name").textContent = lamp.there ? (lamp.on ? lamp.name || "Горит" : "Погашена") : "Лампы в сети не видно";
+    $("l-sub").textContent = lamp.painting ? "Рисую: " + lamp.painting : lamp.off_in ? `Погаснет через ${Math.ceil(lamp.off_in / 60)} мин` : "";
+    slide($("bright"), lamp.brightness || 1, $("b-now"));
+    chips($("l-chips"), lamp.pictures || [], name => press({what: "lamp", do: "effect", text: name}));
+  }
+  const alarms = state.alarms;
+  $("bells").hidden = !alarms;
+  if (alarms) {
+    $("bells").classList.toggle("ring", alarms.ringing); $("a-stop").hidden = !alarms.ringing;
+    $("a-none").hidden = alarms.rows.length > 0;
+    $("a-list").replaceChildren(...alarms.rows.map(([key, title]) => {
+      const row = document.createElement("li"), text = document.createElement("span"), drop = document.createElement("button");
+      text.textContent = title; drop.textContent = "Снять"; drop.onclick = () => press({what: "alarm", drop: key});
+      row.append(text, drop);
+      return row;
+    }));
+  }
+  $("vacuum").hidden = !state.vacuum;
+  if (state.vacuum) { $("vac-name").textContent = state.vacuum.name; $("vac-line").textContent = state.vacuum.line || ""; }
+  $("more").replaceChildren(...state.links.map(([href, title]) => {
+    const link = document.createElement("a");
+    link.href = href; link.textContent = title;
+    return link;
+  }));
+}
+
+// ---------------------------------------------------------------- лицо
+const FACES = {off: ["ee", "smile"], listen: ["EE", "o"], think: ["^e", "line"], speak: ["ee", "talk"], muted: ["--", "line"], play: ["nn", "smile"], lost: ["xx", "sad"], call: ["ee", "talk"]};
+let mood = "off", beat = 0;
+function face(next) { mood = FACES[next] ? next : "off"; }
+function drawFace() {
+  const pen = $("face").getContext("2d"), [eyes, mouth] = FACES[mood], blink = beat % 24 === 0 && mood !== "muted";
+  const dots = (color, list) => { pen.fillStyle = color; for (const [x, y, w = 1, h = 1] of list) pen.fillRect(x, y, w, h); };
+  pen.clearRect(0, 0, 16, 16);
+  const eye = (x, kind) => ({E: [[x, 3, 3, 5]], e: [[x, 4, 2, 4]], "-": [[x, 6, 3]], "^": [[x, 3, 2, 3]], n: [[x, 5], [x + 1, 4], [x + 2, 5]], x: [[x, 4], [x + 2, 4], [x + 1, 5], [x, 6], [x + 2, 6]]})[blink ? "-" : kind];
+  dots("#ffa552", [...eye(3, eyes[0]), ...eye(10, eyes[1])]);
+  const lips = {smile: [[4, 10], [5, 11, 6], [11, 10]], sad: [[4, 12], [5, 11, 6], [11, 12]], line: [[5, 11, 6]], o: [[6, 10, 4, 3]], talk: beat % 2 ? [[5, 10, 6, 3]] : [[5, 11, 6]]};
+  dots("#ff7a5c", lips[mouth]);
+  beat++;
+}
+setInterval(drawFace, 220); drawFace();
+
+// ---------------------------------------------------------------- лампа: светящаяся трубка, её можно крутить
+const W = 32, H = 16, COLUMNS = 17;
+let frame = null, shownFrame = null, turn = null, grab = null, lampSeen = true;
+new IntersectionObserver(all => { lampSeen = all[0].isIntersecting; }).observe($("lamp"));
+async function fetchFrame() {
+  if (!document.hidden && lampSeen && now && now.lamp && now.lamp.there && now.lamp.on) {
+    try { frame = new Uint8Array(await (await fetch("/lamp/frame")).arrayBuffer()); if (frame.length !== W * H * 3) frame = null; }
+    catch { frame = null; }
+  } else frame = null;
+  setTimeout(fetchFrame, frame ? 160 : 1200);
+}
+function brightSide(dots) {  // самое яркое — к зрителю
+  const light = Array.from({length: W}, (_, c) => { let sum = 0; for (let r = 0; r < H; r++) for (let k = 0; k < 3; k++) sum += dots[(r * W + c) * 3 + k]; return sum; });
+  const near = c => { let sum = 0; for (let k = -3; k <= 3; k++) sum += light[(c + k + W) % W]; return sum; };
+  let best = 0;
+  for (let c = 1; c < W; c++) if (near(c) > near(best)) best = c;
+  return -best / W * 2 * Math.PI;
+}
+function drawLamp() {
+  const canvas = $("lamp"), scale = window.devicePixelRatio || 1, wide = canvas.clientWidth, high = canvas.clientHeight;
+  if (!wide || document.hidden) return requestAnimationFrame(drawLamp);
+  if (canvas.width !== Math.round(wide * scale)) { canvas.width = Math.round(wide * scale); canvas.height = Math.round(high * scale); }
+  const pen = canvas.getContext("2d");
+  pen.setTransform(scale, 0, 0, scale, 0, 0); pen.clearRect(0, 0, wide, high);
+  if (!shownFrame) shownFrame = new Float32Array(W * H * 3);
+  for (let i = 0; i < shownFrame.length; i++) shownFrame[i] += ((frame ? frame[i] : 0) - shownFrame[i]) * .25;
+  if (turn === null && frame) turn = brightSide(frame);
+  if (!grab) turn += .004;
+  const tall = high * .86, top = (high - tall) / 2, radius = Math.min(wide * .42, tall * .72), step = tall / H;
+  const glass = pen.createLinearGradient(wide / 2 - radius, 0, wide / 2 + radius, 0);
+  for (const [at, light] of [[0, .10], [.12, .03], [.5, .06], [.88, .03], [1, .10]]) glass.addColorStop(at, `rgba(255,236,214,${light})`);
+  pen.fillStyle = glass; pen.beginPath(); pen.roundRect ? pen.roundRect(wide / 2 - radius - 5, top - 5, 2 * radius + 10, tall + 10, 10) : pen.rect(wide / 2 - radius - 5, top - 5, 2 * radius + 10, tall + 10); pen.fill();
+  pen.globalCompositeOperation = "lighter";
+  for (let c = 0; c < W; c++) {
+    const angle = c / W * 2 * Math.PI + (turn || 0);
+    const depth = Math.cos(angle);
+    if (depth < .08) continue;
+    const x = wide / 2 + Math.sin(angle) * radius, size = step * .5;
+    for (let r = 0; r < H; r++) {
+      const at = (r * W + c) * 3, red = shownFrame[at], green = shownFrame[at + 1], blue = shownFrame[at + 2], y = top + (r + .5) * step;
+      const lit = Math.max(red, green, blue);
+      if (lit < 3) { pen.fillStyle = `rgba(120,100,84,${.13 * depth})`; pen.beginPath(); pen.ellipse(x, y, size * .42 * depth, size * .42, 0, 0, 7); pen.fill(); continue; }
+      const lift = 1 / Math.max(90, lit) * 255, color = `${Math.min(255, red * lift)|0},${Math.min(255, green * lift)|0},${Math.min(255, blue * lift)|0}`, power = Math.pow(lit / 255, .45) * (.35 + .65 * depth);
+      pen.fillStyle = `rgba(${color},${.20 * power})`; pen.beginPath(); pen.ellipse(x, y, size * 2.1 * depth + 1, size * 2.1, 0, 0, 7); pen.fill();
+      pen.fillStyle = `rgba(${color},${power})`; pen.beginPath(); pen.ellipse(x, y, size * .82 * depth, size * .82, 0, 0, 7); pen.fill();
+    }
+  }
+  pen.globalCompositeOperation = "source-over";
+  requestAnimationFrame(drawLamp);
+}
+$("lamp").onpointerdown = event => { grab = [event.clientX, turn]; $("lamp").setPointerCapture(event.pointerId); };
+$("lamp").onpointermove = event => { if (grab) turn = grab[1] + (event.clientX - grab[0]) / 90; };
+$("lamp").onpointerup = $("lamp").onpointercancel = () => { grab = null; };
+
+// ---------------------------------------------------------------- разговор
+function line(who, text) {
+  const words = document.createElement("p");
+  words.className = who; words.textContent = text;
+  $("talk").append(words); $("talk").scrollTop = $("talk").scrollHeight;
+  return words;
+}
+async function say(text) {
+  text = text.trim();
+  if (!text) return;
+  line("me", text);
+  const answer = line("he wait", "…");
+  try {
+    const told = await ask("/say", {text, aloud: $("aloud").getAttribute("aria-checked") === "true"});
+    answer.textContent = told.said || "Готово."; answer.classList.remove("wait");
+    if (told.state) show(told.state);
+  } catch (error) { answer.textContent = "Не вышло: " + (error.message || "колонка не отвечает"); }
+  $("talk").scrollTop = $("talk").scrollHeight;
+}
+if (location.hash === "#demo") { line("me", "Какая завтра погода?"); line("he", "Завтра минус пять, к вечеру снег. Вечером на лампе зажгу снегопад, если захочешь."); }
+chips($("asks"), ["Который час?", "Какая погода?", "Что в новостях?", "Расскажи анекдот", "Что ты умеешь?"], say);
+chips($("p-chips"), ["Радио", "Подкаст", "Сказка", "Книга", "Радио джаз"], name => press({what: "play", text: name}));
+chips($("a-chips"), ["Таймер на 10 минут", "Таймер на 30 минут", "Разбуди завтра в 7:30"], name => press({what: "alarm", say: name}));
+
+// ---------------------------------------------------------------- кнопки
+const form = (id, input, act) => $(id).onsubmit = event => {
+  event.preventDefault();
+  const text = $(input).value.trim();
+  if (text) { act(text); $(input).value = ""; $(input).blur(); }
+};
+form("say", "phrase", say);
+form("find", "p-find", text => press({what: "play", text}));
+form("draw", "l-what", text => press({what: "lamp", do: "draw", text}));
+form("set", "a-say", text => press({what: "alarm", say: text}));
+const flip = (button, act) => button.onclick = () => { const on = button.getAttribute("aria-checked") !== "true"; check(button, on); act(on); };
+flip($("aloud"), () => {});
+flip($("l-on"), on => press({what: "lamp", do: on ? "on" : "off"}));
+flip($("l-follow"), on => press({what: "lamp", do: "follow", text: on ? "5" : "0"}));
+$("mic").onclick = () => press({what: "mic", on: !!(now && now.muted)});
+$("a-stop").onclick = () => press({what: "alarm", say: "стоп"});
+$("p-go").onclick = () => press({what: "player", do: now && now.player && now.player.playing ? "pause" : "resume"}, true);
+for (const key of document.querySelectorAll("#p-keys [data-do]")) key.onclick = () => press({what: "player", do: key.dataset.do, seconds: 30});
+for (const key of document.querySelectorAll("[data-vac]")) key.onclick = () => press({what: "vacuum", do: key.dataset.vac});
+for (const [id, label, act] of [["volume", "v-now", value => ({what: "volume", percent: value})], ["bright", "b-now", value => ({what: "lamp", do: "brightness", text: `${value}`})]]) {
+  const input = $(id);
+  input.oninput = () => { held[id] = true; paintSlide(input, $(label)); };
+  input.onchange = async () => { await press(act(+input.value), true); held[id] = false; };
+}
+look(); setInterval(look, 2500); fetchFrame(); requestAnimationFrame(drawLamp);
+document.addEventListener("visibilitychange", look);
+</script>
+</body>
+</html>

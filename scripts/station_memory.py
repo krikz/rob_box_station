@@ -114,7 +114,7 @@ class Memory:
             f"<li><span>{html.escape(fact['fact'])} <small>{date.fromtimestamp(fact['updated_at']):%d.%m.%Y}</small>"
             f'</span> <button name="drop" value="{fact["id"]}">Забыть</button></li>' for fact in self.facts())
         listed = f'<form method="post"><ul>{rows}</ul></form>' if rows else "<p>Пока ничего не просили.</p>"
-        return f"""<h1>Память дома</h1><p><a href="/">← настройки</a></p>{note}
+        return f"""<h1>Память дома</h1><p><a href="/">← к Игорьку</a></p>{note}
 <p>Что колонку просили запомнить. Это она держит в голове в каждом разговоре.</p>
 {listed}<form method="post"><label>Запомнить <small>то же, что вслух: «Игорёк, запомни…»</small>
 <input name="say" maxlength="{FACT_CHARS}" autocomplete="off"></label><button type="submit">Запомнить</button></form>"""

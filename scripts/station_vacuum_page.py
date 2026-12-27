@@ -102,7 +102,7 @@ class VacuumPage:
 
     def body(self) -> str:
         note = f'<p class="note">{html.escape(self._note)}</p>' if self._note else ""
-        return f"""<h1>Пылесос</h1><p><a href="/">← настройки</a></p>{note}{self._middle()}"""
+        return f"""<h1>Пылесос</h1><p><a href="/">← к Игорьку</a></p>{note}{self._middle()}"""
 
     def _middle(self) -> str:
         known, ticket = self._vacuum.about(), self._ticket

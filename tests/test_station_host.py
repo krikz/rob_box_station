@@ -1564,3 +1564,79 @@ def test_no_wifi_and_wifi_without_the_internet_are_told_apart(monkeypatch, ip, o
     monkeypatch.setattr(sh.station_net, "online", lambda: online)
     assert sh.net_trouble() == trouble
     assert not trouble or len(sh.station_offline.PHRASES[trouble]) > 1
+
+
+@pytest.mark.parametrize("aloud", [False, True])
+def test_letter_is_answered_with_letters(monkeypatch, aloud):
+    """На письмо со страницы ответ — текстом, а вслух — только если просили. Песню не прочитать: она звучит всегда."""
+    told, notes = [], []
+
+    class _Voice:
+        proc, hushed, cut = None, False, False
+
+        async def say(self, line, mic, on_sound, voice):
+            on_sound()
+            told.append(line)
+            return 0.5
+
+        async def play_render(self, render, mic, on_sound):
+            told.append("песня")
+
+    monkeypatch.setattr(sh, "log", lambda line: None)
+    monkeypatch.setattr(sh, "play_click", lambda: told.append("щелчок"))
+    stand = types.SimpleNamespace(ports=types.SimpleNamespace(stage=lambda *_: None),
+                                  session=types.SimpleNamespace(snapshot=types.SimpleNamespace(
+                                      voice=types.SimpleNamespace(applied=""))),
+                                  speech=types.SimpleNamespace(say=lambda *_: None))
+
+    async def answer() -> list:
+        live = sh.LiveOut(stand, _Voice(), None)
+        monkeypatch.setattr(live.offline, "pcm", lambda key: None)
+        live.page = types.SimpleNamespace(note=notes.append)
+        with live.letter(aloud) as lines:
+            stand.ports.stage(1, 1, "addressed", "started")
+            live.say_offline("thinking")
+            stand.speech.say(1, 1, "Киты поют.", None)
+            live.tone("ok") if not aloud else None
+            await live.trouble("llm_fail")
+            live.hold("«Калинка»", object.__new__(sh.station_song.Render))
+            await live.drain()
+        live.later("Готово: кит.")
+        live.speak("Дальше вслух.")
+        await live.drain()
+        live.earcon()  # позвали голосом — и рассказывать снова вслух
+        live.later("Готово: слон.")
+        await live.drain()
+        live.close()
+        return lines
+
+    lines = asyncio.run(answer())
+    assert lines[0] == "Киты поют." and lines[1] in sh.station_offline.PHRASES["llm_fail"] and len(lines) == 2
+    words = [line for line in told if line not in sh.station_offline.PHRASES["thinking"]]
+    assert words == [*(lines if aloud else []), "песня", "Дальше вслух.", "щелчок", "Готово: слон."]
+    assert notes == ["Готово: кит."]
+
+
+def test_volume_outlives_the_restart(monkeypatch, tmp_path):
+    """До 28.12 громкость после каждого перезапуска возвращалась к той, что на странице, — ночью и во весь голос."""
+    levels = []
+    monkeypatch.setattr(sh, "log", lambda line: None)
+    monkeypatch.setattr(sh, "SETTINGS", tmp_path / "settings.json")
+    monkeypatch.setitem(sh.STATION_STATE, "volume", 230)
+    monkeypatch.setenv("RBX_VOLUME_NOW", "230")
+    monkeypatch.setattr(sh.subprocess, "run", lambda command, **given: levels.append(command[-1]))
+    assert sh.set_volume(sh.volume_at(50)) == 157 == sh.STATION_STATE["volume"] and levels == ["157"]
+    assert sh.volume_percent(157) == 50 and sh.set_volume(999) == sh.VOL_MAX
+    assert '"RBX_VOLUME_NOW": "255"' in (tmp_path / "settings.json").read_text(encoding="utf-8")
+    monkeypatch.setattr(sh, "SETTINGS", tmp_path / "нет" / "settings.json")
+    assert sh.set_volume(100) == 100  # записать некуда — громкость всё равно меняется
+
+
+def test_microphone_is_put_out_silently_from_the_page():
+    said, mic = [], types.SimpleNamespace(user_muted=False, flush=lambda: None)
+    live = types.SimpleNamespace(busy=lambda: False, say_offline=said.append)
+    buttons = sh.Buttons(mic, types.SimpleNamespace(idle=lambda: None), live)
+    buttons.mute(True)
+    assert mic.user_muted and sh.STATION_STATE["mic_muted"] and not said
+    buttons.on_key(sh.KEY_MUTE)
+    assert not mic.user_muted and not sh.STATION_STATE["mic_muted"] and said == ["mic_on"]

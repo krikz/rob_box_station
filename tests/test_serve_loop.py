@@ -8,6 +8,7 @@
 
 import array
 import asyncio
+import contextlib
 import queue
 import sys
 import time
@@ -115,9 +116,17 @@ class _Live:
         self.said: list = []
         self.unsaid = station_unsaid.Unsaid()
         self.tells = ""  # что звучит, когда прервут
+        self.letters: list = []  # отвечать ли на письма вслух
+        self.lines: list = []  # что ответили на письмо
 
     def begin(self, t1: float) -> None:
         self.begun.append(t1)
+
+    @contextlib.contextmanager
+    def letter(self, aloud: bool):
+        self.letters.append(aloud)
+        self.lines = []
+        yield self.lines
 
     def asking(self) -> bool:
         return self.alarms.asking()
@@ -894,3 +903,28 @@ def test_delay_is_counted_from_the_end_of_speech(room):
     _serve(room)
 
     assert room.live.begun == [pytest.approx(end + sh.END_SILENCE_S, abs=0.1) for end in ends]
+
+
+def test_letter_from_the_page_is_answered_between_the_words(room):
+    """Написали на странице: ждать, пока в комнате кто-нибудь заговорит, незачем. Сказанное тем временем не теряется."""
+    answers = []
+
+    async def write(text: str, aloud: bool) -> None:
+        answers.append(await room.live.page.say(text, aloud))
+
+    def send() -> None:
+        for text, aloud in (("расскажи про китов", False), ("а про слонов", True)):
+            asyncio.ensure_future(write(text, aloud))
+        room.mic.record(0.5, QUIET)
+        room.mic.phrase(1.5)
+
+    room.recognise = [("Хорошая погода", _nothing), ("Игорёк, спасибо", _nothing)]
+    room.turn = [(NOT_TO_US, send), (["Киты поют."], lambda: room.live.lines.append("Киты поют.")),
+                 ([], _nothing), (["Пожалуйста."], _nothing)]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.5)
+
+    _serve(room)
+
+    assert room.heard == ["Хорошая погода", "Игорёк, расскажи про китов", "Игорёк, а про слонов", "Игорёк, спасибо"]
+    assert room.live.letters == [False, True] and answers == ["Киты поют.", "Готово."]
