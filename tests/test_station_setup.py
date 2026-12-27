@@ -746,7 +746,8 @@ class _Wpa:
         return nid
 
     def _set_network(self, nid, name, value):
-        self.nets[nid][name] = bytes.fromhex(value).decode("utf-8") if name == "ssid" else value.strip('"')
+        coded = name == "ssid" and not value.startswith('"')
+        self.nets[nid][name] = bytes.fromhex(value).decode("utf-8") if coded else value.strip('"')
 
     def _select_network(self, nid):
         for other, net in self.nets.items():
@@ -760,7 +761,12 @@ class _Wpa:
         del self.nets[nid]
 
     def _save_config(self):
+        """Имя не из латиницы в файле — тоже кодом, а у сети, которую подправила Алиса, — точка доступа."""
         self.kept = self.names()
+        ss.WPA_CONF.write_text("ctrl_interface=/var/run/wpa_supplicant\nupdate_config=1\n" + "".join(
+            "\nnetwork={\n\tssid=" + (f'"{net["ssid"]}"' if net["ssid"].isascii() else net["ssid"].encode().hex())
+            + f'\n\tbssid=a6:de:35:f5:9b:e8\n\tpsk="{net["psk"]}"\n\tpriority={net["priority"]}\n}}\n'
+            for net in self.nets.values()), encoding="utf-8")
 
     def _scan_results(self):
         return "\n".join(["bssid / frequency / signal level / flags / ssid",
@@ -775,8 +781,11 @@ class _Wpa:
 
 
 @pytest.fixture
-def air(monkeypatch):
+def air(monkeypatch, tmp_path):
     """Эфир: ``air(рядом, записано)`` — ``_Wpa`` вместо ``wpa_cli``, время в нём своё."""
+    monkeypatch.setattr(ss, "WPA_CONF", tmp_path / "wpa_supplicant.conf")
+    monkeypatch.setattr(ss, "NETWORKS", tmp_path / "networks.conf")
+
     def make(around: dict, saved: dict) -> _Wpa:
         wpa = _Wpa(around, saved)
         monkeypatch.setattr(ss, "wpa", wpa)
@@ -818,6 +827,47 @@ def test_network_of_the_new_place_is_written_down_at_home(air):
     assert wpa.kept == ["ROS2", "Дача"] and ss.wpa_status(wpa._status())["ssid"] == "ROS2"
     wpa.around = {"Дача": "secret123"}
     assert ss.wpa_status(wpa._status())["ssid"] == "Дача"
+
+
+def _started(wpa: _Wpa, wiped: tuple = ()) -> list:
+    """Включили в розетку: родная Алиса стёрла сети, которых не услышала, и её заглушили. Ответ — журнал."""
+    log: list = []
+    wpa.nets = {nid: net for nid, net in wpa.nets.items() if net["ssid"] not in wiped}
+    wpa._save_config()
+    asyncio.run(ss.bring_networks_back(log.append))
+    return log
+
+
+def test_networks_wiped_at_the_start_come_back(air):
+    """27.12: Алиса при каждом включении удаляла сети, которых не слышит, и новое место приходилось вписывать снова."""
+    wpa = air({"Дача": "secret123"}, {"ROS2": "password1"})
+    assert _started(wpa) == [] and _join("Дача", "secret123")[0] == ss.JOINED
+    log = _started(wpa, wiped=("Дача", "ROS2"))
+    assert len(log) == 1 and log[0].endswith("стёрла Алиса: 2")
+    assert ss.wpa_status(wpa._status())["ssid"] == "Дача" and wpa.kept == ["ROS2", "Дача"]
+    assert [(net["psk"], net["priority"], net.get("bssid")) for net in wpa.nets.values()] == [
+        ("password1", "0", None), ("secret123", "1", None)]  # всё как было, но без привязки к точке доступа
+    assert _started(wpa) == [] and len(wpa.nets) == 2
+
+
+def test_forgotten_network_does_not_come_back(air):
+    wpa = air({"Кафе": "secret123"}, {"ROS2": "password1"})
+    assert _join("Кафе", "wrong-one")[0] == ss.REFUSED
+    assert _started(wpa) == [] and wpa.names() == ["ROS2"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="права как в Linux")
+def test_copy_of_the_networks_is_for_the_owner_only(air):
+    _started(air({}, {"ROS2": "password1"}))
+    assert ss.NETWORKS.stat().st_mode & 0o777 == 0o600 and "password1" in ss.NETWORKS.read_text(encoding="utf-8")
+
+
+def test_nothing_to_remember_is_not_a_crash(air):
+    log: list = []
+    air({}, {})
+    asyncio.run(ss.bring_networks_back(log.append))
+    ss.remember_networks(log.append)
+    assert len(log) == 1 and not ss.NETWORKS.exists()
 
 
 def test_page_tells_how_the_change_of_the_network_went(tmp_path, air):

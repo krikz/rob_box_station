@@ -2070,6 +2070,21 @@ def ring_volume(ringing: bool) -> None:
         subprocess.run(["amixer", "-q", "sset", "Master", str(RING_VOLUME if ringing else volume)], check=False)
 
 
+#: Ночь по часам колонки; столько после включения в розетку человек ждёт, что она отзовётся, с; отметка в окружении:
+#: перезапуск просил человек (:func:`start_anew`).
+NIGHT, PLUGGED_S, AWAITED = (22, 8), 300.0, "RBX_AWAITED"
+
+
+def nobody_waits(uptime: Path = Path("/proc/uptime")) -> bool:
+    """Ночью поднялась сама — после сбоя или по сети, а не из розетки и не по просьбе: голос только разбудит."""
+    if os.environ.pop(AWAITED, "") or NIGHT[1] <= time.localtime().tm_hour < NIGHT[0]:
+        return False
+    try:
+        return float(uptime.read_text(encoding="utf-8").split()[0]) > PLUGGED_S
+    except (OSError, ValueError):
+        return False
+
+
 def announce_start(live: "LiveOut", version: str) -> None:
     """Голосом сказать, что колонка поднялась (#15: «когда стартуешь, ничего не говоришь, непонятно, запустился ли»).
 
@@ -2081,7 +2096,9 @@ def announce_start(live: "LiveOut", version: str) -> None:
         before = mark.read_text(encoding="utf-8").strip()
     except OSError:
         before = ""
-    if before and version and before != version:
+    if nobody_waits():
+        log("🔊 ночь — о запуске молчу")
+    elif before and version and before != version:
         live.speak(f"Обновился до версии {version}. Слушаю.")
     else:
         live.say_offline("started")
@@ -2203,6 +2220,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     asyncio.ensure_future(deaf_watchdog(mic, live, lambda: bool(hfp and hfp.in_call)))
     asyncio.ensure_future(log_keeper(setup.LOG_PATH))  # лог в /tmp (ОЗУ) не растёт без предела
     if os.environ.get("RBX_NET_GUARD", "1") != "0":  # у пробы рядом с рабочей колонкой сторож не нужен
+        await setup.bring_networks_back(log)
         threading.Thread(target=guard.run, daemon=True).start()
     fifo = open_mic_fifo()  # None, пока нет явного RBX_MIC_FIFO: живой хост не меняется (#5027)
     announce_start(live, version)
@@ -3043,9 +3061,6 @@ async def serve_setup_only() -> None:
     for name, value in (("RBX_WAKE", ",".join(WAKE_WORDS)), ("RBX_VOLUME", VOLUME), ("RBX_LED", str(LED_BRIGHT))):
         os.environ.setdefault(name, value)  # форма показывает то, что сейчас в силе
 
-    def restart_self_soft() -> None:
-        os.execv(sys.executable, [sys.executable, "-X", "utf8", "-u", SELF] + sys.argv[1:])
-
     def on_saved(new: dict, keys: list) -> bool:
         os.environ.update(new)
         set_timezone()
@@ -3053,7 +3068,7 @@ async def serve_setup_only() -> None:
         subprocess.run(["amixer", "-q", "sset", "Master", str(volume)], check=False)
         if keys:  # ключи читает только новый процесс
             log("⚙ ключи сохранены — перезапуск")
-            loop.call_later(1.0, restart_self_soft)
+            loop.call_later(1.0, start_anew)
         return bool(keys)
 
     try:
@@ -3075,6 +3090,12 @@ def station_prompts(setup):
 SELF = str(Path(__file__).resolve())
 
 
+def start_anew() -> None:
+    """Этот же процесс — с начала. Просил человек: он ждёт, что колонка отзовётся, хоть бы и ночью."""
+    os.environ[AWAITED] = "1"
+    os.execv(sys.executable, [sys.executable, "-X", "utf8", "-u", SELF] + sys.argv[1:])
+
+
 def restart_self(mic: Mic, why: str = "сменились ключи", announce: bool = True) -> None:
     """Перезапуск хоста тем же процессом (init-цикл не считает это падением): новые ключи, промпт, версия.
 
@@ -3084,7 +3105,7 @@ def restart_self(mic: Mic, why: str = "сменились ключи", announce:
     pcm = station_offline.OfflinePhrases(OFFLINE_DIR, log).pcm("restarting") if announce else None
     if pcm:
         subprocess.run(aplay_cmd(), input=pcm, check=False, timeout=15)
-    os.execv(sys.executable, [sys.executable, "-X", "utf8", "-u", SELF] + sys.argv[1:])
+    start_anew()
 
 
 def main() -> int:

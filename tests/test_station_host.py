@@ -1403,6 +1403,24 @@ def test_name_of_the_network_in_russian(monkeypatch):
     assert sh.wifi_now() == {"ssid": "Дом", "ip": "10.1.1.13"}
 
 
+@pytest.mark.parametrize("hour, uptime, awaited, said", [
+    (12, 9000.0, "", ["Обновился до версии v2. Слушаю."]), (23, 9000.0, "", []), (3, 9000.0, "", []),
+    (3, 90.0, "", ["Обновился до версии v2. Слушаю."]),  # включили в розетку
+    (3, 9000.0, "1", ["Обновился до версии v2. Слушаю."])])  # «обновись» сказали ночью
+def test_nobody_is_woken_by_a_start_nobody_asked_for(monkeypatch, tmp_path, hour, uptime, awaited, said):
+    spoken, clock = [], tmp_path / "uptime"
+    clock.write_text(f"{uptime} 1.0\n", encoding="utf-8")
+    (tmp_path / "announced_version").write_text("v1", encoding="utf-8")
+    monkeypatch.setattr(sh, "BASE", tmp_path)
+    monkeypatch.setattr(sh, "log", lambda line: None)
+    monkeypatch.setattr(sh.nobody_waits, "__defaults__", (clock,))
+    monkeypatch.setattr(sh.time, "localtime", lambda: types.SimpleNamespace(tm_hour=hour))
+    monkeypatch.setenv(sh.AWAITED, awaited)
+    sh.announce_start(types.SimpleNamespace(begin=lambda t1: None, speak=spoken.append), "v2")
+    assert spoken == said and (tmp_path / "announced_version").read_text(encoding="utf-8") == "v2"
+    assert sh.AWAITED not in os.environ  # следующий запуск — уже не по этой просьбе
+
+
 @pytest.mark.parametrize("ip, online, trouble", [
     ("", True, "no_net"), ("10.1.1.13", False, "no_internet"), ("10.1.1.13", True, "")])
 def test_no_wifi_and_wifi_without_the_internet_are_told_apart(monkeypatch, ip, online, trouble):

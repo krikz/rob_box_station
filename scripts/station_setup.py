@@ -187,6 +187,7 @@ async def connect_wifi(ssid: str, password: str, log: Callable[[str], None]) -> 
     for useless in [nid] if near and not ip else before:
         await wpa("remove_network", useless)
     await wpa("save_config")
+    remember_networks(log)
     if ip:
         log(f"📶 в сети «{ssid}», IP {ip}, сохранено")
         return JOINED, ip
@@ -194,6 +195,54 @@ async def connect_wifi(ssid: str, password: str, log: Callable[[str], None]) -> 
     log(f"📶 «{ssid}» не подключилась за {WIFI_WAIT_S:.0f} с, возвращаюсь в прежнюю; "
         + ("сеть рядом есть — забываю её" if near else "рядом её нет — запомнила на будущее"))
     return (REFUSED if near else LATER), ""
+
+
+#: Сети, которые записал человек, — своя копия. Сам файл правит и родная Алиса: те двадцать секунд, что она живёт
+#: после каждого включения, она удаляет из него сети, которых не слышит (27.12, её журнал: «Removing network from
+#: configured (bssid is not found in scan)»), — и колонка забывала сеть, в которой только что работала.
+WPA_CONF, NETWORKS = Path("/data/wpa_supplicant.conf"), Path("/data/opt/rbx/networks.conf")
+
+
+def networks_in(conf: Path) -> Dict[str, List[str]]:
+    """Имя сети → строки её записи, кроме точки доступа (``bssid``): к ней сеть привязывает Алиса."""
+    try:
+        text = conf.read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    found = {}
+    for record in re.findall(r"^network=\{\n(.*?)^\}", text, re.S | re.M):
+        lines = [line.strip() for line in record.splitlines()]
+        name = next((line for line in lines if line.startswith("ssid=")), "")
+        found[name] = [line for line in lines if "=" in line and not line.startswith("bssid")]
+    return found
+
+
+def remember_networks(log: Callable[[str], None]) -> None:
+    """Обновить копию — после каждого ``save_config``. Внутри пароли: читать её может только хозяин файла."""
+    spare = NETWORKS.with_suffix(".tmp")
+    try:
+        kept = WPA_CONF.read_bytes()
+        with open(os.open(spare, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as copy:
+            copy.write(kept)
+        spare.replace(NETWORKS)
+    except OSError as exc:
+        log(f"📶 сети не запомнила: {type(exc).__name__}: {exc}")
+
+
+async def bring_networks_back(log: Callable[[str], None]) -> None:
+    """Вернуть сети, которые при включении стёрла Алиса. Звать, когда её уже заглушили."""
+    kept, now = networks_in(NETWORKS), networks_in(WPA_CONF)
+    lost = [lines for name, lines in kept.items() if name not in now]
+    for lines in lost:
+        nid = await wpa("add_network")
+        for line in lines:
+            await wpa("set_network", nid, *line.split("=", 1))
+        await wpa("enable_network", nid)
+    if lost:
+        await wpa("save_config")
+        log(f"📶 вернула сети, которые при включении стёрла Алиса: {len(lost)}")
+    if lost or kept.keys() != now.keys():
+        remember_networks(log)
 
 
 # ---------------------------------------------------------------- Авторизация кнопкой

@@ -13,7 +13,7 @@ import time
 from typing import Callable, NamedTuple
 
 import station_net
-from station_setup import WIFI_BUSY, scan_ssids, wpa_name
+from station_setup import WIFI_BUSY, remember_networks, scan_ssids, wpa_name
 
 #: Как часто проверяем; столько без связи подряд — обрыв: у домашней сети бывают заминки и короче. Столько ждём толку от
 #: шага, и через столько пробуем всё сначала, если не помогло ничего.
@@ -125,6 +125,7 @@ class Guard:
             self._do(f"{WPA} enable_network all")
             if found:
                 self._do(f"{WPA} save_config")
+                remember_networks(self._log)
                 self._log("🌐 интернет вернулся, помогло: перейти в другую знакомую сеть")
                 return True
             self._log("🌐 в другой знакомой сети его тоже нет")
