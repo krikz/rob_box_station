@@ -27,6 +27,7 @@ class _Cloud:
 
     def __init__(self, homes: dict, polls=()) -> None:
         self.homes, self.polls, self.asked, self.down = homes, list(polls), [], set()
+        self.maps: dict = {}  # имя файла → карта
         self.login = {"loginUrl": "https://account.example/login", "qr": "https://account.example/qr.png",
                       "lp": "https://lp.example/wait", "timeout": 300}
 
@@ -44,6 +45,8 @@ class _Cloud:
             return "&&&START&&&" + json.dumps(step)
         if url == "https://sts.example/ok":
             return "ok"
+        if where.netloc == "files.example":
+            return self.maps[where.path[1:]]
         return self._api(where, headers)
 
     def _api(self, where, headers: dict) -> str:
@@ -64,6 +67,9 @@ class _Cloud:
             return {"homelist": [{"id": home} for home in homes if not home.startswith("9")]}
         if path.endswith("/get_device_cnt"):  # дом, которым делятся: чужой хозяин
             return {"share": {"share_family": [{"home_id": home, "home_owner": 7} for home in homes if home[0] == "9"]}}
+        if path.endswith("/get_interim_file_url"):
+            name = question["obj_name"]
+            return {"url": f"https://files.example/{name}"} if name in self.maps else {}
         assert question["home_owner"] == (7 if str(question["home_id"])[0] == "9" else 42)
         return {"device_info": homes[str(question["home_id"])] or None}
 
@@ -136,3 +142,18 @@ def test_silent_cloud_is_not_an_empty_home():
     account, cloud.down = _account(cloud), set(SERVERS)
     with pytest.raises(XiaomiError):
         account.vacuums()
+
+
+@pytest.mark.parametrize("home, owner", [("1", 42), ("9", 7)])
+def test_the_plan_lies_with_the_owner_of_the_home(home, owner):
+    """Пылесосом поделились — карта всё равно у хозяина дома."""
+    cloud = _Cloud({"ru": {home: [VACUUM]}})
+    cloud.maps[f"{owner}/439041101/0"] = " eJzT0yMAAGTvBe8= \n"
+    account = _account(cloud)
+    with pytest.raises(XiaomiError):
+        account.plan(439041101)  # устройств ещё не спрашивали
+    account.vacuums()
+    assert account.plan(439041101) == b"eJzT0yMAAGTvBe8="
+    cloud.maps.clear()
+    with pytest.raises(XiaomiError):
+        account.plan(439041101)
