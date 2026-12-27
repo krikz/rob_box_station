@@ -24,6 +24,7 @@ import itertools
 import json
 import os
 import queue
+import random
 import re
 import subprocess
 import sys
@@ -87,6 +88,7 @@ import station_song  # noqa: E402  (пение CHIMERA — тоже без се�
 import station_stand  # noqa: E402  (разговор на ядре: память, тулы, речь)
 import station_stt  # noqa: E402  (STT: MiniMax → Яндекс, хедж)
 import station_tts  # noqa: E402  (голос: MiniMax, а молчит — Яндекс)
+import station_whisper  # noqa: E402  (шёпот)
 from station_words import quoted  # noqa: E402
 
 RATE = 16000
@@ -613,6 +615,8 @@ class Voice:
 
     #: Песня или речь CHIMERA, которая считается или звучит: глушит её та же кнопка, что и речь.
     render: "station_song.Render | None" = None
+    #: Этот ответ просили шёпотом («расскажи сказку шёпотом»).
+    hushed = False
 
     def __init__(self) -> None:
         from rob_box_llm.providers.minimax_tts import MiniMaxTTSProvider  # noqa: PLC0415
@@ -634,10 +638,24 @@ class Voice:
         """Клиенты и адреса распознавания и голоса — открыть соединения заранее (``station_net.Ready``)."""
         return [*self.stt.lines(), (self.tts._client, f"{self.tts._base_url}/v1/t2a_v2")]  # noqa: SLF001
 
-    @staticmethod
-    def manner() -> dict:
-        """Темп и тон ответа — как просили («говори медленнее»)."""
-        return {"speed": station_tts.SPEED.now(), "pitch": int(station_tts.PITCH.now())}
+    def whispers(self) -> bool:
+        return self.hushed or station_whisper.on()
+
+    def manner(self, voice: str | None) -> dict:
+        """Чьим голосом и как звучит ответ: темп и тон — как просили («говори медленнее»), а шёпотом — ещё и голосом,
+        который это умеет."""
+        manner = {"voice": voice, "speed": station_tts.SPEED.now(), "pitch": int(station_tts.PITCH.now())}
+        if not self.whispers():
+            return manner
+        from rob_box_dialog_host import tts_voice_registry as voices  # noqa: PLC0415
+
+        provider = voices.ROBOT_DEFAULT_PROVIDER
+        whose = voices.gender_of(provider, voice or voices.default_voice_for(provider))
+        return {**manner, **station_whisper.manner(whose)}
+
+    def softly(self, pcm: bytes) -> bytes:
+        """Готовая фраза — вслух, а пока колонка шепчет, тише."""
+        return audioop.mul(pcm, 2, station_whisper.HUSHED_GAIN) if self.whispers() else pcm
 
     async def synth_pcm(self, text: str, voice: str | None = None) -> bytes:
         """Синтез целиком в PCM 24 кГц (офлайн-фразы заранее, обычным темпом: просьба о нём — ненадолго)."""
@@ -734,7 +752,8 @@ class Voice:
 
     async def _say_whole(self, text: str, on_sound, voice: str | None = None) -> float:
         t0 = time.time()
-        pcm = await self.tts.synthesize_bytes(text, voice, format=TTS_FORMAT, **self.manner())
+        manner = self.manner(voice)
+        pcm = await self.tts.synthesize_bytes(text, manner.pop("voice"), format=TTS_FORMAT, **manner)
         synth = time.time() - t0
         if self.cut:
             return synth
@@ -753,7 +772,7 @@ class Voice:
         first = 0.0
         proc: subprocess.Popen | None = None
         pending = b""
-        settings = TTSSettings(format=TTSFormat.PCM, sample_rate=TTS_RATE, voice=voice, **self.manner())
+        settings = TTSSettings(format=TTSFormat.PCM, sample_rate=TTS_RATE, **self.manner(voice))
 
         def start(rate: int) -> subprocess.Popen:
             nonlocal first
@@ -766,7 +785,8 @@ class Voice:
         rate = TTS_RATE
         voices = [("MiniMax", lambda: self.tts.stream(text, settings=settings))]
         if self.spare:
-            voices.append(("Яндекс", lambda: self.spare.stream(text)))
+            gain = station_whisper.HUSHED_GAIN if self.whispers() else 1.0
+            voices.append(("Яндекс", lambda: self.spare.stream(text, gain)))
         try:
             async for chunk in self.voices.speech(voices):
                 if chunk.finish_reason == "error":
@@ -1025,7 +1045,8 @@ def device_facts(offered=()) -> str:
             "тринадцать»).\n"
             "- Your code (not you) handles these phrases; if asked, tell the person the exact words: «Игорёк, проверь "
             "обновление» (tells what is new), «Игорёк, обновись» (installs it), «Игорёк, включи блютуз» (music from a "
-            "phone).\n"
+            "phone), «Игорёк, говори шёпотом» (you really whisper, until morning or «говори нормально»), «расскажи "
+            "сказку шёпотом» (this answer only).\n"
             + (HUSH_FACT if hears else BUTTON_FACT) + known + report + phone + not_here + alarms + lamp + listening
             + singing + JOKE_RULES)
 
@@ -1197,6 +1218,8 @@ def install_station_tools(stand) -> None:
             old, new = which.now(), which.moved(ways[action])
             if new != old:
                 save_setting(which.name, f"{new:g}")
+            if action == "normal" and station_whisper.on():  # «говори нормально» — и не шёпотом
+                save_setting(station_whisper.SETTING, "")
             edge = {"reason": "at_limit"} if new == old and ways[action] else {}
             return True, {"status": "done", "action": action, "old": old, "new": new, **edge}
         return handler
@@ -1744,6 +1767,11 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
     rest = without_wake(text)
     if rest is None:
         return False
+    if station_whisper.asked(rest) in ("on", "off"):
+        live.earcon()
+        live.whisper(station_whisper.asked(rest) == "on")
+        await live.drain()
+        return True
     alarms, light = getattr(live, "alarms", None), getattr(live, "light", None)
     bell = alarms.asked(rest) if alarms else None
     wish = light.asked(rest) if light else None  # лампа слышит всё: заговорили о другом — «выключи» уже не о ней
@@ -2249,7 +2277,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 tries = kws.promote_misses(now=t1)
                 if tries:
                     log(f"🔑 вейк с {tries + 1}-й попытки: до этого {tries} фраз(ы) без имени — в kws_real/miss")
-            text = buttons.address(text)
+            text = live.hush(buttons.address(text))
             if await safe_code_command(answer_to_bell(live, text), live, updater, reporter, bt, mic, hfp):
                 mic.flush()
                 continue
@@ -2409,7 +2437,7 @@ class LiveOut:
                     if key == "tone":
                         await self._voice.play_pcm(station_offline.tone(line), self._mic, mark)
                     elif cached:  # заранее синтезированная — сразу, без сети
-                        await self._voice.play_pcm(cached, self._mic, mark)
+                        await self._voice.play_pcm(self._voice.softly(cached), self._mic, mark)
                         log(f"🔊 офлайн «{key}», от конца фразы до звука {self._gap(started)} с: «{line}»")
                     else:
                         synth = await self._voice.say(line, self._mic, on_sound=mark, voice=voice_id)
@@ -2455,6 +2483,17 @@ class LiveOut:
         if self._held is not None:
             self._queue.put_nowait(self._held)
             self._held = None
+
+    def hush(self, text: str) -> str:
+        """«Расскажи сказку шёпотом»: ответ — шёпотом, а просьба дальше идёт без этого слова."""
+        self._voice.hushed = station_whisper.asked(without_wake(text) or "") == "once"
+        return station_whisper.bare(text) if self._voice.hushed else text
+
+    def whisper(self, on: bool) -> None:
+        """Шептать до утра — или снова говорить вслух."""
+        self._voice.hushed = False
+        save_setting(station_whisper.SETTING, f"{station_whisper.morning(time.time()):.0f}" if on else "")
+        self.speak(random.choice(station_whisper.STARTED if on else station_whisper.ENDED))
 
     def speak(self, text: str, key: str = "") -> None:
         """Фраза кода (не хода модели) — в ту же очередь динамика; ``key`` — офлайн-фраза, если она уже есть."""
@@ -2517,6 +2556,7 @@ class LiveOut:
     async def drain(self) -> None:
         self._queue_held()
         await self._queue.join()
+        self._voice.hushed = False
         # Ход без реплики (адресовано, но `said` пуст) ничего не кладёт в очередь — `_play` не проснётся,
         # и кольцо останется в «думаю» навсегда (08.11: «Игорёк, задумался» — think висел 3 минуты).
         if self._ring and self._queue.empty() and self._ring.state != "error":

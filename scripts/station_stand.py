@@ -35,6 +35,8 @@ SPEECH_CPS = 14.0
 PARTS_OF_DAY = ("ночь", "утро", "день", "вечер")
 #: Нерусский голос читает по-русски, но слышно, что нерусский.
 ACCENT = " (с акцентом)"
+#: Англичанка, которая шепчет по-русски с акцентом: колонка шепчет сама (``station_whisper``).
+ENGLISH_WHISPER = "English_Whispering_girl"
 #: Тулы речи, которых у колонки нет: движок голоса один, а длину фразы считать незачем. Голоса названы в ``set_voice``.
 NO_SUCH_TOOLS = ("set_tts_provider", "list_tts_voices", "estimate_tts_duration", "say", "say_aloud")
 
@@ -75,7 +77,7 @@ def voices() -> dict:
 
     return {voice["voice_id"]: voice["display_name"] + ("" if voice["language"].startswith("ru") else ACCENT)
             for voice in registry.voices_info_for(registry.ROBOT_DEFAULT_PROVIDER)
-            if "legacy" not in voice["display_name"]}
+            if "legacy" not in voice["display_name"] and voice["voice_id"] != ENGLISH_WHISPER}
 
 
 def keep_facts(path: Path) -> int:

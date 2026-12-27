@@ -114,6 +114,9 @@ class _Live:
     def begin(self, t1: float) -> None:
         self.begun.append(t1)
 
+    def hush(self, text: str) -> str:
+        return text
+
     def busy(self) -> bool:
         return False
 
