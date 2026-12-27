@@ -184,6 +184,7 @@ web_search.WebSearch.find, os.environ["RBX_TZ"] = find, "SAMT-4"
 searched["answer"] = sh.web_search({"query": "погода завтра"})
 web_search.WebSearch.find, os.environ["RBX_TZ"] = plain_find, "MSK-3"
 sh.web_search = slow_search
+searched["pages"] = [page["title"] for page in sh.station_pages("голос кореи")]
 run, mixer = sh.subprocess.run, []
 sh.subprocess.run = lambda command, *rest, **given: (
     mixer.append(command[-1]) if command[0] == "amixer" else run(command, *rest, **given))
@@ -522,7 +523,8 @@ def test_model_is_told_what_day_it_is(contract):
 def test_weather_is_asked_for_the_home_place(contract):
     """Город — со страницы или по часовому поясу: поиск ядра берёт его из ``HOME_PLACE``."""
     assert contract["searched"] == {
-        "query": "погода завтра", "place": "Самара", "answer": [True, {"results": [], "note": "пусто"}]}
+        "query": "погода завтра", "place": "Самара", "answer": [True, {"results": [], "note": "пусто"}],
+        "pages": ["голос кореи"]}  # и страницы станций ищет он же
 
 
 def test_code_reads_the_forecast_before_the_model(contract):

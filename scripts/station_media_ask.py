@@ -38,7 +38,7 @@ _RULES = [(kind, re.compile(rf"{_START} {_ANY}{rule}")) for kind, rule in (
     (PODCAST, rf"{_FRESH}(?:{_SHOWS})(?: (?P<about>{_ABOUT}))?(?: (?P<what>.+))?"),
     (BOOK, r"(?:аудио ?)?книг[уи](?: (?P<about>про|о|об))?(?: (?P<what>.+))?"),
     (TALE, r"(?:аудио ?)?сказк[уи](?: (?P<about>про|о|об))?(?: (?P<what>.+))?"),
-    (RADIO, r"(?:радио ?станцию|радио)(?: (?P<what>.+))?"),
+    (RADIO, r"(?:(?:радио ?)?станцию|радио)(?: (?P<what>.+))?"),
     (RADIO, r"(?P<what>\S+(?: \S+)?) радио"),
     (RADIO, r"(?:(?P<what>\S+(?: \S+){0,2}) )?музыку(?: (?P<more>\S+(?: \S+)?))?"),
     (RADIO, r"(?P<what>\S+) песни"),

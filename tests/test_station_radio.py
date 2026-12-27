@@ -1,0 +1,238 @@
+"""Поиск станции, которой нет в комплекте: каталог, подсказка модели, интернет. Ответы серверов — настоящие,
+укороченные."""
+import io
+import json
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import station_media as media  # noqa: E402
+import station_radio as radio  # noqa: E402
+from station_media import Show  # noqa: E402
+
+VOK = {"name": "Voice of Korea 조선의 소리 방송", "url": "http://kp", "url_resolved": "https://kp/live.m3u8"}
+MP3 = b"\xff\xfb\x90\x00" * 100
+
+
+class _Net:
+    """Сеть: ``stations`` — каталог (имя, жанр, страна → ряды), ``pages`` — страницы и потоки по адресу."""
+
+    def __init__(self) -> None:
+        self.stations, self.pages, self.asked, self.down, self.slow = [], {}, [], (), ()
+        self.over, self.waited = threading.Event(), False
+
+    def rows(self, url: str, **query) -> list:
+        self.asked.append(query)
+        if any(url.startswith(f"https://{host}") for host in self.slow):
+            self.waited = not self.over.wait(20)
+        if any(url.startswith(f"https://{host}") for host in self.down):
+            raise media.Offline(url)
+        return [row for row in self.stations if all(
+            str(query[key]).lower() in str(row.get(key, "")).lower()
+            for key in ("name", "tag", "countrycode", "language") if key in query)]
+
+    def fetch(self, url, start=0, **given):
+        kind, body = self.pages.get(url, ("", None))
+        if body is None:
+            raise media.Offline(url)
+        answer = io.BytesIO(body if isinstance(body, bytes) else body.encode())
+        answer.headers = {"Content-Type": kind}
+        return answer
+
+
+@pytest.fixture
+def net(monkeypatch) -> _Net:
+    net = _Net()
+    monkeypatch.setattr(media, "_json", net.rows)
+    monkeypatch.setattr(media, "fetch", net.fetch)
+    monkeypatch.setattr(radio, "HURRY_S", 0.05)
+    yield net
+    net.over.set()
+
+
+def _row(name: str, link: str = "", **about) -> dict:
+    return {"name": name, "url": link or f"http://{abs(hash(name))}", "url_resolved": "", **about}
+
+
+def _titles(shows: list) -> list:
+    return [show.title for show in shows]
+
+
+# ------------------------------------------------------------------ каталог
+
+
+def test_station_by_its_name(net):
+    net.stations = [_row(" Эхо  online", "http://a", tag="news")]
+    assert radio.catalogue(["эхо"]) == [Show("radio", "Эхо online", "http://a")]
+
+
+def test_whole_name_goes_first_and_a_piece_of_a_word_is_not_a_name(net):
+    """«Вера» нашлась бы и в «Радио Севера»: каталог ищет по куску слова."""
+    net.stations = [_row("Радио Севера"), _row("Радио Вера Самара"), _row("Радио ВЕРА")]
+    assert _titles(radio.catalogue(["вера"])) == ["Радио ВЕРА", "Радио Вера Самара"]
+
+
+def test_words_of_the_name_in_another_order(net):
+    net.stations = [_row("Business Fm (Moscow)")]
+    assert _titles(radio.catalogue(["moscow business"])) == ["Business Fm (Moscow)"]
+
+
+def test_same_stream_under_two_names_is_one_station(net):
+    net.stations = [_row("Эхо", "http://a"), _row("Эхо Москвы", "http://a"), _row("Эхо 2", "http://b")]
+    assert [show.link for show in radio.catalogue(["эхо", "эхо москвы"])] == ["http://a", "http://b"]
+
+
+@pytest.mark.parametrize("down, slow, answers", [
+    (("de1",), (), True), ((), ("de1",), True), (("de1", "fi1"), (), True), (("de1", "de2", "fi1"), (), False)])
+def test_catalogue_that_is_silent_is_not_waited_for(net, down, slow, answers):
+    net.stations, net.down, net.slow = [_row("Эхо")], down, slow
+    if answers:
+        assert _titles(radio.catalogue(["эхо"])) == ["Эхо"] and not net.waited
+    else:
+        with pytest.raises(media.Offline):
+            radio.catalogue(["эхо"])
+
+
+# ------------------------------------------------------------------ подсказка модели
+
+
+@pytest.mark.parametrize("answer, hint", [
+    ('{"names": ["Voice of Korea", " "], "country": "kp", "language": "Korean", "tag": ""}',
+     radio.Hint(["Voice of Korea"], "KP", "korean", "")),
+    ('Вот:\n```json\n{"names": [], "tag": "Death Metal"}\n```', radio.Hint([], "", "", "death metal")),
+    ('{"names": "BBC", "country": "Korea"}', radio.Hint([])), ("не знаю", radio.Hint([])), ("[1]", radio.Hint([])),
+    ('{"names": null', radio.Hint([]))])
+def test_hint_is_read_and_nonsense_is_not_a_hint(answer, hint):
+    assert radio.hinted(answer) == hint
+
+
+def test_genre_in_the_name_goes_before_those_who_play_everything(net):
+    net.stations = [_row("Everything FM", tag="reggae", tags=",".join(["reggae"] * 40)),
+                    _row("Island Sound", tag="reggae", tags="reggae,ska"),
+                    _row("La Grosse Radio Reggae", tag="reggae", tags="reggae")]
+    found = radio.by_hint(radio.Hint([], tag="reggae"))
+    assert _titles(found) == ["La Grosse Radio Reggae", "Island Sound", "Everything FM"]
+    assert net.asked[-1]["tagExact"] == "true"
+
+
+def test_genre_of_a_country_and_then_either(net):
+    net.stations = [_row("Samba FM", tag="samba", countrycode="BR"),
+                    _row("Samba Berlin", tag="samba", countrycode="DE")]
+    assert _titles(radio.by_hint(radio.Hint([], "BR", "", "samba"))) == ["Samba FM"]
+    assert _titles(radio.by_hint(radio.Hint([], "JP", "", "samba"))) == ["Samba FM", "Samba Berlin"]
+    assert _titles(radio.by_hint(radio.Hint(["Samba Berlin"], "BR", "", "samba"))) == ["Samba Berlin"]
+
+
+# ------------------------------------------------------------------ поиск в интернете
+
+
+def test_links_to_the_air_on_a_page():
+    page = """<a href="https://x.ru/live.mp3">Слушать</a> <img src="https://x.ru/logo.png">
+        {"stream":"https:\\/\\/ice.x.ru:8443\\/live"} https://x.ru/podcast/12.mp3 http://1.2.3.4:8000/stream.
+        <script src="https://x.ru:8080/player.js"></script> https://x.ru/live.mp3 https://x.ru/a?x=1&amp;y=2.m3u8"""
+    assert radio.links_in(page) == ["https://x.ru/live.mp3", "https://ice.x.ru:8443/live", "http://1.2.3.4:8000/stream",
+                                    "https://x.ru/a?x=1&y=2.m3u8"]
+
+
+@pytest.mark.parametrize("kind, body, known", [
+    ("audio/mpeg", b"\0" * 10, True), ("application/octet-stream", MP3, True), ("", b"ID3\x04", True),
+    ("application/ogg", b"OggS", True), ("application/vnd.apple.mpegurl", "#EXTM3U\n#EXT-X-VERSION:3\n", True),
+    ("audio/x-scpls", "[playlist]\nFile1=http://x.ru:80/1\n", True), ("text/html", "<html>", False), ("", b"", False),
+    ("text/html", None, False)])
+def test_only_what_gives_sound_is_a_stream(net, kind, body, known):
+    net.pages["http://x.ru/live"] = (kind, body)
+    assert radio.sounds("http://x.ru/live") is known
+
+
+def test_stream_from_the_pages_that_search_has_found(net):
+    """На общей странице сотня чужих станций: нужна та, что рядом с именем; на своей странице имени может и не быть."""
+    strangers = " ".join(f"Радио {number} https://alien.ru:8000/{number}" for number in range(60))
+    net.pages = {
+        "https://list.ru": ("text/html", f"{strangers} {'-' * 500} Голос Кореи: https://kp.ru:8000/live {'-' * 500}"),
+        "https://own.ru": ("text/html", "<audio src='https://kp.ru/stream.mp3'> <audio src='https://kp.ru/dead.mp3'>"),
+        "https://kp.ru:8000/live": ("audio/aac", b"\xff\xf1"), "https://kp.ru/stream.mp3": ("audio/mpeg", MP3)}
+    rows = [{"url": "https://list.ru#top", "body": ""}, {"url": "https://own.ru"}, {"url": "https://down.ru"}]
+    found = radio.on_the_web("Голос Кореи", lambda query: rows)
+    assert [show.link for show in found] == ["https://kp.ru:8000/live", "https://kp.ru/stream.mp3"]
+    assert _titles(found) == ["Голос Кореи"] * 2
+
+
+# ------------------------------------------------------------------ всё вместе
+
+
+@pytest.fixture
+def finder(net, tmp_path):
+    """Делает искателя: ``think`` — ответ модели или ошибка, ``rows`` — что находит поиск. ``log`` — что записал."""
+    def make(think=None, rows=None):
+        def answer(question):
+            make.thought.append(question)
+            if isinstance(think, Exception):
+                raise think
+            return json.dumps(think)
+
+        def search(query):
+            if isinstance(rows, Exception):
+                raise rows
+            return rows
+        return radio.Finder(tmp_path / "radio_found.json", make.log.append, think and answer, rows and search)
+
+    make.log, make.thought = [], []
+    return make
+
+
+def test_known_name_needs_no_model(net, finder):
+    net.stations = [_row("Deutsche Welle")]
+    find = finder(think={"names": []})
+    assert _titles(find("deutsche welle")) == ["Deutsche Welle"] and not finder.thought
+
+
+def test_model_tells_how_the_station_is_called(net, finder):
+    """27.12: «голос кореи» в каталоге записан только по-английски и по-корейски."""
+    net.stations = [VOK]
+    find = finder(think={"names": ["Voice of Korea"], "country": "KP"})
+    assert find("голос кореи") == [Show("radio", VOK["name"], "https://kp/live.m3u8")]
+    assert finder.thought == ["Просьба: радио голос кореи"]
+
+
+def test_found_once_is_remembered_and_forgotten_when_silent(net, finder):
+    net.stations = [VOK]
+    finder(think={"names": ["Voice of Korea"]})("голос кореи")
+    net.stations = []
+    find = finder(think={"names": []})
+    assert _titles(find("Голос Кореи!")) == [VOK["name"]] and len(finder.thought) == 1
+    find.forget("https://other")
+    assert find("голос кореи")
+    find.forget("https://kp/live.m3u8")
+    assert find("голос кореи") == [] and len(finder.thought) == 2
+
+
+def test_not_in_the_catalogue_is_looked_for_on_the_web(net, finder):
+    net.pages = {"https://own.ru": ("text/html", "https://own.ru/stream.mp3"),
+                 "https://own.ru/stream.mp3": ("audio/mpeg", MP3)}
+    find = finder(think={"names": ["Own Radio"]}, rows=[{"url": "https://own.ru"}])
+    assert find("своё") == [Show("radio", "Own Radio", "https://own.ru/stream.mp3")]
+
+
+@pytest.mark.parametrize("think, rows", [
+    (None, None), (TimeoutError("модель"), None), ({"names": []}, RuntimeError("поиск")), ({"names": ["X"]}, [])])
+def test_nothing_is_found_without_a_fuss(net, finder, think, rows):
+    assert finder(think=think, rows=rows)("такого нет") == []
+    assert not (think and rows) or "поиск" in " ".join(finder.log)
+
+
+def test_memory_is_not_endless_and_a_spoiled_one_is_new(net, finder, tmp_path, monkeypatch):
+    monkeypatch.setattr(radio, "REMEMBERED", 3)
+    path = tmp_path / "radio_found.json"
+    path.write_text("[1, 2", encoding="utf-8")
+    net.stations = [VOK]
+    find = finder(think={"names": ["Voice of Korea"]})
+    for number in range(5):
+        find(f"голос {number}")
+    assert list(json.loads(path.read_text(encoding="utf-8"))) == ["голос 2", "голос 3", "голос 4"]
+
+
+def test_name_in_latin_letters():
+    assert radio.latin("Наше радио") == "nashe radio" and radio.latin("Rock Щука 5") == "rock shchuka 5"

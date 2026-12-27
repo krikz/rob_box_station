@@ -1,6 +1,8 @@
-"""Поток: сеть рвётся, сервер не умеет с середины, звук кончается — а слово не теряется и не повторяется."""
+"""Поток: сеть рвётся, сервер не умеет с середины, звук кончается — а слово не теряется и не повторяется. Радио —
+прямой поток, список ссылок или куски HLS, и названия песен внутри."""
 import io
 import os
+import random
 import stat
 import sys
 import time
@@ -75,7 +77,8 @@ def _play(program, answers, start: int = 0, endless: bool = False, blocks: int =
 
 @pytest.fixture(autouse=True)
 def _no_pauses(monkeypatch):
-    monkeypatch.setattr(station_stream, "time", type("T", (), {"sleep": staticmethod(lambda seconds: None)}))
+    monkeypatch.setattr(station_stream, "time", type("T", (), {
+        "sleep": staticmethod(lambda seconds: None), "monotonic": staticmethod(time.monotonic)}))
 
 
 def test_whole_episode_with_places(program):
@@ -144,3 +147,116 @@ def test_closed_stream_lets_the_reader_go(program):
     while (block := stream.read(0.05)) != b"" and time.time() < until:
         pass
     assert block == b""
+
+
+# ------------------------------------------------------------------ радио
+
+
+def _air(program, pages, blocks: int = 99) -> tuple:
+    """Радио по адресу ``http://x.ru/air``: ``pages`` — адрес → ответы по порядку. Что звучало, поток и куда ходил."""
+    asked: list = []
+
+    def fetch(url, start=0, **given):
+        asked.append(url)
+        answer = pages.get(url) and pages[url].pop(0)
+        if not answer:
+            raise station_media.Offline(url)
+        answer.url = url
+        return answer
+
+    stream = station_stream.Stream(program, "http://x.ru/air", 0, True, lambda line: None, fetch=fetch)
+    sound, until = "", time.time() + 20
+    while len(sound) < blocks and time.time() < until:
+        block = stream.read()
+        if block == b"":
+            break
+        sound += chr(block[8]) if block else ""
+    return sound, stream, asked
+
+
+def _icy(sound: bytes, step: int, *titles: bytes) -> bytes:
+    """Поток, как его отдаёт Icecast: после каждых ``step`` байт — длина и строка с названием, а не менялось — ноль."""
+    out = b""
+    for number in range(0, len(sound), step):
+        text = titles[number // step] if number // step < len(titles) else b""
+        text += b"\0" * (-len(text) % 16)
+        out += sound[number:number + step] + (bytes([len(text) // 16]) + text if len(sound) >= number + step else b"")
+    return out
+
+
+def test_titles_of_songs_are_taken_out_of_the_sound():
+    chance, heard = random.Random(1), []
+    sound = bytes(chance.randrange(256) for _ in range(5000))
+    air = _icy(sound, 700, "StreamTitle='Кино - Группа крови';StreamUrl='';".encode(), b"",
+               "StreamTitle='Сплин -  Орбит';".encode("cp1251"), b"StreamTitle='Don't stop';", b"StreamTitle='';")
+    for size in (1, 7, 699, 701, 9000):
+        titles, heard, out = station_stream.Titles(700, lambda title: heard.append(title)), [], b""
+        for at in range(0, len(air), size):
+            out += titles.sound(air[at:at + size])
+        assert out == sound and heard == ["Кино - Группа крови", "Сплин - Орбит", "Don't stop", ""], size
+
+
+def test_what_is_on_the_air(program):
+    answer = _Answer(_icy(WHOLE, 2000, "StreamTitle='Кино - Группа крови';".encode()), length=False)
+    answer.headers["icy-metaint"] = "2000"
+    sound, stream, _ = _air(program, {"http://x.ru/air": [answer]})
+    assert sound == "ABCDEF" and stream.title == "Кино - Группа крови"
+
+
+@pytest.mark.parametrize("text, link", [
+    ("[playlist]\nNumberOfEntries=2\nFile1=http://y.ru:80/live\nTitle1=Y\nFile2=http://z.ru/", "http://y.ru:80/live"),
+    ("#EXTM3U\r\n#EXTINF:-1,Y\r\nhttps://y.ru/live?a=1\r\n", "https://y.ru/live?a=1"),
+    ("\ufeff#EXTM3U\n/live", "http://x.ru/live"), ("http://y.ru/live\n", "http://y.ru/live")])
+def test_list_of_links_leads_to_the_stream(program, text, link):
+    sound, stream, asked = _air(program, {"http://x.ru/air": [_Answer(text.encode())], link: [_Answer(WHOLE)]})
+    assert sound == "ABCDEF" and asked[:2] == ["http://x.ru/air", link]
+
+
+def test_after_a_break_the_station_itself_is_asked_again(program):
+    """Адреса внутри списков живут недолго: по старому станция уже не ответит."""
+    lists = [_Answer(f"http://y.ru/{number}\n".encode()) for number in (1, 2)]
+    sound, _, asked = _air(program, {
+        "http://x.ru/air": lists, "http://y.ru/1": [_Answer(WHOLE[:2000])], "http://y.ru/2": [_Answer(WHOLE[4000:])]})
+    assert sound == "ABEF" and asked[:4] == ["http://x.ru/air", "http://y.ru/1", "http://x.ru/air", "http://y.ru/2"]
+
+
+def test_air_in_parts(program):
+    parts = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:{}\n#EXTINF:1,\n{}\n#EXTINF:1,\n{}\n"
+    pages = {"http://x.ru/air": [_Answer(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=96000\nlow/list.m3u8\n")],
+             "http://x.ru/low/list.m3u8": [_Answer(parts.format(5, "5.ts", "6.ts").encode()),
+                                           _Answer(parts.format(6, "6.ts", "7.ts").encode() + b"#EXT-X-ENDLIST")],
+             **{f"http://x.ru/low/{number}.ts": [_Answer(WHOLE[at * 1000:at * 1000 + 2000])]
+                for number, at in ((5, 0), (6, 2), (7, 4))}}
+    sound, stream, _ = _air(program, pages)
+    assert sound == "ABCDEF" and stream.trouble == ""
+
+
+@pytest.mark.parametrize("text", [
+    "#EXTM3U\n", "http://x.ru/air\n",
+    "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:1\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n#EXTINF:1,\n1.ts\n"])
+def test_list_that_leads_nowhere_is_not_for_us(program, text):
+    sound, stream, asked = _air(program, {"http://x.ru/air": [_Answer(text.encode()) for _ in range(9)]})
+    assert sound == "" and stream.trouble == "format" and len(asked) <= station_stream.LISTS
+
+
+def test_station_that_says_nothing_is_not_waited_for(program, monkeypatch):
+    class _Mute(_Answer):
+        def read1(self, size: int = -1) -> bytes:
+            time.sleep(0.05)
+            return b"A"  # тишина: байты идут, а звука из них нет
+
+    monkeypatch.setattr(station_stream, "SILENT_S", 0.5)
+    began = time.monotonic()
+    sound, stream, _ = _air(program, {"http://x.ru/air": [_Mute(b"")]})
+    assert sound == "" and stream.trouble == "offline" and time.monotonic() - began < 10
+
+
+def test_station_that_has_sounded_may_fall_silent_for_a_while(program, monkeypatch):
+    class _Pause(_Answer):
+        def read1(self, size: int = -1) -> bytes:
+            if self.tell() == 1000:
+                time.sleep(1.0)
+            return super().read(1000)
+
+    monkeypatch.setattr(station_stream, "SILENT_S", 0.5)
+    assert _air(program, {"http://x.ru/air": [_Pause(WHOLE)]})[0] == "ABCDEF"

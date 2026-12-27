@@ -2,14 +2,15 @@
 
 * подкаст — список в комплекте (``assets/player/shows.txt``), а чего там нет — поиск Apple; звук — из ленты RSS самого
   автора, как у любого приложения подкастов;
-* радио — свой список (``radio.txt``), а чего там нет — ``radio-browser.info``;
+* радио — свой список (``radio.txt``), а чего там нет — ``station_radio``;
 * книга — LibriVox (``books.txt``: русские книги, начитанные добровольцами) и подкасты, где читают вслух;
 * сказка — выпуск детской передачи: ищется по названиям выпусков.
 
-Колонка играет только MP3 (``tools/player``): выпуски и станции в другом виде сюда не попадают.
+Выпуски берём только в MP3: место в них помнится по байту. Станции — в любом виде, какой знает ``tools/player``.
 """
 from __future__ import annotations
 
+import http.client
 import itertools
 import json
 import re
@@ -33,7 +34,7 @@ AGENT = "rob_box_station (+https://github.com/krikz/rob_box_station)"
 #: а повторяем, пока не прошло столько: человек ждёт. Но второй раз пробуем всегда.
 WAIT_S, PATIENCE_S = 6.0, 10.0
 SEARCH = "https://itunes.apple.com/search"
-STATIONS = [f"https://{host}.api.radio-browser.info/json/stations/search" for host in ("de1", "de2", "fi1")]
+STATIONS = [f"https://{host}.api.radio-browser.info/json/stations/search" for host in ("de1", "fi1", "de2")]
 BOOKS = "https://archive.org"
 #: Передача живая, если выпуски выходят: последний — не старше стольких дней, и их не меньше стольких.
 FRESH_DAYS, ENOUGH = 60, 5
@@ -74,27 +75,58 @@ class Item(NamedTuple):
     day: str = ""
 
 
-def fetch(url: str, start: int = 0, timeout: float = WAIT_S, patience: float = PATIENCE_S):
+class _Answer(http.client.HTTPResponse):
+    """Ответ сервера. SHOUTcast первых версий начинает его словами «ICY 200 OK» — для Питона это не HTTP."""
+
+    def _read_status(self) -> tuple:
+        if self.fp.peek(4)[:4] != b"ICY ":
+            return super()._read_status()
+        _, code, reason = (self.fp.readline().decode("latin-1").strip() + "  ").split(" ", 2)
+        return "HTTP/1.0", int(code), reason.strip()
+
+
+class _Plain(http.client.HTTPConnection):
+    response_class = _Answer
+
+
+class _Station(urllib.request.HTTPHandler):
+    def http_open(self, request):
+        return self.do_open(_Plain, request)
+
+
+def fetch(url: str, start: int = 0, timeout: float = WAIT_S, patience: float = PATIENCE_S,
+          headers: Optional[dict] = None):
     """Ответ сервера, с байта ``start``. Не ответил — повторить; не вышло — :class:`Offline`."""
     import certifi  # noqa: PLC0415  (у Питона колонки нет системных корневых сертификатов)
 
-    headers = {"User-Agent": AGENT, **({"Range": f"bytes={start}-"} if start else {})}
-    request = urllib.request.Request(urllib.parse.quote(url, safe="%/:=&?~#+!$,;'@()*[]"), headers=headers)
+    about = {"User-Agent": AGENT, **({"Range": f"bytes={start}-"} if start else {}), **(headers or {})}
+    request = urllib.request.Request(urllib.parse.quote(url, safe="%/:=&?~#+!$,;'@()*[]"), headers=about)
+    secure = urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=certifi.where()))
     began = time.monotonic()
     for attempt in itertools.count(1):
         try:
-            return urllib.request.urlopen(request, timeout=timeout,  # noqa: S310 — адрес из открытых каталогов
-                                          context=ssl.create_default_context(cafile=certifi.where()))
+            return urllib.request.build_opener(_Station, secure).open(request, timeout=timeout)
         except urllib.error.HTTPError as exc:
             if exc.code < 500:  # такого адреса нет — повтор не поможет
                 raise (TooFar if exc.code == 416 else Offline)(
                     f"{exc.code} {urllib.parse.urlsplit(url).netloc}") from exc
             trouble: BaseException = exc
-        except OSError as exc:  # имя не нашлось, нет соединения, рукопожатие затянулось
+        except (OSError, http.client.HTTPException) as exc:  # имя не нашлось, рукопожатие затянулось, ответ не HTTP
             trouble = exc
         if attempt > 1 and time.monotonic() - began > patience:
             raise Offline(f"{urllib.parse.urlsplit(url).netloc}: {trouble}") from trouble
         time.sleep(0.3 * attempt)
+
+
+def online() -> bool:
+    """Есть ли интернет: молчит одна станция — или всё сразу."""
+    for url in (SEARCH, STATIONS[0]):
+        try:
+            with fetch(url, timeout=4, patience=0):
+                return True
+        except Offline:
+            pass
+    return False
 
 
 def _json(url: str, **query):
@@ -203,14 +235,14 @@ def _bare(words: list) -> list:
 
 
 def radios(folder: Path, words: str) -> list:
-    """Станции по имени или жанру; без слов — все из комплекта."""
+    """Станции из комплекта по имени или жанру; без слов — все. Чего здесь нет, ищет ``station_radio``."""
     asked = _bare(words_of(words))
     rows = [([name.strip() for name in names.split(",")], link, words_of(known))
             for names, link, known in _rows(folder / "radio.txt")]
     named = [row for row in rows if asked and any(alike(asked, _bare(words_of(name))) for name in row[0])]
     liked = [row for row in rows if asked and all(any(same(one, word) for word in row[2]) for one in asked)]
     found = [Show(RADIO, names[0], link) for names, link, _ in (named + liked if asked else rows)]
-    return list(dict.fromkeys(found)) or _searched_radio(words)
+    return list(dict.fromkeys(found))
 
 
 def known_radio(folder: Path, words: str) -> bool:
@@ -222,17 +254,6 @@ def known_radio(folder: Path, words: str) -> bool:
         all(any(same(one, word) for word in known.split()) for one in asked)
         or len(said) > 1 and any(alike(asked, _bare(words_of(name))) for name in names.split(","))
         for names, _, known in _rows(folder / "radio.txt"))
-
-
-def _searched_radio(words: str) -> list:
-    for place in STATIONS:
-        try:
-            found = _json(place, name=words, codec="MP3", hidebroken="true", order="clickcount", reverse="true",
-                          limit=10)
-        except Offline:
-            continue
-        return [Show(RADIO, " ".join(item["name"].split()), item.get("url_resolved") or item["url"]) for item in found]
-    raise Offline("каталог радио не отвечает")
 
 
 # ------------------------------------------------------------------ книги

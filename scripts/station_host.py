@@ -1142,6 +1142,12 @@ def web_search(args: dict) -> tuple:
     return found.success, {**found.data, **({"note": found.note} if found.note else {})}
 
 
+def station_pages(query: str) -> list:
+    """Страницы, где может быть поток станции, которой нет в каталоге: по ним её ищет ``station_radio``."""
+    done, found = web_search({"query": query, "max_results": 6})
+    return found.get("results", []) if done else []
+
+
 def install_station_tools(stand) -> None:
     """Тулы о самой колонке: где она в сети, громкость, темп и тон речи, питание; и поиск — в своём потоке: пока он
     ждёт сети, колонка говорит и слушает."""
@@ -1547,7 +1553,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
             host_tools.append(PHONE_TOOL)
     singer, cries = station_song.open_singer(BASE, log), station_chimera.load_cries(BASE)
     light = station_light.open_light(BASE, log, lambda: wifi_now()["ip"])
-    player = station_player.open_player(BASE, log, aplay_cmd(station_player.RATE))
+    player = station_player.open_player(BASE, log, aplay_cmd(station_player.RATE), station_pages)
     rows = [station_alarm.tool_row(), station_memory.tool_row(),
             *(station_song.tool_table(singer.songs, singer.library) if singer else ())]
     rows += [station_light.tool_row(light)] if light else []
