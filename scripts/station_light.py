@@ -19,7 +19,7 @@ import station_deepseek
 import station_lux as lux
 import station_scene as scene
 from station_lamp import BRIGHTNESS_MAX, DARK, SLEEP_MAX_MIN, Lamp, LampError, find_lamp, is_lamp, lan_transport
-from station_lamp_ask import Order, amends, asked, complains
+from station_lamp_ask import Order, amends, asked, complains, redraws
 from station_offline import PHRASES
 from station_when import MINUTE, span_words
 from station_words import alike, plural, quoted, words_of
@@ -38,6 +38,8 @@ LOOK_S = 0.4
 SETTLE_S = 2.0
 #: Сколько раз модель берётся за один рисунок.
 TRIES = 3
+#: Лампа не ответила, когда рисунок уже готов: показать его ещё раз через столько секунд.
+SHOW_AGAIN_S = (2.0, 5.0)
 #: Сколько неудачных листов и поправок помнить о картинке.
 _TRIED_MOST = 4
 #: Столько секунд картинку ещё можно поправить: «добавь луну», «пусть прыгает выше».
@@ -155,7 +157,7 @@ class Light:
         self._kept = lux.load_pictures(self._shelf)
         self._book = self._read()
         self._lock, self._ticket, self._until, self._settled = threading.RLock(), 0, 0.0, 0.0
-        self._since, self._pictured = -FRESH_S, False
+        self._since, self._pictured, self._heard = -FRESH_S, False, ""
         self._hand = ThreadPoolExecutor(1)
 
     # ---------------------------------------------------------------- просьба
@@ -163,9 +165,9 @@ class Light:
     def asked(self, text: str) -> Optional[Order]:
         """Фраза человека → просьба к лампе или ``None``: решит модель. Лампу не назвали («включи огонь») — слушаемся,
         только когда она в доме есть и такая картинка готова."""
-        near = self._clock() < self._until
+        self._heard, near = text, self._clock() < self._until
         order = asked(text, near)
-        if near and self._before() and (complains(text) or self._amended(order, text)):
+        if self._before() and (redraws(text) or near and (complains(text) or self._amended(order, text))):
             order = Order("draw", text)
         if order and order.guess and not (self._book.get("url") and (order.do != "effect" or self._ready(order.what))):
             order = None
@@ -200,6 +202,9 @@ class Light:
 
     def answer(self, order: Order) -> str:
         """То же для тула модели: лампа задумалась — итог колонка скажет, когда он будет."""
+        if order.do in ("draw", "effect") and self._before() and (complains(self._heard) or amends(self._heard)):
+            # Поправку модель пересказывает, и смысл теряется: 27.12 «перерисуй, не то» стало «танк едет по полю»
+            order = Order("draw", self._heard)
         self._talked(order)
         job = self._hand.submit(self.do, order)
         try:
@@ -638,7 +643,19 @@ class Light:
             return ""
 
     def _try_on(self, job: _Job, picture: dict) -> str:
-        """Показать рисунок. Пусто — готово или попросили уже другое, иначе — что модели исправить."""
+        """Показать рисунок. Пусто — готово или попросили уже другое, иначе — что модели исправить. Связь с лампой
+        пропала — ещё раз: 27.12 она моргнула на секунду, и готовое дерево никто не увидел."""
+        for wait in SHOW_AGAIN_S:
+            try:
+                return self._put_up(job, picture)
+            except LampError as exc:
+                if exc.kind != "offline":
+                    raise
+                self.log(f"💡 покажу ещё раз: {exc}")
+                self._pause(wait)
+        return self._put_up(job, picture)
+
+    def _put_up(self, job: _Job, picture: dict) -> str:
         with self._lock:
             if self._stale(job):
                 return ""
