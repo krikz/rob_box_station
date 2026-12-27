@@ -75,6 +75,7 @@ import station_alarm  # noqa: E402  (таймеры, будильники и н�
 import station_bell  # noqa: E402  (как они звонят)
 import station_chimera  # noqa: E402  (крики зверей)
 import station_ear  # noqa: E402  (своё ухо: имя и «стоп» без облака)
+import station_follow  # noqa: E402  (лампа под то, что играет)
 import station_hearing  # noqa: E402  (обработка микрофонов: эхо, шум, направление; заводские слова)
 import station_kws  # noqa: E402  (записи обращений — учить свою модель)
 import station_light  # noqa: E402  (лампа mylamp в домашней сети)
@@ -2245,6 +2246,11 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         live.player.tell = lambda line: loop.call_soon_threadsafe(live.speak, line)
     bt = station_bt.BtMedia(log)
     asyncio.ensure_future(bt.ensure_alias())  # имя для телефонов слетает с перезагрузкой
+    if getattr(live, "light", None):
+        words = next((cloud.recognize for cloud in voice.stt.providers), None)  # одно облако: спешить некуда
+        live.light.follower = station_follow.open_follow(live.light, station_follow.Around(
+            live.player, words, lambda: asyncio.run_coroutine_threadsafe(bt.track(), loop).result(5), recently_heard,
+            log), log)
 
     def on_bt(name: str, up: bool) -> None:
         """Телефон подключился — перезвон и «Телефон подключён»; отключился — две ноты вниз и «отключён»."""

@@ -276,9 +276,47 @@ _TREE = re.compile(r"\W*(?:(?:раз|два|три|ну|ка|а|наша)\W+)*[�
                    re.I)
 
 
+# ------------------------------------------------------------------ «обновляй лампу раз в пять минут»
+
+_CHANGE = (r"(?:(?:обновля|меня|сменя|изменя|перерисовыва|рису|показыва|подбира|придумыва)(?:й(?:те)?|ет(?:ся)?)"
+           r"|(?:обновля|меня|сменя|изменя|перерисовыва|рисова|показыва|подбира|придумыва)ть(?:ся)?)")
+_CHANGES, _OURS = re.compile(_CHANGE), re.compile(r"ламп\w+|картин\w+|рисун\w+|анимаци\w+|эффект\w*")
+_EVERY = re.compile(r"\b(?:(?:1 )?раз(?:ик)? (?:в|во|на)(?: кажд\w+)?|(?:через )?кажд\w+) $")
+_ENOUGH = re.compile(rf"\b(?:(?:больше )?не|перестань(?:те)?|хватит|прекрати(?:те)?|довольно|закончи(?:те)?)"
+                     rf"(?: больше)? (?={_CHANGE}\b)")
+#: О чём рисовать: «то, что играет», «под музыку». Само по себе «радио» — это о нём: «меняй радио каждый час».
+_SOUNDS = re.compile(r"играет|звучит|слыш\w+|слуша\w+|говор(?:ят|им|ит|ится)|рассказыва\w+|обсужда\w+|происходит"
+                     r"|речь")
+_UNDER = re.compile(r"\b(?:под|по|про|к|о|об|в такт) (?:(?:эт\w+|мо\w+|наш\w*) )?(?:музык\w+|радио|песн\w+|трек\w*"
+                    r"|подкаст\w*|передач\w+|книг\w+|сказк\w+|разговор\w*|контекст\w*|настроени\w+|тем[уеы]"
+                    r"|эфир\w*|звук\w*)(?!\S)")
+_BY_THE_WAY = _FILLERS | set(
+    "под про к о об обо от с со то тот том тому того тем чем чему что кто какой нибудь себя сам сама самостоятельно "
+    "новую новые новый новое другую другие другой другое разные разное всегда постоянно все время вместе мной нами я "
+    "ты мы он она они будешь хочу чтобы чтоб пусть пускай здесь вокруг рядом автоматически зависимости идет".split())
+
+
+def _follows(text: str) -> Optional[Order]:
+    """Менять картинку самой: «обновляй лампу раз в пять минут», «рисуй на лампе то, что играет». ``what`` — раз в
+    сколько минут: пусто — не сказали, «0» — больше не менять. Непонятное слово («рисуй кота») — просьба не отсюда."""
+    line, every = Phrase(text).line, ""
+    for span in spans(line):
+        if lead := _EVERY.search(line[:span.start]):
+            line, every = line[:lead.start()] + line[span.end:], str(max(1, round(span.seconds / MINUTE)))
+            break
+    bare = _ENOUGH.sub("", line)
+    words = _UNDER.sub("", bare).split()
+    goes, ours, sounds = ([word for word in words if kind.fullmatch(word)] for kind in (_CHANGES, _OURS, _SOUNDS))
+    if not goes or not set(words) <= {*goes, *ours, *sounds, *_BY_THE_WAY}:
+        return None
+    if bare != line:
+        return Order("follow", "0", not ours)
+    return Order("follow", every, not ours) if every or sounds or _UNDER.search(bare) else None
+
+
 def asked(text: str, near: bool = False) -> Optional[Order]:
     """Фраза без имени колонки → просьба к лампе или ``None``: решит модель. ``near`` — только что говорили о лампе:
     «выключи», «другой», «синий» — это о ней."""
     if _TREE.fullmatch(text):
         return Order("effect", "ёлочка", guess=True)
-    return _sleepy(text, near) or _closed(text, near) or _open(text, near)
+    return _follows(text) or _sleepy(text, near) or _closed(text, near) or _open(text, near)

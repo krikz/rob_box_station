@@ -1,4 +1,5 @@
 """Проигрыватель: когда звучит, когда молчит и с какого слова идёт дальше."""
+import collections
 import json
 import sys
 import threading
@@ -343,6 +344,18 @@ def test_what_is_playing(stand):
     stand.do("start", PODCAST)
     stand.heard(1)
     assert stand.do("now") == "Подкаст «Запуск завтра», «Запуск завтра, часть 1». До конца — минута."
+
+
+def test_last_sound_is_kept_when_asked_for(stand):
+    stand.do("start", PODCAST)
+    stand.heard(5)
+    assert stand.player.tap is None
+    stand.player.tap = tap = collections.deque(maxlen=3)
+    stand.heard(10)
+    assert len(tap) == 3 and {len(block) for block in tap} == {9600}  # звук, без места в потоке
+    _Speaker.limit = 0
+    stand.do("start", RADIO)
+    assert not tap
 
 
 def test_falls_silent_at_the_time_asked(stand):

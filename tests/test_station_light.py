@@ -1046,3 +1046,85 @@ def test_release_without_pictures_has_no_lamp(tmp_path):
     shutil.copytree(ROOT / "assets" / "lamp", tmp_path / "assets" / "lamp")
     assert open_light(tmp_path, log.append, lambda: "").names()[:3] == ["Часы", "Дракон дышит огнём", "Ёлочка"]
     assert lux.load_pictures(tmp_path / "lamp_pictures") == []
+
+
+# ------------------------------------------------------------------ сама, под то, что вокруг
+
+
+class _Follower:
+    """Тот, кто меняет картинки: запоминает, как часто просили."""
+
+    on, asked = False, None
+
+    def every(self, minutes=None) -> str:
+        self.on, self.asked = minutes != 0, minutes
+        return "Хорошо."
+
+
+def test_paints_by_itself_without_a_word(home):
+    home.answers = [GIRAFFE]
+    assert home.light.paint("жираф ест листья", wake=False) == ""
+    assert "Жираф" in home.lamp.source and not home.told and home.light.shown_at == home.clock.now
+    assert home.say("что на лампе") == (("now", ""), "На лампе — Жираф ест листья.")
+
+
+def test_does_not_light_what_was_put_out(home):
+    home.do("off")
+    assert home.light.paint("жираф", wake=False) == "off" and home.lamp.source == DARK
+    home.answers = [GIRAFFE]
+    assert home.light.paint("жираф", wake=True) == "" and "Жираф" in home.lamp.source  # только что попросили
+
+
+def test_waits_until_the_asked_picture_is_drawn(home):
+    def meanwhile():
+        assert home.light.paint("море", wake=True) == "busy"
+        return GIRAFFE
+
+    home.answers = [meanwhile]
+    assert home.do("draw", "жираф ест листья") in PHRASES["lamp_draw"]
+    assert "Жираф" in home.lamp.source and "Жираф" in home.told[-1]
+
+
+def test_word_of_a_person_is_heard_over_its_own_drawing(home):
+    def meanwhile():
+        home.do("color", "зелёный")
+        return GIRAFFE
+
+    home.answers = [meanwhile]
+    assert home.light.paint("жираф", wake=False) == "" and "Жираф" not in home.lamp.source
+
+
+def test_what_does_not_come_out_is_not_told(home):
+    home.answers = ["не лист"] * station_light.TRIES
+    assert home.light.paint("жираф", wake=False) == "failed" and not home.told
+    for trouble, there in ((OSError("нет сети"), True), (None, False)):
+        home.answers, home.lamp.there = [trouble], there
+        with pytest.raises(OSError if trouble else station_light.LampError):  # решит тот, кто просил
+            home.light.paint("жираф", wake=False)
+    assert not home.told
+
+
+@pytest.mark.parametrize("phrase, minutes", [
+    ("обновляй лампу раз в десять минут", 10), ("рисуй под музыку", None), ("больше не меняй картинку", 0)])
+def test_how_often_to_change(home, phrase, minutes):
+    home.do("on")
+    home.light.follower = follower = _Follower()
+    assert home.say(phrase)[1] == "Хорошо." and follower.asked == minutes
+
+
+def test_enough_is_for_the_lamp_only_while_it_draws(home):
+    home.do("on")
+    home.light.follower = _Follower()
+    assert home.light.asked("хватит рисовать") is None
+    home.light.follower.on = True
+    assert home.light.asked("хватит рисовать") == ("follow", "0", True)
+
+
+def test_pictures_in_turn_end_the_drawing(home):
+    home.light.follower = follower = _Follower()
+    home.do("cycle")
+    assert follower.asked == 0
+
+
+def test_nobody_to_think_pictures_up(home):
+    assert "DeepSeek" in home.do("follow", "5")

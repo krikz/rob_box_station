@@ -6,6 +6,7 @@
 
 import asyncio
 import sys
+import types
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -103,3 +104,27 @@ def test_alias_is_igorek_and_host_sets_it_on_start():
     body = source[start:end]
     assert "ensure_alias()" in body
     assert "watch_connections" in body
+
+
+class _Phone(bt.BtMedia):
+    """Телефон, про который BlueZ говорит вот это."""
+
+    def __init__(self, status: str = "", **track) -> None:
+        super().__init__(log=lambda _msg: None)
+        self._told = {"Status": types.SimpleNamespace(value=status), "Track": types.SimpleNamespace(
+            value={name: types.SimpleNamespace(value=text) for name, text in track.items()})}
+
+    async def player(self):
+        return "/org/bluez/hci0/dev_00/player0" if self._told["Status"].value else None
+
+    async def _props(self, path, iface):
+        async def call_get_all(_iface):
+            return self._told
+        return types.SimpleNamespace(call_get_all=call_get_all), iface
+
+
+def test_what_the_phone_plays():
+    for phone, track in ((_Phone("playing", Artist="Кино", Title="Группа крови"), "Кино — Группа крови"),
+                         (_Phone("playing", Artist="", Title="Запись 5"), "Запись 5"), (_Phone("playing"), ""),
+                         (_Phone("paused", Artist="Кино", Title="Группа крови"), ""), (_Phone(), "")):
+        assert asyncio.run(phone.track()) == track
