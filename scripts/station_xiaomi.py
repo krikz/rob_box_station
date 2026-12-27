@@ -128,6 +128,8 @@ class Account:
         self._web, self._clock, self._pause = web or Web(), clock, pause
         self._user, self._secret, self._pass = "", "", ""
         self._whose: dict = {}  # устройство → (сервер, чей аккаунт): по ним лежит его карта
+        #: Что ещё нашлось в аккаунте — для журнала: чему учить колонку дальше.
+        self.models: list = []
 
     def invite(self) -> Ticket:
         """Ссылка, по которой хозяин войдёт: с телефона или с компьютера."""
@@ -209,6 +211,7 @@ class Account:
                 trouble = exc  # этот сервер молчит — устройство может быть на другом
                 continue
             seen.append(len(here))
+            self.models += sorted(device.model for device in here)
             found = [device for device in here if ".vacuum." in device.model]
             if found:
                 return found, sum(seen)

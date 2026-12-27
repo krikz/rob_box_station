@@ -131,8 +131,9 @@ def test_vacuum_is_found_among_the_devices_of_all_homes():
 def test_other_servers_are_asked_until_it_is_found():
     cloud = _Cloud({"de": {"1": []}, "cn": {"1": [VACUUM]}, "ru": {"1": [BULB]}})
     cloud.down = {"de"}
-    found, seen = _account(cloud).vacuums()
-    assert len(found) == 1 and seen == 2
+    account = _account(cloud)
+    found, seen = account.vacuums()
+    assert len(found) == 1 and seen == 2 and account.models == ["yeelink.light", "dreame.vacuum.mc1808"]
     assert _account(_Cloud({"ru": {"1": [BULB]}})).vacuums() == ([], 1)
 
 
