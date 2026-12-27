@@ -5,7 +5,8 @@
 негодный токен не мешает — чтение повторяется анонимно (``_get``). Токен на чтение (``GITHUB_TOKEN`` в ``.env``)
 нужен, только если репозиторий закроют.
 
-Перед установкой — проверка места: свободно не меньше 3× архива + 2 МБ, иначе отказ словами.
+Перед установкой — проверка места: новые файлы, прежние в ``prev/`` и запас. Мало — уходит прошлая версия и прежнее
+ядро (с нынешними колонка уже прожила), и только потом отказ словами.
 Порядок: старые файлы → ``prev/``, новые — на место, ``VERSION`` = тег, перезапуск хоста. Сторож (отдельный процесс,
 ``setsid``) взводится хостом **в момент перезапуска** (``arm_watchdog``) и через ``WATCH_S`` проверяет метку
 ``/tmp/rbx_update_ok`` (хост ставит её, когда слушает и прожил 30 с); нет метки — возвращает ``prev/`` и
@@ -15,6 +16,7 @@
 import hashlib
 import io
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -25,7 +27,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path, PurePosixPath
 from time import monotonic, sleep
-from typing import Callable, Optional, Tuple
+from typing import Callable, Iterator, Optional, Tuple
 
 REPO = os.environ.get("RBX_UPDATE_REPO", "krikz/rob_box_station")
 OK_MARK = Path("/tmp/rbx_update_ok")
@@ -39,6 +41,8 @@ CORE_STAGE_S = 30  # оставляем время на старт и 30 с пр
 #: пробуем, столько секунд между попытками, и дольше стольких секунд не начинаем новую.
 TRIES, AGAIN_S, PATIENCE_S = 5, 3.0, 45.0
 UPDATED = ("scripts/", "assets/")  # что берётся из релиза (scripts/*.py кладутся в корень установки)
+#: Сколько оставить свободным после установки: колонке ещё писать журнал, память и фразы. И сколько занимает ядро.
+SPARE, CORE_ROOM = 1 * 2**20, 9 * 2**20
 
 
 def _get(url: str, token: str, accept: str = "application/vnd.github+json") -> bytes:
@@ -83,6 +87,10 @@ def _fetch(url: str, headers: dict) -> bytes:
         return r.read()
 
 
+class NoRoom(OSError):
+    """На диске не хватает места."""
+
+
 def _core_ref(core: Path) -> str:
     try:
         lines = (core / "SOURCE").read_text(encoding="utf-8").splitlines()
@@ -96,7 +104,7 @@ def _extract_core(raw: bytes, target: Path, ref: str) -> None:
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as tar:
         members = tar.getmembers()
         if shutil.disk_usage(target.parent).free < sum(m.size for m in members) + 2 * 2**20:
-            raise OSError("не хватает места для ядра")
+            raise NoRoom("не хватает места для ядра")
         for member in members:
             rel = PurePosixPath(member.name)
             if (not member.isfile() or rel.parts[:2] != ("rbx", "core") or len(rel.parts) < 3
@@ -172,6 +180,7 @@ class Updater:
         asset = next((asset for asset in release["assets"] if asset["name"] == CORE_ASSET), None)
         if asset is None:
             raise ValueError(f"в релизе {tag} нет {CORE_ASSET}")
+        self._room(CORE_ROOM, "core.prev")  # не prev/: на первом старте им откатывает сторож
         raw = _get(f"{root}/assets/{int(asset['id'])}", token, "application/octet-stream")
         if asset.get("digest") != "sha256:" + hashlib.sha256(raw).hexdigest():
             raise ValueError("SHA-256 архива ядра не совпадает с релизом")
@@ -271,16 +280,20 @@ class Updater:
         except Exception as exc:  # noqa: BLE001 — сеть не роняет хост (07.11: тайм-аут codeload уронил хост)
             self.log(f"⬆ {tag} не скачана: {type(exc).__name__}: {exc}")
             return ""
-        need = len(raw) * 3 + 2 * 2**20  # архив + старая копия (prev/) + новые файлы, с запасом
-        free = shutil.disk_usage(self.base).free
-        if free < need:  # Шифу 07.11: «надо проверять, что места хватает»
-            self.log(f"⬆ {tag} не поставлена: свободно {free // 2**20} МБ, нужно {need // 2**20} МБ")
-            return f"Не хватает места для обновления: нужно {need // 2**20} мегабайт, свободно {free // 2**20}."
         try:
+            need = self._changes(raw) + SPARE
+            free = self._room(need, "prev", "core.prev")
+            if free < need:  # Шифу 07.11: «надо проверять, что места хватает»
+                self.log(f"⬆ {tag} не поставлена: свободно {free / 2**20:.1f} МБ, нужно {need / 2**20:.1f} МБ")
+                return (f"Не хватает места для обновления: нужно {math.ceil(need / 2**20)} мегабайт, "
+                        f"свободно {free // 2**20}.")
             self._stage_core(tag, raw)
         except tarfile.TarError as exc:
             self.log(f"⬆ {tag} не поставлена: {type(exc).__name__}: {exc}")
             return "Не смог поставить обновление: архив не распаковался. Осталась прежняя версия."
+        except NoRoom as exc:
+            self.log(f"⬆ {tag} не поставлена: {exc}")
+            return f"Не хватает места для обновления: ядру нужно {CORE_ROOM // 2**20} мегабайт."
         except Exception as exc:  # noqa: BLE001 — ни один файл ещё не тронут
             self.log(f"⬆ ядро для {tag} не скачано: {type(exc).__name__}: {exc}")
             return ""
@@ -289,13 +302,8 @@ class Updater:
         prev.mkdir()
         touched: list = []  # (файл, был ли он до установки) — в порядке записи, для отката
         try:
-            with tarfile.open(fileobj=io.BytesIO(raw), mode="r:*") as tar:
-                for m in tar.getmembers():
-                    rel = m.name.split("/", 1)[1] if "/" in m.name else ""
-                    if not m.isfile() or not rel.startswith(UPDATED) or ".." in rel:
-                        continue
-                    dest = self.base / (rel[len("scripts/"):] if rel.startswith("scripts/") else rel)
-                    self._replace(prev, dest, tar.extractfile(m).read(), touched)
+            for dest, data in self._files(raw):
+                self._replace(prev, dest, data, touched)
             count = len(touched)
             self._replace(prev, self.base / "VERSION", (tag + "\n").encode("utf-8"), touched)
         except Exception as exc:  # noqa: BLE001 — колонка должна остаться на прежней версии, а не на смеси двух
@@ -305,6 +313,28 @@ class Updater:
         OK_MARK.unlink(missing_ok=True)
         self.log(f"⬆ поставлена {tag}: {count} файлов, старое — в prev/")
         return f"Обновляюсь до {tag}, через минуту вернусь."
+
+    def _files(self, raw: bytes) -> Iterator[tuple]:
+        """Что ставится из архива: куда и что."""
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:*") as tar:
+            for m in tar.getmembers():
+                rel = m.name.split("/", 1)[1] if "/" in m.name else ""
+                if m.isfile() and rel.startswith(UPDATED) and ".." not in rel:
+                    yield self.base / rel.removeprefix("scripts/"), tar.extractfile(m).read()
+
+    def _changes(self, raw: bytes) -> int:
+        """Сколько байт займёт установка: новые файлы и прежние в ``prev/``. Те, что не изменились, не в счёт. До
+        v0.6.2 требовалось 3× архива + 2 МБ, и 27.12 колонка с 7,6 МБ свободных не поставила бы и правку в строку."""
+        return sum(len(data) + (dest.stat().st_size if dest.exists() else 0) for dest, data in self._files(raw)
+                   if not (dest.exists() and dest.read_bytes() == data))
+
+    def _room(self, need: int, *spare: str) -> int:
+        """Сколько свободно. Мало — убрать ``spare``: прошлую версию, прежнее ядро — откат к ним уже не нужен."""
+        for past in spare:
+            if shutil.disk_usage(self.base).free < need and (self.base / past).exists():
+                self.log(f"⬆ места мало — убираю {past}")
+                shutil.rmtree(self.base / past, ignore_errors=True)
+        return shutil.disk_usage(self.base).free
 
     def _replace(self, prev: Path, dest: Path, data: bytes, touched: list) -> None:
         """Записать файл установки: прежний — в ``prev/`` (его же берёт сторож отката), запись — в ``touched``
