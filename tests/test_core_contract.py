@@ -408,6 +408,17 @@ def test_every_tool_the_model_sees_does_something(contract):
     assert {"set_voice", "set_speed", "set_pitch"} <= set(contract["turns"]["speak_as_chimera"]["offered"])
 
 
+def test_what_could_sound_instead_of_an_answer_is_opened_by_words(contract):
+    """27.12: на «чем отличается крокодил от аллигатора?» — рёв вместо ответа, на вопрос о калориях — жалоба в GitHub,
+    о которой никто не просил. Такие тулы модель видит, когда о них сказали слово."""
+    opened = {"complaint": "report_issue", "dial_contact": "phone_call", "dial_said_number": "phone_call"}
+    if "creature_sound" in contract["offered"]:
+        opened.update(chimera_words="chimera_say", no_such_sound="creature_sound")
+    for name, tool in opened.items():
+        assert set(opened.values()) & set(_turn(contract, name)["offered"]) == {tool}, name
+    assert not set(opened.values()) & set(_turn(contract, "time")["offered"])
+
+
 def test_model_gets_the_station_slice_of_tools(contract):
     """Срез тулов колонки: своё есть, чужого (движение, лицо, камера, музыка) нет."""
     offered = set(contract["offered"])
@@ -505,7 +516,8 @@ def test_model_can_turn_on_a_podcast(contract):
     радио нет, но песен по названию по-прежнему нет."""
     turn = _turn(contract, "podcast")
     assert "play" in turn["offered"] and turn["model_calls"] == 1 and turn["said"] == ["start podcast: космос"]
-    assert set(HOST_TOOLS) <= set(turn["offered"])  # предел ядра — двенадцать тулов за ход, и свои в него не упёрлись
+    # предел ядра — двенадцать тулов за ход, и свои в него не упёрлись
+    assert {"alarm", "lamp", "play"} <= set(turn["offered"])
     assert "songs on demand by title or artist" in contract["facts"]
 
 

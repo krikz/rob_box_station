@@ -1234,6 +1234,11 @@ REPORT_TOOL_DESCRIPTION = (
     "settings and recent log are attached automatically. Call it ONLY when the person explicitly asks to complain, "
     "report a bug or pass something to the developers («пожалуйся», «заведи баг», «передай разработчикам»). "
     "After the result, say its `say` field (or tell the issue number) in your own words, briefly.")
+#: С этих слов начинают просьбу пожаловаться: без них тула у модели нет. 27.12 она собралась пожаловаться сама — на свой
+#: же прошлый ответ, когда её спросили о калориях, — а жалоба с журналом уходит в открытый GitHub.
+REPORT_WORDS = tuple(
+    "пожалуйся пожалуйтесь пожалова пожалуюсь жалоб жалу баг ошибк поломк слома разработ создател сообщи передай "
+    "передать гитхаб github ишью issue тикет почин исправ".split())
 REPORT_TOOL_PARAMETERS = {
     "type": "object",
     "properties": {
@@ -1337,13 +1342,26 @@ def register_tool(name: str, description: str, parameters: dict, cls: str = "que
     return True
 
 
-def reword_tool(name: str, description: str, parameters: dict) -> None:
+def only_when_named(tool: str, words: tuple) -> None:
+    """Этот тул модель видит, только когда о нём сказали слово, начинающееся с одного из ``words``, — как группы тулов у
+    ядра. Решает код: правило «только по просьбе» в описании тула модель, бывает, нарушает, а так тул не сработает
+    вместо ответа и не занимает места в каждом вопросе."""
+    from types import MappingProxyType  # noqa: PLC0415
+
+    from rob_box_dialog import knowledge as kn  # noqa: PLC0415
+
+    kn.TOOLS_ALWAYS = tuple(name for name in kn.TOOLS_ALWAYS if name != tool)
+    kn.TOOL_GROUPS = MappingProxyType({tool: kn.ToolGroup(tuple(words), (tool,)), **kn.TOOL_GROUPS})
+
+
+def reword_tool(name: str, description: str, parameters: "dict | None" = None) -> None:
     """Описать модели тул ядра словами колонки: в каталоге он описан для робота."""
     from types import MappingProxyType  # noqa: PLC0415
 
     from rob_box_core import tool_catalog as tc  # noqa: PLC0415
 
-    entry = replace(tc._BY_NAME[name], description=description, parameters=MappingProxyType(parameters))  # noqa: SLF001
+    known = tc._BY_NAME[name]  # noqa: SLF001
+    entry = replace(known, description=description, parameters=MappingProxyType(parameters or known.parameters))
     tc.TOOL_CATALOG = tuple(entry if tool.name == name else tool for tool in tc.TOOL_CATALOG)
     tc._BY_NAME = MappingProxyType({**tc._BY_NAME, name: entry})  # noqa: SLF001
 
@@ -1363,6 +1381,8 @@ PHONE_TOOL_PARAMETERS = {
     },
     "required": ["action"],
 }
+PHONE_WORDS = tuple(
+    "позвон звон дозвон перезвон набер набир трубк сброс прими принять ответь вызов соедин свяж телефон".split())
 
 
 def install_phone_tool(stand, hfp, live: "LiveOut") -> None:
@@ -1541,7 +1561,10 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     for name, *tool in rows:
         if register_tool(name, *tool):
             host_tools.append(name)
+    for tool, words in ((REPORT_TOOL, REPORT_WORDS), (PHONE_TOOL, PHONE_WORDS), *station_song.NAMED_TOOLS):
+        only_when_named(tool, words)
     reword_tool(*station_stand.voice_tool())
+    reword_tool("memory_save", station_memory.SAVE_TOOL_DESCRIPTION)
     adopted = adopt_host_tools(host_tools, hidden=(*station_memory.SEARCH_TOOLS, *station_stand.NO_SUCH_TOOLS))
     owners = tuple(setup.PROFILE_OWNERS) + ((HOST_OWNER,) if adopted else ())
     if (BASE / "prompts" / "master_prompt_compact.txt").exists():
