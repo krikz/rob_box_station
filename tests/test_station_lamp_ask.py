@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from station_lamp_ask import Order, amends, asked  # noqa: E402
+from station_lamp_ask import Order, amends, asked, complains  # noqa: E402
 
 
 @pytest.mark.parametrize("phrase, do, what", [
@@ -148,9 +148,45 @@ def test_model_decides(phrase, near):
     "побольше снега", "помедленнее",
     "он плохо прыгает", "она должна спать", "а он может прыгать?", "у него нет хвоста", "не похоже", "мне не нравится",
     "это не кот", "как-то скучно", "не очень", "слишком темно",
+    "Я говорю, он стоит на месте, пусть едет по лампе по кругу", "по кругу по лампе едет", "вокруг лампы", "он не едет",
+    "не стреляет", "опять стоит на месте", "ерунда получилась, перерисуй", "какая-то фигня вышла",
 ])
 def test_word_about_the_drawing(phrase):
     assert amends(phrase)
+
+
+@pytest.mark.parametrize("phrase", [
+    "ерунда получилась, перерисуй", "Перерисуй, ерунда получилась.", "фигня", "опять какая-то чушь у тебя получилась",
+    "не то", "не похоже", "не нравится", "мне не нравится", "нарисуй ещё раз", "ещё раз", "давай по-другому",
+    "переделай по другому", "нарисуй заново, пожалуйста", "ты нарисовал плохо", "криво как-то", "некрасиво",
+    "не получилось", "не красиво", "нарисуй нормально", "сделай как следует",
+])
+def test_disliked_and_not_said_why(phrase):
+    assert complains(phrase)
+
+
+@pytest.mark.parametrize("phrase", [
+    "не похоже на кота", "плохо, танк не едет", "перерисуй кота", "ещё раз спой", "пусть едет", "добавь луну",
+    "красиво", "нет", "молодец", "плохо слышно", "ещё раз скажи, что нарисовал", "",
+])
+def test_said_what_is_wrong(phrase):
+    """Сказано, что поправить, — это поправка, а не просьба начать заново."""
+    assert not complains(phrase)
+
+
+@pytest.mark.parametrize("phrase, what", [
+    ("нарисует петуха, который клюёт зёрнышко", "петуха, который клюёт зёрнышко"), ("нарисуешь лису", "лису"),
+    ("я просил тебя множество Мандельброта нарисуй", "множество Мандельброта"), ("кота нарисуй", "кота"),
+    ("Я же просил нарисовать танк, а не машину", "танк, а не машину"), ("а теперь слона нарисуй", "слона"),
+])
+def test_drawing_is_asked_for_in_the_order_people_speak(phrase, what):
+    """27.12: «нарисуй» распознаватель написал как «нарисует», а «…нарисуй» в конце колонка не узнала вовсе."""
+    assert asked(phrase) == Order("draw", what, guess=True)
+
+
+@pytest.mark.parametrize("phrase", ["спой песню и нарисуй", "его нарисуй", "что ты нарисовал", "корову изобрази"])
+def test_the_verb_at_the_end_is_not_enough(phrase):
+    assert asked(phrase) is None
 
 
 @pytest.mark.parametrize("phrase", [

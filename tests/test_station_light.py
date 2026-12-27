@@ -508,7 +508,7 @@ def test_draw_anything_is_something_else(home):
 
 def test_list_tells_how_many(home):
     told = home.do("list")
-    assert re.fullmatch(r"Есть ([^,]+, ){5}[^,]+ и другие, всего 27\. А могу нарисовать, что попросишь\.", told)
+    assert re.fullmatch(r"Есть ([^,]+, ){5}[^,]+ и другие, всего 28\. А могу нарисовать, что попросишь\.", told)
 
 
 def test_pictures_in_turn(home):
@@ -727,6 +727,144 @@ def test_program_of_the_painter_is_corrected_too(home):
     home.say("нарисуй на лампе круги на воде")
     home.say("сделай их поменьше")
     assert RINGS in home.questions[3] and "поправь её" in home.questions[3]
+
+
+# ------------------------------------------------------------------ «ерунда получилась, перерисуй»
+
+WALKS = '{"name": "Жираф идёт", "who": "жираф", "does": "walk"}'
+FLIES = '{"name": "Жираф летит", "who": "жираф", "does": "fly"}'
+
+
+def test_disliked_drawing_is_drawn_anew(home):
+    """27.12: «перерисуй» пять раз подряд — и пять раз почти та же картинка, а однажды и не о том."""
+    home.answers = [GIRAFFE, GIRAFFE, WALKS, FLIES]
+    home.say("нарисуй на лампе жирафа")
+    order, said = home.say("ерунда получилась, перерисуй")
+    assert order == ("draw", "ерунда получилась, перерисуй") and said in PHRASES["lamp_again"]
+    asked, again = home.questions[1:]
+    assert asked.startswith("Нарисуй: жирафа.") and "не понравилось" in asked and '"does": "eat"' in asked
+    assert again.startswith(asked) and "уже был" in again  # тем же листом не отделаться
+    assert _shown(home.told[1], "Жираф идёт")
+    home.say("не то, нарисуй ещё раз")
+    assert '"does": "eat"' in home.questions[3] and '"does": "walk"' in home.questions[3]
+    assert "скажи, что поправить" in home.told[2]
+
+
+def test_corrections_are_remembered_when_drawn_anew(home):
+    home.answers = [GIRAFFE, WALKS, FLIES]
+    for phrase in ("нарисуй на лампе жирафа", "пусть он идёт", "не похоже"):
+        home.say(phrase)
+    assert home.questions[2].startswith("Нарисуй: жирафа. Человек уточнил: пусть он идёт.")
+    assert home.light._book["shown"]["asked"] == "жирафа"
+
+
+def test_new_wish_forgets_old_failures(home):
+    home.answers = [GIRAFFE, WALKS, FLIES, GIRAFFE]
+    for phrase in ("нарисуй на лампе жирафа", "плохо", "нарисуй единорога", "перерисуй"):
+        home.say(phrase)
+    assert home.questions[3].startswith("Нарисуй: единорога.") and '"does": "eat"' not in home.questions[3]
+
+
+def test_ready_picture_is_drawn_anew_by_its_name(home):
+    home.answers = [GIRAFFE]
+    home.say("покажи на лампе снеговика")
+    home.say("некрасиво, переделай")
+    assert home.questions[0].startswith("Нарисуй: Снеговик.") and "на лампе было «Снеговик»" in home.questions[0]
+
+
+def test_after_the_picture_appears_the_talk_is_about_it(home):
+    """Рисует колонка дольше, чем ждут: пока она думала, прошло две минуты, а «перерисуй» — всё ещё о картинке."""
+    def slowly() -> str:
+        home.clock.go(station_light.NEAR_S + 60)
+        return GIRAFFE
+
+    home.answers = [slowly, WALKS]
+    home.say("нарисуй на лампе жирафа")
+    home.clock.go(station_light.NEAR_S - 10)
+    assert home.say("ерунда")[0] == ("draw", "ерунда")
+
+
+# ------------------------------------------------------------------ узор и прибор: понравился — быстро, нет — подумав
+
+BETTER = RINGS.replace("на воде", "по воде")
+
+
+@pytest.fixture
+def thoughtful(home) -> _Home:
+    """Дом, где есть и думающий художник: его вопросы и ответы — отдельно."""
+    home.thoughts, home.ideas = [], []
+
+    def think(question: str) -> str:
+        home.thoughts.append(question)
+        idea = home.ideas.pop(0)
+        if isinstance(idea, Exception):
+            raise idea
+        return idea
+
+    home.restarted(thinker=think)
+    return home
+
+
+def test_pattern_is_redrawn_after_some_thought(thoughtful):
+    """Первый узор — через пару секунд. Не понравился — над вторым художник думает, и о том, что ждать, сказано."""
+    home = thoughtful
+    home.answers, home.ideas = [PATTERN, RINGS, PATTERN], [BETTER]
+    home.say("нарисуй на лампе круги на воде")
+    assert home.thoughts == []
+    home.say("ерунда какая-то")
+    assert home.told[1] in station_light._LONG and _shown(home.told[2], "Круги по воде")
+    assert RINGS in home.thoughts[0] and "не понравилась" in home.thoughts[0]
+
+
+@pytest.mark.parametrize("idea", [TimeoutError("150 с"), "Не успел.", BETTER + "// tan("])
+def test_quick_painter_finishes_for_the_thoughtful_one(thoughtful, idea):
+    """Не додумал или ошибся строкой — ещё минуту думать незачем."""
+    home = thoughtful
+    home.lamp.faults = {"tan(": FAULT}
+    home.answers, home.ideas = [PATTERN, RINGS, PATTERN, BETTER], [idea]
+    home.say("нарисуй на лампе круги на воде")
+    home.say("перерисуй")
+    assert len(home.thoughts) == 1 and _shown(home.told[2], "Круги по воде")
+
+
+def test_second_failure_goes_to_the_other_artist(thoughtful):
+    """Дважды не то — значит, дело не в листе: пусть попробует тот, кто рисует всю картину сам."""
+    home = thoughtful
+    home.answers, home.ideas = [GIRAFFE, WALKS, FLIES], [BETTER]
+    for phrase in ("нарисуй на лампе жирафа", "перерисуй", "опять не то"):
+        home.say(phrase)
+    assert home.thoughts == ["Нарисуй: жирафа."] and len(home.questions) == 2
+    home.say("ерунда")
+    assert len(home.questions) == 3 and len(home.thoughts) == 1  # и снова первый
+
+
+# ------------------------------------------------------------------ с обеих сторон лампы
+
+
+def _half_lit(home) -> None:
+    """Лампа, на которой нарисованное видно с одной стороны, пока его не поставят и на другую."""
+    def frame() -> bytes:
+        both = "_too {" in (home.lamp.source or "")
+        return bytes([40 if x < 16 or both else 0 for _y in range(16) for x in range(32) for _rgb in range(3)])
+
+    home.lamp._frame = frame
+
+
+def test_picture_is_seen_from_both_sides(home):
+    """Прибор нарисован один раз — с другой стороны комнаты лампа тёмная: у художника так вышло пять раз из сорока."""
+    _half_lit(home)
+    home.answers = [PATTERN, RINGS]
+    home.do("draw", "круги на воде")
+    assert "layer ring_too {" in home.lamp.source and _shown(home.told[0], "Круги на воде")
+    assert "_too" in home.light._book["shown"]["source"]  # такой она и вернётся после «включи»
+
+
+def test_one_side_is_better_than_nothing(home):
+    _half_lit(home)
+    home.lamp.faults = {"_too {": FAULT}
+    home.answers = [PATTERN, RINGS]
+    home.do("draw", "круги на воде")
+    assert "layer ring {" in home.lamp.source and "_too" not in home.lamp.source and len(home.told) == 1
 
 
 def test_old_drawing_is_not_corrected(home):

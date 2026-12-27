@@ -697,13 +697,16 @@ class _Updater:
 
 class _Live:
     def __init__(self) -> None:
-        self.said, self._ring = [], None
+        self.said, self.done, self._ring = [], [], None
 
     def earcon(self):
         pass
 
     def answer(self, asked, said):
         self.speak(said)
+
+    def did(self, *deed):
+        self.done.append(deed)
 
     def speak(self, text, key=""):
         self.said.append(text)
@@ -785,6 +788,9 @@ def test_volume_question_is_answered_by_code(monkeypatch):
     assert done and live.said == ["Громкость 87 из ста."]
 
 
+ON = sh.station_light.Order("on")
+
+
 class _Slow:
     """Лампа и жалобщик разом: оба отвечают человеку через сеть. Запоминает, чьим потоком их ждали."""
 
@@ -793,7 +799,7 @@ class _Slow:
 
     def asked(self, rest):
         self.heard.append(rest)
-        return "просьба" if "ламп" in rest else None
+        return ON if "ламп" in rest else None
 
     def _slowly(self, *work):
         self.work.append(work)
@@ -811,7 +817,7 @@ def _code(phrase, light, reporter=None) -> tuple:
 
 
 @pytest.mark.parametrize("phrase, work", [
-    ("Игорёк, включи лампу", ("просьба",)),
+    ("Игорёк, включи лампу", (ON,)),
     ("Игорёк, пожалуйся, что не поёшь", ("что не поёшь", True)),
 ])
 def test_slow_work_does_not_hold_the_speaker(phrase, work):
@@ -820,6 +826,12 @@ def test_slow_work_does_not_hold_the_speaker(phrase, work):
     done, live = _code(phrase, slow, slow)
     assert done and live.said == ["Сделано."] and live._ring.states == ["think"]
     assert slow.work == [work] and threading.get_ident() not in slow.threads
+
+
+def test_what_the_code_did_with_the_lamp_is_told_to_the_model():
+    """27.12: рисовал код, а «перерисуй» услышала модель — и перерисовала то, о чём просили три просьбы назад."""
+    live = _code("Игорёк, включи лампу", _Slow())[1]
+    assert live.done == [("включи лампу", "lamp", {"do": "on", "what": ""}, "Сделано.")]
 
 
 def test_lamp_hears_every_phrase_said_to_the_speaker(monkeypatch):

@@ -70,7 +70,7 @@ def test_every_place_with_a_hero_and_without(place):
 @pytest.mark.parametrize("does", scene.DOES)
 def test_every_deed(does):
     for look in ("left", "right"):
-        assert "sprite hero" in _played(who="кошка", does=does, look=look)
+        assert ("sprite turn0_0" if does == "grow" else "sprite hero") in _played(who="кошка", does=does, look=look)
         _played(who="кошка", does=does, look=look, second="рыба", place="field")
         _played(who="робот", does=does, look=look, art=ROBOT)
 
@@ -107,8 +107,9 @@ def test_every_place_of_the_second(where):
 def test_the_richest_sheet_fits_the_lamp():
     """Гроза, луна, надпись, двое и искры: искрам — сколько слоёв осталось."""
     for gives, place in [("fire", place) for place in stage.PLACES] + [(gives, "underwater") for gives in scene.GIVES]:
-        _played(who="дракон", does="dance", gives=gives, second="замок", place=place, weather="storm", sky="moon",
-                light="night", text="ура")
+        rich = {"place": place, "weather": "storm", "sky": "moon", "light": "night", "text": "ура"}
+        _played(who="дракон", does="dance", gives=gives, second="замок", **rich)
+        _played(who="яйцо", then=["цыпленок", "курица", "петух", "феникс"], **rich)
 
 
 # ------------------------------------------------------------------ расстановка
@@ -239,6 +240,144 @@ def test_jump_with_a_flip_brings_its_own_ramp():
     assert "rotation = -2 * pi" in _played(who="сноубордист", does="flip", look="left")
 
 
+# ------------------------------------------------------------------ движение
+
+
+def _layers_of(program: str, name: str) -> list:
+    """Слои, в которых этот рисунок: свойство → выражение."""
+    bodies = re.findall(rf"layer \w+ \{{\n  use {name}\n(.*?)\n\}}", program, re.S)
+    return [dict(re.findall(r"^  (\w+) = (.*)$", body, re.M)) for body in bodies]
+
+
+@pytest.mark.parametrize("does", ["walk", "run", "ride", "swim", "fly"])
+@pytest.mark.parametrize("look, way", [("right", "+"), ("left", "-")])
+def test_who_moves_goes_round_the_lamp(does, look, way):
+    """27.12: «пусть танк едет по лампе» — а он стоял, и мимо бежала трава, по которой не видно, что бежит она."""
+    program = _played(who="танк", does=does, look=look, gives="shot", place="field")
+    going = f" {way} t * {stage.AROUND[does]:g}"
+    hero, *_ = _layers_of(program, "hero_right" if look == "right" else "hero")
+    assert hero["x"].endswith(going)
+    assert all(going in layer["x"] for name in ("flash", "dot") for layer in _layers_of(program, name)
+               if layer.get("z") in ("6", "7"))  # и выстрел — вместе с ним
+    grass = next(layer for layer in _layers_of(program, "dot") if "scale" in layer)
+    assert "t" not in re.findall(r"[a-z]+", grass["alpha"])  # а трава стоит
+    standing = _played(who="танк", does="stand", look=look, gives="shot")
+    assert "t * " not in _layers_of(standing, "hero_right" if look == "right" else "hero")[0]["x"]
+
+
+def test_cat_walks_on_the_roof_and_not_with_the_house():
+    walker, rider = (_played(who="кошка", does=does, second=second, where="on", look="right")
+                     for does, second in (("walk", "дом"), ("ride", "скейтборд")))
+    both = [[layer["x"] for name in ("second_right", "hero_right") for layer in _layers_of(program, name)]
+            for program in (walker, rider)]
+    assert not any("t * " in x for x in both[0]) and all("+ t * 5" in x for x in both[1])
+
+
+def test_what_is_eaten_is_small_and_before_the_mouth():
+    """27.12: петух клевал зёрнышко, стоя на колосе размером с себя."""
+    boxes = _boxes(_played(who="петух", does="eat", second="зёрнышко", where="below", look="left", place="field"))
+    assert boxes["second"][3] <= 5 and boxes["second"][0] < boxes["hero"][0]
+
+
+def test_apple_falls_on_the_head_and_not_through_it():
+    program = _played(who="яблоко", does="fall", second="мальчик", where="below", place="field")
+    low = float(re.match(r"min\((-?[\d.]+), ", _layers_of(program, "hero")[0]["y"])[1])
+    boxes = _boxes(program)
+    height = len(re.search(r'sprite hero palette.*?"""\n(.*?)"""', program, re.S)[1].split())
+    assert boxes["second"][1] - 1 <= low + height <= boxes["second"][1] + 3
+
+
+# ------------------------------------------------------------------ превращения
+
+
+def _seen_at(program: str, share: float) -> list:
+    """Кто на сцене в эту долю круга."""
+    names = dict.fromkeys(re.findall(r"use (turn\d_\d)$", program, re.M))
+    found = []
+    for name in names:
+        born, gone = (float(edge) for edge in re.fullmatch(
+            r"step\(([\d.]+), fract\(t \* [\d.]+\)\) \* step\(fract\(t \* [\d.]+\), ([\d.]+)\)",
+            _layers_of(program, name)[0]["visible"]).groups())
+        found += [name] * (born <= share <= gone)
+    return found
+
+
+def test_hero_turns_into_the_next_one():
+    """27.12: «как из семечка вырастает дерево» — семечко, росток, дерево: по одному, по очереди и без пропусков."""
+    program = _played(who="семечко", then=["росток", "дерево"], place="field")
+    order = [_seen_at(program, step / 60 + 0.001) for step in range(60)]
+    assert all(len(seen) == 1 for seen in order)
+    turns = [seen[0] for seen in order]
+    assert [name for name, _ in itertools.groupby(turn[:5] for turn in turns)] == ["turn0", "turn1", "turn2"]
+    heights = [len(re.search(rf'sprite {name} palette.*?"""\n(.*?)"""', program, re.S)[1].split())
+               for name in dict.fromkeys(turns)]
+    assert heights[-1] == max(heights) >= 13 and heights[0] == min(heights)
+    assert "use dot" in program  # рождается в искрах
+
+
+def test_grows_alone_from_small_to_large():
+    program = _played(who="дерево", does="grow", place="field")
+    assert [_seen_at(program, share) for share in (0.1, 0.3, 0.9)] == [["turn0_0"], ["turn0_1"], ["turn0_2"]]
+
+
+def test_chain_of_turns_is_understood_as_the_model_writes_it():
+    chain = _played(who="гусеница", then=["кокон", "бабочка"])
+    assert _played(who="гусеница", then="кокон, бабочка") == _played(who="гусеница", then="кокон → бабочка") == chain
+    assert _played(who="кошка", then=[]) == _played(who="кошка") and "second" not in _played(
+        who="гусеница", then="бабочка", second="цветок")
+    with pytest.raises(scene.SheetError, match="«бармаглот» нет"):
+        _played(who="гусеница", then=["бармаглот"])
+
+
+def test_drawings_of_the_crowd_do_not_overlap():
+    """Своих героев модель рисует крупно: четверо таких стояли друг на друге."""
+    wide = {"paints": {"R": "ff2000"}, "rows": ["RRRRRRRRRRR"] * 11}
+    with pytest.raises(scene.SheetError, match="не шире 8 точек, а у тебя 11"):
+        _played(who="монстрик", count=4, does="dance", art=wide)
+    assert "use hero" in _played(who="монстрик", count=4, does="dance", art=ROBOT)
+
+
+def test_own_drawing_leaves_room_for_the_second():
+    """27.12: яблоко должно было упасть на Ньютона, а его закрыл сам Ньютон — нарисованный во всю лампу."""
+    tall = {"paints": {"R": "ff2000"}, "rows": ["RRRRRRRRRRR"] * 13}
+    for where, fits in (("above", "не выше 7 рядов"), ("ahead", "не шире 8 точек")):
+        with pytest.raises(scene.SheetError, match=fits):
+            _played(who="Ньютон", second="яблоко", where=where, art=tall, place="field")
+    small = {"paints": {"R": "ff2000"}, "rows": ["RRRRRRR"] * 7}
+    for where in ("above", "ahead"):
+        assert "sprite second" in _played(who="Ньютон", second="яблоко", where=where, art=small, place="field")
+
+
+# ------------------------------------------------------------------ фрактал
+
+
+def test_fractal_is_the_real_one():
+    """27.12 «множество Мандельброта» вышло шумом. Настоящее симметрично сверху вниз, внутри темно, а последний кадр
+    ведёт обратно к первому."""
+    program = _played(show="fractal")
+    drawn = program[program.index("sprite fractal"):]
+    frames = [frame.split() for frame in re.findall(r'bitmap """\n(.*?)"""', drawn, re.S)]
+    assert len(frames) == 14 and {(len(rows), len(row)) for rows in frames for row in rows} == {(16, 16)}
+    assert all(rows == rows[::-1] for rows in frames)
+    first = frames[0]
+    assert first[7][11] == first[0][0] == "N" and set("ABCDEFGH") <= set("".join(first))  # свечение гаснет к краю
+    assert sum(row.count("N") for row in frames[-1]) < sum(row.count("N") for row in first)
+
+
+def test_fractal_is_painted_as_asked():
+    def edge(paints) -> list:
+        brightest = re.search(r"A = rgb\((.*?)\)", _played(show="fractal", paints=paints))[1]
+        return [int(part) for part in brightest.split(",")]
+
+    assert max(edge(None)) == edge(None)[0] and max(edge(["blue"])) == edge(["blue"])[2]
+
+
+def test_rainbow_is_only_one_too():
+    """27.12: единорог на радуге — и вторая радуга над ним, а сам он от этого вдвое меньше."""
+    sheet = {"who": "единорог", "second": "радуга", "where": "on"}
+    assert _played(**sheet, sky="rainbow") == _played(**sheet)
+
+
 def test_sun_is_only_one():
     program = _played(place="mountains", light="sunset", sky="sun")
     assert "use disc" in program and "prop_sun" not in program
@@ -307,6 +446,28 @@ def test_own_drawing_is_not_sent_back_but_stays():
     assert "art" not in scene.kept({"who": "кошка"}, before)
     fixed = {"who": "Робот", "art": {"rows": []}}
     assert scene.kept(fixed, before) == fixed and scene.kept({"who": "кошка"}, None) == {"who": "кошка"}
+
+
+# ------------------------------------------------------------------ «ерунда получилась, перерисуй»
+
+
+def test_redrawing_shows_the_model_what_was_not_liked():
+    """27.12 человек пять раз сказал «перерисуй» и пять раз увидел почти ту же картинку."""
+    ride = {"name": "Танк едет", "who": "танк", "does": "ride"}
+    before = {"asked": "танк", "added": ["пусть едет"], "tried": [{"name": "Танк", "who": "танк"}], "sheet": ride}
+    order = scene.again_for(before)
+    assert order.startswith("Нарисуй: танк. Человек уточнил: пусть едет.") and "не понравилось" in order
+    assert order.index('"name": "Танк"') < order.index('"name": "Танк едет"')
+    with pytest.raises(scene.SheetError, match="уже был"):
+        scene.fresh({**ride, "name": "Танк мчится"}, before)
+    assert scene.fresh({**ride, "gives": "shot"}, before)["gives"] == "shot"
+    assert scene.fresh({"lux": True}, {**before, "sheet": {"lux": True}}) == {"lux": True}  # узор — всякий раз новый
+    assert "«Снеговик»" in scene.again_for({"name": "Снеговик", "preset": "snowman"})
+
+
+def test_redrawing_does_not_send_the_dots_back():
+    order = scene.again_for({"asked": "робота", "sheet": {"name": "Робот", "who": "Робот", "art": ROBOT}})
+    assert "рисовал сам" in order and '"rows"' not in order
 
 
 # ------------------------------------------------------------------ указания режиссёру

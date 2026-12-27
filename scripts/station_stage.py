@@ -15,9 +15,11 @@ import station_lux as lux
 ROUND, WIDE, TALL = 32, 16, 16
 #: Слоёв у программы не больше; частицам достаётся то, что осталось.
 LAYERS = 64
-#: С какой скоростью мимо того, кто движется, бежит мир: точек в секунду. У трамплина своя: он подъезжает раз в три
-#: секунды.
-PACE = {"walk": 3, "run": 6, "ride": 6, "swim": 3, "fly": 4, "flip": 16 / 3}
+#: Кто идёт, бежит, едет, плывёт и летит, движется вокруг лампы: столько точек в секунду. До 27.12 он стоял, а мимо
+#: бежал мир, и человек трижды просил танк поехать: на ровной траве не видно, что бежит она.
+AROUND = {"walk": 2.5, "run": 6, "ride": 5, "swim": 2.5, "fly": 4}
+#: А мимо того, кто прыгает с трамплина, мир бежит: трамплин подъезжает раз в три секунды.
+PACE = {"flip": 16 / 3}
 
 
 class Actor(NamedTuple):
@@ -61,6 +63,8 @@ class Stage:
         self.sprites: dict = {"dot": lux.DOT}
         self.parts: list = []
         self.count = 0
+        #: Куда едет то, что рисуется с двух сторон: добавка к столбцу. Декорации ставят раньше, они на месте.
+        self.going = ""
 
     def layer(self, use: str, *lines: str, times: int = 1, step: int = 1) -> None:
         """Слой; ``times`` — столько раз, с ``k`` от нуля через ``step``."""
@@ -76,7 +80,7 @@ class Stage:
 
     def twice(self, use: str, left: str, *lines: str) -> None:
         """Слой с обеих сторон лампы."""
-        self.layer(use, f"x = k + {left}", *lines, times=2, step=WIDE)
+        self.layer(use, f"x = k + {left}{self.going}", *lines, times=2, step=WIDE)
 
     def motes(self, number: int, left: str, top: str, *lines: str, use: str = "dot", speed: float = 1.0) -> None:
         """Частицы с обеих сторон лампы. ``{p}`` — доля пути частицы 0..1, ``{n}`` — её номер."""
@@ -86,7 +90,7 @@ class Stage:
         def spelled(line: str) -> str:
             return line.replace("{p}", path).replace("{n}", f"(k % {number})")
 
-        self.layer(use, spelled(f"x = floor(k / {number}) * 16 + {left}"), spelled(f"y = {top}"),
+        self.layer(use, spelled(f"x = floor(k / {number}) * 16 + {left}{self.going}"), spelled(f"y = {top}"),
                    *map(spelled, lines), times=2 * number)
 
     def cast(self, actor: Actor, right: Optional[bool] = None) -> str:
@@ -167,7 +171,7 @@ def _forest(stage: Stage, speed: float, right: bool, _light: str) -> int:
 def _garden(stage: Stage, speed: float, right: bool, _light: str) -> int:
     for number, (slug, height) in enumerate((("tulip", 9), ("sunflower", 9), ("blossom", 6))):
         stage.layer(stage.cast(stage.prop(slug, height)), passing(f"k * 16 + {number * 5}", speed, right),
-                    f"y = {13 - height}", "alpha = 0.55", "z = -7", times=2)
+                    f"y = {13 - height}", "alpha = 0.35", "z = -7", times=2)
     return _grass(stage, speed, right)
 
 
@@ -198,13 +202,13 @@ def _snow(stage: Stage, speed: float, right: bool, _light: str) -> int:
 def _ice(stage: Stage, _speed: float, _right: bool, light: str) -> int:
     _sea(stage, 1, True, light)
     for middle in (7.5, 23.5):
-        stage.field("rgb(110, 140, 170)", f"step(abs(x - {middle:g}), 6.5) * step(12, y) * step(y, 13)", -3)
+        stage.field("rgb(110, 140, 170)", f"step(abs(x - {middle:g}), 6.5) * step(12, y) * step(y, 13)", 3.5)
     return 12
 
 
 def _desert(stage: Stage, speed: float, right: bool, _light: str) -> int:
     cactus = stage.cast(stage.prop("cactus", 9))
-    stage.layer(cactus, passing("k * 16 + 12", speed, right), "y = 4", "alpha = 0.6", "z = -8", times=2)
+    stage.layer(cactus, passing("k * 16 + 12", speed, right), "y = 4", "alpha = 0.45", "z = -8", times=2)
     stage.field("rgb(110, 62, 8)", f"step(13 + sin({drift(speed * 0.6, right)} * pi / 8), y)")
     return 13
 
@@ -212,7 +216,7 @@ def _desert(stage: Stage, speed: float, right: bool, _light: str) -> int:
 def _beach(stage: Stage, speed: float, right: bool, _light: str) -> int:
     palm = stage.cast(stage.prop("palm_tree", 11))
     stage.field("rgb(0, 60, 110)", "step(10 + 0.6 * sin(nx * 2 * pi * 4 + t * 2), y)", -12)
-    stage.layer(palm, passing("k * 16 + 10", speed, right), "y = 2", "alpha = 0.7", "z = -8", times=2)
+    stage.layer(palm, passing("k * 16 + 10", speed, right), "y = 2", "alpha = 0.5", "z = -8", times=2)
     stage.field("rgb(125, 82, 18)", "step(13, y)")
     return 13
 
@@ -235,9 +239,9 @@ def _underwater(stage: Stage, _speed: float, _right: bool, _light: str) -> int:
 def _clouds(stage: Stage, speed: float, right: bool, light: str) -> int:
     sky(stage, "" if light else "day")
     cloud = stage.cast(stage.prop("cloud", 6))
-    for number, (top, depth) in enumerate(((0, 0.6), (11, 1.4))):
+    for number, (top, depth) in enumerate(((0, 0.6), (12, 1.4))):  # над героем и под ним, а он — на чистом небе
         stage.layer(cloud, passing(f"k * 16 + {number * 7}", max(2, speed) * depth, right), f"y = {top}",
-                    "alpha = 0.55", f"z = {-10 + number * 14}", times=2)
+                    "alpha = 0.3", f"z = {-10 + number * 14}", times=2)
     return 15
 
 
@@ -502,11 +506,27 @@ def _show_tetris(stage: Stage, _paints: list) -> None:
                     f"color hsv({number * 77 + 20}, 1, 1)", f"visible = step(abs(floor(t / 3) % 5 - {number}), 0.5)")
 
 
+def _show_fractal(stage: Stage, paints: list) -> None:
+    """Множество Мандельброта, к которому приближаемся без конца: посчитано заранее, ``tools/lamp_fractal.py``."""
+    picture = stage.book.with_name("fraktal.lux").read_text(encoding="utf-8")
+    drawn = picture[picture.index("palette fractal"):picture.index("for k")]
+    if paints:  # у самого края — первая краска, дальше — вторая, и скоро темнота
+        near, far = (_tint(paints, place, "") for place in (0, 1))
+        for place, letter in enumerate("ABCDEFGH"):
+            share = place / 7
+            colour = tuple(first + (last - first) * share for first, last in zip(near, far))
+            drawn = re.sub(rf"^  {letter} = .*$", f"  {letter} = {_rgb(colour, (1 - share) ** 2 + 0.03)}",
+                           drawn, flags=re.M)
+    stage.sprites["fractal"] = drawn
+    stage.twice("fractal", "0", "frame = floor(t * 1.5)")
+    stage.twice("fractal", "0", "frame = floor(t * 1.5) + 1", "alpha = smoothstep(0, 1, fract(t * 1.5))")
+
+
 SHOWS: dict[str, Callable] = {
     "waves": _show_waves, "glow": _show_glow, "fire": _show_fire, "disco": _show_disco, "lava": _show_lava,
     "rain": _show_rain, "stars": _show_stars, "waterfall": _show_waterfall, "equalizer": _show_equalizer,
     "matrix": _show_matrix, "spiral": _show_spiral, "rings": _show_rings, "stripes": _show_stripes,
-    "checkers": _show_checkers, "heartbeat": _show_heartbeat, "tetris": _show_tetris,
+    "checkers": _show_checkers, "heartbeat": _show_heartbeat, "tetris": _show_tetris, "fractal": _show_fractal,
     "rainbow": lambda stage, _paints: stage.field("hsv(nx * 360 + ny * 60 - t * 40, 1, 0.55)"),
     "aurora": lambda stage, _paints: (_aurora(stage), _stars(stage)),
     "hearts": lambda stage, _paints: _hearts(stage, 14),
