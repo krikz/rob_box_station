@@ -89,6 +89,7 @@ import station_song  # noqa: E402  (пение CHIMERA — тоже без се�
 import station_stand  # noqa: E402  (разговор на ядре: память, тулы, речь)
 import station_stt  # noqa: E402  (STT: MiniMax → Яндекс, хедж)
 import station_tts  # noqa: E402  (голос: MiniMax, а молчит — Яндекс)
+import station_unsaid  # noqa: E402  (прервали на полуслове — досказать)
 import station_vacuum  # noqa: E402  (робот-пылесос в домашней сети)
 import station_vacuum_page  # noqa: E402  (страница, на которой его подключают)
 import station_whisper  # noqa: E402  (шёпот)
@@ -951,6 +952,8 @@ BEFORE_NAME_S = 20.0
 NAME_EARLY = 0.6
 #: Имя без слов облака — это «Игорёк» и всё, 1–2 с; фраза длиннее — шум или телевизор.
 NAME_ALONE_S = 3.0
+#: Имя послышалось поверх своего голоса, а за ним столько секунд никто не говорит — никто и не звал.
+DOUBT_S = 3.0
 #: Облака нет, а будильник звонит: «стоп» и имя слышит своя модель.
 BELL_HEARD = 0.8
 
@@ -1759,6 +1762,14 @@ async def listening_order(live: "LiveOut", rest: str, lamp_too: bool, bt):
     return order
 
 
+def goes_on(live: "LiveOut", rest: str, lamp_too: bool) -> bool:
+    """Просят досказать то, на чём колонку прервали. Передача играет или замолчала позже — «продолжай» о ней."""
+    unsaid, player = getattr(live, "unsaid", None), getattr(live, "player", None)
+    if not unsaid or not unsaid.fresh() or player and (player.playing or player.left_at > unsaid.at):
+        return False
+    return station_unsaid.told_to_go_on(rest, clear=not lamp_too)
+
+
 async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: Mic, hfp=None) -> bool:
     """Команды, которые решает код (ADR-0148), — после вейка: будильник, лампа, время, громкость, обновление, песня,
     жалоба, звонок, Bluetooth. Выполнил — ``True``."""
@@ -1790,6 +1801,11 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
     if sweep:  # «пропылесось», «пылесос, на базу», а на «запустить?» — «да»
         said = await reply_of(live, vacuum.do, sweep)
         live.did(rest, station_vacuum.VACUUM_TOOL, station_vacuum.deed(sweep), said)
+        return True
+    if goes_on(live, rest, bool(wish)):  # «продолжай» — сказку, на которой прервали, а не вчерашний подкаст
+        live.earcon()
+        live.go_on()
+        await live.drain()
         return True
     order = await listening_order(live, rest, bool(wish), bt)
     if order:  # «включи подкаст про космос», «радио джаз», а когда играет — «дальше», «перемотай назад»
@@ -2169,14 +2185,34 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             buttons.arm(ring)  # имя уже прозвучало: просьба — колонке, даже если облако его не разберёт
             if live.player:
                 live.player.hold()
+        called = time.monotonic()
         live.stop()
         if by_button:  # звонит дальше: просили замолкать только от кнопки
             live.say_offline("button_only")
+        if word == station_name.NAME:
+            buttons.doubted = called
+            loop.call_later(DOUBT_S, nobody_called)
+
+    def nobody_called() -> None:
+        """За именем никто не заговорил: оно только послышалось. Говорят сейчас — решит сама фраза."""
+        if buttons.doubted and live.waiting and vad.idle:
+            speak_on("никто не звал", buttons.doubted)
+        elif buttons.doubted:
+            loop.call_later(1.0, nobody_called)
+
+    def speak_on(why: str, since: float, mistaken: bool = True) -> None:
+        """Просьбы больше не ждать, а то, на чём прервали в ``since``, — досказать."""
+        buttons.doubted = buttons.armed_until = 0.0
+        if live.unsaid.at >= since and live.go_on(mistaken):
+            log(f"🔑 {why} — говорю дальше")
+            asyncio.ensure_future(live.drain())
+        elif ring.state in ("listen", "think"):
+            ring.idle()
 
     def on_over(word: str, frames: list) -> None:
         if word == station_name.NAME:
             mic.catch(frames)  # в потоке микрофона: следующий кадр ляжет в очередь сразу за этими
-        loop.call_soon_threadsafe(hush, word)
+        loop.call_soon_threadsafe(hush, word, f"{word} {mic.over.sure}")
 
     def on_word(word: str) -> None:
         """Заводское слово поверх своего звука. Имени перед ним не ждём: так было и у Алисы."""
@@ -2275,6 +2311,10 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             text, t2 = heard.text, time.time()
             log(f"🎤 {seconds:.1f} с → STT {heard.provider or heard.error} {t2 - asked:.2f} с: «{text}»"
                 + (f"  🔑 kws {station_name.loudest(own)}" if own else ""))
+            over, buttons.doubted = buttons.doubted, 0.0  # когда имя услышано поверх своего голоса
+            if over and heard.ok and not station_unsaid.really_called(text, early, WAKE_WORDS, live.unsaid.line):
+                speak_on("имя послышалось", over)
+                continue
             armed = buttons.armed()
             if not heard.ok:  # сбой облака — не тишина: если звали колонку, сказать, что не так
                 if ringing and loud and max(name, own.get(station_name.STOP, 0.0)) >= BELL_HEARD:
@@ -2318,7 +2358,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             if station_name.alone(text, WAKE_WORDS):
                 await name_alone(stand, mic, vad, ring, t1, aside)
             remember_heard(text)  # реплика человека — тулу звонка для сверки номера
-            stand.rbx_asked = False
+            stand.rbx_asked, volume = False, STATION_STATE["volume"]
             try:
                 result = await asyncio.wait_for(take_turn(stand, text, t1, seconds), TURN_TIMEOUT_S)
             except asyncio.TimeoutError:
@@ -2344,6 +2384,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             log(f"ход {t3 - t2:.2f} с: {said_in_log(stand, result.said)}")
             log(f"🧠 окно после хода: записей {len(stand.engine.log.window())}, токенов {stand.engine.log.tokens()}")
             await finish_turn(live, mic, ring, result, buttons, live.asking() or stand.rbx_asked)
+            if over and STATION_STATE["volume"] != volume:  # «тише» посреди сказки — не просьба замолчать
+                speak_on("громкость другая", over, mistaken=False)
     finally:
         if live.player:
             live.player.pause()  # место в выпуске переживёт перезапуск
@@ -2370,6 +2412,9 @@ class LiveOut:
     _song: "station_song.Render | None" = None
     #: Хост ждёт, пока заговорят; иначе — разбирает сказанное или отвечает.
     waiting = False
+    #: Что сейчас звучит и с какого времени; фраза, на которой своё имя уже послышалось.
+    _now: "tuple | None" = None
+    _since, _deaf_to = 0.0, ""
 
     def __init__(self, stand, voice: Voice, mic: Mic | None, ring: "Ring | None" = None) -> None:
         import functools  # noqa: PLC0415
@@ -2385,6 +2430,7 @@ class LiveOut:
             device.tell = lambda line: loop.call_soon_threadsafe(self.speak, line)
         #: (текст, голос, офлайн-ключ | Render песни | готовый звук)
         self._queue: asyncio.Queue = asyncio.Queue()
+        self.unsaid = station_unsaid.Unsaid()
         self._stand = stand
         self._t1 = 0.0
         self.offline = station_offline.OfflinePhrases(OFFLINE_DIR, log)
@@ -2444,18 +2490,21 @@ class LiveOut:
 
     async def _play(self) -> None:
         while True:
-            line, voice_id, key = await self._queue.get()
+            line, voice_id, key = self._now = await self._queue.get()
+            self._since = 0.0
             if self.player:
                 self.player.hold()  # передача подождёт, пока колонка говорит
             song = isinstance(key, station_song.Render)
             if self._mic and self._mic.over:
                 # «Игорёк на связи», «скажи „стоп“» говорит она сама
-                self._mic.over.deaf = without_wake(line) is not None or station_hearing.names_a_word(line)
+                self._mic.over.deaf = (without_wake(line) is not None or station_hearing.names_a_word(line)
+                                       or line == self._deaf_to)
             self._show("think" if song else "speak")  # песня до первого звука ещё считается
             started: list = []
 
             def mark(started=started) -> None:
                 started.append(time.time())
+                self._since = started[0]
                 self._show("speak")
 
             try:
@@ -2481,6 +2530,9 @@ class LiveOut:
                 if not started:  # синтез упал до звука — молчать нельзя: офлайн-фраза или тон ошибки
                     await self._fallback_sound("sing_fail" if song else "tts_fail")
             finally:
+                self._now = None
+                if started and not getattr(self._voice, "cut", False) and len(line) > station_unsaid.LONG:
+                    self.unsaid.forget()
                 if self._song is key:
                     self._song = None
                 self._queue.task_done()
@@ -2584,15 +2636,31 @@ class LiveOut:
                 or (self._voice.proc is not None and self._voice.proc.poll() is None))
 
     def stop(self) -> None:
-        """Кнопка Алисы во время речи: оборвать реплику и всё, что стоит в очереди. Песню — и пока она считается."""
+        """Кнопка Алисы во время речи: оборвать реплику и всё, что стоит в очереди. Песню — и пока она считается.
+        Что не дали досказать, помним: :meth:`go_on`."""
         self._queue_held()
+        left = [self._now] if self._now else []
         while not self._queue.empty():
-            _line, _voice, key = self._queue.get_nowait()
-            if isinstance(key, station_song.Render):
-                key.stop()
+            left.append(self._queue.get_nowait())
+            if isinstance(left[-1][2], station_song.Render):
+                left[-1][2].stop()
             self._queue.task_done()
+        if left:
+            self.unsaid.keep(left, time.time() - self._since if self._since else 0.0, self._voice.hushed)
         self._song = None
         self._voice.stop()
+
+    def go_on(self, mistaken: bool = False) -> bool:
+        """Досказать, на чём прервали. ``False`` — нечего. ``mistaken`` — прервала себя сама: имя послышалось."""
+        left, hushed = self.unsaid.take()
+        self._voice.hushed = self._voice.hushed or bool(left) and hushed
+        if left and mistaken:
+            (line, voice, key), *others = left
+            self._deaf_to, rest = station_unsaid.split(line, station_unsaid.MISTAKEN)
+            left = [(self._deaf_to, voice, key), *([(rest, voice, key)] if rest else []), *others]
+        for item in left:
+            self._queue.put_nowait(item)
+        return bool(left)
 
     async def drain(self) -> None:
         self._queue_held()
@@ -2846,6 +2914,7 @@ class Buttons:
         self._mic, self._ring, self._live, self.auth = mic, ring, live, auth
         self.volume = int(VOLUME)
         self.armed_until = 0.0
+        self.doubted = 0.0  # когда окно открыло имя, услышанное поверх своего голоса: оно могло и послышаться
         self.hfp = None  # звонок: кнопка Алисы принимает/сбрасывает (station_hfp)
         self.bug = None  # удержание кнопки: завести баг (ставится в start_setup)
         self.improv = None  # Wi-Fi с телефона (там же): после каждого отключения объявляется заново
@@ -2906,7 +2975,7 @@ class Buttons:
             player.pause()
             log("🔘 передача на паузе")
         if not self._mic.user_muted:
-            self.armed_until = time.time() + ARM_S
+            self.armed_until, self.doubted = time.time() + ARM_S, 0.0
             self._click()
             self._ring.set("listen")
             asyncio.get_running_loop().call_later(ARM_S, self._disarm)
@@ -2936,7 +3005,7 @@ class Buttons:
     def arm(self, ring: "Ring | None" = None, seconds: float = ARM_S) -> None:
         """Окно без вейка без щелчка: следующая фраза адресована колонке, и команды кода (обновись, пожалуйся)
         в ней работают — 08.11 «Игорёк» … «проверь обновления» ушло модели, и та ответила «не могу» (#13)."""
-        self.armed_until = time.time() + seconds
+        self.armed_until, self.doubted = time.time() + seconds, 0.0
         ring = ring or self._ring
         ring.set("listen")
         asyncio.get_running_loop().call_later(seconds, self._disarm)

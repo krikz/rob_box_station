@@ -71,6 +71,7 @@ def test_either_ear_is_enough(channels):
     over([HUM, HUM], 0.0)
     over(list(channels), 1.0)
     assert [word for word, _ in calls] == ["igorek"] and calls[0][1][-1] == (1.0, channels[0])
+    assert over.sure == "/".join("0.97" if channel is NAME else "0.01" for channel in channels)
 
 
 def test_own_name_in_own_mouth_is_not_a_call():
