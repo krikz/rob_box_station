@@ -35,9 +35,9 @@ PIN = (ROOT / "scripts" / "core_ref.txt").read_text(encoding="utf-8").split()[0]
 #: Тулы, без которых колонка не колонка: время, поиск, память, громкость, свой статус.
 REQUIRED_TOOLS = {"get_current_time", "search_web", "memory_save", "set_volume", "get_robot_status",
                   "get_battery_level"}
-#: Тулы хоста: будильник, лампа, жалоба и звонок — всегда, пение — если комплект цел (на Windows подмена программы не
-#: запускается).
-HOST_TOOLS = ["alarm", "chimera_perform", "lamp", "memory_forget", "phone_call", "play", "report_issue"]
+#: Тулы хоста: будильник, лампа, жалоба и звонок — всегда, пылесос — если подключён, пение — если комплект цел (на
+#: Windows подмена программы не запускается).
+HOST_TOOLS = ["alarm", "chimera_perform", "lamp", "memory_forget", "phone_call", "play", "report_issue", "vacuum"]
 if os.name != "nt":
     HOST_TOOLS = sorted([*HOST_TOOLS, "chimera_say", "sing"])
 #: Движение, лицо, камера, музыка — владельцев у колонки нет (ADR-0160 §8 К3): модель этих тулов видеть не должна.
@@ -96,6 +96,8 @@ memory = base / "memory.db"
 old = VoiceMemory(str(memory), ollama_base_url="http://127.0.0.1:9", ollama_timeout=0.2)
 old.save_fact("В доме живёт кот Батон", speaker_id="36a9d254")
 old.close()
+(base / "vacuum.json").write_text(json.dumps(
+    {"device": 1, "host": "127.0.0.1", "token": "0" * 32, "model": "dreame.vacuum.mc1808", "name": "Пылесос"}))
 stand = sh.make_stand(argparse.Namespace(db=str(memory), workdir=str(base / "work"), turn="", say="", selftest=None))
 
 
@@ -135,6 +137,7 @@ stand.rbx_live = live
 sh.install_phone_tool(stand, phone, live)
 stand.rbx_light.answer = lambda order: f"{order.do}: {order.what}"  # лампа-заглушка: что её попросили сделать
 stand.rbx_player.answer = lambda order: f"{order.do} {order.kind}: {order.what}"  # и проигрыватель
+stand.rbx_vacuum.do = lambda order: f"{order.do}?"  # и пылесос
 
 
 async def turn(text, steps, ended=0.0):
@@ -235,6 +238,8 @@ async def turns():
     out["no_such_deed"] = await turn("Игорёк, пусть лампа споёт", [
         ToolCall("c1", "lamp", {"do": "sing"}),
         ToolCall("c2", "command", {"speech": "Петь лампа не умеет."})])
+    out["vacuum"] = await turn("Игорёк, на полу крошки, сделай что-нибудь", [
+        ToolCall("c1", "vacuum", {"do": "start"})])
     out["podcast"] = await turn("Игорёк, хочется чего-нибудь про звёзды послушать", [
         ToolCall("c1", "play", {"do": "start", "kind": "podcast", "what": "космос", "about": True})])
     question = {"text": "На какое время?", "expects": "free"}
@@ -333,7 +338,7 @@ asyncio.run(once.aclose())
 offered = sorted(sh.offered_tools(owners))
 host_tools = (sh.REPORT_TOOL, sh.PHONE_TOOL, sh.station_alarm.ALARM_TOOL, sh.station_light.LAMP_TOOL,
               sh.station_memory.FORGET_TOOL, sh.station_player.PLAY_TOOL, sh.station_chimera.CRY_TOOL,
-              *sh.station_song.TOOLS)
+              sh.station_vacuum.VACUUM_TOOL, *sh.station_song.TOOLS)
 source = dict(line.split(" ", 1) for line in (base / "core" / "SOURCE").read_text(encoding="utf-8").splitlines())
 report = {
     "core_ref": source.get("ref"),
@@ -487,7 +492,7 @@ def test_host_tools_reach_the_model(contract):
 def test_device_facts_promise_only_tools_the_model_gets(contract):
     """Факты устройства велят вызвать тул, только если ядро отдаёт его модели."""
     offered, facts = set(contract["offered"]), contract["facts"]
-    for tool in ("report_issue", "phone_call", "alarm", "lamp", "play"):
+    for tool in ("report_issue", "phone_call", "alarm", "lamp", "play", "vacuum"):
         assert (f"`{tool}` tool" in facts) == (tool in offered), tool
     assert ("You have no tool for it" in facts) == (not {"report_issue", "phone_call"} <= offered)
     assert "a music player" not in facts and not {"request_music", "dj_set"} & offered  # играет `play`
@@ -596,6 +601,13 @@ def test_model_can_control_the_lamp(contract):
     assert turn["said"] == ["color: тёплый белый"]
     assert "MYLAMP" in contract["facts"]
     assert _turn(contract, "no_such_deed")["said"] == ["Петь лампа не умеет."]  # чего нет в схеме, ядро вернёт
+
+
+def test_model_can_ask_the_vacuum_to_clean(contract):
+    """«На полу крошки» понимает модель, а спрашивает и запускает колонка (#5119)."""
+    turn = _turn(contract, "vacuum")
+    assert {"alarm", "lamp", "play", "vacuum"} <= set(turn["offered"])
+    assert turn["model_calls"] == 1 and turn["said"] == ["start?"]
 
 
 def test_model_can_turn_on_a_podcast(contract):

@@ -115,6 +115,9 @@ class _Live:
     def begin(self, t1: float) -> None:
         self.begun.append(t1)
 
+    def asking(self) -> bool:
+        return self.alarms.asking()
+
     def hush(self, text: str) -> str:
         return text
 
@@ -701,6 +704,21 @@ def test_answer_to_a_question_needs_no_name(room, who_asks):
     assert room.heard == ["Игорёк, поставь будильник", "Игорёк, На семь утра", "Пойдём ужинать"]
     assert room.rushed == [False, True, False]  # ответа колонка ждёт — и облако спрашивает сразу второе
     assert not list(sh.KWS_DIR.glob("miss/*.wav"))  # имя подставил код: ответ — не промах распознавания имени
+
+
+def test_question_asked_without_the_model_needs_no_name_either(room, monkeypatch):
+    """«Пропылесось» — «Запустить?» — «Да»: спросил код, модель о пылесосе не знает."""
+    async def code(text: str, *_rest) -> bool:
+        if "пропылесось" in text:
+            room.alarms.ask("Запустить пылесос?")
+        room.live.said.append(text)
+        return True
+
+    monkeypatch.setattr(sh, "safe_code_command", code)
+    _say(room, "Игорёк, пропылесось")
+    _then_say(room, "Да", "Пойдём ужинать")
+    _serve(room)
+    assert room.live.said == ["Игорёк, пропылесось", "Игорёк, Да", "Пойдём ужинать"]
 
 
 def _ring(room: _Room, strict: bool = False) -> None:
