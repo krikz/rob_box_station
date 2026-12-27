@@ -902,3 +902,22 @@ def test_every_press_opens_the_window_anew(phone):
     assert phone.auth.ok() and phone.states()[-1] == ss.AUTHORIZED
     phone.pass_time(61)
     assert not phone.auth.ok() and phone.auth.ok(ss.IMPROV_S)  # страница закрылась, а Improv ещё ждёт
+
+
+@pytest.mark.parametrize("taken_off", [True, False])
+def test_station_shows_itself_again_after_the_phone_has_gone(phone, taken_off):
+    """27.12: после отключения телефона колонки в эфире не было, хотя BlueZ считал, что реклама идёт."""
+    asked = []
+
+    class _Adverts:
+        async def call_unregister_advertisement(self, path):
+            asked.append(("снять", path))
+            if not taken_off:
+                raise RuntimeError("org.bluez.Error.DoesNotExist")
+
+        async def call_register_advertisement(self, path, options):
+            asked.append(("объявить", path))
+
+    phone.improv._adverts = _Adverts()
+    asyncio.run(phone.improv.advertise())
+    assert asked == [("снять", ss.Improv.ADV), ("объявить", ss.Improv.ADV)] and len(phone.log) == (not taken_off)

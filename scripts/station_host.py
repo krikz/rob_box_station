@@ -80,6 +80,7 @@ import station_kws  # noqa: E402  (записи обращений — учит�
 import station_light  # noqa: E402  (лампа mylamp в домашней сети)
 import station_name  # noqa: E402  (звали ли колонку: имя в тексте и в звуке)
 import station_net  # noqa: E402  (соединения с облаками — заранее и надолго)
+import station_netwatch  # noqa: E402  (интернет пропал — починить связь самой)
 import station_memory  # noqa: E402  (что просили запомнить: показать и забыть)
 import station_offline  # noqa: E402  (фразы заранее — звучат без сети)
 import station_over  # noqa: E402  (имя поверх своего голоса)
@@ -952,9 +953,12 @@ NAME_ALONE_S = 3.0
 BELL_HEARD = 0.8
 
 
-def net_ok() -> bool:
-    """Есть ли сеть: адрес Wi-Fi и интернет. Зовётся только при сбое — выбрать фразу «нет интернета»."""
-    return bool(wifi_now()["ip"]) and station_net.online()
+def net_trouble() -> str:
+    """Чего нет: Wi-Fi (``no_net``) или интернета в нём (``no_internet``); пусто — всё есть. Зовётся только при
+    сбое: ждёт до двух секунд."""
+    if not wifi_now()["ip"]:
+        return "no_net"
+    return "" if station_net.online() else "no_internet"
 
 
 def save_setting(name: str, value: str) -> None:
@@ -1997,11 +2001,11 @@ async def fifo_phrase(fd, buttons, live, updater, reporter, bt, mic, hfp, stand)
         result = await asyncio.wait_for(take_turn(stand, text), TURN_TIMEOUT_S)
     except asyncio.TimeoutError:
         log(f"ход дольше {TURN_TIMEOUT_S:.0f} с — прерван")
-        await live.trouble("llm_fail" if await asyncio.to_thread(net_ok) else "no_net")
+        await live.trouble(await asyncio.to_thread(net_trouble) or "llm_fail")
         return True
     except Exception as exc:  # noqa: BLE001 — сбой хода не роняет хост
         log(f"ход упал: {type(exc).__name__}: {str(exc)[:200]}")
-        await live.trouble("llm_fail" if await asyncio.to_thread(net_ok) else "no_net")
+        await live.trouble(await asyncio.to_thread(net_trouble) or "llm_fail")
         return True
     if not result.addressed:
         log(f"… не адресовано ({result.reason})")
@@ -2110,10 +2114,12 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     live = LiveOut(stand, voice, mic, ring)
     buttons = Buttons(mic, ring, live)
     listeners = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="ahead")
+    guard = station_netwatch.Guard(log)
 
     def on_pause(pcm: bytes, seconds: float) -> "concurrent.futures.Future | None":
         """Кажется, договорил: облако спрашиваем уже сейчас. Своего щелчка («услышал») распознавать незачем."""
-        return None if own_click(mic.heard_at - seconds, seconds) else listeners.submit(voice.hear, pcm, True)
+        needless = guard.lost or own_click(mic.heard_at - seconds, seconds)
+        return None if needless else listeners.submit(voice.hear, pcm, True)
 
     vad = Vad(station_ear.Ear(BASE, log), name=lambda heard: station_name.in_sound(heard, WAKE_WORDS),
               on_name=lambda: loop.call_soon_threadsafe(on_name), on_pause=on_pause,
@@ -2176,6 +2182,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         """Телефон подключился — перезвон и «Телефон подключён»; отключился — две ноты вниз и «отключён»."""
         live.tone("connect" if up else "disconnect")
         live.say_offline("bt_on" if up else "bt_off")
+        if not up and buttons.improv:
+            loop.call_later(1.0, lambda: asyncio.ensure_future(buttons.improv.advertise()))
 
     updater = station_update.Updater(BASE, lambda: os.environ.get("GITHUB_TOKEN", ""), log)
     reporter = stand.rbx_reporter
@@ -2194,6 +2202,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     await start_setup(stand, mic, ring, buttons)
     asyncio.ensure_future(deaf_watchdog(mic, live, lambda: bool(hfp and hfp.in_call)))
     asyncio.ensure_future(log_keeper(setup.LOG_PATH))  # лог в /tmp (ОЗУ) не растёт без предела
+    if os.environ.get("RBX_NET_GUARD", "1") != "0":  # у пробы рядом с рабочей колонкой сторож не нужен
+        threading.Thread(target=guard.run, daemon=True).start()
     fifo = open_mic_fifo()  # None, пока нет явного RBX_MIC_FIFO: живой хост не меняется (#5027)
     announce_start(live, version)
     live.refresh_offline(delay=8.0)  # пока сеть есть — досинтезировать фразы на случай, когда её не будет
@@ -2223,9 +2233,12 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             early = named or name >= NAME_EARLY
             if early and ring.state in ("off", "listen"):
                 ring.set("think")  # своя модель слышит имя: показать сразу, а не через 2–3 с облака
-            ringing, asked = bool(alarms and alarms.ringing), time.time()
-            heard = await (asyncio.wrap_future(ahead) if ahead else asyncio.to_thread(
-                voice.hear, pcm, early or ringing or buttons.armed()))
+            ringing, asked, trouble = bool(alarms and alarms.ringing), time.time(), ""
+            if guard.lost:  # облака не дождаться: 27.12 его ждал каждый шум, 15–20 с, и колонка «висла»
+                trouble = await asyncio.to_thread(net_trouble) if early or buttons.armed() else "no_internet"
+            heard = station_stt.Heard(error=trouble) if trouble else await (
+                asyncio.wrap_future(ahead) if ahead else asyncio.to_thread(
+                    voice.hear, pcm, early or ringing or buttons.armed()))
             text, t2 = heard.text, time.time()
             log(f"🎤 {seconds:.1f} с → STT {heard.provider or heard.error} {t2 - asked:.2f} с: «{text}»"
                 + (f"  🔑 kws {station_name.loudest(own)}" if own else ""))
@@ -2235,9 +2248,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                     log(f"⏰ «стоп» звонку без облака: {station_name.loudest(own)}")
                     live.earcon() if alarms.heard() else live.say_offline("button_only")
                 elif (early and loud) or armed:
-                    key = {"limited": "stt_limited"}.get(heard.error) or (
-                        "stt_fail" if await asyncio.to_thread(net_ok) else "no_net")
-                    await live.trouble(key)
+                    key = "stt_limited" if heard.error == "limited" else trouble or await asyncio.to_thread(net_trouble)
+                    await live.trouble(key or "stt_fail")
                 else:
                     ring.idle() if ring.state == "think" else None
                 if heard.error == "limited":
@@ -2276,12 +2288,12 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 result = await asyncio.wait_for(take_turn(stand, text, t1, seconds), TURN_TIMEOUT_S)
             except asyncio.TimeoutError:
                 log(f"ход дольше {TURN_TIMEOUT_S:.0f} с — прерван")
-                await live.trouble("llm_fail" if await asyncio.to_thread(net_ok) else "no_net")
+                await live.trouble(await asyncio.to_thread(net_trouble) or "llm_fail")
                 mic.flush()
                 continue
             except Exception as exc:  # noqa: BLE001 — сбой хода не роняет хост (раньше — рестарт и тишина)
                 log(f"ход упал: {type(exc).__name__}: {str(exc)[:200]}")
-                await live.trouble("llm_fail" if await asyncio.to_thread(net_ok) else "no_net")
+                await live.trouble(await asyncio.to_thread(net_trouble) or "llm_fail")
                 mic.flush()
                 continue
             t3 = time.time()
@@ -2522,7 +2534,7 @@ class LiveOut:
         log(f"⚠ {key}: {self.offline.text(key)}")
         if self._ring:
             self._ring.flash("error", 2.5)
-        if self.offline.pcm(key) is None and key in ("no_net", "stt_fail", "llm_fail", "stt_limited"):
+        if self.offline.pcm(key) is None and key in ("no_net", "no_internet", "stt_fail", "llm_fail", "stt_limited"):
             self.tone("error")  # фразы ещё нет, а сеть, скорее всего, и есть причина — тон точно прозвучит
         else:
             self.say_offline(key)
@@ -2797,6 +2809,7 @@ class Buttons:
         self.armed_until = 0.0
         self.hfp = None  # звонок: кнопка Алисы принимает/сбрасывает (station_hfp)
         self.bug = None  # удержание кнопки: завести баг (ставится в start_setup)
+        self.improv = None  # Wi-Fi с телефона (там же): после каждого отключения объявляется заново
 
     def on_key(self, code: int) -> None:
         if self.auth is not None:
@@ -2968,6 +2981,7 @@ async def start_setup(stand, mic: Mic, ring: Ring, buttons: "Buttons") -> None:
     improv = setup.Improv(auth, identify, log, wifi_tried)
     try:
         await asyncio.wait_for(improv.start(), IMPROV_START_S)
+        buttons.improv = improv
     except asyncio.TimeoutError:
         log(f"📶 Improv не ответил за {IMPROV_START_S:.0f} с — без Wi-Fi по Bluetooth, остальное работает")
     except Exception as exc:  # noqa: BLE001

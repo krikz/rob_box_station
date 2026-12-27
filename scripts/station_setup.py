@@ -18,6 +18,7 @@ import html
 import json
 import os
 import re
+import threading
 import time
 import urllib.parse
 from pathlib import Path
@@ -40,6 +41,8 @@ AUTH_S, IMPROV_S = 60.0, 180.0
 WIFI_WAIT_S = 30.0
 #: Чем кончилась смена сети: подключилась, не вышло, такой сети рядом нет — запомнила.
 JOINED, REFUSED, LATER = "joined", "refused", "later"
+#: Сеть меняют прямо сейчас — сторожу связи (``station_netwatch``) не вмешиваться.
+WIFI_BUSY = threading.Event()
 HTTP_PORT = int(os.environ.get("RBX_HTTP_PORT", "8080"))
 #: Ключи, которые правятся со страницы (имена из ``scripts/dialogue/.env`` колонки).
 #: GH_ISSUE_TOKEN — жалоба в GitHub («пожалуйся»): fine-grained, право Issues: Read and write только на
@@ -52,7 +55,7 @@ KEY_NAMES = ("DEEPSEEK_API_KEY", "MINIMAX_API_KEY", "MINIMAX_GROUP_ID", "YANDEX_
 #: Лог хоста для страницы ``/log`` (#17): текущий прогон и прошлый (``.1`` — до перезапуска).
 LOG_PATH = Path(os.environ.get("RBX_LOG", "/tmp/station.log"))
 #: Строки, по которым видно, что колонка делала (как в жалобах): остальное — по ``?all=1``.
-LOG_MARKERS = ("🎤", "ход ", "STT", "🔊", "🔔", "🔑", "⚠", "🔘", "⬆", "📮", "📦", "⚙", "📶", "💡", "⏰", "📞",
+LOG_MARKERS = ("🎤", "ход ", "STT", "🔊", "🔔", "🔑", "⚠", "🔘", "⬆", "📮", "📦", "⚙", "📶", "🌐", "💡", "⏰", "📞",
                "Traceback", "Error", "ошибк", "упал", "слушаю", "версия", "🧭", "⏱", "🔎", "ядро:")
 #: Стиль кольца (``station_host.Ring``): свои разноцветные эффекты или родные анимации Алисы (одним цветом).
 RING_STYLES = {"color": "разноцветное", "alice": "как у Алисы"}
@@ -171,6 +174,7 @@ async def connect_wifi(ssid: str, password: str, log: Callable[[str], None]) -> 
             raise ValueError(f"wpa_cli не принял {name}")
     log(f"📶 подключаюсь к «{ssid}» (сеть {nid})")
     ip, near, deadline = "", False, time.time() + WIFI_WAIT_S
+    WIFI_BUSY.set()
     await wpa("select_network", nid)  # прочие пока молчат: иначе колонка могла остаться в прежней, и новую не искать
     try:
         while not ip and time.time() < deadline:
@@ -179,6 +183,7 @@ async def connect_wifi(ssid: str, password: str, log: Callable[[str], None]) -> 
             ip = await _address_in(ssid)
     finally:
         await wpa("enable_network", "all")  # до сохранения: в файл прочие уйдут включёнными
+        WIFI_BUSY.clear()
     for useless in [nid] if near and not ip else before:
         await wpa("remove_network", useless)
     await wpa("save_config")
@@ -1050,9 +1055,20 @@ class Improv:
         intro = await bus.introspect("org.bluez", "/org/bluez/hci0")
         hci = bus.get_proxy_object("org.bluez", "/org/bluez/hci0", intro)
         await hci.get_interface("org.bluez.GattManager1").call_register_application(self.APP, {})
-        await hci.get_interface("org.bluez.LEAdvertisingManager1").call_register_advertisement(self.ADV, {})
+        self._adverts = hci.get_interface("org.bluez.LEAdvertisingManager1")
+        await self._adverts.call_register_advertisement(self.ADV, {})
         self._bus = bus
         self.log("📶 Improv Wi-Fi по Bluetooth: сервис и реклама зарегистрированы")
+
+    async def advertise(self) -> None:
+        """Объявиться заново. 27.12: после отключения телефона BlueZ считал, что реклама идёт, а в эфире её не было —
+        пять поисков с соседнего компьютера колонку не нашли."""
+        for step in (lambda: self._adverts.call_unregister_advertisement(self.ADV),
+                     lambda: self._adverts.call_register_advertisement(self.ADV, {})):
+            try:
+                await step()
+            except Exception as exc:  # noqa: BLE001 — снять могли и без нас, а не объявиться — не беда для разговора
+                self.log(f"📶 Improv: {type(exc).__name__}: {exc}")
 
 
 def _gatt_interfaces(improv: Improv, Variant) -> dict:

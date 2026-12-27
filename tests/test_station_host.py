@@ -1401,3 +1401,13 @@ def test_name_of_the_network_in_russian(monkeypatch):
     printed = types.SimpleNamespace(stdout="ssid=\\xd0\\x94\\xd0\\xbe\\xd0\\xbc\nip_address=10.1.1.13\n")
     monkeypatch.setattr(sh.subprocess, "run", lambda *args, **given: printed)
     assert sh.wifi_now() == {"ssid": "Дом", "ip": "10.1.1.13"}
+
+
+@pytest.mark.parametrize("ip, online, trouble", [
+    ("", True, "no_net"), ("10.1.1.13", False, "no_internet"), ("10.1.1.13", True, "")])
+def test_no_wifi_and_wifi_without_the_internet_are_told_apart(monkeypatch, ip, online, trouble):
+    """27.12 «проверь Wi-Fi» сбивало с толку: Wi-Fi был, интернета не было в нём."""
+    monkeypatch.setattr(sh, "wifi_now", lambda: {"ssid": "", "ip": ip})
+    monkeypatch.setattr(sh.station_net, "online", lambda: online)
+    assert sh.net_trouble() == trouble
+    assert not trouble or len(sh.station_offline.PHRASES[trouble]) > 1
