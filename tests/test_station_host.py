@@ -231,6 +231,16 @@ def test_device_facts_give_the_lamp_only_to_a_model_that_has_its_tool(monkeypatc
     assert "lamp" not in unable and sh.OTHER_DEVICES in unable
 
 
+@pytest.mark.parametrize("offered, ours", [
+    ({"vacuum"}, "the vacuum cleaner"), ({"lamp", "vacuum"}, "the lamp and the vacuum cleaner")])
+def test_device_facts_give_the_vacuum_only_when_it_is_joined(monkeypatch, offered, ours):
+    monkeypatch.setattr(sh, "wifi_now", lambda: {"ssid": "net", "ip": "10.1.1.13"})
+    facts = sh.device_facts(offered)
+
+    assert sh.station_vacuum.VACUUM_FACTS in facts and f"control of home devices other than {ours}." in facts
+    assert "vacuum" not in sh.device_facts({"lamp"})
+
+
 def test_device_facts_know_the_alarm_only_with_its_tool(monkeypatch):
     monkeypatch.setattr(sh, "wifi_now", lambda: {"ssid": "net", "ip": "10.1.1.13"})
     able, unable = sh.device_facts({"alarm"}), sh.device_facts({"search_web"})
@@ -844,6 +854,31 @@ def test_lamp_hears_every_phrase_said_to_the_speaker(monkeypatch):
     assert light.heard == ["какая у тебя громкость"] and light.work == []
 
 
+class _Vacuum:
+    """Пылесос: понимает «пропылесось», ``aside`` — играла ли в это время передача."""
+
+    def __init__(self) -> None:
+        self.aside: list = []
+
+    def asked(self, rest, aside):
+        self.aside.append(aside)
+        return sh.station_vacuum.Order("start") if "пропылесось" in rest else None
+
+    def do(self, order):
+        return "Запустить пылесос?"
+
+
+@pytest.mark.parametrize("playing", [True, False])
+def test_vacuum_is_asked_before_the_player_and_told_to_the_model(playing):
+    """«Включи пылесос» — не радио с таким названием. А пока играет передача, «хватит» — ей."""
+    live = _Live()
+    live.vacuum, live._ring = _Vacuum(), _Ring()
+    live.player = types.SimpleNamespace(playing=playing, asked=lambda _rest: pytest.fail("просьба ушла проигрывателю"))
+    done = asyncio.run(sh.code_command("Игорёк, пропылесось", live, None, None, None, None))
+    assert done and live.said == ["Запустить пылесос?"] and live.vacuum.aside == [playing]
+    assert live.done == [("пропылесось", "vacuum", {"do": "start", "what": ""}, "Запустить пылесос?")]
+
+
 class _Alarms:
     """Будильник: понимает «таймер» и «стоп», остальное — не к нему."""
 
@@ -979,18 +1014,29 @@ def test_heroes_of_a_tale_have_voices_of_their_own(monkeypatch):
 def test_what_the_lamp_says_later_is_said_in_the_event_loop(monkeypatch):
     """Рисунок готов через секунды после ответа и в своём потоке, а очередь динамика живёт в цикле событий: из чужого
     потока её трогать нельзя."""
-    light, said = types.SimpleNamespace(tell=None), []
+    light, vacuum, said = types.SimpleNamespace(tell=None), types.SimpleNamespace(tell=None), []
     monkeypatch.setattr(sh.LiveOut, "speak", lambda _self, line: said.append((line, threading.get_ident())))
-    stand = types.SimpleNamespace(rbx_light=light, ports=types.SimpleNamespace(stage=lambda *_: None),
+    stand = types.SimpleNamespace(rbx_light=light, rbx_vacuum=vacuum,
+                                  ports=types.SimpleNamespace(stage=lambda *_: None),
                                   speech=types.SimpleNamespace(say=lambda *_: None))
 
     async def later() -> None:
         live = sh.LiveOut(stand, None, None)
         await asyncio.to_thread(light.tell, "Нарисовал.")
+        await asyncio.to_thread(vacuum.tell, "Убрал.")
         live.close()
 
     asyncio.run(later())
-    assert said == [("Нарисовал.", threading.get_ident())]
+    assert said == [("Нарисовал.", threading.get_ident()), ("Убрал.", threading.get_ident())]
+
+
+def test_what_the_code_asked_is_asked_once():
+    """Спросил будильник или пылесос — ответ без имени; второй раз его не ждём, даже если спросили оба разом."""
+    asks = [True, True]
+    device = types.SimpleNamespace(asking=lambda: asks.pop() if asks else False)
+    live = types.SimpleNamespace(alarms=device, vacuum=device)
+    assert sh.LiveOut.asking(live) and not sh.LiveOut.asking(live)
+    assert not sh.LiveOut.asking(types.SimpleNamespace(alarms=None, vacuum=None))
 
 
 class _Proc:
