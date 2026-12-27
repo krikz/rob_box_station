@@ -1044,12 +1044,13 @@ def device_facts(offered=()) -> str:
     state = STATE_FACT if STATUS_TOOL in offered else ""
     singing = station_song.SINGING_FACTS if station_song.SING_TOOL in offered else ""
     lamp = station_light.LAMP_FACTS if station_light.LAMP_TOOL in offered else ""
-    vacuum = station_vacuum.VACUUM_FACTS if station_vacuum.VACUUM_TOOL in offered else ""
+    sweeps = station_vacuum.VACUUM_TOOL in offered
+    vacuum = station_vacuum.VACUUM_FACTS if sweeps else station_vacuum.NO_VACUUM_FACTS
     alarms = station_alarm.ALARM_FACTS if station_alarm.ALARM_TOOL in offered else ""
     listening = station_player.PLAYER_FACTS if station_player.PLAY_TOOL in offered else ""
     known = station_memory.MEMORY_FACTS if station_memory.FORGET_TOOL in offered else ""
     not_here = NO_SONGS if listening else NOT_HERE
-    ours = " and ".join(["the lamp"] * bool(lamp) + ["the vacuum cleaner"] * bool(vacuum))
+    ours = " and ".join(["the lamp"] * bool(lamp) + ["the vacuum cleaner"] * sweeps)
     not_here = not_here.replace(OTHER_DEVICES, f"home devices other than {ours}") if ours else not_here
     not_here = not_here.replace(ALARMS, "") if alarms else not_here
     hears = station_name.in_sound({station_name.NAME: 1.0}, WAKE_WORDS) and station_hearing.fronts(BASE)
@@ -1516,15 +1517,16 @@ def remember_answer(stand, asked: str, said: str) -> None:
     stand.engine.log.said(turn, turn, said, delivered=True)
 
 
-def remember_deed(stand, asked: str, tool: str, args: dict, said: str) -> None:
+def remember_deed(stand, asked: str, tool: str, args: dict, said: str, refused: str = "") -> None:
     """Просьба, которую исполнил код, — в то же окно и тем же следом, что оставил бы тул модели: сделанное и ответ. До
     27.12 рисунки, которые код узнавал сам, модели были не видны, и «перерисуй» она понимала о том, что рисовали три
-    просьбы назад."""
+    просьбы назад. ``refused`` — почему не исполнил: иначе модель примет отказ за сделанное."""
     from rob_box_dialog.respond import ActionResult  # noqa: PLC0415
 
     turn, epoch = f"code-{time.monotonic_ns()}", stand.session.snapshot.epoch
     stand.engine.log.begin(turn, epoch, asked)
-    stand.engine.log.result(turn, ActionResult(f"{turn}/1", epoch, "", tool, "action.local", "done", None,
+    status = ("rejected", refused) if refused else ("done", None)
+    stand.engine.log.result(turn, ActionResult(f"{turn}/1", epoch, "", tool, "action.local", *status,
                                                {key: value for key, value in args.items() if value}))
     stand.engine.log.said(turn, turn, said, delivered=True)
 
@@ -1801,7 +1803,8 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         alarms.heard()  # заговорили о другом — звонок услышан
     if sweep:  # «пропылесось», «пылесос, на базу», а на «запустить?» — «да»
         said = await reply_of(live, vacuum.do, sweep)
-        live.did(rest, station_vacuum.VACUUM_TOOL, station_vacuum.deed(sweep), said)
+        live.did(rest, station_vacuum.VACUUM_TOOL, station_vacuum.deed(sweep), said,
+                 "" if vacuum.known() else "not_joined")
         return True
     if goes_on(live, rest, bool(wish)):  # «продолжай» — сказку, на которой прервали, а не вчерашний подкаст
         live.earcon()
@@ -2595,9 +2598,9 @@ class LiveOut:
         remember_answer(self._stand, asked, said)
         self.speak(said)
 
-    def did(self, asked: str, tool: str, args: dict, said: str) -> None:
-        """Код исполнил просьбу сам и ответил: модель об этом должна знать."""
-        remember_deed(self._stand, asked, tool, args, said)
+    def did(self, asked: str, tool: str, args: dict, said: str, refused: str = "") -> None:
+        """Код исполнил просьбу сам (или отказал: ``refused``) и ответил: модель об этом должна знать."""
+        remember_deed(self._stand, asked, tool, args, said, refused)
 
     def say_offline(self, key: str) -> None:
         """Офлайн-фраза по ключу, случайным вариантом: файл есть — звучит сразу, нет — синтезом или тоном."""

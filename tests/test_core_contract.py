@@ -213,6 +213,9 @@ async def turns():
     out["after_deed"] = await turn("Игорёк, а теперь надень на него шляпу и очки", [
         ToolCall("c1", "lamp", {"do": "draw", "what": "ёжик в шляпе и очках"})])
     out["after_deed"]["shown"] = shown[1:]
+    sh.remember_deed(stand, "пылесос, на базу", "vacuum", {"do": "home"}, "Пылесос я ещё не знаю.", "not_joined")
+    out["after_refusal"] = await turn("Игорёк, ну попылесось же", [ToolCall("c1", "command", {"speech": "Нечем."})])
+    out["after_refusal"]["shown"] = shown[1:]
     out["complaint"] = await turn("Игорёк, у тебя сломалась страница, сообщи об этом кому следует", [
         ToolCall("c1", sh.REPORT_TOOL, {"complaint": "сломалась страница", "title": "страница не открывается"}),
         ToolCall("c2", "command", {"speech": "Завёл."})])
@@ -555,6 +558,14 @@ def test_model_knows_what_the_code_has_drawn(contract):
     assert "нарисуй ёжика" in seen and "Рисую." in seen
     assert re.search(r'"tool": ?"lamp"', seen) and re.search(r'"what": ?"ёжика"', seen), seen[-1500:]
     assert turn["said"] == ["draw: ёжик в шляпе и очках"] or turn["said"] == ["effect: ёжик в шляпе и очках"]
+
+
+def test_model_knows_what_the_code_has_refused(contract):
+    """28.12: код сказал «пылесос я ещё не знаю», а в след записал «сделано» — модель поверила следу и соврала, что
+    пылесос подключён и убирает."""
+    seen = "\n".join(_turn(contract, "after_refusal")["shown"])
+    trace = seen[seen.rindex('"vacuum"') - 40:][:200]
+    assert "rejected" in trace and "not_joined" in trace and "done" not in trace, trace
 
 
 def test_talk_goes_by_real_time(contract):

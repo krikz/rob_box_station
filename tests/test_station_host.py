@@ -239,7 +239,16 @@ def test_device_facts_give_the_vacuum_only_when_it_is_joined(monkeypatch, offere
     facts = sh.device_facts(offered)
 
     assert sh.station_vacuum.VACUUM_FACTS in facts and f"control of home devices other than {ours}." in facts
-    assert "vacuum" not in sh.device_facts({"lamp"})
+    assert sh.station_vacuum.NO_VACUUM_FACTS not in facts
+
+
+def test_without_a_vacuum_the_model_is_told_not_to_promise_cleaning(monkeypatch):
+    """28.12, пылесос ещё не подключён: «Игорёк, начни уборку» — «Запускаю общую уборку», и так трижды."""
+    monkeypatch.setattr(sh, "wifi_now", lambda: {"ssid": "net", "ip": "10.1.1.13"})
+    facts = sh.device_facts({"lamp"})
+
+    assert sh.station_vacuum.NO_VACUUM_FACTS in facts and sh.station_vacuum.VACUUM_FACTS not in facts
+    assert "control of home devices other than the lamp." in facts
 
 
 def test_device_facts_know_the_alarm_only_with_its_tool(monkeypatch):
@@ -858,8 +867,9 @@ def test_lamp_hears_every_phrase_said_to_the_speaker(monkeypatch):
 class _Vacuum:
     """Пылесос: понимает «пропылесось», ``aside`` — играла ли в это время передача."""
 
-    def __init__(self) -> None:
+    def __init__(self, joined: bool = True) -> None:
         self.aside: list = []
+        self.known = lambda: joined
 
     def asked(self, rest, aside):
         self.aside.append(aside)
@@ -877,7 +887,15 @@ def test_vacuum_is_asked_before_the_player_and_told_to_the_model(playing):
     live.player = types.SimpleNamespace(playing=playing, asked=lambda _rest: pytest.fail("просьба ушла проигрывателю"))
     done = asyncio.run(sh.code_command("Игорёк, пропылесось", live, None, None, None, None))
     assert done and live.said == ["Запустить пылесос?"] and live.vacuum.aside == [playing]
-    assert live.done == [("пропылесось", "vacuum", {"do": "start", "what": ""}, "Запустить пылесос?")]
+    assert live.done == [("пропылесось", "vacuum", {"do": "start", "what": ""}, "Запустить пылесос?", "")]
+
+
+def test_refusal_of_a_vacuum_that_is_not_joined_is_told_as_a_refusal():
+    """28.12: в след попало «сделано», и на «попылесось» модель ответила, что пылесос подключён и убирает."""
+    live = _Live()
+    live.vacuum = _Vacuum(joined=False)
+    assert asyncio.run(sh.code_command("Игорёк, пропылесось", live, None, None, None, None))
+    assert live.done[0][-1] == "not_joined"
 
 
 class _Alarms:

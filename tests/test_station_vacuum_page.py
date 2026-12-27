@@ -138,6 +138,17 @@ def test_unfit_vacuum_is_explained(site, monkeypatch, found, said):
     site.auth.grant()
     _open(site, do="join")
     assert said in _signed_in(site) and not site.known.known() and site.joined == []
+    assert not found or "🧹 нашёлся «Робот», но модель roborock.vacuum.s5 я ещё не умею" in site.lines
+
+
+@pytest.mark.parametrize("model", ["dreame.vacuum.mb1808", "dreame.vacuum.ma1808", "dreame.vacuum.md1808"])
+def test_the_same_vacuum_sold_abroad_is_known_too(site, monkeypatch, model):
+    """28.12: у Шифу STYTJ01ZHM с наклейкой SKV4093GL — в аккаунте он ``mb1808``, и колонка его не признала.
+    Свойства и действия, которыми она пользуется, у этих моделей одни (miot-spec.org)."""
+    monkeypatch.setattr(_Account, "found", [_Account.found[0]._replace(model=model)])
+    site.auth.grant()
+    _open(site, do="join")
+    assert "Готово" in _signed_in(site) and site.known.known() and site.joined == [True]
 
 
 def test_known_model_is_chosen_among_several(site, monkeypatch):
