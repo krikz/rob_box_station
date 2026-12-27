@@ -898,6 +898,45 @@ def test_refusal_of_a_vacuum_that_is_not_joined_is_told_as_a_refusal():
     assert live.done[0][-1] == "not_joined"
 
 
+def test_a_letter_about_the_lamp_is_a_letter(tmp_path):
+    """«Передай Кульману, что лампа погасла»: слова о лампе в письме — не просьба к ней."""
+    live, light = _Live(), _Slow()
+    live.light, live.mail = light, sh.station_mail.Mail(tmp_path, print)
+    assert asyncio.run(sh.code_command("Игорёк, передай Кульману, что лампа погасла", live, None, None, None, None))
+    assert live.said == ["Передал Кульману: лампа погасла"] and light.heard == light.work == []
+
+
+@pytest.mark.parametrize("state", [
+    {"waiting": False}, {"busy": lambda: True}, {"alarms": types.SimpleNamespace(ringing=("подъём",))}, {"call": True},
+    {"hour": 3}])
+def test_a_letter_from_the_crew_waits_for_a_free_moment(tmp_path, monkeypatch, state):
+    """Говорит, думает, звонит или ночь — письмо подождёт; освободилась — прочтёт, один раз."""
+    live, clock = _Live(), {"hour": 12, "call": False}
+    live.mail, live.alarms, live.player = sh.station_mail.Mail(tmp_path, print), None, None
+    live.waiting, live.busy, live.tone = True, lambda: False, lambda _kind: None
+    live.mail.asked("который час")
+    live.mail.arrive("Кульман", "Приставка готова")
+    monkeypatch.setattr(sh.time, "localtime", lambda *_at: types.SimpleNamespace(tm_hour=clock["hour"]))
+    free = {name: vars(live).get(name) for name in ("waiting", "busy", "alarms")}
+
+    async def run():
+        for name, value in state.items():
+            if name in clock:
+                clock[name] = value
+            else:
+                setattr(live, name, value)
+        carrier = asyncio.ensure_future(sh.mail_carrier(live, lambda: clock["call"], 0.01))
+        await asyncio.sleep(0.05)
+        held = list(live.said)
+        clock.update(hour=12, call=False)
+        vars(live).update(free)
+        await asyncio.sleep(0.05)
+        carrier.cancel()
+        return held
+
+    assert asyncio.run(run()) == [] and live.said == ["Кульман передаёт: Приставка готова."]
+
+
 class _Alarms:
     """Будильник: понимает «таймер» и «стоп», остальное — не к нему."""
 

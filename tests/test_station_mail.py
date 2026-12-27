@@ -1,0 +1,190 @@
+"""Письма бригаде и от неё: какими словами, когда звучат вслух и что остаётся на диске."""
+
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import station_setup as ss  # noqa: E402
+from station_mail import LETTERS_MOST, MOST, NEAR_S, REPLY_S, Mail, Order, asked  # noqa: E402
+
+
+@pytest.mark.parametrize("phrase, to, text", [
+    ("Передай Кульману, что пылесос опять застрял", "Кульман", "пылесос опять застрял"),
+    ("пожалуйста, передай Лоцману спасибо", "Лоцман", "спасибо"),
+    ("скажи Клоду Вектору пусть проверит приставку", "Бригада", "пусть проверит приставку"),
+    ("напиши сообщение Стапелю: когда обновление?", "Стапель", "когда обновление?"),
+    ("спроси у Грома, когда будет рисовалка", "Гром", "Спрашивает: когда будет рисовалка"),
+    ("передай бригаде, что всё работает", "Бригада", "всё работает")])
+def test_a_letter_is_told_by_its_words(phrase, to, text):
+    assert asked(phrase) == Order("send", to, text)
+
+
+@pytest.mark.parametrize("phrase, text", [
+    ("ответь ему, что да, проверяй", "да, проверяй"), ("ответь: давай", "давай"), ("ответь, что согласен", "согласен"),
+    ("передай ему спасибо", "спасибо")])
+def test_a_reply_goes_to_the_one_who_wrote(phrase, text):
+    assert asked(phrase, "Гром") == Order("send", "Гром", text) and asked(phrase) is None
+
+
+@pytest.mark.parametrize("phrase", ["есть ли письма?", "прочитай сообщения", "что пишет Кульман", "кто мне писал",
+                                    "повтори последнее сообщение", "нет ли новых писем", "пришло ли письмо от Грома"])
+def test_letters_are_read_when_asked_for(phrase):
+    assert asked(phrase) == Order("read")
+
+
+@pytest.mark.parametrize("phrase", [
+    "скажи ребятам, что ужин готов", "передай разработчикам, что ты глухой", "передай привет", "передай Кульману",
+    "скажи громче", "ответь на вопрос", "что писал Пушкин", "сколько весит письмо", "скажи, кто такой Громыко",
+    "расскажи про гром", ""])
+def test_the_rest_is_not_a_letter(phrase):
+    """«Ребятам» — это домашним, «разработчикам» — жалоба в GitHub: у них свои пути."""
+    assert asked(phrase, "Гром") is None
+
+
+# ------------------------------------------------------------------ ящик
+
+
+class _Home:
+    """Колонка с часами: ``now`` — секунды."""
+
+    def __init__(self, base: Path) -> None:
+        self.base, self.now, self.lines = base, 10_000.0, []
+        self.mail = self.again()
+
+    def again(self) -> Mail:
+        """Колонку перезапустили."""
+        return Mail(self.base, self.lines.append, clock=lambda: self.now)
+
+    def say(self, text: str) -> str:
+        order = self.mail.asked(text)
+        return self.mail.do(order) if order else ""
+
+    def due(self, hour: int = 12, busy: bool = False, playing: bool = False) -> str:
+        return self.mail.due(hour, busy, playing)
+
+
+@pytest.fixture
+def home(tmp_path):
+    return _Home(tmp_path)
+
+
+def test_a_letter_waits_for_the_crew(home):
+    assert home.say("передай Кульману, что пылесос застрял") == "Передал Кульману: пылесос застрял"
+    assert home.say("передай бригаде спасибо") == "Передал бригаде: спасибо"
+    first, second = home.again().box()["letters"]
+    assert (first["to"], first["text"], first["at"]) == ("Кульман", "пылесос застрял", 10_000)
+    assert home.mail.box(first["id"])["letters"] == [second]
+    assert "«пылесос застрял»" in home.lines[0]  # кавычки: из журнала с жалобой слова вырежут
+    assert os.name == "nt" or (home.base / "mail.json").stat().st_mode & 0o777 == 0o600
+
+
+def test_theirs_is_said_when_somebody_is_near(home):
+    home.mail.arrive("Кульман", "Приставка готова.")
+    assert home.due() == ""  # дома, может, никого
+    home.say("который час")
+    assert home.due(busy=True) == home.due(playing=True) == home.due(hour=3) == ""
+    assert home.due() == "Кульман передаёт: Приставка готова." and home.due() == ""
+    assert home.mail.box()["sent"][0]["told"] == 10_000
+    assert home.again().due(12, False, False) == ""  # после перезапуска второй раз не читает
+
+
+def test_nobody_near_for_long_is_nobody(home):
+    home.say("который час")
+    home.now += NEAR_S + 1
+    home.mail.arrive("гром", "Рисовалка готова")
+    assert home.due() == ""
+
+
+def test_an_urgent_one_does_not_wait_but_the_night_is_the_night(home):
+    home.mail.arrive("Стапель", "Выключаю робота", urgent=True)
+    assert home.due(hour=23, playing=True) == ""
+    assert home.due(playing=True) == "Стапель передаёт: Выключаю робота."
+
+
+def test_letters_are_read_and_read_again(home):
+    assert home.say("есть письма?") == "Писем нет."
+    home.mail.arrive("Кульман", "Первое")
+    home.mail.arrive("Гром", "Второе!")
+    assert home.say("есть письма?") == "Кульман передаёт: Первое. Гром передаёт: Второе!"
+    assert home.say("есть письма?") == "Нового нет. Последнее: Гром передаёт: Второе!"
+
+
+def test_a_reply_finds_its_letter_for_an_hour(home):
+    home.mail.arrive("Гром", "Нравится рисовалка?")
+    home.say("есть письма?")
+    assert home.say("ответь ему, что детям нравится") == "Передал Грому: детям нравится"
+    home.now += REPLY_S + 1
+    assert home.say("ответь ему, что детям нравится") == ""
+
+
+@pytest.mark.parametrize("sender, text", [
+    ("Кто-то", "привет"), ("Кульман", "  "), ("Кульман", "а" * (LETTERS_MOST + 1))])
+def test_a_strange_letter_is_not_taken(home, sender, text):
+    with pytest.raises(ValueError):
+        home.mail.arrive(sender, text)
+    assert home.mail.box()["sent"] == []
+
+
+def test_the_box_does_not_grow_forever(home):
+    for number in range(MOST + 5):
+        home.say(f"передай Кульману число {number}")
+    letters = home.mail.box()["letters"]
+    assert len(letters) == MOST and letters[-1]["id"] == MOST + 5 and len({row["id"] for row in letters}) == MOST
+
+
+def test_a_broken_book_is_an_empty_one(tmp_path):
+    (tmp_path / "mail.json").write_text(json.dumps(["чужое"]), encoding="utf-8")
+    assert _Home(tmp_path).say("есть письма?") == "Писем нет."
+
+
+# ------------------------------------------------------------------ страница для бригады
+
+
+@pytest.fixture
+def site(home, tmp_path):
+    made = ss.SettingsServer(tmp_path / "s.json", tmp_path / ".env", ss.Auth(), lambda *a: None, home.lines.append,
+                             mail=home.mail)
+    made.home = home
+    return made
+
+
+def _ask(site, method: str, target: str, body: bytes = b"", peer: str = "100.107.62.87") -> tuple:
+    status, said, *_kind = asyncio.run(site._handle(method, target, body, {"peer": peer}))
+    return status[:3], json.loads(said) if status.startswith("200") else said
+
+
+def test_the_crew_takes_letters_and_leaves_its_own(site):
+    site.home.say("передай Кульману, что пылесос застрял")
+    status, box = _ask(site, "GET", "/mail")
+    assert status == "200" and [row["text"] for row in box["letters"]] == ["пылесос застрял"] and box["sent"] == []
+    assert _ask(site, "GET", "/mail?after=1")[1]["letters"] == []
+    status, row = _ask(site, "POST", "/mail", json.dumps({"from": "Кульман", "text": "Иду чинить"}).encode())
+    assert (status, row["told"], row["from"]) == ("200", 0, "Кульман")
+    assert site.home.say("есть письма?") == "Кульман передаёт: Иду чинить."
+    assert _ask(site, "GET", "/mail", peer="127.0.0.1")[1]["sent"][0]["told"]
+
+
+@pytest.mark.parametrize("peer", ["192.168.1.20", "10.1.1.9", "8.8.8.8", "", "не адрес", "100.128.0.1"])
+def test_nobody_else_reads_the_letters(site, peer):
+    site.home.say("передай Кульману секрет")
+    for method, body in (("GET", b""), ("POST", '{"from": "Кульман", "text": "x"}'.encode())):
+        status, said = _ask(site, method, "/mail", body, peer)
+        assert status == "403" and "секрет" not in said
+    assert site.home.mail.box()["sent"] == []
+
+
+@pytest.mark.parametrize("method, target, body", [
+    ("GET", "/mail?after=x", b""), ("POST", "/mail", b"{"), ("POST", "/mail", b"[]"), ("POST", "/mail", b"{}"),
+    ("POST", "/mail", '{"from": "Чужой", "text": "x"}'.encode())])
+def test_a_bad_letter_is_refused(site, method, target, body):
+    assert _ask(site, method, target, body)[0] == "400"
+
+
+def test_no_mail_no_page(tmp_path):
+    bare = ss.SettingsServer(tmp_path / "s.json", tmp_path / ".env", ss.Auth(), lambda *a: None, print)
+    assert _ask(bare, "GET", "/mail")[0] == "404"

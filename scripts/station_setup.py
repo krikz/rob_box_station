@@ -15,6 +15,7 @@
 """
 import asyncio  # без ``from __future__ import annotations``: dbus-next читает сигнатуры D-Bus из аннотаций
 import html
+import ipaddress
 import json
 import os
 import re
@@ -780,6 +781,15 @@ def foreign_origin(headers: Optional[Dict[str, str]]) -> bool:
     return origin == "null" or not host or urllib.parse.urlsplit(origin).netloc.lower() != host
 
 
+def trusted(peer: str) -> bool:
+    """Свой: сама колонка или машина бригады в Tailscale (100.64.0.0/10). Домашняя сеть — нет."""
+    try:
+        address = ipaddress.ip_address(peer)
+    except ValueError:
+        return False
+    return address.is_loopback or address in ipaddress.ip_network("100.64.0.0/10")
+
+
 def form_of(body: bytes) -> Dict[str, str]:
     """Поля присланной формы."""
     return {k: v[0] for k, v in urllib.parse.parse_qs(body.decode("utf-8"), keep_blank_values=True).items()}
@@ -806,10 +816,10 @@ class SettingsServer:
                  on_prompt: Optional[Callable[[], None]] = None,
                  on_wifi: Optional[Callable[[str], None]] = None,
                  base: Optional[Path] = None, log_path: Optional[Path] = None,
-                 token: Optional[Callable[[], str]] = None, page=None, memory=None, vacuum=None,
+                 token: Optional[Callable[[], str]] = None, page=None, memory=None, vacuum=None, mail=None,
                  voices: Optional[Dict[str, str]] = None) -> None:
         self.settings_path, self.env_path, self.auth = settings_path, env_path, auth
-        self.page, self.memory, self.vacuum = page, memory, vacuum
+        self.page, self.memory, self.vacuum, self.mail = page, memory, vacuum, mail
         self.voices = {**VOICES, **(voices or {})}
         self.on_saved, self.log = on_saved, log
         self.prompts, self.on_prompt, self.on_wifi = prompts, on_prompt, on_wifi
@@ -835,6 +845,7 @@ class SettingsServer:
             lines = head.decode("latin-1").split("\r\n")
             method, target = lines[0].split(" ")[:2]
             headers = {k.lower(): v.strip() for k, v in (h.split(":", 1) for h in lines[1:] if ":" in h)}
+            headers["peer"] = str((writer.get_extra_info("peername") or ("",))[0])  # кто пришёл — не с его слов
             body = b""
             size = int(headers.get("content-length", "0") or 0)
             if 0 < size <= self.BODY_MAX:
@@ -917,6 +928,8 @@ class SettingsServer:
             return await self._bug_hold(method)
         if self.memory and target == "/memory":
             return "200 OK", self._memory(form_of(body) if method == "POST" else {})
+        if self.mail and path == "/mail":
+            return self._mail(method, target, body, (headers or {}).get("peer", ""))
         if self.vacuum and target == "/vacuum":
             return "200 OK", await self._vacuum(form_of(body) if method == "POST" else {})
         if method != "POST" or target not in ("/save", "/prompt", "/wifi"):
@@ -932,6 +945,22 @@ class SettingsServer:
 
     def _memory(self, form: Dict[str, str]) -> str:
         return render_sheet("Память дома", self.memory.page(form))
+
+    def _mail(self, method: str, target: str, body: bytes, peer: str) -> tuple:
+        """Почта бригады (:class:`station_mail.Mail`): ``GET /mail?after=номер`` — письма из дома, ``POST`` — письмо в
+        дом, ``{"from": …, "text": …, "urgent": …}``. Только с самой колонки и по Tailscale: письма — личное."""
+        if not trusted(peer):
+            return "403 Forbidden", "Почта — только для бригады."
+        try:
+            if method == "GET":
+                after = urllib.parse.parse_qs(target.partition("?")[2]).get("after", ["0"])[0]
+                said = self.mail.box(int(after))
+            else:
+                wish = json.loads(body)
+                said = self.mail.arrive(str(wish["from"]), str(wish["text"]), bool(wish.get("urgent")))
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            return "400 Bad Request", f"письмо не разобрать: {exc}"
+        return "200 OK", json.dumps(said, ensure_ascii=False), JSON
 
     async def _vacuum(self, form: Dict[str, str]) -> str:
         """Ждут сети — в потоке: цикл событий держит кольцо, очередь речи и кнопки."""

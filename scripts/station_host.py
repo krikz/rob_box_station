@@ -83,6 +83,7 @@ import station_light  # noqa: E402  (лампа mylamp в домашней се�
 import station_name  # noqa: E402  (звали ли колонку: имя в тексте и в звуке)
 import station_net  # noqa: E402  (соединения с облаками — заранее и надолго)
 import station_netwatch  # noqa: E402  (интернет пропал — починить связь самой)
+import station_mail  # noqa: E402  (письма бригаде и от неё)
 import station_memory  # noqa: E402  (что просили запомнить: показать и забыть)
 import station_offline  # noqa: E402  (фразы заранее — звучат без сети)
 import station_over  # noqa: E402  (имя поверх своего голоса)
@@ -1084,7 +1085,8 @@ def device_facts(offered=()) -> str:
             "обновление» (tells what is new), «Игорёк, обновись» (installs it), «Игорёк, включи блютуз» (music from a "
             "phone), «Игорёк, говори шёпотом» (you really whisper, until morning or «говори нормально»), «расскажи "
             "сказку шёпотом» (this answer only).\n"
-            + (HUSH_FACT if hears else BUTTON_FACT) + known + report + phone + not_here + alarms + lamp + vacuum
+            + (HUSH_FACT if hears else BUTTON_FACT) + known + report + station_mail.MAIL_FACTS + phone + not_here
+            + alarms + lamp + vacuum
             + listening + singing + JOKE_RULES)
 
 
@@ -1654,6 +1656,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     stand.rbx_light = light
     if light:
         station_light.install_tool(stand, light)
+    stand.rbx_mail = station_mail.Mail(BASE, log)
     stand.rbx_vacuum = vacuum
     station_vacuum.install_tool(stand, vacuum)
     stand.rbx_player = player
@@ -1805,6 +1808,13 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
     if station_whisper.asked(rest) in ("on", "off"):
         live.earcon()
         live.whisper(station_whisper.asked(rest) == "on")
+        await live.drain()
+        return True
+    mail = getattr(live, "mail", None)
+    letter = mail.asked(rest) if mail else None
+    if letter:  # «передай Кульману, что лампа погасла»: и лампа, и пылесос в нём — чужие слова
+        live.earcon()
+        live.answer(rest, mail.do(letter))
         await live.drain()
         return True
     alarms, light = getattr(live, "alarms", None), getattr(live, "light", None)
@@ -2102,6 +2112,18 @@ async def deaf_watchdog(mic: Mic, live: "LiveOut", in_call=lambda: False, every:
             mic.muted = False
 
 
+async def mail_carrier(live: "LiveOut", in_call, every: float = 5.0) -> None:
+    """Письма от бригады — вслух, когда колонка только ждёт: не говорит, не думает, не звонит и не слушает."""
+    while live.mail:
+        await asyncio.sleep(every)
+        ringing = live.alarms and live.alarms.ringing
+        line = live.mail.due(time.localtime().tm_hour, live.busy() or not live.waiting or bool(ringing) or in_call(),
+                             bool(live.player and live.player.playing))
+        if line:
+            live.tone("ok")
+            live.speak(line)
+
+
 async def start_hfp(live: "LiveOut", mic: Mic, ring: "Ring"):
     """Звонки через телефон (``station_hfp``, #16): ``RBX_HFP=0`` — выключить (bluealsa остаётся как у Алисы)."""
     if os.environ.get("RBX_HFP", "1").strip().lower() in ("0", "off", "false", "no"):
@@ -2320,6 +2342,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     await start_setup(stand, mic, ring, buttons, live.page)
     asyncio.ensure_future(deaf_watchdog(mic, live, lambda: bool(hfp and hfp.in_call)))
     asyncio.ensure_future(log_keeper(setup.LOG_PATH))  # лог в /tmp (ОЗУ) не растёт без предела
+    asyncio.ensure_future(mail_carrier(live, lambda: bool(hfp and hfp.in_call)))
     if os.environ.get("RBX_NET_GUARD", "1") != "0":  # у пробы рядом с рабочей колонкой сторож не нужен
         await setup.bring_networks_back(log)
         threading.Thread(target=guard.run, daemon=True).start()
@@ -2485,7 +2508,7 @@ class LiveOut:
         self.singer = getattr(stand, "rbx_singer", None)  # нет программы пения — нет и команды «спой»
         self.alarms = getattr(stand, "rbx_alarms", None)
         self.light = getattr(stand, "rbx_light", None)
-        self.vacuum = getattr(stand, "rbx_vacuum", None)
+        self.vacuum, self.mail = getattr(stand, "rbx_vacuum", None), getattr(stand, "rbx_mail", None)
         self.player = getattr(stand, "rbx_player", None)
         loop = asyncio.get_running_loop()
         for device in filter(None, (self.light, self.vacuum)):  # «рисунок готов» — позже ответа и из своего потока
@@ -3193,6 +3216,7 @@ async def start_setup(stand, mic: Mic, ring: Ring, buttons: "Buttons", page=None
                                    on_wifi=wifi_tried,
                                    page=page, memory=getattr(stand, "rbx_memory", None),
                                    vacuum=vacuum and station_vacuum_page.VacuumPage(vacuum, log, vacuum_joined),
+                                   mail=getattr(stand, "rbx_mail", None),
                                    voices=station_stand.voices()).start()
     except OSError as exc:
         log(f"⚙ страница настроек не поднялась: {exc}")
