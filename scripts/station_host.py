@@ -31,7 +31,6 @@ import sys
 import threading
 import time
 import wave
-from datetime import datetime
 from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
@@ -73,7 +72,6 @@ for pkg in ("rob_box_core", "rob_box_dialog", "rob_box_dialog_host", "rob_box_ha
 import station_alarm  # noqa: E402  (таймеры, будильники и напоминания)
 import station_bell  # noqa: E402  (как они звонят)
 import station_chimera  # noqa: E402  (крики зверей)
-import station_clock  # noqa: E402  (который час и какое сегодня число)
 import station_ear  # noqa: E402  (своё ухо: имя и «стоп» без облака)
 import station_hearing  # noqa: E402  (обработка микрофонов: эхо, шум, направление; заводские слова)
 import station_kws  # noqa: E402  (записи обращений — учить свою модель)
@@ -1156,14 +1154,17 @@ def http_transport(method: str, url: str, headers, body, timeout: float) -> tupl
 
 
 def web_search(args: dict) -> tuple:
-    """Поиск в интернете — тот же тул, что у робота (``rob_box_mcp_tools.tools.web_search``): DuckDuckGo, запасной —
-    поиск DeepSeek по ключу ``DEEPSEEK_API_KEY``."""
+    """Поиск в интернете — тот же тул, что у робота (``rob_box_mcp_tools.tools.web_search``): погода — из прогноза,
+    новости — из ленты, остальное — поиск DeepSeek по ключу ``DEEPSEEK_API_KEY``."""
+    import station_setup as setup  # noqa: PLC0415
+
     try:
         from rob_box_mcp_tools.tools.web_search import SearchWebTool  # noqa: PLC0415
     except ImportError as exc:
         return False, {"status": "rejected", "reason": "unavailable", "detail": f"поиск не установлен: {exc}"}
     query, limit = str(args.get("query") or ""), int(args.get("max_results") or 3)
-    res = SearchWebTool(_LogNode(), transport=http_transport).execute(query=query, max_results=limit)
+    environ = {**os.environ, "HOME_PLACE": setup.home_place(os.environ)}
+    res = SearchWebTool(_LogNode(), transport=http_transport, environ=environ).execute(query=query, max_results=limit)
     data = dict(res.data or {})
     if not res.success:
         data.setdefault("status", "rejected")
@@ -1705,9 +1706,6 @@ def volume_question(text: str) -> bool:
     return about_volume and bool(words & VOLUME_ASK) and words <= VOLUME_ASK | VOLUME_REST
 
 
-CLOCK = station_clock.Clock()
-
-
 async def sing_now(live: "LiveOut", order: tuple) -> None:
     """Песня по прямой просьбе. Пока колонка говорит, что сейчас споёт, программа уже считает."""
     live.earcon()
@@ -1791,12 +1789,9 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
     if wish:  # «включи лампу», «нарисуй на лампе кота», следом «а ярче» — модель не нужна
         await reply_of(live, light.do, wish)
         return True
-    said = CLOCK.answer(rest, datetime.now())
     if volume_question(rest):
-        said = f"Громкость {volume_percent(STATION_STATE['volume'])} из ста."
-    if said:  # «который час», «какое завтра число», «какая громкость»: код знает и так
         live.earcon()
-        live.answer(rest, said)
+        live.answer(rest, f"Громкость {volume_percent(STATION_STATE['volume'])} из ста.")
         await live.drain()
         return True
     command = station_update.update_command(rest)

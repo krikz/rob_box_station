@@ -20,6 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Optional, Sequence, Tuple
 
+from station_alarm import YEAR
 from station_when import date_words, hour_words
 
 #: Агент ядра, которым говорит колонка: «Личность» (голос в динамик), а не оператор и не чат.
@@ -178,8 +179,12 @@ class Tools:
 
     @staticmethod
     def _t_get_current_time(args: dict) -> Tuple[bool, dict]:
+        """Часы колонки. Без питания они не идут, и до первого ответа сети на них 1970 год."""
         now = datetime.now()
+        if now.year < YEAR:
+            return False, {"status": "rejected", "reason": "часы ещё не сверены: жду интернета"}
         return True, {"time": now.strftime("%H:%M"), "formatted_time": hour_words(now.hour, now.minute),
+                      "iso": now.isoformat(timespec="seconds"),
                       "date": now.strftime("%d.%m.%Y"), "today": date_words(now.date()),
                       "period": PARTS_OF_DAY[now.hour // 6]}
 
@@ -303,12 +308,16 @@ class Stand:
         return Busy(voices=roles, voice_genders=tuple((v, voices.gender_of(self.voice_provider, v)) for v in roles))
 
     def _sections(self, snapshot, _text: str) -> dict:
-        """Что модель знает о собеседнике: имени нет, а записанное о доме — всегда перед глазами. «Забудь всё»
-        начинает разговор заново, но записей не стирает: код домофона спросят и после него."""
+        """Что модель знает, кроме слов человека: какой сегодня день (часы не сверены — раздела нет), о собеседнике —
+        ничего, а записанное о доме — всегда перед глазами. «Забудь всё» начинает разговор заново, но записей не
+        стирает: код домофона спросят и после него."""
+        from rob_box_dialog.clock_ask import moment_told  # noqa: PLC0415
         from rob_box_dialog.speaker_adapter import speaker_block  # noqa: PLC0415
 
+        now = datetime.now()
         facts = [row["fact"] for row in self.memory.get_facts(limit=FACTS_SHOWN, speaker_id=HOME)]
-        return {"speaker": speaker_block(snapshot.speaker), **({"speaker_memory": {"facts": facts}} if facts else {})}
+        return {"now": moment_told(now) if now.year >= YEAR else "", "speaker": speaker_block(snapshot.speaker),
+                **({"speaker_memory": {"facts": facts}} if facts else {})}
 
     async def hear(self, text: str, began: float, ended: float) -> Turn:
         """Фраза, которая звучала с ``began`` до ``ended``: ответ — или запись о том, что говорили рядом."""

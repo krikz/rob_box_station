@@ -21,7 +21,7 @@ import re
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Mapping, Optional, Tuple
 
 IMPROV_SERVICE = "00467768-6228-2272-4663-277478268000"
 CHAR_STATE = "00467768-6228-2272-4663-277478268001"
@@ -60,6 +60,8 @@ TIMEZONES = {"MSK-3": "Москва (UTC+3)", "EET-2": "Калининград (
              "IRKT-8": "Иркутск (UTC+8)", "YAKT-9": "Якутск (UTC+9)", "VLAT-10": "Владивосток (UTC+10)",
              "MAGT-11": "Магадан (UTC+11)", "PETT-12": "Камчатка (UTC+12)",
              "CET-1CEST,M3.5.0,M10.5.0/3": "Белград, Берлин (UTC+1, летом +2)", "UTC0": "по Гринвичу (UTC+0)"}
+#: Знаков в названии города.
+PLACE_CHARS = 40
 #: Голоса для выбора на странице (id → имя). Остальные даёт ядро (``station_stand.voices``): имена те же, что вслух.
 VOICES = {"": "по умолчанию"}
 #: Вейк-слово — буквы, цифры, дефис и пробел. Скобка или кавычка (опечатка в поле) — слово, которого STT никогда не
@@ -190,6 +192,12 @@ def load_settings(path: Path) -> Dict[str, str]:
         return {}
 
 
+def home_place(settings: Mapping[str, str]) -> str:
+    """Где колонка — для погоды: город со страницы, а не вписан — первый город её часового пояса."""
+    zone = TIMEZONES.get(settings.get("RBX_TZ", ""), "Москва")
+    return settings.get("RBX_PLACE", "").strip() or re.split(r" \(|,", zone)[0]
+
+
 def check_settings(form: Dict[str, str], voices: Dict[str, str] = VOICES) -> Dict[str, str]:
     """Поля формы → настройки (``RBX_*``); неверное значение — ``ValueError`` с понятной причиной."""
     out: Dict[str, str] = {}
@@ -218,6 +226,8 @@ def check_settings(form: Dict[str, str], voices: Dict[str, str] = VOICES) -> Dic
         if zone not in TIMEZONES:
             raise ValueError("часовой пояс: нет в списке")
         out["RBX_TZ"] = zone
+    if "place" in form:  # страница открыта до обновления — города в ней нет
+        out["RBX_PLACE"] = " ".join(form["place"].split())[:PLACE_CHARS]
     return out
 
 
@@ -443,6 +453,8 @@ def render_page(settings: Dict[str, str], env: Dict[str, str], note: str = "", p
 {field("Яркость кольца (0–255)", "led", settings.get("RBX_LED", "255"), "number")}
 <label>Кольцо<select name="ring">{rings}</select></label>
 <label>Часовой пояс<select name="tz">{zones}</select></label>
+<label>Город <small>для погоды; пусто — {html.escape(home_place({**settings, "RBX_PLACE": ""}))}</small>
+<input name="place" maxlength="{PLACE_CHARS}" value="{html.escape(settings.get("RBX_PLACE", ""))}"></label>
 <h3>Ключи</h3>{keys}
 <button type="submit">Сохранить</button></form>{prompt_form}{wifi_form}</body></html>"""
 
@@ -758,7 +770,7 @@ class SettingsServer:
                 "last": self.wifi_last}
 
     def _settings(self) -> Dict[str, str]:
-        names = ("RBX_WAKE", "RBX_VOLUME", "RBX_LED", "RBX_VOICE", "RBX_RING_STYLE", "RBX_TZ")
+        names = ("RBX_WAKE", "RBX_VOLUME", "RBX_LED", "RBX_VOICE", "RBX_RING_STYLE", "RBX_TZ", "RBX_PLACE")
         return {**{name: os.environ.get(name, "") for name in names}, **load_settings(self.settings_path)}
 
     def _voices(self) -> Dict[str, str]:

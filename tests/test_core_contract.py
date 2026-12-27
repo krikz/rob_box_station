@@ -20,6 +20,7 @@
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -168,6 +169,20 @@ def slow_search(args):
     return True, {"results": [{"title": args["query"], "snippet": "Флеминг"}]}
 
 
+# Погода без места — это погода дома: город тулу ядра называет колонка.
+from rob_box_mcp_tools.tools import web_search
+
+searched, plain_execute = {}, web_search.SearchWebTool.execute
+
+
+def execute(tool, query, max_results=5):
+    searched.update(query=query, place=tool._environ.get(web_search.HOME_ENV))
+    return web_search.MCPToolResult(success=True, data={"results": []})
+
+
+web_search.SearchWebTool.execute, os.environ["RBX_TZ"] = execute, "SAMT-4"
+sh.web_search({"query": "погода завтра"})
+web_search.SearchWebTool.execute, os.environ["RBX_TZ"] = plain_execute, "MSK-3"
 sh.web_search = slow_search
 run, mixer = sh.subprocess.run, []
 sh.subprocess.run = lambda command, *rest, **given: (
@@ -182,7 +197,9 @@ def heard_as():
 
 async def turns():
     out = {}
-    out["time"] = await turn("Игорёк, который час?", [
+    out["clock"] = await turn("Игорёк, который час?", [])
+    out["date"] = await turn("Игорёк, а что завтра за день?", [])
+    out["time"] = await turn("Игорёк, который час в Токио?", [
         ToolCall("c1", "get_current_time", {}),
         ToolCall("c2", "command", {"speech": "Сейчас полдень."})])
     sh.remember_answer(stand, "который час", "Сейчас полдень.")  # ответил код
@@ -348,6 +365,7 @@ report = {
     "phone_said": live.said,
     "sung": live.sung,
     "cried": live.cried,
+    "searched": searched,
 }
 stand.close()
 # Колонку перезапустили: беседа новая, память та же.
@@ -476,6 +494,24 @@ def test_dry_turn_goes_through_the_real_bridge(contract):
     turn = _turn(contract, "time")
     assert turn["model_calls"] == 2 and turn["said"] == ["Сейчас полдень."]
     assert "get_current_time" in turn["offered"] and "command" in turn["offered"]
+
+
+def test_time_and_date_are_told_without_the_model(contract):
+    """Отвечает код ядра по часам колонки: словами, какими она называет час («семь тридцать три утра»)."""
+    clock, date = _turn(contract, "clock"), _turn(contract, "date")
+    assert clock["model_calls"] == date["model_calls"] == 0 and clock["executed"] == ["get_current_time"]
+    assert clock["said"][0].startswith("Сейчас ") and clock["said"][0].endswith((" утра.", " дня.", " вечера.", " ночи."))
+    assert date["said"][0].startswith("Завтра ") and "," in date["said"][0]
+
+
+def test_model_is_told_what_day_it_is(contract):
+    """27.12 на «какой сегодня праздник» она искала «3 ноября»: дату взяла из старой выдачи поиска."""
+    assert re.search(r"<now>[а-я]+, \d{1,2} [а-я]+ 20\d\d, \d\d:\d\d</now>", _turn(contract, "recall")["asked"])
+
+
+def test_weather_is_asked_for_the_home_place(contract):
+    """Город — со страницы или по часовому поясу: тул поиска ядра берёт его из ``HOME_PLACE``."""
+    assert contract["searched"] == {"query": "погода завтра", "place": "Самара"}
 
 
 def test_model_knows_what_the_code_has_answered(contract):
