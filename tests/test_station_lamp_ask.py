@@ -208,3 +208,23 @@ def test_the_verb_at_the_end_is_not_enough(phrase):
 ])
 def test_word_about_anything_else(phrase):
     assert not amends(phrase)
+
+
+@pytest.mark.parametrize("phrase, every, named", [
+    ("обновляй лампу раз в пять минут", "5", True), ("меняй картинку на лампе каждые десять минут", "10", True),
+    ("Меняй рисунок раз в час, пожалуйста", "60", True), ("каждую минуту рисуй новую картинку", "1", True),
+    ("рисуй на лампе то, что играет", "", True), ("показывай на лампе то, о чём говорят по радио", "", True),
+    ("пусть лампа меняется под музыку", "", True), ("рисуй под музыку", "", False),
+    ("рисуй то, о чём мы говорим", "", False), ("рисуй под сказку раз в три минуты", "3", False),
+    ("больше не меняй картинку", "0", True), ("хватит обновлять лампу", "0", True), ("перестань рисовать", "0", False)])
+def test_change_the_picture_by_yourself(phrase, every, named):
+    """Просьба без слова о лампе — догадка: слушаемся, если лампа в доме есть."""
+    assert asked(phrase) == asked(phrase, near=True) == Order("follow", every, guess=not named)
+
+
+@pytest.mark.parametrize("phrase", [
+    "рисуй кота", "меняй радио каждый час", "рисуй на лампе кота под музыку", "не меняй тему разговора",
+    "меняй картинку", "обновляй программу раз в день", "напоминай про лампу раз в час"])
+def test_not_every_change_is_by_itself(phrase):
+    order = asked(phrase)
+    assert order is None or order.do != "follow"

@@ -97,6 +97,8 @@ class Player:
         self._items: list = []
         self._source: Optional[Stream] = None
         self._out: Optional[subprocess.Popen] = None
+        #: Последнее, что прозвучало, по 0,1 с: сюда его кладём, если просят (``station_follow``).
+        self.tap: Optional[collections.deque] = None
         #: Куски, которые ждут динамика, и последние прозвучавшие; ``_over`` — новых не будет.
         self._ready: collections.deque = collections.deque()
         self._heard: collections.deque = collections.deque(maxlen=AGAIN)
@@ -116,6 +118,11 @@ class Player:
     def left_at(self) -> float:
         """Когда передача замолчала до «продолжи»."""
         return self._since
+
+    @property
+    def song(self) -> str:
+        """Что в эфире, по словам самой станции: обычно «Исполнитель - Песня»."""
+        return self._source.title if self._source else ""
 
     def near(self) -> bool:
         """Передача играет или недавно стоит на паузе: «дальше» и «выключи» — о ней."""
@@ -223,6 +230,8 @@ class Player:
             self._save()
             self._drop()
             self._pace = self._pace if item == self.item else 0.0
+            if self.tap:
+                self.tap.clear()
             self.show, self.item, self._at, self.playing, self._held = show, item, place, True, True
             self._book["kind"] = show.kind
             self._book["last"][show.kind] = [list(show), list(item)]
@@ -316,8 +325,7 @@ class Player:
         if self.show is None:
             return IDLE
         if self.show.kind == RADIO:
-            on_air = self._source.title if self._source else ""
-            return f"Радио «{self.show.title}»" + (f", в эфире — {on_air}." if on_air else ".")
+            return f"Радио «{self.show.title}»" + (f", в эфире — {self.song}." if self.song else ".")
         left = self._left()
         name = {BOOK: f"Книга «{spoken(self.show.title)}», ", PODCAST: f"Подкаст «{spoken(self.show.title)}», "}.get(
             self.show.kind, "Сказка ")
@@ -465,6 +473,8 @@ class Player:
     def _mark(self, source: Stream, block: bytes) -> None:
         """Кусок прозвучал: запомнить место и темп."""
         self._heard.append(block)
+        if self.tap is not None:
+            self.tap.append(block[HEAD:])
         self._at = source.place(block)
         self._first = self._first if self._played else self._at  # обложка в начале файла — не звук
         self._played += 1

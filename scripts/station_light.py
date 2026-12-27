@@ -109,6 +109,7 @@ class _Job(NamedTuple):
     wish: dict
     before: Optional[dict]
     again: bool
+    quiet: bool = False  # рисует колонка по своей воле: говорить об этом незачем
 
 
 def _for_painter(job: _Job) -> str:
@@ -158,6 +159,9 @@ class Light:
         self._book = self._read()
         self._lock, self._ticket, self._until, self._settled = threading.RLock(), 0, 0.0, 0.0
         self._since, self._pictured, self._heard = -FRESH_S, False, ""
+        self._painting = 0  # номер просьбы, по которой сейчас рисуют
+        #: Кто меняет картинки под то, что вокруг (``station_follow``). Даёт хост, когда начал слушать.
+        self.follower = None
         self._hand = ThreadPoolExecutor(1)
 
     # ---------------------------------------------------------------- просьба
@@ -171,6 +175,8 @@ class Light:
             order = Order("draw", text)
         if order and order.guess and not (self._book.get("url") and (order.do != "effect" or self._ready(order.what))):
             order = None
+        if order == Order("follow", "0", True) and not (self.follower and self.follower.on):
+            order = None  # «хватит рисовать» — не лампе: сама она и не рисует
         self._talked(order)
         return order
 
@@ -212,6 +218,25 @@ class Light:
         except TimeoutError:
             job.add_done_callback(lambda done: self.tell(done.result()))
             return "Ищу лампу, сейчас скажу."
+
+    @property
+    def shown_at(self) -> float:
+        """Когда зажгли то, что горит сейчас."""
+        return self._since
+
+    def paint(self, what: str, wake: bool) -> str:
+        """Нарисовать молча: просит не человек, а :mod:`station_follow`. ``wake`` — можно и погашенную. Ждёт, пока
+        дорисует. Пусто — готово или уже попросили другое; ``off`` — лампа погашена или в ней рассвет, ``busy`` —
+        рисуют то, что попросил человек, ``failed`` — не вышло."""
+        with self._lock:
+            if self._painting:
+                return "busy"
+            lamp, seen = self._reach()
+            if self._book.get("dawned") or not wake and self._dark(lamp, seen):
+                return "off"
+            self._ticket += 1
+            job = _Job(lamp, self._ticket, what, {"asked": what}, None, again=False, quiet=True)
+        return "" if self._stage(job) else "failed"
 
     def known(self) -> bool:
         """Лампа в этом доме уже отзывалась."""
@@ -482,8 +507,16 @@ class Light:
         if self._director is None:
             return "Такой картинки у меня нет, а чтобы рисовать новые, нужен ключ DeepSeek."
         self._ticket += 1
+        self._painting = self._ticket
         threading.Thread(target=self._paint, args=(lamp, what, self._ticket), daemon=True).start()
         return self._phrase("lamp_again" if self._before() and complains(what) else "lamp_draw")
+
+    def _follow(self, _lamp: Lamp, _seen: dict, what: str) -> str:
+        """Раз в ``what`` минут — новая картинка под то, что играет и о чём говорят; «0» — больше не менять."""
+        if self.follower is None:
+            return "Чтобы придумывать картинки, нужен ключ DeepSeek."
+        self._ticket += not self._painting  # свою, недорисованную, уже не показывать
+        return self.follower.every(int(what) if what.isdigit() else None)
 
     def _list(self, lamp: Lamp, _seen: dict, _what: str) -> str:
         self._learn(lamp)
@@ -514,6 +547,8 @@ class Light:
 
     def _cycle(self, lamp: Lamp, _seen: dict, _what: str) -> str:
         """Картинки по очереди: список, который завёл хозяин лампы, а нет его — из её эффектов."""
+        if self.follower:
+            self.follower.every(0)
         lists = [playlist for playlist, _ in lamp.playlists()]
         if not lists:
             self._learn(lamp)
@@ -575,6 +610,9 @@ class Light:
         except LampError as exc:
             self.log(f"💡 рисунок не показать: {exc}")
             line = self._phrase("lamp_lost")
+        finally:
+            if self._painting == ticket:
+                self._painting = 0
         if line:
             self.tell(line)
 
@@ -669,7 +707,10 @@ class Light:
                 self._light(job.lamp, self._lit_before(), looks=0)
                 return "Лампа это приняла, но на экране ничего не видно."
             self._remember(shown, dark=False)
+            self._keep(dawned=False)
             self._since = self._clock()
+            if job.quiet:
+                return ""
             self._until = self._since + NEAR_S  # картинку только увидели: сейчас о ней и скажут
         # Имя скажет, что модель поняла: просьбу могли расслышать не так
         named = lux.title_in(shown["source"])
@@ -695,6 +736,9 @@ _DEEDS = {
             "the rest, so add nothing of yours; empty — anything. A correction of the picture on the lamp goes here "
             "too, as it was said («пусть прыгает выше», «не похоже, перерисуй»)",
     "text": f"the words to write, {lux.TEXT_MAX} characters at most",
+    "follow": "in how many minutes to think up and draw a new picture by itself, again and again, after what is "
+              "playing or talked about right now («обновляй лампу раз в десять минут», «рисуй под радио»); 0 — stop "
+              "that; empty — every 5",
     "next": "", "cycle": "", "list": "", "now": "", "climate": "",
     "save": "the name to remember the present picture by; empty — what it was asked for with",
 }
