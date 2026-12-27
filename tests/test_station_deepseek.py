@@ -12,18 +12,13 @@ import station_deepseek  # noqa: E402
 
 
 class _Provider:
-    """Модель ядра. Её ``aclose`` в v0.7.13 настоящего клиента не закрывает."""
+    """Модель ядра."""
 
     made: list = []
 
     def __init__(self, api_key: str, timeout: float) -> None:
         self.asked, self.closed = [], False
-        self._client = SimpleNamespace(close=self._close)
         _Provider.made.append(self)
-
-    async def _close(self) -> None:
-        asyncio.get_running_loop()  # закрывать надо в том же цикле, где открывали
-        self.closed = True
 
     async def complete(self, messages, settings):
         self.asked = [message.content for message in messages]
@@ -32,7 +27,8 @@ class _Provider:
         return SimpleNamespace(content="ответ")
 
     async def aclose(self) -> None:
-        """Ничего."""
+        asyncio.get_running_loop()  # закрывать надо в том же цикле, где открывали
+        self.closed = True
 
 
 @pytest.fixture(autouse=True)

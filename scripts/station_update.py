@@ -31,6 +31,8 @@ OK_MARK = Path("/tmp/rbx_update_ok")
 WATCH_S = 90
 CORE_ASSET = "station-core.tar.gz"
 CORE_ENV = Path("scripts/dialogue/.env")
+#: Файл, без которого ядро — не ядро: по нему видно, что архив распаковался целиком и тот.
+CORE_HEART = Path("src/rob_box_dialog/rob_box_dialog/turn.py")
 CORE_STAGE_S = 30  # оставляем время на старт и 30 с проверки старому сторожу
 UPDATED = ("scripts/", "assets/")  # что берётся из релиза (scripts/*.py кладутся в корень установки)
 
@@ -85,7 +87,7 @@ def _extract_core(raw: bytes, target: Path, ref: str) -> None:
             dest.parent.mkdir(parents=True, exist_ok=True)
             with tar.extractfile(member) as incoming, dest.open("xb") as out:
                 shutil.copyfileobj(incoming, out)
-    if _core_ref(target) != ref or not (target / "scripts/dialogue/chat.py").is_file():
+    if _core_ref(target) != ref or not (target / CORE_HEART).is_file():
         raise ValueError(f"архив ядра не соответствует пину {ref}")
 
 
@@ -161,6 +163,7 @@ class Updater:
         core, previous = self.base / "core", self.base / "core.prev"
         env = (core if core.exists() else previous) / CORE_ENV
         if env.is_file() and env != candidate / CORE_ENV:
+            (candidate / CORE_ENV).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(env, candidate / CORE_ENV)
         with tempfile.TemporaryDirectory(prefix=".core-swap-", dir=self.base) as scratch:
             saved = Path(scratch) / "previous"

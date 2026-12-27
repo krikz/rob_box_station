@@ -104,14 +104,33 @@ class _Client:
         yield types.SimpleNamespace(status_code=self.status, aiter_bytes=pieces, aread=body)
 
 
-def test_yandex_is_asked_for_plain_sound():
+def test_yandex_is_asked_for_plain_sound(monkeypatch):
+    monkeypatch.setenv("RBX_SPEED", "0.8")  # «говори медленнее» — и запасной голос тоже
     client = _Client(200)
     yandex = tts.Yandex("KEY", "DIR", "filipp", client)
     assert _speech(types.SimpleNamespace(name="Y", stream=lambda: yandex.stream("Да."))) == [b"ab", b"cd"]
     (method, url, form, headers), = client.asked
     assert (method, url, headers) == ("POST", tts.URL, {"Authorization": "Api-Key KEY"})
     assert form == {"text": "Да.", "lang": "ru-RU", "voice": "filipp", "format": "lpcm", "sampleRateHertz": "16000",
-                    "folderId": "DIR"}
+                    "speed": "0.8", "folderId": "DIR"}
+
+
+def test_speed_and_pitch_go_by_steps_and_stop_at_the_edge(monkeypatch):
+    """Три раза «медленнее» — и дальше некуда: слова должны остаться словами. «Нормально» — сразу к обычному."""
+    monkeypatch.delenv("RBX_SPEED", raising=False)
+    monkeypatch.delenv("RBX_PITCH", raising=False)
+    assert (tts.SPEED.now(), tts.PITCH.now()) == (1.0, 0.0)
+    for expected in (0.8, 0.6, 0.6):
+        monkeypatch.setenv("RBX_SPEED", str(tts.SPEED.moved(-1)))
+        assert tts.SPEED.now() == expected
+    assert tts.SPEED.moved(1) == 0.8 and tts.SPEED.moved(0) == 1.0
+    assert (tts.PITCH.moved(1), tts.PITCH.moved(-1)) == (3.0, -3.0)
+
+
+@pytest.mark.parametrize("written, speed", [("быстро", 1.0), ("", 1.0), ("9", 1.8), ("-1", 0.6)])
+def test_speed_written_by_hand_is_kept_in_reason(monkeypatch, written, speed):
+    monkeypatch.setenv("RBX_SPEED", written)
+    assert tts.SPEED.now() == speed
 
 
 def test_yandex_refusal_names_the_reason():

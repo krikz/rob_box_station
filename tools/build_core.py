@@ -6,15 +6,11 @@
 собирается этим скриптом из чекаута core-репозитория:
 
     python -I tools/build_core.py ../rob_box_dialog_core station-core.tar.gz          # ref из scripts/core_ref.txt
-    python -I tools/build_core.py ../rob_box_dialog_core out.tar.gz --ref v0.7.2
+    python -I tools/build_core.py ../rob_box_dialog_core out.tar.gz --ref vX.Y.Z
 
 Файлы берутся ``git archive`` из тега (ровно то, что в истории, LF), по списку ``tools/core_manifest.txt``:
 каталог — целиком, кроме тестов и кэша; файл — как есть. В архив кладётся ``rbx/core/SOURCE`` (репозиторий, ref,
 полный хэш) — по нему видно, из чего собрано ядро на колонке. ``.env`` в архиве нет и быть не может.
-
-ВНИМАНИЕ (связанные правки хоста, без них колонка на v0.7.2 не поднимется): в ядре больше нет ``rob_box_voice``
-— STT MiniMax хост берёт из ``rob_box_llm.stt_providers`` (тот же интерфейс), а стенд после c81309c17 в
-rob_box_project системный промпт строит из данных пакета, контракт ``PROMPT_DIR`` выпилен.
 """
 from __future__ import annotations
 

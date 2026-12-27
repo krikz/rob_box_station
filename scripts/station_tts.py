@@ -27,6 +27,30 @@ class Piece(NamedTuple):
     finish_reason: str = ""
 
 
+class Manner(NamedTuple):
+    """Темп или тон речи: где записан, обычный, шаг просьбы и края, за которыми слова не разобрать."""
+
+    name: str
+    usual: float
+    step: float
+    low: float
+    high: float
+
+    def now(self) -> float:
+        try:
+            return min(self.high, max(self.low, float(os.environ.get(self.name) or self.usual)))
+        except ValueError:
+            return self.usual
+
+    def moved(self, way: int) -> float:
+        """Шаг в сторону ``way``, а ноль — назад к обычному. На краю остаётся, где стоял."""
+        return round(min(self.high, max(self.low, self.now() + way * self.step)), 2) if way else self.usual
+
+
+#: Во сколько раз быстрее обычного и на сколько полутонов выше.
+SPEED, PITCH = Manner("RBX_SPEED", 1.0, 0.2, 0.6, 1.8), Manner("RBX_PITCH", 0.0, 3.0, -12.0, 12.0)
+
+
 class Yandex:
     """Яндекс SpeechKit REST v1, ключ — тот же, что у распознавания."""
 
@@ -41,7 +65,8 @@ class Yandex:
         return cls(key, folder, voice, station_net.steady("AsyncClient", (3.0, 8.0, 8.0, 3.0))) if key else None
 
     async def stream(self, text: str) -> AsyncIterator[Piece]:
-        form = {"text": text, "lang": "ru-RU", "voice": self.voice, "format": "lpcm", "sampleRateHertz": str(RATE)}
+        form = {"text": text, "lang": "ru-RU", "voice": self.voice, "format": "lpcm", "sampleRateHertz": str(RATE),
+                "speed": f"{SPEED.now():g}"}
         if self.folder:
             form["folderId"] = self.folder
         async with self.client.stream("POST", URL, data=form,

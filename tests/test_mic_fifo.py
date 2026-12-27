@@ -15,7 +15,6 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-import station_clock  # noqa: E402
 import station_host as sh  # noqa: E402
 
 #: Fifo — POSIX: на Windows (ПК разработчика) ``os.mkfifo`` нет, эти тесты идут в CI на Linux.
@@ -298,13 +297,10 @@ def test_fifo_phrase_reaches_heard_text_branch():
     heard: list = []
 
     class _Stand:
-        clock = station_clock.TalkClock()
-
-        async def hear(self, text, voice, source, gap_s):
-            heard.append((text, voice, source))
+        async def hear(self, text, began, ended):
+            heard.append((text, ended - began))
             return types.SimpleNamespace(addressed=True, said=["хорошо"], reason="")
 
-    chat = types.SimpleNamespace(CONSOLE_VOICE="console", SOURCE_VOICE="voice")
     buttons = types.SimpleNamespace(address=lambda text: text)
     live = types.SimpleNamespace(drain=_async_none(), trouble=_async_none())
 
@@ -313,13 +309,13 @@ def test_fifo_phrase_reaches_heard_text_branch():
             return ""
 
     try:
-        got = asyncio.run(sh.fifo_phrase(fd, buttons, live, None, None, _Bt(), None, None, _Stand(), chat))
+        got = asyncio.run(sh.fifo_phrase(fd, buttons, live, None, None, _Bt(), None, None, _Stand()))
     finally:
         os.close(fd)
         path.unlink()
 
     assert got is True
-    assert heard == [("Игорёк, как дела?", "console", "voice")]
+    assert heard == [("Игорёк, как дела?", 0.0)]  # пришла текстом: сколько звучала, неизвестно
 
 
 @needs_fifo
@@ -331,11 +327,11 @@ def test_fifo_phrase_absent_does_not_touch_stand():
         def hear(self, *a, **k):
             called.append(a)
 
-    assert asyncio.run(sh.fifo_phrase(None, None, None, None, None, None, None, None, _Stand(), None)) is False
+    assert asyncio.run(sh.fifo_phrase(None, None, None, None, None, None, None, None, _Stand())) is False
 
     fd, path = _fifo_with("")
     try:
-        got = asyncio.run(sh.fifo_phrase(fd, None, None, None, None, None, None, None, _Stand(), None))
+        got = asyncio.run(sh.fifo_phrase(fd, None, None, None, None, None, None, None, _Stand()))
     finally:
         os.close(fd)
         path.unlink()
@@ -361,7 +357,7 @@ def test_fifo_phrase_goes_through_address_and_code_command(monkeypatch):
             raise AssertionError("код-команда должна была съесть фразу до хода")
 
     try:
-        got = asyncio.run(sh.fifo_phrase(fd, buttons, None, None, None, None, None, None, _Stand(), None))
+        got = asyncio.run(sh.fifo_phrase(fd, buttons, None, None, None, None, None, None, _Stand()))
     finally:
         os.close(fd)
         path.unlink()

@@ -7,8 +7,8 @@
   приоритетом выше прочих; старые не выключаются. Не подключилась за ``WIFI_WAIT_S`` — сеть удаляется, колонка
   возвращается в прежнюю сама.
 * **Страница настроек** ``http://<колонка>:8080/``: вейк, голос, громкость, яркость кольца, часовой пояс, ключи
-  LLM/TTS (видны только последние 4 знака), промпт (персона + дополнение колонки, свои копии — ``Prompts``; основу
-  промпта даёт ядро v0.7.2), смена сети Wi-Fi (тем же безопасным ``connect_wifi``). Сохранение — только в окно после
+  LLM/TTS (видны только последние 4 знака), промпт (персона + дополнение колонки, свои копии — ``Prompts``; основа —
+  в ядре), смена сети Wi-Fi (тем же безопасным ``connect_wifi``). Сохранение — только в окно после
   нажатия любой кнопки колонки (как Improv): чужой в сети не сменит.
 
 Чистые функции (разбор пакетов Improv, проверка настроек, форма) — без D-Bus, их гоняет ``tests/test_station_setup.py``.
@@ -210,7 +210,7 @@ def check_settings(form: Dict[str, str]) -> Dict[str, str]:
     voice = form.get("voice", "")
     if voice not in VOICES:
         raise ValueError("голос: нет в списке")
-    out["RBX_VOICE"] = voice
+    out["RBX_VOICE"] = out["RBX_USUAL_VOICE"] = voice  # к нему и вернут словами «обычный голос»
     style = form.get("ring", "color") or "color"
     if style not in RING_STYLES:
         raise ValueError("кольцо: нет такого стиля")
@@ -279,15 +279,10 @@ DEFAULT_PERSONA = """You are Игорёк — a friendly smart speaker companion
   until told «выход из роли» / «ты снова Игорёк».
 """
 
-#: Предложение промпта о лице: «Emotions — `expression`.» Лица у колонки нет (``station_host.drop_face``).
-ABOUT_FACE = re.compile(r"(?<=\.) [^.]*`expression`\)?\.")
-
-#: У колонки нет агента-оператора, а формат профиля (4) требует файл персоны оператора рядом с assistant.yaml —
-#: нейтральная заглушка.
-DEFAULT_OPERATOR_PERSONA = """You are the operator agent of this speaker.
-
-- You act on behalf of the operator who manages the speaker remotely. Be useful, precise and honest.
-"""
+#: Что из основы ядра колонке не подходит. Предложение о лице — «Emotions — `expression`.»: лица у неё нет
+#: (``station_host.drop_face``). И длина анекдота: чтобы набрать четыре куска, модель договаривала после развязки —
+#: «Упор упал. Штирлиц посмотрел на него и слегка удивился…» (27.12).
+NOT_OURS = re.compile(r"(?<=\.) [^.]*`expression`\)?\.|joke ≥ \d+ segments, ")
 
 #: Владельцы тулов колонки (порты ``rob_box_dialog.owners``): только то, что колонка честно исполняет (хендлеры в
 #: ``install_station_tools``). Движение, лицо и камера у колонки нет — их портов нет в срезе, модель этих тулов не
@@ -295,18 +290,10 @@ DEFAULT_OPERATOR_PERSONA = """You are the operator agent of this speaker.
 PROFILE_OWNERS = ("speech", "memory", "clock", "web", "battery")
 
 
-def yaml_word(word: str) -> str:
-    """Слово для списка YAML. Кириллица идёт как есть — файл получается прежним байт в байт. Всё остальное —
-    строкой в кавычках: без них ``yes`` YAML читает как истину, ``123`` — как число, а ``[друг`` и ``'эй`` не
-    разбираются вовсе, и хост с таким профилем не стартует (07.12, ``ProfileError`` ядра v0.7.13)."""
-    return word if re.fullmatch(r"[а-яё]+", word) else json.dumps(word, ensure_ascii=False)
-
-
 class Prompts:
-    """Промпт колонки на ядре v0.7.2: персона (своя или заводская) + дополнение. Основа системного промпта —
-    в данных ядра (``rob_box_dialog.prompts``) и сюда не копируется: колонка настраивает персону (два блока:
-    кто ты, характер) и дополнение, а хост отдаёт их ядру через профиль продукта (``persona.txt`` рядом с
-    ``assistant.yaml``) и ``system_patch`` хода (дополнение + факты устройства дописываются в конец промпта)."""
+    """Промпт колонки: персона (своя или заводская) и дополнение. Основа — в ядре (``rob_box_dialog.prompts``), у неё
+    есть место для персоны (два блока: кто ты, характер), а дополнение и факты устройства дописывает в конец
+    ``system_patch``."""
 
     PERSONA, EXTRA = "persona.txt", "station_extra.txt"
     MAX_CHARS = 20000
@@ -334,11 +321,10 @@ class Prompts:
         return self._read(self.own_dir / self.EXTRA)
 
     def system_patch(self, facts: str = "") -> Callable[[str], str]:
-        """Правка системного промпта хода (шов ``build_real_stand``): без слов о лице, потом дополнение колонки и
-        факты устройства."""
+        """Правка системного промпта ядра: без того, что не для колонки, потом её дополнение и факты устройства."""
 
         def patch(system: str) -> str:
-            text = ABOUT_FACE.sub("", system).rstrip()
+            text = NOT_OURS.sub("", system).rstrip()
             if self.extra().strip():
                 text += "\n\n# STATION (колонка «Игорёк»)\n" + self.extra().strip()
             if facts.strip():
@@ -346,30 +332,6 @@ class Prompts:
             return text + "\n"
 
         return patch
-
-    def write_profile(self, profile_dir: Path, wake: List[str], owners: Optional[Tuple[str, ...]] = None) -> Path:
-        """Профиль продукта колонки (формат ядра 4): ``assistant.yaml`` + таблица вейков и персоны рядом с ним.
-        Сухой стенд ядра читает профиль именно с этого пути (``REPO/docker/sound/config``); пишем на каждый старт:
-        вейк меняется со страницы, обновление ядра затирает каталог целиком. ``owners`` — владельцы тулов; по
-        умолчанию порты ядра из :data:`PROFILE_OWNERS`, хост добавляет к ним своего (``station_host.HOST_OWNER``),
-        когда ядро его приняло."""
-        profile_dir.mkdir(parents=True, exist_ok=True)
-        persona = self.persona().strip()
-        if "\n\n" not in persona:
-            raise ValueError("персона: ждали два блока через пустую строку — кто ты (identity) и характер (character)")
-        (profile_dir / "persona.txt").write_text(persona + "\n", encoding="utf-8")
-        (profile_dir / "operator_persona.txt").write_text(DEFAULT_OPERATOR_PERSONA, encoding="utf-8")
-        (profile_dir / "wake_words.yaml").write_text(
-            "personality:\n" + "".join(f"  - {yaml_word(w)}\n" for w in wake) + "operator: []\n", encoding="utf-8")
-        (profile_dir / "assistant.yaml").write_text(
-            "format: 4\n"
-            "name: Игорёк\n"
-            "wake_words: wake_words.yaml\n"
-            "persona: persona.txt\n"
-            "operator_persona: operator_persona.txt\n"
-            "owners:\n" + "".join(f"  - {o}\n" for o in (PROFILE_OWNERS if owners is None else owners)),
-            encoding="utf-8")
-        return profile_dir / "assistant.yaml"
 
     def save(self, persona: str, extra: str, reset: bool) -> str:
         """Записать персону (совпала с заводской или ``reset`` — своя копия удаляется) и дополнение; итог словами."""

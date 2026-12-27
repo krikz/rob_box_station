@@ -1,8 +1,8 @@
 """Контракт хоста с ядром диалога по пину ``scripts/core_ref.txt``.
 
-Хост колонки держится за внутренности ядра: дописывает тулы в каталог, подменяет обработчики стенда и порты речи,
-правит окно ходов. Ядро живёт в своём репозитории и меняется без оглядки на колонку. Этот тест собирает бандл ядра
-тем же ``tools/build_core.py``, что и релиз, строит стенд настоящим ``station_host.make_stand`` и сверяет то, на что
+Хост колонки держится за внутренности ядра: дописывает тулы в каталог, собирает из его частей беседу
+(``station_stand``). Ядро живёт в своём репозитории и меняется без оглядки на колонку. Этот тест собирает бандл ядра
+тем же ``tools/build_core.py``, что и релиз, строит беседу настоящим ``station_host.make_stand`` и сверяет то, на что
 хост опирается. Ключи провайдеров — заглушки, сети нет. Ходы сухие: вместо модели заглушка по сценарию, а мост
 команд, срез тулов и исполнитель — настоящие; так видно, что тулы хоста модели отданы и вызов доходит до хоста.
 
@@ -63,8 +63,8 @@ sh.log = lines.append
 os.makedirs(base / "work", exist_ok=True)
 os.chdir(sh.CORE)  # как run_host
 
-# Модель — заглушка по сценарию, но за НАСТОЯЩИМ мостом команд ядра: цепочку провайдеров стенд собирает сам,
-# подменяется только провайдер (как ``fake_stand`` в ``scripts/dialog/understanding_measure.py`` ядра).
+# Модель — заглушка по сценарию, но за НАСТОЯЩИМ мостом команд ядра: цепочку провайдеров собирает оно само,
+# подменяется только провайдер.
 import rob_box_harness.core.assembly as assembly
 from rob_box_llm.provider import LLMResponse, ProviderCapabilities, ToolCall
 from rob_box_llm.providers.fake import FakeLLMProvider
@@ -85,7 +85,14 @@ fake = FakeLLMProvider(on_complete=on_complete, name="deepseek",
                        capabilities=ProviderCapabilities(tools=True, tool_choice=True))
 assembly.build_llm_chain = lambda spec: spec.wrap_provider(fake)
 
-chat, stand = sh.make_stand(argparse.Namespace(db="", workdir=str(base / "work"), turn="", say="", selftest=None))
+# Записано до v0.4: номер собеседника колонка тогда выдумывала при каждом запуске.
+from rob_box_dialog_host.voice_memory import VoiceMemory
+
+memory = base / "memory.db"
+old = VoiceMemory(str(memory), ollama_base_url="http://127.0.0.1:9", ollama_timeout=0.2)
+old.save_fact("В доме живёт кот Батон", speaker_id="36a9d254")
+old.close()
+stand = sh.make_stand(argparse.Namespace(db=str(memory), workdir=str(base / "work"), turn="", say="", selftest=None))
 
 
 class Phone:
@@ -128,9 +135,9 @@ async def turn(text, steps, ended=0.0):
     script[:] = steps
     del asked[:]
     before, stand.rbx_asked = len(lines), False
-    del stand.tools.calls[:]  # журнал исполненных тулов стенда — с чистого листа, чтобы видеть только этот ход
+    del stand.tools.calls[:]  # журнал исполненных тулов — с чистого листа, чтобы видеть только этот ход
     sh.remember_heard(text)  # как цикл serve перед ходом
-    result = await sh.take_turn(stand, chat, text, ended, 1.0)
+    result = await sh.take_turn(stand, text, ended, 1.0)
     await asyncio.sleep(0.05)  # фоновая задача звонка
     return {"addressed": bool(result.addressed), "said": list(result.said or ()), "model_calls": len(asked),
             "asks": stand.rbx_asked or stand.rbx_alarms.asking(),
@@ -138,6 +145,27 @@ async def turn(text, steps, ended=0.0):
             "window": len(stand.engine.log.window()), "asked": shown[-1] if asked else "",
             "executed": [name for name, _args in stand.tools.calls],  # кто бы ни позвал: модель или код ядра
             "host_log": lines[before:], "core_log": result.log}
+
+
+ticked = []
+
+
+async def count_ticks():
+    # Пока ищут, колонка живёт: играет речь, светит кольцом, слышит «стоп».
+    while True:
+        ticked.append(time.monotonic())
+        await asyncio.sleep(0.02)
+
+
+def slow_search(args):
+    time.sleep(0.5)
+    return True, {"results": [{"title": args["query"], "snippet": "Флеминг"}]}
+
+
+sh.web_search = slow_search
+run, mixer = sh.subprocess.run, []
+sh.subprocess.run = lambda command, *rest, **given: (
+    mixer.append(command[-1]) if command[0] == "amixer" else run(command, *rest, **given))
 
 
 async def turns():
@@ -193,6 +221,27 @@ async def turns():
             clip.unlink()  # комплект без одного клипа
         out["no_such_sound"] = await turn("Игорёк, изобрази слона", [
             ToolCall("c1", "creature_sound", {"creature": "слон"})])
+    # Память, голос и поиск: их обработчики — в station_stand и station_host.
+    out["remember"] = await turn("Игорёк, запомни: код домофона тридцать восемь", [
+        ToolCall("c1", "memory_save", {"fact": "Код домофона — 38"})])
+    out["recall"] = await turn("Игорёк, какой код домофона?", [
+        ToolCall("c1", "command", {"speech": "Тридцать восемь."})])
+    out["who_am_i"] = await turn("Игорёк, ты меня узнал?", [])
+    out["voice"] = await turn("Игорёк, говори голосом Весельчак", [
+        ToolCall("c1", "set_voice", {"voice": "Весельчак"})])
+    out["no_such_voice"] = await turn("Игорёк, говори голосом Шаляпин", [
+        ToolCall("c1", "set_voice", {"voice": "Шаляпин"})])
+    for name, words in (("lower", "говори пониже"), ("usual_voice", "верни обычный голос"),
+                        ("slower", "говори медленнее"), ("slower_yet", "говори медленнее"),
+                        ("slowest", "говори медленнее"), ("usual_speed", "говори нормально")):
+        out[name] = await turn("Игорёк, " + words, [])
+        out[name]["manner"] = [sh.Voice.manner(), stand.voice_now()]
+    out["music_volume"] = await turn("Игорёк, сделай музыку потише", [])
+    ticks = asyncio.ensure_future(count_ticks())
+    out["search"] = await turn("Игорёк, найди, кто открыл пенициллин", [
+        ToolCall("c1", "search_web", {"query": "кто открыл пенициллин"}),
+        ToolCall("c2", "command", {"speech": "Флеминг."})])
+    ticks.cancel()
     # Час спустя: сказанное не колонке, потом одно имя — сразу, через четыре минуты и с просьбой вслед.
     later = time.time() + 3600
     heard = [ToolCall("c1", "command", {"speech": "Полдень."})]
@@ -211,11 +260,14 @@ import yaml
 from openai import AsyncOpenAI
 from rob_box_harness.health import is_quota_exhausted
 from rob_box_llm.errors import ProviderError
+from rob_box_llm.providers.deepseek import DeepSeekProvider
 from rob_box_llm.providers.minimax_tts import MiniMaxTTSProvider
 
 owners = stand.session.snapshot.owners
 chain = assembly.AgentSpec(name="p", provider_chain=("deepseek", "minimax"))
 assembly.build_provider("deepseek")  # настоящую цепочку подменила заглушка, а соединение замечают при её сборке
+once = DeepSeekProvider(api_key="x", timeout=1)  # вопрос вне разговора: station_deepseek
+asyncio.run(once.aclose())
 offered = sorted(sh.offered_tools(owners))
 host_tools = (sh.REPORT_TOOL, sh.PHONE_TOOL, sh.station_alarm.ALARM_TOOL, sh.station_light.LAMP_TOOL,
               sh.station_player.PLAY_TOOL, *sh.station_song.TOOLS)
@@ -229,20 +281,15 @@ report = {
                  for name in ("get_robot_status", "get_battery_level", "set_volume", "search_web",
                               *(tool for tool in host_tools if tool in offered))},
     "seams": {
-        "ports.stage": callable(getattr(stand.ports, "stage", None)),
-        "speech.say": callable(getattr(stand.speech, "say", None)),
-        "engine.log._max_tokens": getattr(stand.engine.log, "_max_tokens", 0) >= sh.WINDOW_TOKENS,
+        "engine.log._max_tokens": getattr(stand.engine.log, "_max_tokens", 0) == sh.WINDOW_TOKENS,
         "engine.log.window/tokens": callable(getattr(stand.engine.log, "window", None))
         and callable(getattr(stand.engine.log, "tokens", None)),
         "session.snapshot.voice.applied": hasattr(stand.session.snapshot.voice, "applied"),
-        "stand.hear": callable(getattr(stand, "hear", None)),
-        "stand.tools.calls": isinstance(getattr(stand.tools, "calls", None), list),
-        "stand.clock": isinstance(stand.clock, sh.station_clock.TalkClock),
-        "chat.CONSOLE_VOICE/SOURCE_VOICE": hasattr(chat, "CONSOLE_VOICE") and hasattr(chat, "SOURCE_VOICE"),
         "wake": list(stand.wake) == list(sh.WAKE_WORDS),
         "соединение модели открывается заранее": [url.rstrip("/") for _client, url in stand.rbx_lines]
         == ["https://api.deepseek.com"],
         "и живёт долго": AsyncOpenAI(api_key="x")._client._transport._pool._keepalive_expiry == sh.station_net.KEEP_S,
+        "спросил один раз — соединение закрыто": once._client.is_closed(),
         "остаток на счёте перед вопросом не спрашивают": assembly._default_balance_checkers(chain) == {},
         "денег нет — это видно из ответа": is_quota_exhausted(ProviderError("402: Insufficient Balance")),
         "«дай подумать» озвучено заранее": sh.station_offline.PHRASES["thinking"] == yaml.safe_load(
@@ -260,6 +307,15 @@ report = {
     "sung": live.sung,
 }
 stand.close()
+# Колонку перезапустили: беседа новая, память та же.
+prompts = sh.station_prompts(setup)
+again = sh.station_stand.Stand(["deepseek"], prompts.persona(), owners, sh.WAKE_WORDS, memory, 3000,
+                               prompts.system_patch())
+script[:] = [ToolCall("c1", "command", {"speech": "Тридцать восемь."})]
+asyncio.run(sh.take_turn(again, "Игорёк, какой код домофона?"))
+report["after_restart"], report["prompt"], report["mixer"] = shown[-1], shown[0], mixer
+again.close()
+report["ticks"] = len(ticked)
 print("CONTRACT " + json.dumps(report, ensure_ascii=False))
 '''
 
@@ -294,14 +350,16 @@ def contract(tmp_path_factory):
     kit(work / "rbx")
     env = dict(os.environ, RBX_BASE=str(work / "rbx"), RBX_SCRIPTS=str(ROOT / "scripts"), PYTHONUTF8="1",
                DEEPSEEK_API_KEY="contract-test-no-network", MINIMAX_API_KEY="contract-test-no-network",
-               MINIMAX_GROUP_ID="0", RBX_HFP="1", RBX_REPORT_DRY="1")
-    for name in ("YANDEX_API_KEY", "GH_ISSUE_TOKEN", "GITHUB_TOKEN", "RBX_WAKE", "ROBBOX_LLM_PROVIDERS"):
+               MINIMAX_GROUP_ID="0", RBX_HFP="1", RBX_REPORT_DRY="1", RBX_VOICE="Russian_ReliableMan",
+               RBX_USUAL_VOICE="Russian_ReliableMan")
+    for name in ("YANDEX_API_KEY", "GH_ISSUE_TOKEN", "GITHUB_TOKEN", "RBX_WAKE", "ROBBOX_LLM_PROVIDERS", "RBX_SPEED",
+                 "RBX_PITCH"):
         env.pop(name, None)
     done = subprocess.run([sys.executable, "-X", "utf8", "-c", PROBE], env=env, capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=180)
     marked = [line for line in done.stdout.splitlines() if line.startswith("CONTRACT ")]
     assert done.returncode == 0 and marked, (
-        f"хост не собрал стенд на ядре {ref}:\n{done.stdout[-1500:]}\n{done.stderr[-3000:]}")
+        f"хост не собрал беседу на ядре {ref}:\n{done.stdout[-1500:]}\n{done.stderr[-3000:]}")
     report = json.loads(marked[-1][len("CONTRACT "):])
     report["asked_ref"] = ref
     return report
@@ -456,17 +514,78 @@ def test_model_can_sing(contract):
 def test_core_code_runs_only_tools_the_station_owns(contract):
     """Код ядра не исполняет тулы владельцев, которых у колонки нет (ADR-0167 §2.4), — как и модель их не видит.
 
-    С ядра v0.7.22 код подкладывает в команду модели ``play_sound`` по слову-названию звука в реплике человека
-    (``siren_ask``: «принтер», «лифт», «сигнал», «звонок», «капли»…), с v0.7.30 — ``play_animation`` по «покажи»
-    (``speech_show``), и на владельцев профиля не смотрит. Колонка перед ответом на вопрос про принтер говорила бы
-    «Звук robot_work_1 не сыграл.», на «расскажи анекдот и покажи анимацию» — «Не вышло.». Пока это не поправлено
-    в ядре, пин выше v0.7.21 поднимать нельзя: этот тест на таком ядре красный."""
-    slice_ = set(contract["offered"])
+    С v0.7.22 до v0.7.298 код подкладывал в команду модели ``play_sound`` по слову-названию звука в реплике человека
+    («принтер», «лифт», «звонок»…) и ``play_animation`` по «покажи», на владельцев не глядя: перед ответом на вопрос
+    про принтер колонка сказала бы «Звук robot_work_1 не сыграл.»."""
+    slice_ = {*contract["offered"], "set_music_volume"}  # громкость одна: «музыку потише» исполняет общий регулятор
     for name, turn in contract["turns"].items():
         foreign = [tool for tool in turn["executed"] if tool not in slice_]
         assert not foreign, f"ход «{name}»: ядро исполнило тулы вне среза колонки {foreign}, сказано {turn['said']}"
     assert _turn(contract, "sound_word")["said"] == ["Поставь драйвер."]
     assert _turn(contract, "show_word")["said"] == ["Колобок повесился."]
+
+
+def test_what_it_was_told_to_remember_survives_a_restart(contract):
+    """Записанное — перед глазами модели в каждом вопросе, и после перезапуска тоже: собеседник у колонки один, дом.
+    До v0.4 его номер был новым при каждом запуске, и память терялась с первым же обновлением. Что успели записать
+    тогда, вернулось."""
+    remembered = _turn(contract, "remember")
+    assert remembered["executed"] == ["memory_save"] and len(remembered["said"]) == 1
+    assert any("снова помню записанное раньше — 1" in line for line in contract["log"])
+    for asked in (_turn(contract, "recall")["asked"], contract["after_restart"]):
+        assert "Код домофона — 38" in asked and "В доме живёт кот Батон" in asked
+    assert "Код домофона" not in _turn(contract, "time")["asked"]
+
+
+def test_it_does_not_pretend_to_know_the_voice(contract):
+    """Голосов колонка не различает: «ты меня узнал?» — честное «нет», и отвечает код."""
+    turn = _turn(contract, "who_am_i")
+    assert turn["model_calls"] == 0 and turn["said"] == ["По голосу пока не узнаю."]
+
+
+def test_voice_is_changed_by_its_name(contract):
+    """Голос зовут по имени каталога, и сменился он или нет — говорит код по исходу."""
+    changed, unknown, usual = (_turn(contract, name) for name in ("voice", "no_such_voice", "usual_voice"))
+    assert changed["executed"] == unknown["executed"] == ["set_voice"]
+    assert "Весельчак" in changed["said"][0]
+    assert unknown["said"] and unknown["said"] != changed["said"]
+    assert usual["model_calls"] == 0 and "обычным голосом" in usual["said"][0], usual["said"]
+    assert _turn(contract, "lower")["manner"][1] == "English_Jovialman"  # Весельчак, но пониже
+    assert usual["manner"][1] == "Russian_ReliableMan"  # тот, что выбран на странице, а не заводской
+
+
+def test_it_speaks_slower_and_lower_when_asked(contract):
+    """Темп и тон меняет код, без модели, и держит, пока не попросят иначе. До v0.4 на «говори медленнее» колонка
+    отвечала «готово» и говорила как прежде."""
+    told = {name: (_turn(contract, name)["said"], *_turn(contract, name)["manner"][0].values())
+            for name in ("lower", "usual_voice", "slower", "slower_yet", "slowest", "usual_speed")}
+    assert told["lower"] == (["Говорю ниже."], 1.0, -3)
+    assert told["usual_voice"][1:] == (1.0, 0)
+    assert told["slower"] == (["Говорю медленнее."], 0.8, 0)
+    assert told["slower_yet"] == (["Говорю медленнее."], 0.6, 0)
+    assert told["slowest"] == (["Медленнее уже некуда — скорость на пределе."], 0.6, 0)
+    assert told["usual_speed"] == (["Говорю как обычно."], 1.0, 0)
+
+
+def test_music_is_turned_down_with_the_same_knob(contract):
+    """«Сделай музыку потише»: радио и голос идут через один регулятор. До v0.4 — «не получилось»."""
+    assert _turn(contract, "music_volume")["said"] == ["Сделал музыку тише."] and len(contract["mixer"]) == 1
+
+
+def test_prompt_speaks_only_of_what_it_can(contract):
+    """Правила ядра про маршруты, гостей, камеру и знакомство по голосу колонке не достаются: модель, которой они
+    достались, их и пересказывает. Анекдоту не задают длину, а об ошибках слуха — предупреждают."""
+    rules = contract["prompt"].split("# RULES", 1)[1]
+    foreign = [word for word in ("list_waypoints", "approach_person", "register_speaker", "music_library", "camera",
+                                 "navigate_to_waypoint", "Задание от оператора", "joke ≥") if word in rules]
+    assert not foreign and "memory_save" in rules and "search_web" in rules
+    assert "speech recognition" in contract["facts"]
+
+
+def test_it_lives_while_the_search_waits(contract):
+    """Поиск ждёт сети в своём потоке: речь, кольцо и «стоп» в это время работают."""
+    assert _turn(contract, "search")["said"] == ["Флеминг."]
+    assert contract["ticks"] > 10  # полсекунды поиска по двадцать миллисекунд
 
 
 def test_model_cannot_dial_a_number_nobody_said(contract):
