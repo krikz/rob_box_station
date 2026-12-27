@@ -23,6 +23,7 @@ import station_ear  # noqa: E402
 import station_hearing  # noqa: E402
 import station_host as sh  # noqa: E402
 import station_media_ask  # noqa: E402
+import station_netwatch  # noqa: E402
 import station_stand  # noqa: E402
 import station_stt  # noqa: E402
 import station_update  # noqa: E402
@@ -209,6 +210,7 @@ class _Room:
         self.heard: list = []  # текст каждого хода
         self.times: list = []  # когда звучала фраза каждого хода: начало и конец
         self.forgotten: list = []  # до какого времени сказанное не колонке — уже не просьба
+        self.guard = types.SimpleNamespace(lost=False, run=_nothing)  # сторож связи
 
     def hear(self, pcm: bytes, rush: bool) -> station_stt.Heard:
         self.phrases.append(len(pcm) / 2 / sh.RATE)
@@ -289,6 +291,7 @@ def room(monkeypatch, tmp_path) -> _Room:
     monkeypatch.setattr(station_ear, "Ear", lambda *args, **given: _Ear(room))
     monkeypatch.setattr(station_bell, "Bell", lambda *args, **given: _Bell(room, *args, **given))
     monkeypatch.setattr(station_bt, "BtMedia", _Bt)
+    monkeypatch.setattr(station_netwatch, "Guard", lambda log: room.guard)
     monkeypatch.setattr(station_update, "Updater", lambda *args: types.SimpleNamespace(current=lambda: "v0.0.0"))
     return room
 
@@ -618,7 +621,7 @@ def test_name_heard_only_by_own_model_must_be_louder_than_the_room(
     """Облако слов не дало (или не ответило), а своя модель уверена, что это имя. Голосу колонка отвечает — «Слушаю»
     или «нет интернета», — шуму комнаты нет: за имя модель принимает и его. Громкий стук именем не назван — тоже нет."""
     room.hears = {"igorek": name}
-    monkeypatch.setattr(sh, "net_ok", lambda: False)
+    monkeypatch.setattr(sh, "net_trouble", lambda: "no_net")
     room.error = error
     room.recognise = [("", _nothing)]
     room.mic.record(12.0, QUIET)  # порог VAD опускается к шуму комнаты за секунды
@@ -629,6 +632,21 @@ def test_name_heard_only_by_own_model_must_be_louder_than_the_room(
 
     assert len(room.phrases) == 1  # фраза была в обоих случаях
     assert room.live.said == ([answer] if called else [])
+
+
+@pytest.mark.parametrize("name, trouble, asked, said", [
+    (0.03, "no_internet", 0, []), (0.97, "no_internet", 0, ["no_internet"]), (0.97, "", 1, ["heard"])])
+def test_without_the_internet_the_cloud_is_not_waited_for(room, monkeypatch, name, trouble, asked, said):
+    """27.12: Wi-Fi был, а интернета в нём нет. Каждый шум ждал облако по 15–20 с, очередь стояла — колонка «висла».
+    Теперь шум туда не идёт, а позвали — ответ сразу. Вернулся интернет, а сторож ещё не заметил, — как обычно."""
+    checked: list = []  # проверка сама ждёт до двух секунд: шум её не стоит
+    room.hears, room.guard.lost = {"igorek": name}, True
+    monkeypatch.setattr(sh, "net_trouble", lambda: checked.append(name) or trouble)
+    room.recognise = [("", _nothing)]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(0.6)
+    _serve(room)
+    assert len(room.phrases) == asked and room.live.said == said and len(checked) == (name > 0.5)
 
 
 @pytest.mark.parametrize("name, turns", [(0.95, 1), (0.03, 0)])
@@ -743,7 +761,7 @@ def test_bell_knows_when_a_person_is_talking(room):
 def test_bell_is_stopped_by_voice_without_the_internet(room, monkeypatch, word, prob, level, stopped):
     """Облака нет — «стоп» и имя слышит своя модель; шёпот и шум комнаты за них не сходят."""
     room.hears = {word: prob}
-    monkeypatch.setattr(sh, "net_ok", lambda: False)
+    monkeypatch.setattr(sh, "net_trouble", lambda: "no_net")
     monkeypatch.setattr(sh, "NAME_EARLY", 2.0)  # не о том, как колонка отвечает на имя
     room.error = "offline"
     _ring(room)
@@ -757,7 +775,7 @@ def test_bell_is_stopped_by_voice_without_the_internet(room, monkeypatch, word, 
 
 def test_strict_alarm_answers_stop_without_the_internet_too(room, monkeypatch):
     room.hears, room.error, room.recognise = {"stop": 0.9}, "offline", [("", _nothing)]
-    monkeypatch.setattr(sh, "net_ok", lambda: False)
+    monkeypatch.setattr(sh, "net_trouble", lambda: "no_net")
     _ring(room, strict=True)
     room.mic.record(1.0, QUIET)
     room.mic.record(0.8, LOUD)
