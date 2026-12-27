@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from station_when import Phrase, moment, moment_words, span_words, spans  # noqa: E402
+from station_when import Phrase, date_words, moment, moment_words, span_words, spans  # noqa: E402
 
 FRIDAY = datetime(2026, 12, 25, 22, 15)  # вечер пятницы
 
@@ -132,3 +132,11 @@ def test_told_back(said, words):
 ])
 def test_length_in_words(seconds, on, left):
     assert (span_words(seconds), span_words(seconds, left=True)) == (on, left)
+
+
+@pytest.mark.parametrize("day, said", [
+    (datetime(2027, 1, 1), "пятница, первое января"), (datetime(2027, 3, 3), "среда, третье марта"),
+    (datetime(2027, 6, 20), "воскресенье, двадцатое июня"), (datetime(2027, 6, 30), "среда, тридцатое июня"),
+    (datetime(2027, 8, 31), "вторник, тридцать первое августа")])
+def test_date_in_words(day, said):
+    assert date_words(day.date()) == said

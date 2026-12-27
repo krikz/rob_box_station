@@ -135,8 +135,15 @@ def test_memory_says_why_it_failed(tools):
     assert _call(tools, "memory_search").data == {"status": "rejected", "reason": "Память занята"}
 
 
+def test_clock_that_was_never_set_does_not_make_up_the_time(tools, monkeypatch):
+    """Своих часов, которые идут без питания, у колонки нет: до первого ответа сети на них 1970 год."""
+    monkeypatch.setattr(ss, "YEAR", 9999)
+    told = _call(tools, "get_current_time")
+    assert told.is_error and "не сверены" in told.data["reason"]
+
+
 def test_time_is_told_in_words(tools):
     told = _call(tools, "get_current_time").data
-    assert set(told) == {"time", "formatted_time", "date", "today", "period"}
+    assert set(told) == {"time", "formatted_time", "iso", "date", "today", "period"}
     assert told["period"] in ss.PARTS_OF_DAY
     assert not any(mark.isdigit() for mark in told["formatted_time"] + told["today"])

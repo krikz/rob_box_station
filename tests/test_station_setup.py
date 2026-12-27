@@ -87,6 +87,18 @@ def test_timezone_on_the_page():
     assert '<option value="YEKT-5" selected>' in ss.render_page({"RBX_TZ": "YEKT-5"}, {})
 
 
+def test_place_for_the_weather():
+    """Город вписывают на странице, а не вписан — это первый город её часового пояса."""
+    base = {"wake": "игорёк", "volume": "230", "led": "60", "voice": ""}
+    assert ss.check_settings({**base, "place": "  Нижний   Новгород "})["RBX_PLACE"] == "Нижний Новгород"
+    assert ss.check_settings({**base, "place": ""})["RBX_PLACE"] == "" and "RBX_PLACE" not in ss.check_settings(base)
+    for settings, place in (({}, "Москва"), ({"RBX_TZ": "KRAT-7"}, "Новосибирск"), ({"RBX_TZ": "IST-5:30"}, "Москва"),
+                            ({"RBX_TZ": "SAMT-4", "RBX_PLACE": "Ижевск"}, "Ижевск"), ({"RBX_TZ": "SAMT-4"}, "Самара")):
+        assert ss.home_place(settings) == place
+    page = ss.render_page({"RBX_TZ": "SAMT-4", "RBX_PLACE": 'Ижевск"'}, {})
+    assert "пусто — Самара" in page and 'value="Ижевск&quot;"' in page
+
+
 def test_timezone_written_by_hand_survives_the_page():
     """Пояса нет в списке — страница показывает его первым с пустым значением, и «Сохранить» его не меняет."""
     page = ss.render_page({"RBX_TZ": "IST-5:30"}, {})
