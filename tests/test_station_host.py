@@ -272,7 +272,13 @@ def _fake_core(monkeypatch):
     class OwnerText:
         whole: str = ""
 
+    @dataclass(frozen=True)
+    class ToolGroup:
+        stems: tuple
+        tools: tuple
+
     kn = types.ModuleType("rob_box_dialog.knowledge")
+    kn.ToolGroup, kn.TOOL_GROUPS = ToolGroup, MappingProxyType({"status": ToolGroup(("заряд",), ("get_robot_status",))})
     kn.TOOL_CLASSES = MappingProxyType({"get_current_time": "query"})
     kn.TOOLS_ALWAYS, kn.TOOLS_VISIBLE_MAX = ("speak_text", "get_current_time"), 12
     kn.OwnerText, kn.OUTCOME_OWNER_TEXT = OwnerText, MappingProxyType({"people_list": OwnerText("summary")})
@@ -394,6 +400,10 @@ def test_report_tool_registered_once(monkeypatch):
     assert tc._BY_NAME["report_issue"].parameters["required"] == ["complaint"]
     assert kn.TOOL_CLASSES["report_issue"] == "query"
     assert kn.TOOLS_ALWAYS.count("report_issue") == 1 and kn.TOOLS_VISIBLE_MAX == 13  # своим местом, а не чужим
+
+    sh.only_when_named("report_issue", sh.REPORT_WORDS)  # о жалобе молчат — и модель о ней не знает
+    assert "report_issue" not in kn.TOOLS_ALWAYS and list(kn.TOOL_GROUPS) == ["report_issue", "status"]
+    assert kn.TOOL_GROUPS["report_issue"] == kn.ToolGroup(sh.REPORT_WORDS, ("report_issue",))
 
 
 def test_report_tool_handler_files_issue(monkeypatch):

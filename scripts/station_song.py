@@ -347,6 +347,14 @@ TOOLS = (SING_TOOL, SAY_TOOL, SOUND_TOOL)
 #: Кого изображает готовый клип комплекта.
 CREATURES = {"птица": "bird.wav", "тюлень": "seal.wav", "слон": "elephant.wav", "аллигатор": "alligator.wav",
              "рык": "growl.wav"}
+#: С этих слов просят Химеру сказать, а зверя — подать голос. Без них этих тулов у модели нет: на «чем отличается
+#: крокодил от аллигатора?» она рычала вместо ответа (27.12).
+SAY_WORDS = ("химер", "скрипуч")
+SOUND_WORDS = tuple(
+    "изобраз покаж сделай издай издает издаёт передразн подражай побудь звук голос говорит говорят крич крик рыч рык "
+    "порыч зарыч воет вой повой мяук лает лай полай гав пищ писк трещ стрекоч кряк хрюк мыч ржет ржёт карк щебе чирик "
+    "жужж квак поет поёт труб".split())
+NAMED_TOOLS = (SAY_TOOL, SAY_WORDS), (SOUND_TOOL, SOUND_WORDS)
 
 SINGING_FACTS = (
     "- SINGING: you have a singing voice of your own, «Химера» (CHIMERA) — a simulated throat that sings right on this "

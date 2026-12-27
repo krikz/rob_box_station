@@ -16,6 +16,13 @@ from station_stand import HOME
 from station_words import plural, quoted, same, spelled, stem, words_of
 
 FORGET_TOOL = "memory_forget"
+#: Роботу велено записывать о человеке всё важное: предпочтения, привычки. На «что означает слово эмпатия?» колонка
+#: записала «интересуется значениями слов» — и не ответила (27.12).
+SAVE_TOOL_DESCRIPTION = (
+    "Write one record into the memory of this home, for good. Only when the person asks to remember («запомни…», «не "
+    "забудь…», «учти») or tells you a lasting fact about themselves or the home («меня зовут Саша», «у меня аллергия "
+    "на орехи», «кота зовут Батон»). Never write down what they asked you about, what you answered or a passing "
+    "remark: a question is answered, not recorded.")
 #: Поиск по памяти модели не показывают: все записи и так перед ней. С ним на «какой код домофона?» она сначала шла
 #: искать — лишний круг, полторы секунды, — а его описание стоило пятисот токенов в каждом вопросе.
 SEARCH_TOOLS = ("memory_search", "memory_context")
