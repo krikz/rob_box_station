@@ -59,6 +59,8 @@ _HINT = " Если опять не то, скажи, что поправить."
 _SUNRISE, _PACE = "Рассвет", "(0.5 - 0.5 * cos(t * 2 * pi / 120))"
 #: Прежняя картинка гаснет плавно, и рано прибавить свет — вспыхнет она. После будильника лампа горит ещё час.
 _FADE_S, _MORNING_MIN = 2.0, 60
+#: «Выведи на лампу иероглифы» — просят показать их, а не написать это слово.
+_NOT_WORDS = re.compile(r"иероглиф|узор|картин|рисун|орнамент", re.I)
 #: Список, который колонка заводит в лампе, если своего у неё нет, и сколько секунд горит каждый эффект.
 _CYCLE, _CYCLE_MOST, _CYCLE_S = "igor-cycle", 15, 60
 
@@ -147,7 +149,9 @@ class Light:
         self._own_ip, self._transport, self._find = own_ip, transport, find
         self._clock, self._pause = clock, pause
         self._path, self._shelf, folder = base / "lamp.json", base / "lamp_pictures", base / "assets" / "lamp"
-        self._figures, self._pictures = folder / "figures.txt", lux.load_pictures(folder)
+        self._figures = folder / "figures.txt"
+        self._pictures = [*lux.load_pictures(folder), *(lux.Picture(names[0], names[1:], source)
+                                                        for names, source in scene.shows(self._figures))]
         self._kept = lux.load_pictures(self._shelf)
         self._book = self._read()
         self._lock, self._ticket, self._until, self._settled = threading.RLock(), 0, 0.0, 0.0
@@ -170,7 +174,10 @@ class Light:
 
     def _amended(self, order: Optional[Order], text: str) -> bool:
         """Поправка к картинке. Просто «синий» — тоже: одним цветом лампа горит, если назвали или включили её саму."""
-        return amends(text) if order is None else order.do == "color" and self._pictured and asked(text) is None
+        if order is None:
+            return amends(text)
+        named = asked(text)  # «сделай лампу зелёной» понятно и без разговора — это не о картинке
+        return order.do == "color" and self._pictured and not (named and named.do == "color")
 
     def _talked(self, order: Optional[Order]) -> None:
         self._until = self._clock() + NEAR_S if order else 0.0
@@ -438,6 +445,14 @@ class Light:
             return "Такими буквами лампа писать не умеет."
         end = "" if what[-1] in ".!?" else "."
         return self._show(lamp, {"line": f"На лампе надпись: {what}{end}", "source": source}, looks=0)
+
+    def _put(self, lamp: Lamp, seen: dict, what: str) -> str:
+        """«Выведи на лампу эквалайзер» — картинка, «выведи на лампу привет» — надпись: есть картинка с таким именем
+        или нет."""
+        if _NOT_WORDS.search(what):
+            return self._draw(lamp, seen, what)
+        picture = self._ready(what, lamp) or self._spare(what)
+        return self._show(lamp, picture) if picture else self._text(lamp, seen, what)
 
     def _next(self, lamp: Lamp, seen: dict, _what: str) -> str:
         """Следующая из готовых, по кругу."""
