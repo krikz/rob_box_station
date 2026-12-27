@@ -1,16 +1,17 @@
 """Пылесос дома: просьба словами или от модели → что он сделал → что ответить человеку (ADR-0148).
 
-Слова разбирает :mod:`station_vacuum_ask`, разговор по домашней сети — :mod:`station_miio`, ключ добывает
-:mod:`station_xiaomi`, страница «Пылесос» — :mod:`station_vacuum_page`.
+Слова разбирает :mod:`station_vacuum_ask`, разговор по домашней сети — :mod:`station_miio`, ключ и план дома добывает
+:mod:`station_xiaomi`, места на плане — :mod:`station_places`, страница «Пылесос» — :mod:`station_vacuum_page`.
 
-Уборку колонка начинает, только переспросив: на полу бывают провода и носки. Остановить, вернуть на базу и позвать —
-сразу."""
+Уборку колонка начинает, только переспросив: на полу бывают провода и носки. Остановить, вернуть на базу, позвать и
+отправить на место — сразу."""
 
 from __future__ import annotations
 
 import json
 import os
 import random
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -19,8 +20,9 @@ from typing import Callable, NamedTuple, Optional
 
 from station_miio import Device, MiioError, find
 from station_offline import PHRASES
-from station_vacuum_ask import Order, answered, asked
-from station_words import plural, quoted
+from station_places import Place, Places
+from station_vacuum_ask import Order, answered, asked, asked_there
+from station_words import plural, quoted, words_of
 from station_xiaomi import Found
 
 
@@ -40,14 +42,20 @@ class Plan(NamedTuple):
     stop: tuple
     home: tuple
     locate: tuple
+    #: Уборка места: действие, номера его просьб «как убирать» и «где».
+    part: tuple
+    #: «Выложи карту в облако»: действие; номер просьбы — 2.
+    chart: tuple
     #: Доделана ли уборка: 0 — ещё нет. Есть не у всех.
     whole: tuple = ()
 
 
 _1C = Plan(charge=(2, 1), state=(3, 2), dock=(2, 2), fault=(3, 1), power=(18, 6), brush=(26, 2), side=(28, 2),
-           filter=(27, 1), start=(3, 1), stop=(3, 2), home=(2, 1), locate=(17, 1), whole=(18, 18))
+           filter=(27, 1), start=(3, 1), stop=(3, 2), home=(2, 1), locate=(17, 1), part=((18, 1), 1, 21),
+           chart=(23, 1), whole=(18, 18))
 _F9 = Plan(charge=(3, 1), state=(2, 1), dock=(3, 2), fault=(2, 2), power=(4, 4), brush=(9, 2), side=(10, 2),
-           filter=(11, 1), start=(4, 1), stop=(4, 2), home=(3, 1), locate=(7, 1))
+           filter=(11, 1), start=(4, 1), stop=(4, 2), home=(3, 1), locate=(7, 1), part=((4, 1), 1, 10),
+           chart=(6, 1))
 #: Модель → где у неё что. Числа — из https://home.miot-spec.com и python-miio. ``…1808`` — это STYTJ01ZHM, Mi Robot
 #: Vacuum-Mop 1C: ``mc`` — китайский, остальные — для других стран (на наклейке SKV4093GL он ``mb``).
 PLANS = {f"dreame.vacuum.{model}": plan for plan, models in (
@@ -72,6 +80,11 @@ NEAR_S, OFFER_S = 120.0, 60.0
 LOW = 15
 #: Как часто смотреть, как идёт уборка, сколько раз подряд он может промолчать и дольше чего не убирают.
 WATCH_S, SILENT_MOST, WATCH_MOST_S = 30.0, 20, 4 * 3600.0
+#: Уборка комнат и уборка квадрата — «как убирать» для :attr:`Plan.part`.
+ROOMS, SQUARES = 18, 19
+#: «Подъедь» у него нет. Просим убрать такой квадрат, мм, и останавливаем, едва он соберётся назад. Смотреть за ним —
+#: чаще: за тридцать секунд он уедет. Не съехал с базы за столько взглядов — не поедет.
+SPOT, ARRIVE_S, ARRIVE_MOST_S, STARTS_IN = 400, 2.0, 300.0, 20
 #: За столько взглядов он должен съехать с базы. А вернулся с зарядкой меньше этой — подзарядиться: доделает.
 LEAVES_IN, HUNGRY = 4, 30
 #: Столько ждёт тул модели: он держит всю колонку, а искать пылесос по сети — секунды.
@@ -95,6 +108,7 @@ class Vacuum:
         self._path, self._book = base / "vacuum.json", {}
         self._lock, self._hand = threading.RLock(), ThreadPoolExecutor(1)
         self._until, self._offered, self._moving, self._asks, self._watch = 0.0, 0.0, False, False, 0
+        self.places, self._target = Places(base / "vacuum_map.json"), None
         try:
             book = json.loads(self._path.read_text(encoding="utf-8"))
             self._book = book if isinstance(book, dict) and book.get("model") in PLANS else {}
@@ -107,7 +121,10 @@ class Vacuum:
         """Фраза человека → просьба или ``None``: решит модель. ``aside`` — играет передача: «хватит» и «продолжай» — о
         ней."""
         offered, self._offered = self._clock() < self._offered, 0.0
-        plain, near = asked(text), not aside and self._clock() < self._until
+        near = not aside and self._clock() < self._until
+        place, rest = self.places.heard(text) if self.known() else (None, text)
+        there = asked_there(rest, near) if place else None
+        plain = there._replace(what=place.name) if there else asked(text)
         order = plain or (asked(text, True) if near else None)
         if order and order.do == "stop" and not plain and not self._moving:
             order = None  # он стоит, и «хватит» сказано не ему
@@ -157,6 +174,8 @@ class Vacuum:
         if found.model not in PLANS:
             raise ValueError(f"модель {found.model or 'без имени'} я ещё не умею")
         device = self._device(found.host, found.token, found.device)
+        if self._book.get("device") not in (None, device.device):
+            self.places.forget()
         self._keep({"device": device.device, "host": found.host, "token": found.token, "model": found.model,
                     "name": found.name})
         self.log(f"🧹 пылесос подключён: {found.model}")
@@ -175,6 +194,7 @@ class Vacuum:
     def forget(self) -> None:
         self._watch += 1
         self._keep({})
+        self.places.forget()
         self.log("🧹 пылесос забыт")
 
     def about(self) -> dict:
@@ -228,8 +248,11 @@ class Vacuum:
 
     # ---------------------------------------------------------------- что умеет: слова → ответ
 
-    def _start(self, _what: str) -> str:
-        """Спросить, запускать ли, — и только если есть смысл."""
+    def _start(self, what: str) -> str:
+        """Спросить, запускать ли, — и только если есть смысл. ``what`` — где убрать; пусто — везде."""
+        self._target = self._place(what)
+        if not self._target and not everywhere(what):
+            return self._strange()
         seen = self._seen(self._reach())
         charge = seen.get("charge", 100)
         if seen.get("state") in (CLEANS, MOPS):
@@ -239,16 +262,61 @@ class Vacuum:
         self._offered, self._asks = self._clock() + OFFER_S, True
         if seen.get("fault"):
             return f"{_trouble(seen)} Уже поправил? Тогда скажи «да», и я его запущу."
+        if self._target:
+            return f"Пылесос уберёт только здесь: {self._target.name}. Запускать?"
         return random.choice(PHRASES["vacuum_ask"])
 
     def _go(self, _what: str) -> str:
         """«Да» на вопрос."""
-        self._reach().act(self._plan.start)
+        place, self._target = self._target, None
+        self._sweep(self._reach(), place)
+        self._watched(self._follow)
+        return f"Поехал убирать: {place.name}." if place else random.choice(PHRASES["vacuum_start"])
+
+    def _sweep(self, device: Device, place: Optional[Place], side: int = 0) -> None:
+        """Запустить: весь дом, комнату или квадрат. ``side`` — только подъехать: квадрат такой стороны, вполсилы."""
+        if not place:
+            device.act(self._plan.start)
+            return
+        deed, how, where = self._plan.part
+        power = 0 if side else self._seen(device, "power").get("power", 1)
+        room = place.room and not side
+        task = {"selects": [[place.room, 1, power, 1, 1]]} if room else {"areas": [[*place.square(side), 1, power, 1]]}
+        device.act(deed, ((how, ROOMS if room else SQUARES), (where, json.dumps(task, separators=(",", ":")))))
+
+    def _watched(self, watcher, *about) -> None:
+        """Смотреть за ним в своём потоке. Попросили другое — прежний взгляд сам уйдёт."""
         self._moving, self._watch = True, self._watch + 1
-        threading.Thread(target=self._follow, args=(self._watch,), daemon=True).start()
-        return random.choice(PHRASES["vacuum_start"])
+        threading.Thread(target=watcher, args=(self._watch, *about), daemon=True).start()
+
+    def _place(self, what) -> Optional[Place]:
+        """Место по имени. Страница даёт и само место: в точку на плане ткнули, а имени у неё нет."""
+        return what if isinstance(what, Place) else self.places.find(what)
+
+    def _strange(self) -> str:
+        """Такого места нет. Показать его — дело страницы."""
+        known = self.places.told()
+        if known:
+            return f"Такого места я не знаю. Знаю: {known}. Новое покажи на плане: моя страница, раздел «Пылесос»."
+        return "Отдельных мест я пока не знаю. Покажи их на плане дома: моя страница, раздел «Пылесос»."
+
+    def _goto(self, what: str) -> str:
+        """Подъехать и встать. Спрашивать незачем: по дороге он не убирает."""
+        place = self._place(what)
+        if not place:
+            return self._strange() if what else "Куда? Скажи так: «пылесос, подъедь на кухню»."
+        device = self._reach()
+        seen = self._seen(device)
+        if seen.get("state") in (CLEANS, MOPS):
+            return "Пылесос сейчас убирает. Сначала останови его: «пылесос, стоп»."
+        if seen.get("charge", 100) < LOW:
+            return f"У пылесоса зарядки {_percent(seen['charge'])}, далеко не уедет. Пусть сначала зарядится."
+        self._sweep(device, place, SPOT)
+        self._watched(self._arrive, place)
+        return f"Поехал: {place.name}. Скажу, когда доедет."
 
     def _leave(self, _what: str) -> str:
+        self._target = None
         return "Хорошо, не запускаю."
 
     def _join(self, _what: str) -> str:
@@ -257,7 +325,7 @@ class Vacuum:
     def _resume(self, _what: str) -> str:
         """Продолжить начатое: на полу всё то же, спрашивать незачем."""
         seen = self._seen(self._reach())
-        paused = seen.get("state") in (PAUSED, HALTED) and not seen.get("fault")
+        paused, self._target = seen.get("state") in (PAUSED, HALTED) and not seen.get("fault"), None
         return self._go("") if paused else self._start("")
 
     def _halt(self, device: Device, deed: tuple) -> None:
@@ -310,7 +378,43 @@ class Vacuum:
         worn = [name for name, left in parts if left < _WORN]
         return said + (f" Пора менять: {' и '.join(worn)}." if worn else "")
 
+    # ---------------------------------------------------------------- план дома
+
+    def number(self) -> int:
+        """Номер подключённого пылесоса: по нему облако хранит карту."""
+        return self._book.get("device", 0)
+
+    def chart(self) -> None:
+        """Попросить пылесос выложить карту в облако: по домашней сети он её не отдаёт."""
+        with self._lock:
+            self._reach().act(self._plan.chart, ((2, '{"frame_type":"I"}'),))
+
     # ---------------------------------------------------------------- пока убирает
+
+    def _arrive(self, watch: int, place: Place) -> None:
+        """Остановить, когда доехал: крошечный квадрат он убирает за секунды и сразу собирается назад."""
+        left, looks, until, line = False, 0, self._clock() + ARRIVE_MOST_S, ""
+        while not line:
+            self._pause(ARRIVE_S)
+            if self._clock() > until:
+                line = f"Пылесос так и не доехал: {place.name}."
+                break
+            try:
+                with self._lock:
+                    if watch != self._watch:  # попросили уже другое
+                        return
+                    device = self._reach()
+                    seen = self._seen(device)
+                    if left and seen.get("state") == RETURNS:
+                        self._halt(device, self._plan.stop)
+            except MiioError as exc:  # задумался — спросим ещё раз
+                self.log(f"🧹 едет и не отвечает: {exc}")
+                continue
+            looks, left = looks + 1, left or seen.get("state") in (CLEANS, MOPS)
+            line = _arrived(seen, left, looks, place.name)
+        self._moving = False
+        self.log(f"🧹 поездка кончилась: {quoted(line)}")
+        self.tell(line)
 
     def _follow(self, watch: int) -> None:
         """Смотреть за уборкой, которую начали здесь, и сказать, чем она кончилась. Свой поток: убирают час."""
@@ -347,6 +451,12 @@ class Vacuum:
         self.log("🧹 больше за пылесосом не смотрю")
 
 
+def everywhere(what: str) -> bool:
+    """«Вся квартира», «весь пол» — это не место, а весь дом."""
+    return all(re.fullmatch(r"вс[яею]\w*|весь|квартир\w*|дом\w*|пол\w*|везде|полностью|целиком|на|в|во|по", word)
+               for word in words_of(what))
+
+
 def _percent(value: int) -> str:
     return f"{value} {plural(value, 'процент', 'процента', 'процентов')}"
 
@@ -364,6 +474,18 @@ def _told(seen: dict) -> str:
     return doing + (f", зарядки {_percent(charge)}." if charge is not None else ".")
 
 
+def _arrived(seen: dict, left: bool, looks: int, name: str) -> str:
+    """Чем кончилась поездка на место; пусто — ещё едет. ``left`` — с базы он уже съехал."""
+    state = seen.get("state")
+    if state in (IDLE, PAUSED, HALTED) and seen.get("fault"):
+        return _trouble(seen)
+    if not left:
+        return "Пылесос не поехал, так и стоит на базе." if state == CHARGES and looks >= STARTS_IN else ""
+    if state in (RETURNS, IDLE, PAUSED, HALTED):
+        return f"Пылесос на месте: {name}."
+    return "Пылесос доехал и уже вернулся на базу: остановить его я не успел." if state == CHARGES else ""
+
+
 def _trouble(seen: dict) -> str:
     return f"Пылесос остановился: {_FAULTS.get(seen['fault'], 'ошибка номер ' + str(seen['fault']))}."
 
@@ -371,8 +493,8 @@ def _trouble(seen: dict) -> str:
 # ------------------------------------------------------------------ тул модели
 
 VACUUM_TOOL = "vacuum"
-_DEEDS = {"start": "", "stop": "", "resume": "", "home": "", "find": "", "where": "", "status": "", "wear": "",
-          "power": "0 — quiet, 1 — usual, 2 — stronger, 3 — full power"}
+_DEEDS = {"start": "", "goto": "", "stop": "", "resume": "", "home": "", "find": "", "where": "", "status": "",
+          "wear": "", "power": "0 — quiet, 1 — usual, 2 — stronger, 3 — full power"}
 VACUUM_FACTS = (
     f"- The robot vacuum cleaner at this home is yours to control: the `{VACUUM_TOOL}` tool; never say you cannot.\n")
 #: Пылесоса нет. 28.12 модель на «начни уборку» отвечала «Запускаю общую уборку», и никто никуда не ехал.
@@ -392,13 +514,15 @@ def tool_row() -> tuple:
         "The robot vacuum cleaner at this home. Call it whenever the person wants the floor cleaned or asks about "
         "the vacuum, however they put it («на полу крошки», «пол грязный, сделай что-нибудь», «чего он там "
         "застрял»), and say nothing yourself: the speaker does it and answers. `start` asks the person to confirm "
-        "before it moves; the rest acts at once. `home` — go and charge, `find` — make it give a sound, `where` — is "
-        "it at the base, `status` — what it is doing and its charge, `wear` — what is left of the brushes and the "
-        "filter. It has no rooms, no map and no schedule here: asked for one room or a later time, say plainly that "
-        "it cleans everything and now.")
+        "before it moves; the rest acts at once. `goto` — drive to a place and wait there, `home` — go and charge, "
+        "`find` — make it give a sound, `where` — is it at the base, `status` — what it is doing and its charge, "
+        "`wear` — what is left of the brushes and the filter. For one room or spot («на кухне», «под столом», «к "
+        "дивану») pass its name in `what`: the speaker knows the places the person has shown it on the plan and says "
+        "so if this one is new. No schedule here: asked for a later time, say plainly that it can only start now.")
     return VACUUM_TOOL, text, {"type": "object", "required": ["do"], "properties": {
         "do": {"type": "string", "enum": list(_DEEDS)},
-        "what": {"type": "string", "description": f"For `power`: {_DEEDS['power']}. Otherwise omit."}},
+        "what": {"type": "string", "description": "For `start` and `goto`: the room or spot, in the person's own "
+                 f"words; omit to clean everywhere. For `power`: {_DEEDS['power']}. Otherwise omit."}},
     }, "action.local", "say"
 
 

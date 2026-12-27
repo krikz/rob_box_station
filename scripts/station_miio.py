@@ -303,8 +303,10 @@ class Device:
         if code != 0:
             raise MiioError("rejected", f"код {code}")
 
-    def act(self, place: tuple) -> None:
-        answer = self.call("action", {"did": "act", "siid": place[0], "aiid": place[1], "in": []})
+    def act(self, place: tuple, what: tuple = ()) -> None:
+        """Действие. ``what`` — с чем: пары ``(piid, значение)``."""
+        given = [{"piid": piid, "value": value} for piid, value in what]
+        answer = self.call("action", {"did": "act", "siid": place[0], "aiid": place[1], "in": given})
         code = answer.get("code") if isinstance(answer, dict) else None
         if code != 0:
             raise MiioError("rejected", f"код {code}")

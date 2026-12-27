@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from station_vacuum_ask import Order, answered, asked  # noqa: E402
+from station_vacuum_ask import Order, answered, asked, asked_there  # noqa: E402
 
 
 @pytest.mark.parametrize("do, phrases", {
@@ -58,6 +58,27 @@ def test_unnamed_vacuum_is_only_a_guess(phrase):
     ("на максимум", "power"), ("подай голос", "find")])
 def test_near_the_talk_its_name_is_not_needed(phrase, do):
     assert asked(phrase, near=True).do == do and asked(phrase) is None
+
+
+@pytest.mark.parametrize("phrase, order", [
+    ("пропылесось на кухне", Order("start", "кухне")), ("пропылесось в детской комнате", Order("start", "детской")),
+    ("пропылесось в комнате", Order("start")), ("пропылесось квартиру", Order("start")),
+    ("пылесос, поезжай на кухню", Order("goto", "кухню")), ("пылесос, поезжай", Order("home")),
+    ("пылесос убрал кухню?", Order("status"))])
+def test_a_room_is_a_place_even_before_it_is_on_the_plan(phrase, order):
+    """Кухню просят отдельно — убирать всю квартиру нельзя: пусть колонка скажет, что такого места не знает."""
+    assert asked(phrase) == order
+
+
+@pytest.mark.parametrize("phrase, near, do", [
+    ("пропылесось", False, "start"), ("уберись", False, "start"), ("убери", False, "start"), ("помой", False, "start"),
+    ("пылесос, подъедь", False, "goto"), ("пылесос, поезжай", False, "goto"), ("подъезжай", True, "goto"),
+    ("поезжай", False, None), ("включи", False, None), ("включи радио", False, None), ("убери звук", False, None),
+    ("пылесос, стоп", False, None), ("", False, None)])
+def test_a_named_place_makes_it_clean_there_or_go_there(phrase, near, do):
+    """Название места из просьбы уже вынуто: «включи радио на кухне» — не пылесосу."""
+    order = asked_there(phrase, near)
+    assert (order and order.do) == do
 
 
 @pytest.mark.parametrize("phrase", ["включи лампу", "сделай потише", "громче", "который час"])

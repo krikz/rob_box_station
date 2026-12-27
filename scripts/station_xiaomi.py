@@ -127,6 +127,7 @@ class Account:
     def __init__(self, web=None, clock=time.monotonic, pause=time.sleep) -> None:
         self._web, self._clock, self._pause = web or Web(), clock, pause
         self._user, self._secret, self._pass = "", "", ""
+        self._whose: dict = {}  # устройство → (сервер, чей аккаунт): по ним лежит его карта
 
     def invite(self) -> Ticket:
         """Ссылка, по которой хозяин войдёт: с телефона или с компьютера."""
@@ -194,6 +195,7 @@ class Account:
                              get_split_device=True, support_smart_home=True).get("device_info") or ()
             for row in rows:
                 if row.get("token") and str(row.get("did", "")).isdigit():
+                    self._whose[int(row["did"])] = server, owner
                     yield Found(str(row.get("name") or row.get("model")), str(row.get("model") or ""), row["token"],
                                 int(row["did"]), str(row.get("localip") or ""))
 
@@ -213,3 +215,15 @@ class Account:
         if not seen:
             raise XiaomiError(f"облако не отвечает: {type(trouble).__name__}")
         return [], sum(seen)
+
+    def plan(self, device: int) -> bytes:
+        """Файл карты пылесоса (:func:`station_floor.read`). Он там, только если пылесос его выложил: попросить об этом
+        нужно по домашней сети. Устройства — из :meth:`vacuums` этого же входа."""
+        number = next((number for number in self._whose if number & 0xFFFFFFFF == device), None)
+        if number is None:
+            raise XiaomiError("этого пылесоса в аккаунте нет")
+        server, owner = self._whose[number]
+        place = self._ask(server, "/v2/home/get_interim_file_url", obj_name=f"{owner}/{number}/0").get("url")
+        if not place:
+            raise XiaomiError("карты в облаке нет")
+        return self._web(str(place)).strip().encode("ascii", "replace")

@@ -15,17 +15,25 @@ from station_miio import Device, find  # noqa: E402
 from station_vacuum import Vacuum  # noqa: E402
 from station_vacuum_page import VacuumPage  # noqa: E402
 from station_xiaomi import Found, Ticket, XiaomiError  # noqa: E402
-from vacuum_kit import MODEL, TOKEN, Robot  # noqa: E402
+from vacuum_kit import CHARGE, MODEL, STATE, TOKEN, Robot, map_file  # noqa: E402
 
 TICKET = Ticket("https://account.xiaomi.com/login?ticket=1&dc=eu", "https://account.xiaomi.com/qr?ticket=1",
                 "https://lp", 300)
+#: Кухня (1) и коридор (2); клетка — полметра, левый нижний угол — (-1000, -500).
+HOME = """
+    #########
+    #1111#22#
+    #1111022#
+    #########"""
 
 
 class _Account:
-    """Аккаунт Xiaomi: войдут, когда тест разрешит. ``found`` — что в нём найдётся."""
+    """Аккаунт Xiaomi: войдут, когда тест разрешит. ``found`` — что в нём найдётся, ``plans`` — карты по очереди:
+    последняя так и лежит."""
 
     found: list = []
     trouble: "Exception | None" = None
+    plans: list = []
 
     def __init__(self) -> None:
         self.inside = threading.Event()
@@ -45,6 +53,13 @@ class _Account:
     def vacuums(self) -> tuple:
         return self.found, 5
 
+    def plan(self, device: int) -> bytes:
+        assert device == self.found[-1].device
+        plan = self.plans.pop(0) if len(self.plans) > 1 else self.plans[0]
+        if isinstance(plan, Exception):
+            raise plan
+        return plan
+
 
 @pytest.fixture
 def site(tmp_path, monkeypatch):
@@ -54,8 +69,10 @@ def site(tmp_path, monkeypatch):
                     device=lambda host, token, device=0: Device(host, token, device, port=robot.port, wait=0.2))
     monkeypatch.setattr(_Account, "found", [Found("Дрим <1C>", MODEL, TOKEN, robot.device, "127.0.0.1")])
     monkeypatch.setattr(_Account, "trouble", None)
+    monkeypatch.setattr(_Account, "plans", [map_file(HOME, names={2: "Коридор"})])
     monkeypatch.setattr(ss, "wpa", lambda *_args: asyncio.sleep(0, ""))
-    page = VacuumPage(vacuum, lines.append, lambda: joined.append(vacuum.known()), account=_Account)
+    page = VacuumPage(vacuum, lines.append, lambda: joined.append(vacuum.known()), account=_Account,
+                      pause=lambda _seconds: None)
     server = ss.SettingsServer(tmp_path / "s.json", tmp_path / ".env", ss.Auth(), lambda *a: None, lines.append,
                                vacuum=page)
     server.robot, server.lines, server.joined, server.known = robot, lines, joined, vacuum
@@ -74,9 +91,14 @@ def _open(site, **form) -> str:
 def _signed_in(site) -> str:
     """Человек вошёл; страница, на которой это видно."""
     _Account.last.inside.set()
+    return _over(site)
+
+
+def _over(site) -> str:
+    """Страница, которая ничего уже не ждёт."""
     for _ in range(100):
         page = _open(site)
-        if "Жду, пока войдёшь" not in page:
+        if "Жду, пока войдёшь" not in page and "Беру план" not in page:
             return page
         time.sleep(0.05)
     raise AssertionError("страница всё ещё ждёт")
@@ -182,7 +204,8 @@ def test_forgotten_vacuum_can_be_joined_again(site):
     site.auth.grant()
     _open(site, token=TOKEN)
     page = _open(site, do="forget")
-    assert "Забыл его вместе с ключом." in page and "Подключить" in page and not site.known.known()
+    assert "Забыл его вместе с ключом и планом." in page and "Подключить" in page and not site.known.known()
+    assert not site.known.places.floor
 
 
 def test_foreign_page_cannot_press_the_buttons(site):
@@ -190,3 +213,95 @@ def test_foreign_page_cannot_press_the_buttons(site):
     status, _page = asyncio.run(
         site._handle("POST", "/vacuum", b"do=join", {"origin": "http://evil", "host": "10.1.1.13"}))
     assert status.startswith("403")
+
+
+# ------------------------------------------------------------------ план и места на нём
+
+
+@pytest.fixture
+def home(site):
+    """Пылесос подключён, план на месте, пылесос стоит на базе."""
+    site.auth.grant()
+    _open(site, do="join")
+    assert "Готово" in _signed_in(site)
+    site.robot.done.clear()
+    site.robot.given.clear()
+    site.auth.pressed = 0.0
+    return site
+
+
+def _point(site, x: int, y: int) -> str:
+    """Ткнуть в точку плана, мм: страница шлёт доли его ширины и высоты."""
+    floor = site.known.places.floor
+    across = (x - floor.left) / (floor.width * floor.cell)
+    return _open(site, do="point", across=across, down=1 - (y - floor.bottom) / (floor.height * floor.cell))
+
+
+def test_joining_brings_the_plan_too(home):
+    page = _open(home)
+    assert "data:image/png;base64," in page and ">база</span>" in page
+    assert ">комната 1</span>" in page and ">Коридор</span>" in page  # второй имя дали в приложении
+    assert home.known.places.told() == "Коридор"
+
+
+def test_a_room_is_named_and_cleaned(home):
+    """Ни имя, ни уборка кнопки на колонке не требуют: то же просят и вслух."""
+    page = _point(home, 250, 200)
+    assert "вся комната: номер 1" in page and 'class="aim"' in page
+    page = _open(home, do="name", whole="1", side="1500", name="кухня")
+    assert "Запомнил: кухня." in page and ">кухня</span>" in page and 'class="aim"' not in page
+    assert "Поехал убирать: кухня." in _open(home, do="clean", place="кухня")
+    assert home.robot.given == [{1: 18, 21: '{"selects":[[1,1,1,1,1]]}'}]
+
+
+def test_only_a_spot_of_the_room_is_cleaned(home):
+    _point(home, 250, 200)
+    page = _open(home, do="clean", whole="", side="1000", name="")
+    assert "Поехал убирать: точка на плане." in page
+    (given,) = home.robot.given
+    x1, y1, x2, y2 = (int(number) for number in given[21].partition("[[")[2].split(",")[:4])
+    assert given[1] == 19 and (x2 - x1, y2 - y1) == (1000, 1000) and x1 < 250 < x2 and y1 < 200 < y2
+
+
+def test_it_is_sent_to_the_point(home):
+    _point(home, 2700, 200)
+    assert "Поехал: точка на плане." in _open(home, do="goto", whole="1", side="1500", name="")
+    assert home.robot.given[0][1] == 19  # и в комнату подъезжают крошечным квадратом, а не уборкой всей комнаты
+
+
+def test_the_page_says_why_it_did_not_go(home):
+    assert "Сначала нажми место на плане." in _open(home, do="goto")
+    assert "Не запомнил: имя" in (_point(home, 250, 200) and _open(home, do="name", name="на"))
+    home.robot.props.update({CHARGE: 7})
+    assert "зарядки 7 процентов" in _open(home, do="clean", place="Коридор") and home.robot.done == []
+    home.robot.props.update({CHARGE: 90, STATE: 1})
+    assert "сейчас убирает" in _open(home, do="goto", place="Коридор") and home.robot.done == []
+
+
+def test_a_place_is_forgotten(home):
+    assert "Забыть</button></form>" in _open(home)
+    assert "<b>Коридор</b>" not in _open(home, do="drop", place="Коридор") and not home.known.places.rows
+
+
+@pytest.mark.parametrize("across, down", [("", ""), ("x", "0.5"), ("2", "0.5"), ("nan", "0.1")])
+def test_a_click_past_the_plan_is_nothing(home, across, down):
+    assert 'class="aim"' not in _open(home, do="point", across=across, down=down)
+
+
+def test_a_new_plan_needs_the_button_and_no_second_sign_in(home, monkeypatch):
+    """Вошли один раз — план обновляется, пока колонка не перезапустилась. Карта в облаке появляется не сразу."""
+    assert "Нажми любую кнопку на колонке" in _open(home, do="plan")
+    monkeypatch.setattr(_Account, "plans", [XiaomiError("карты в облаке нет"), map_file(HOME.replace("2", "3"))])
+    home.auth.grant()
+    _open(home, do="plan")
+    assert "План на месте." in _over(home) and sorted(home.known.places.floor.rooms()) == [1, 3]
+    assert home.robot.done == ["chart"]
+
+
+def test_a_plan_after_the_restart_needs_a_sign_in(home, monkeypatch):
+    home.vacuum._entered = None  # noqa: SLF001 — колонку перезапустили
+    monkeypatch.setattr(_Account, "plans", [XiaomiError("карты в облаке нет")])
+    home.auth.grant()
+    assert "открыть вход в Xiaomi" in _open(home, do="plan")
+    page = _signed_in(home)
+    assert "План взять не вышло: карты в облаке нет." in page and "data:image/png" in page  # прежний план на месте

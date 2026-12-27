@@ -10,12 +10,14 @@ from types import SimpleNamespace
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from station_floor import read  # noqa: E402
 from station_miio import Device, MiioError, find  # noqa: E402
 from station_offline import PHRASES  # noqa: E402
-from station_vacuum import (LEAVES_IN, NEAR_S, OFFER_S, WATCH_MOST_S, Order, Vacuum, deed, install_tool,  # noqa: E402
-                            tool_row)
+from station_vacuum import (LEAVES_IN, NEAR_S, OFFER_S, STARTS_IN, WATCH_MOST_S, Order, Vacuum, deed,  # noqa: E402
+                            install_tool, tool_row)
 from station_xiaomi import Found  # noqa: E402
-from vacuum_kit import BRUSH, CHARGE, DOCK, FAULT, POWER, SIDE, STATE, TOKEN, WHOLE, Robot  # noqa: E402
+from vacuum_kit import (BRUSH, CHARGE, DOCK, FAULT, POWER, SIDE, STATE, TOKEN, WHOLE, Robot,  # noqa: E402
+                        map_file)
 
 CLEANS, IDLE, PAUSED, HALTED, RETURNS, CHARGES = 1, 2, 3, 4, 5, 6
 
@@ -250,6 +252,92 @@ def test_power_and_wear(home):
     assert home.say("что с фильтром у пылесоса").endswith("Пора менять: главная щётка и боковая щётка.")
 
 
+# ------------------------------------------------------------------ места
+
+
+@pytest.fixture
+def rooms(home):
+    """Пылесос, который знает кухню (комната 1) и место у дивана."""
+    home.vacuum.places.learn(read(map_file("####### #11#22# ####### ", left=0, bottom=0, cell=1000)))
+    home.vacuum.places.add("кухня", room=1)
+    home.vacuum.places.add("у дивана", x=4500, y=1500, side=1000)
+    return home
+
+
+@pytest.mark.parametrize("text, given", [
+    ("пропылесось на кухне", {1: 18, 21: '{"selects":[[1,1,3,1,1]]}'}),
+    ("убери кухню", {1: 18, 21: '{"selects":[[1,1,3,1,1]]}'}),
+    ("пропылесось у дивана", {1: 19, 21: '{"areas":[[4000,1000,5000,2000,1,3,1]]}'})])
+def test_one_place_is_cleaned(rooms, text, given):
+    """Сила — та, что выбрана: 3."""
+    rooms.robot.props[POWER] = 3
+    assert "Пылесос уберёт только здесь: " in rooms.say(text) and rooms.robot.done == [] and rooms.vacuum.asking()
+    assert rooms.say("да").startswith("Поехал убирать: ")
+    assert (rooms.robot.done, rooms.robot.given) == (["part"], [given])
+
+
+def test_going_on_is_not_the_place_asked_about_before(rooms):
+    """Спросили о кухне и не ответили — «продолжай» всё равно о прежней уборке."""
+    rooms.say("пропылесось на кухне")
+    rooms.robot.props.update({STATE: PAUSED})
+    assert rooms.say("пылесос, продолжай") in PHRASES["vacuum_start"] and rooms.robot.done == ["start"]
+
+
+def test_the_next_cleaning_is_of_the_whole_home(rooms):
+    rooms.say("пропылесось на кухне")
+    assert rooms.say("нет") == "Хорошо, не запускаю."
+    rooms.say("пропылесось")
+    rooms.say("да")
+    assert rooms.robot.done == ["start"] and rooms.robot.given == [{}]
+
+
+@pytest.mark.parametrize("watch, told", [
+    ([{STATE: CLEANS}, {STATE: CLEANS}, {STATE: RETURNS}], "Пылесос на месте: у дивана."),
+    ([{STATE: CLEANS}, {STATE: IDLE, DOCK: 2}], "Пылесос на месте: у дивана."),
+    ([{STATE: CLEANS}, {STATE: CHARGES}], "Пылесос доехал и уже вернулся на базу: остановить его я не успел."),
+    ([{STATE: CLEANS}, {STATE: HALTED, FAULT: 18}], "Пылесос остановился: он застрял и не может проехать."),
+    ([{STATE: CHARGES}] * STARTS_IN, "Пылесос не поехал, так и стоит на базе."),
+    ([{STATE: CLEANS}], "Пылесос так и не доехал: у дивана.")])
+def test_it_drives_to_a_place_and_waits_there(rooms, watch, told):
+    rooms.watch = list(watch)
+    assert rooms.say("пылесос, подъедь к дивану") == "Поехал: у дивана. Скажу, когда доедет."
+    assert rooms.over.wait(10) and rooms.told == [told]
+    assert rooms.robot.given[0] == {1: 19, 21: '{"areas":[[4300,1300,4700,1700,1,0,1]]}'}  # подъехать — вполсилы
+    assert rooms.robot.done == ["part"] + ["stop"] * (watch[-1].get(STATE) == RETURNS)
+
+
+def test_on_the_way_it_can_be_called_back(rooms):
+    rooms.say("пылесос, подъедь к дивану")
+    assert rooms.say("на базу") in PHRASES["vacuum_home"] and rooms.robot.done == ["part", "home"]
+
+
+@pytest.mark.parametrize("props, said", [
+    ({STATE: CLEANS}, "Пылесос сейчас убирает. Сначала останови его: «пылесос, стоп»."),
+    ({CHARGE: 9}, "У пылесоса зарядки 9 процентов, далеко не уедет. Пусть сначала зарядится.")])
+def test_it_says_why_it_does_not_drive(rooms, props, said):
+    rooms.robot.props.update(props)
+    assert rooms.say("пылесос, подъедь на кухню") == said and rooms.robot.done == []
+
+
+def test_a_strange_place_is_not_the_whole_home(rooms, home):
+    """Место назвала модель. Не знаем его — не убираем всё подряд, а говорим, какие знаем."""
+    assert rooms.vacuum.do(Order("start", "спальня")) == (
+        "Такого места я не знаю. Знаю: кухня, у дивана. Новое покажи на плане: моя страница, раздел «Пылесос».")
+    assert "Такого места" in rooms.vacuum.do(Order("goto", "шкаф")) and not rooms.vacuum.asking()
+    assert "Такого места" in rooms.say("пропылесось в спальне")  # и сказанное вслух — тоже
+    assert rooms.vacuum.do(Order("start", "вся квартира")) in PHRASES["vacuum_ask"]
+    assert rooms.say("пылесос, подъедь").startswith("Куда?") and rooms.robot.done == []
+    rooms.vacuum.places.forget()
+    assert rooms.vacuum.do(Order("start", "кухня")).startswith("Отдельных мест я пока не знаю.")
+
+
+def test_another_vacuum_does_not_get_these_places(rooms):
+    rooms.join()
+    assert rooms.vacuum.places.rows  # тот же, просто подключили заново
+    rooms.vacuum.adopt(Found("Другой", "dreame.vacuum.mc1808", TOKEN, 7, "127.0.0.1"))
+    assert not rooms.vacuum.places.rows and not rooms.again().places.floor
+
+
 # ------------------------------------------------------------------ связь
 
 
@@ -366,7 +454,7 @@ def test_slow_vacuum_does_not_hold_the_model(home, monkeypatch):
 
 def test_tool_describes_what_it_can(home):
     name, text, schema, *_ = tool_row()
-    assert name == "vacuum" and "no rooms" in text
+    assert name == "vacuum" and "`goto`" in text and "No schedule here" in text
     can = [method[1:] for method in dir(home.vacuum) if f"_{method[1:]}" == method]
     assert set(schema["properties"]["do"]["enum"]) <= set(can)
 
