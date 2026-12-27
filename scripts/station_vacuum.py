@@ -46,11 +46,12 @@ _1C = Plan(charge=(2, 1), state=(3, 2), fault=(3, 1), power=(18, 6), brush=(26, 
            start=(3, 1), stop=(3, 2), home=(2, 1), locate=(17, 1), whole=(18, 18))
 _F9 = Plan(charge=(3, 1), state=(2, 1), fault=(2, 2), power=(4, 4), brush=(9, 2), side=(10, 2), filter=(11, 1),
            start=(4, 1), stop=(4, 2), home=(3, 1), locate=(7, 1))
-#: Модель → где у неё что. Числа — из https://home.miot-spec.com и python-miio; ``mc1808`` — это STYTJ01ZHM, Mi Robot
-#: Vacuum-Mop 1C.
-PLANS = {"dreame.vacuum.mc1808": _1C, **dict.fromkeys(
-    ("dreame.vacuum.p2008", "dreame.vacuum.p2009", "dreame.vacuum.p2028", "dreame.vacuum.p2041o",
-     "dreame.vacuum.p2150a", "dreame.vacuum.p2150o"), _F9)}
+#: Модель → где у неё что. Числа — из https://home.miot-spec.com и python-miio. ``…1808`` — это STYTJ01ZHM, Mi Robot
+#: Vacuum-Mop 1C: ``mc`` — китайский, остальные — для других стран (на наклейке SKV4093GL он ``mb``).
+PLANS = {f"dreame.vacuum.{model}": plan for plan, models in (
+    (_1C, ("mc1808", "mb1808", "ma1808", "md1808")),
+    (_F9, ("p2008", "p2009", "p2028", "p2041o", "p2150a", "p2150o")),
+) for model in models}
 #: Чем он занят. ``HALTED`` — тоже пауза: у ``mc1808`` её зовут так же, а остальные встают в неё с жалобой.
 CLEANS, IDLE, PAUSED, HALTED, RETURNS, CHARGES, MOPS = range(1, 8)
 #: На что жалуется: коды одни у всей семьи. Чего здесь нет — назовём номером.
@@ -358,6 +359,10 @@ _DEEDS = {"start": "", "stop": "", "resume": "", "home": "", "find": "", "where"
           "power": "0 — quiet, 1 — usual, 2 — stronger, 3 — full power"}
 VACUUM_FACTS = (
     f"- The robot vacuum cleaner at this home is yours to control: the `{VACUUM_TOOL}` tool; never say you cannot.\n")
+#: Пылесоса нет. 28.12 модель на «начни уборку» отвечала «Запускаю общую уборку», и никто никуда не ехал.
+NO_VACUUM_FACTS = (
+    "- No robot vacuum is joined to you, so you cannot clean the floor: never say you start cleaning or send it "
+    "anywhere. Asked for it, say it has to be joined once: your settings page, section «Пылесос».\n")
 
 
 def deed(order: Order) -> dict:

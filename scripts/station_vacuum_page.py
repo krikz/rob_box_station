@@ -80,6 +80,7 @@ class VacuumPage:
             try:
                 self._vacuum.adopt(device)
             except ValueError as exc:
+                self._log(f"🧹 нашёлся «{device.name}», но {exc}")
                 trouble = trouble or f"Нашёлся «{device.name}», но {exc}. Напиши разработчикам: добавим."
                 continue
             except OSError as exc:
