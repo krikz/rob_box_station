@@ -44,6 +44,8 @@ JOINED, REFUSED, LATER = "joined", "refused", "later"
 #: Сеть меняют прямо сейчас — сторожу связи (``station_netwatch``) не вмешиваться.
 WIFI_BUSY = threading.Event()
 HTTP_PORT = int(os.environ.get("RBX_HTTP_PORT", "8080"))
+#: Через столько секунд страница, на которой чего-то ждут, заглядывает снова.
+AGAIN_S = 4
 #: Ключи, которые правятся со страницы (имена из ``scripts/dialogue/.env`` колонки).
 #: GH_ISSUE_TOKEN — жалоба в GitHub («пожалуйся»): fine-grained, право Issues: Read and write только на
 #: krikz/rob_box_station. Токена обновлений здесь нет намеренно: репозиторий публичный, обновления читаются анонимно,
@@ -55,7 +57,7 @@ KEY_NAMES = ("DEEPSEEK_API_KEY", "MINIMAX_API_KEY", "MINIMAX_GROUP_ID", "YANDEX_
 #: Лог хоста для страницы ``/log`` (#17): текущий прогон и прошлый (``.1`` — до перезапуска).
 LOG_PATH = Path(os.environ.get("RBX_LOG", "/tmp/station.log"))
 #: Строки, по которым видно, что колонка делала (как в жалобах): остальное — по ``?all=1``.
-LOG_MARKERS = ("🎤", "ход ", "STT", "🔊", "🔔", "🔑", "⚠", "🔘", "⬆", "📮", "📦", "⚙", "📶", "🌐", "💡", "⏰", "📞",
+LOG_MARKERS = ("🎤", "ход ", "STT", "🔊", "🔔", "🔑", "⚠", "🔘", "⬆", "📮", "📦", "⚙", "📶", "🌐", "💡", "🧹", "⏰", "📞",
                "Traceback", "Error", "ошибк", "упал", "слушаю", "версия", "🧭", "⏱", "🔎", "ядро:")
 #: Стиль кольца (``station_host.Ring``): свои разноцветные эффекты или родные анимации Алисы (одним цветом).
 RING_STYLES = {"color": "разноцветное", "alice": "как у Алисы"}
@@ -483,7 +485,7 @@ def render_alarms(alarms) -> str:
 
 
 def render_page(settings: Dict[str, str], env: Dict[str, str], note: str = "", prompts: Optional[Prompts] = None,
-                wifi: Optional[Dict[str, object]] = None, alarms=None, memory=None,
+                wifi: Optional[Dict[str, object]] = None, alarms=None, memory=None, vacuum=None,
                 voices: Dict[str, str] = VOICES) -> str:
     def field(label: str, name: str, value: str, kind: str = "text") -> str:
         return f'<label>{label}<input name="{name}" type="{kind}" value="{html.escape(value)}"></label>'
@@ -501,6 +503,7 @@ def render_page(settings: Dict[str, str], env: Dict[str, str], note: str = "", p
                    for k in KEY_NAMES)
     msg = f'<p class="note">{html.escape(note)}</p>' if note else ""
     known = '<p><a href="/memory">Память дома</a> — что колонку просили запомнить.</p>' if memory else ""
+    known += '<p><a href="/vacuum">Пылесос</a> — подключить, и он будет убирать по просьбе.</p>' if vacuum else ""
     prompt_form = ""
     if prompts is not None:
         whose = "своя (правлена здесь)" if prompts.is_own() else "заводская колонки"
@@ -768,6 +771,14 @@ onchange="this.form.submit()">полный лог (после маскировк
 # ---------------------------------------------------------------- HTTP
 
 
+def render_sheet(title: str, body: str, again: str = "") -> str:
+    """Отдельная страница. ``again`` — куда заглянуть через несколько секунд: там чего-то ждут."""
+    refresh = f'<meta http-equiv="refresh" content="{AGAIN_S};url={again}">' if again else ""
+    return f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">{refresh}
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title><style>{STYLE}</style>
+</head><body>{body}</body></html>"""
+
+
 def foreign_origin(headers: Optional[Dict[str, str]]) -> bool:
     """Запрос пришёл со страницы ДРУГОГО сайта: браузер ставит ``Origin``, и он не совпал с ``Host`` колонки.
 
@@ -801,10 +812,11 @@ class SettingsServer:
                  on_prompt: Optional[Callable[[], None]] = None,
                  on_wifi: Optional[Callable[[str], None]] = None,
                  base: Optional[Path] = None, log_path: Optional[Path] = None,
-                 token: Optional[Callable[[], str]] = None, alarms=None, memory=None,
+                 token: Optional[Callable[[], str]] = None, alarms=None, memory=None, vacuum=None,
                  voices: Optional[Dict[str, str]] = None) -> None:
         self.settings_path, self.env_path, self.auth = settings_path, env_path, auth
-        self.alarms, self.memory, self.voices = alarms, memory, {**VOICES, **(voices or {})}
+        self.alarms, self.memory, self.vacuum = alarms, memory, vacuum
+        self.voices = {**VOICES, **(voices or {})}
         self.on_saved, self.log = on_saved, log
         self.prompts, self.on_prompt, self.on_wifi = prompts, on_prompt, on_wifi
         self.wifi_last = ""
@@ -862,7 +874,7 @@ class SettingsServer:
 
     async def _page(self, note: str = "") -> str:
         return render_page(self._settings(), read_env(self.env_path), note, self.prompts, await self._wifi_info(),
-                           self.alarms, self.memory, self._voices())
+                           self.alarms, self.memory, self.vacuum, self._voices())
 
     async def _handle(self, method: str, target: str, body: bytes,
                       headers: Optional[Dict[str, str]] = None) -> Tuple[str, str]:
@@ -882,6 +894,8 @@ class SettingsServer:
             return await self._bug_hold(method)
         if self.memory and target == "/memory":
             return "200 OK", self._memory(form_of(body) if method == "POST" else {})
+        if self.vacuum and target == "/vacuum":
+            return "200 OK", await self._vacuum(form_of(body) if method == "POST" else {})
         if method != "POST" or target not in ("/save", "/prompt", "/wifi", *(["/alarm"] if self.alarms else [])):
             return "404 Not Found", "not found"
         form = form_of(body)
@@ -897,9 +911,12 @@ class SettingsServer:
         return "200 OK", await self._page(note)
 
     def _memory(self, form: Dict[str, str]) -> str:
-        return f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Память дома</title><style>{STYLE}</style>
-</head><body>{self.memory.page(form)}</body></html>"""
+        return render_sheet("Память дома", self.memory.page(form))
+
+    async def _vacuum(self, form: Dict[str, str]) -> str:
+        """Ждут сети — в потоке: цикл событий держит кольцо, очередь речи и кнопки."""
+        await asyncio.to_thread(self.vacuum.press, form, self.auth.ok())
+        return render_sheet("Пылесос", self.vacuum.body(), "/vacuum" if self.vacuum.waits() else "")
 
     def _bug_pause(self) -> str:
         """Фраза отказа, если со страницы только что завели баг: пауза та же, что между голосовыми жалобами.
