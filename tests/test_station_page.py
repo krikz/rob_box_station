@@ -54,8 +54,11 @@ class _Room:
         self.light = _Device({"on": True}, frame=lambda: b"\x01" * 1536)
         self.vacuum = _Device({"name": ""}, known=lambda: True, glance=self._glance, asking=lambda: self.asks)
         self.asks, self.glanced = False, 0
+        self.mail = types.SimpleNamespace(shown=lambda: [{"id": 4, "from": "Гром"}],
+                                          seen=lambda letter, text: f"Передал: {text}." if text else "")
         self.live = types.SimpleNamespace(player=self.player, light=self.light, vacuum=self.vacuum, alarms=_Alarms(),
-                                          doing="off", from_page=lambda: self.did.append("со страницы"))
+                                          mail=self.mail, doing="off",
+                                          from_page=lambda: self.did.append("со страницы"))
         self.letters = station_page.Letters()
         self.page = station_page.Page(
             self.live, self.letters, {"mic_muted": False}, percent=lambda: 60, volume=self.did.append,
@@ -87,7 +90,7 @@ def test_everything_that_goes_on(room):
         "version": "v1", "wifi": "KRIKZ", "doing": "off", "muted": False, "volume": 60, "note": [0, ""]}
     assert seen["player"]["title"] == "Конь" and seen["lamp"] == {"on": True}
     assert seen["alarms"] == {"ringing": False, "rows": [("t1", "Таймер, ещё 8 минут")]}
-    assert seen["vacuum"] == {"name": "Пылесос", "line": "На базе."}
+    assert seen["vacuum"] == {"name": "Пылесос", "line": "На базе."} and seen["mail"] == [{"id": 4, "from": "Гром"}]
     room.page.state()
     assert room.glanced == 1  # страница спрашивает чаще, чем стоит будить пылесос
     json.dumps(seen)
@@ -96,9 +99,12 @@ def test_everything_that_goes_on(room):
 def test_house_without_devices(room):
     room.vacuum.known = lambda: False
     assert room.page.state()["vacuum"] is None
-    room.live.player = room.live.light = room.live.vacuum = room.live.alarms = None
+    room.live.player = room.live.light = room.live.vacuum = room.live.alarms = room.live.mail = None
     seen = room.page.state()
     assert seen["player"] == {} and not seen["lamp"] and not seen["alarms"] and room.page.frame() == b""
+    assert seen["mail"] == []
+    with pytest.raises(ValueError):
+        room.do(what="mail", letter=4)
 
 
 def test_what_turned_out_later_is_told_on_the_page(room):
@@ -126,6 +132,11 @@ def test_volume_microphone_and_alarms(room):
     assert [one for one in room.did if one != "со страницы"] == [100, True, False]
     assert room.do(what="alarm", say="таймер на 10 минут") == "Поставил: таймер на 10 минут."
     assert room.do(what="alarm", drop="t1") == "Отменил: t1."
+
+
+def test_a_letter_is_read_and_answered_on_the_page(room):
+    assert room.do(what="mail", letter=4) == ""
+    assert room.do(what="mail", letter="4", text=" и \n так ") == "Передал: и так."
 
 
 @pytest.mark.parametrize("asks, orders", [(True, ["start", "go"]), (False, ["start"])])

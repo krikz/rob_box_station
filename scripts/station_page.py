@@ -89,7 +89,7 @@ class Page:
                 "player": live.player.about() if live.player else {},
                 "lamp": live.light.about() if live.light else None,
                 "alarms": live.alarms and {"ringing": bool(live.alarms.ringing), "rows": live.alarms.rows()},
-                "vacuum": self._sweeper()}
+                "vacuum": self._sweeper(), "mail": live.mail.shown() if live.mail else []}
 
     def _sweeper(self) -> Optional[dict]:
         vacuum = self._live.vacuum
@@ -108,7 +108,7 @@ class Page:
     async def do(self, wish: dict) -> str:
         """Выполнить нажатое и сказать, что вышло. Непонятное — ``ValueError``."""
         deeds = {"volume": self._to_volume, "mic": self._to_mic, "player": self._to_player, "play": self._to_play,
-                 "lamp": self._to_lamp, "alarm": self._to_alarm, "vacuum": self._to_vacuum}
+                 "lamp": self._to_lamp, "alarm": self._to_alarm, "vacuum": self._to_vacuum, "mail": self._to_mail}
         deed = deeds.get(str(wish.get("what")))
         if deed is None:
             raise ValueError("страница просит то, чего колонка не умеет")
@@ -170,6 +170,12 @@ class Page:
             said = await asyncio.to_thread(vacuum.do, station_vacuum_ask.Order("go"))
         self._swept_at = -GLANCE_S
         return said
+
+    async def _to_mail(self, wish: dict) -> str:
+        """Письмо бригады прочли с экрана, а с ``text`` — и ответили."""
+        if not self._live.mail:
+            raise ValueError("писем у колонки нет")
+        return self._live.mail.seen(int(wish["letter"]), " ".join(str(wish.get("text", "")).split())[:LETTER_CHARS])
 
 
 def addressed(text: str, wake_words) -> str:

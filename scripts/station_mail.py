@@ -5,7 +5,7 @@
 :class:`station_setup.SettingsServer`), наружу не уходит ничего.
 
 Вслух чужое письмо звучит, только когда есть кому: днём, если с колонкой недавно говорили и она не занята. Иначе
-ждёт."""
+ждёт — и лежит карточкой на странице колонки."""
 
 from __future__ import annotations
 
@@ -17,9 +17,10 @@ import time
 from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
+from station_name import distance
 from station_words import quoted
 
-#: Кому пишут: как назвали → имя и «кому».
+#: Кому пишут: имя без окончания → оно целиком и «кому».
 CREW = {"кульман": ("Кульман", "Кульману"), "гром": ("Гром", "Грому"), "лоцман": ("Лоцман", "Лоцману"),
         "камертон": ("Камертон", "Камертону"), "стапел": ("Стапель", "Стапелю"),
         "бригад": ("Бригада", "бригаде"), "клод": ("Бригада", "бригаде"), "вектор": ("Бригада", "бригаде")}
@@ -27,20 +28,22 @@ CREW = {"кульман": ("Кульман", "Кульману"), "гром": ("
 MOST, LETTERS_MOST = 100, 600
 #: Человек рядом, если говорил с колонкой не раньше стольких секунд назад. «Ответь ему» — о письме не старше часа.
 NEAR_S, REPLY_S = 600.0, 3600.0
-#: С которого часа и до которого говорить вслух.
-DAY = (8, 22)
-_WHO = (r"(?:клод\w{0,2} вектор\w{0,2}|(?:кульман|гром|лоцман|камертон|клод|вектор)(?:у|а|ом|е)?|стапел(?:ь|ю|я|ем)"
-        r"|бригад(?:е|у|а|ой|ы))")
+#: С которого часа и до которого говорить вслух: в девять вечера дети уже засыпают.
+DAY = (8, 21)
+_ENDINGS = ("", "у", "а", "ом", "е", "ь", "ю", "я", "ем", "ы", "ой")
+#: Имя, как его расслышало облако, — разберёт :func:`_member`. «Клод Вектор» — одно имя.
+_WHO = r"(?:кл\w{2,4} (?=вектор))?\w+"
 _SEND = re.compile(
     r"(?:(?:а|и|ну|пожалуйста),? )*(?P<verb>передай|скажи|напиши|отправь|спроси|ответь)(?:те)?(?:,? пожалуйста)?,?"
-    rf"(?: (?:письмо|сообщение|записку))?(?: у)? (?P<to>{_WHO}|ему|ей|им|обратно)[,.:]* (?:что )?(?P<text>.*\w.*)",
+    rf"(?: (?:письмо|сообщение|записку))?(?: у)? (?P<to>{_WHO})[,.:]* (?:что )?(?P<text>.*\w.*)",
     re.IGNORECASE)
 #: «Ответь, что согласен»: кому, понятно без слов.
 _REPLY = re.compile(r"(?:(?:а|и|ну) )*ответь(?:те)?(?:[,.:]+ (?:что )?| что )(?P<text>.*\w.*)", re.IGNORECASE)
 _READ = re.compile(
     r"(?:.*(?:есть|прочитай|прочти|почитай|повтори|какие|приш[её]?л\w*|был[ои]?|нет ли).*(?:пис[ье]м|сообщени)\w*.*"
-    rf"|(?:что|чего) (?:там )?(?:мне )?(?:пиш|писал|написал|переда[лё])\w* {_WHO}"
     r"|кто(?:-нибудь)? (?:мне )?(?:писал|написал))\W*", re.IGNORECASE)
+_WROTE = re.compile(rf"(?:что|чего) (?:там )?(?:мне )?(?:пиш|писал|написал|переда[лё])\w* (?P<who>{_WHO})\W*",
+                    re.IGNORECASE)
 
 
 class Order(NamedTuple):
@@ -52,21 +55,32 @@ class Order(NamedTuple):
 
 
 def _member(said: str) -> str:
-    """Имя из бригады по тому, как его назвали; не из неё — пусто."""
-    return next((name for stem, (name, _whom) in CREW.items() if said.lower().startswith(stem)), "")
+    """Имя из бригады по тому, как его расслышали: «громму», «культману». Не из неё — пусто. Правку прощаем только
+    длинному имени и не «Вектору»: рядом с ним живут лектор и ректор."""
+    word = re.sub(r"(\w)\1", r"\1", said.lower().split()[-1])
+    for slips in (0, 1):
+        for start, (name, _whom) in CREW.items():
+            if slips and (len(start) < 6 or name == "Бригада"):
+                continue
+            if min(distance(word, start + ending) for ending in _ENDINGS) <= slips:
+                return name
+    return ""
 
 
 def asked(text: str, lately: str = "") -> Optional[Order]:
     """Фраза без имени колонки → письмо, просьба прочитать или ``None``. ``lately`` — от кого было последнее письмо."""
-    send = _SEND.fullmatch(text.strip())
-    if send:
-        to = _member(send["to"]) or lately
+    text = text.strip()
+    send = _SEND.fullmatch(text)
+    him = send["to"].lower() if send else ""
+    to = lately if him in ("ему", "ей", "им", "обратно") else him and _member(him)
+    if to:
         line = send["text"].strip()
-        return Order("send", to, f"Спрашивает: {line}" if send["verb"].lower() == "спроси" else line) if to else None
-    reply = _REPLY.fullmatch(text.strip()) if lately else None
+        return Order("send", to, f"Спрашивает: {line}" if send["verb"].lower() == "спроси" else line)
+    reply = _REPLY.fullmatch(text) if lately else None
     if reply:
         return Order("send", lately, reply["text"].strip())
-    return Order("read") if _READ.fullmatch(text.strip()) else None
+    wrote = _WROTE.fullmatch(text)
+    return Order("read") if _READ.fullmatch(text) or wrote and _member(wrote["who"]) else None
 
 
 class Mail:
@@ -92,12 +106,13 @@ class Mail:
         return asked(text, last["from"] if last else "")
 
     def do(self, order: Order) -> str:
-        if order.do == "read":
-            return self._read()
+        return self._read() if order.do == "read" else self._write(order.to, order.text)
+
+    def _write(self, to: str, text: str) -> str:
         with self._lock:
-            self._add(self._out, {"to": order.to, "text": order.text[:LETTERS_MOST]})
-        self._log(f"✉ письмо {CREW_TO.get(order.to, order.to)}: {quoted(order.text)}")
-        return f"Передал {CREW_TO.get(order.to, order.to)}: {order.text}"
+            self._add(self._out, {"to": to, "text": text[:LETTERS_MOST]})
+        self._log(f"✉ письмо {CREW_TO[to]}: {quoted(text)}")
+        return f"Передал {CREW_TO[to]}: {text}"
 
     def _read(self) -> str:
         """Непрочитанное, а нет его — последнее ещё раз."""
@@ -110,15 +125,37 @@ class Mail:
         return ("" if fresh else "Нового нет. Последнее: ") + _aloud(shown)
 
     def due(self, hour: int, busy: bool, playing: bool) -> str:
-        """Что пора сказать вслух; нечего или не время — пусто. Ради срочного прерывают и передачу."""
+        """Что пора сказать вслух; нечего или не время — пусто. Под сказку засыпают: после неё письмо ждёт, пока с
+        колонкой снова заговорят. Ради срочного прерывают и передачу."""
         with self._lock:
+            if playing:
+                self._spoke = 0.0
             here = self._clock() - self._spoke < NEAR_S
-            fresh = [row for row in self._in if not row["told"] and (row["urgent"] or here and not playing)]
+            fresh = [row for row in self._in if not row["told"] and (row["urgent"] or here)]
             if busy or not fresh or not DAY[0] <= hour < DAY[1]:
                 return ""
             self._mark(fresh)
         self._log(f"✉ вслух писем: {len(fresh)}")
         return _aloud(fresh)
+
+    # ---------------------------------------------------------------- на странице
+
+    def shown(self) -> list:
+        """Непрочитанные и те, на которые ещё отвечают: от кого, кому ответ, что в письме и новое ли."""
+        with self._lock:
+            return [{"id": row["id"], "from": row["from"], "whom": CREW_TO[row["from"]], "text": row["text"],
+                     "new": not row["told"]}
+                    for row in self._in if not row["told"] or self._clock() - row["told"] < REPLY_S]
+
+    def seen(self, number: int, answer: str = "") -> str:
+        """Письмо прочли глазами: вслух его уже не скажут. ``answer`` — что ответили."""
+        with self._lock:
+            row = next((row for row in self._in if row["id"] == number), None)
+            if not row:
+                raise ValueError("такого письма нет")
+            if not row["told"]:
+                self._mark([row])
+        return self._write(row["from"], answer) if answer else ""
 
     # ---------------------------------------------------------------- бригаде
 

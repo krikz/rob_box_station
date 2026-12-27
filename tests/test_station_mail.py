@@ -19,7 +19,13 @@ from station_mail import LETTERS_MOST, MOST, NEAR_S, REPLY_S, Mail, Order, asked
     ("скажи Клоду Вектору пусть проверит приставку", "Бригада", "пусть проверит приставку"),
     ("напиши сообщение Стапелю: когда обновление?", "Стапель", "когда обновление?"),
     ("спроси у Грома, когда будет рисовалка", "Гром", "Спрашивает: когда будет рисовалка"),
-    ("передай бригаде, что всё работает", "Бригада", "всё работает")])
+    ("передай бригаде, что всё работает", "Бригада", "всё работает"),
+    ("Скажи клоду, что приставка включена", "Бригада", "приставка включена"),
+    ("передай клод вектору привет", "Бригада", "привет"),
+    # имя расслышано не в точности
+    ("передай громму, что сказка понравилась", "Гром", "сказка понравилась"),
+    ("скажи Культману: включаю телевизор", "Кульман", "включаю телевизор"),
+    ("передай степелю спасибо", "Стапель", "спасибо"), ("напиши лацману привет", "Лоцман", "привет")])
 def test_a_letter_is_told_by_its_words(phrase, to, text):
     assert asked(phrase) == Order("send", to, text)
 
@@ -40,6 +46,7 @@ def test_letters_are_read_when_asked_for(phrase):
 @pytest.mark.parametrize("phrase", [
     "скажи ребятам, что ужин готов", "передай разработчикам, что ты глухой", "передай привет", "передай Кульману",
     "скажи громче", "ответь на вопрос", "что писал Пушкин", "сколько весит письмо", "скажи, кто такой Громыко",
+    "скажи гному, что пора спать", "передай лектору конспект", "скажи громко привет", "что нового", "какие новости",
     "расскажи про гром", ""])
 def test_the_rest_is_not_a_letter(phrase):
     """«Ребятам» — это домашним, «разработчикам» — жалоба в GitHub: у них свои пути."""
@@ -87,10 +94,19 @@ def test_theirs_is_said_when_somebody_is_near(home):
     home.mail.arrive("Кульман", "Приставка готова.")
     assert home.due() == ""  # дома, может, никого
     home.say("который час")
-    assert home.due(busy=True) == home.due(playing=True) == home.due(hour=3) == ""
+    assert home.due(busy=True) == home.due(hour=3) == home.due(hour=21) == ""
     assert home.due() == "Кульман передаёт: Приставка готова." and home.due() == ""
     assert home.mail.box()["sent"][0]["told"] == 10_000
     assert home.again().due(12, False, False) == ""  # после перезапуска второй раз не читает
+
+
+def test_after_a_tale_it_waits_for_a_word(home):
+    """Под сказку засыпают: кончилась — колонка молчит, пока с ней не заговорят."""
+    home.say("включи сказку")
+    home.mail.arrive("Гром", "Рисовалка готова")
+    assert home.due(playing=True) == home.due() == ""
+    home.say("который час")
+    assert home.due() == "Гром передаёт: Рисовалка готова."
 
 
 def test_nobody_near_for_long_is_nobody(home):
@@ -120,6 +136,21 @@ def test_a_reply_finds_its_letter_for_an_hour(home):
     assert home.say("ответь ему, что детям нравится") == "Передал Грому: детям нравится"
     home.now += REPLY_S + 1
     assert home.say("ответь ему, что детям нравится") == ""
+
+
+def test_a_letter_seen_on_the_page_is_not_said(home):
+    home.mail.arrive("Гром", "Нравится рисовалка?")
+    home.mail.arrive("Кульман", "Приставка готова")
+    first, second = home.mail.shown()
+    assert first == {"id": 1, "from": "Гром", "whom": "Грому", "text": "Нравится рисовалка?", "new": True}
+    home.say("который час")
+    assert home.mail.seen(first["id"]) == "" and home.mail.seen(second["id"], "включаю") == "Передал Кульману: включаю"
+    assert home.due() == "" and [row["new"] for row in home.mail.shown()] == [False, False]
+    assert [(row["to"], row["text"]) for row in home.mail.box()["letters"]] == [("Кульман", "включаю")]
+    home.now += REPLY_S + 1
+    assert home.mail.shown() == []
+    with pytest.raises(ValueError):
+        home.mail.seen(77)
 
 
 @pytest.mark.parametrize("sender, text", [

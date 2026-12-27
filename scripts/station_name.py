@@ -82,7 +82,7 @@ def called(text: str, wake_words: list, name: float, log: Callable[[str], None])
     for count, tried in ((1, clean[0]), (2, "".join(clean))):
         if count > len(clean) or len(tried) < 5:
             continue
-        edits = min(_edits(tried, form) for form in forms)
+        edits = min(distance(tried, form) for form in forms)
         if edits <= (1 if name < MAYBE else 2) and not (count == 2 and edits and name < MAYBE):
             return _named(words, count, wake_words, f"по созвучию, правок {edits}", name, log)
     if name >= MAYBE and ENDS_LIKE_NAME.search(clean[0]):
@@ -102,7 +102,7 @@ def _plain(word: str) -> str:
     return word.strip(",.!?;:«»\"'—–-").lower().translate(_UKRAINIAN).replace("ьо", "е").replace("ё", "е")
 
 
-def _edits(a: str, b: str) -> int:
+def distance(a: str, b: str) -> int:
     """Расстояние правки (слова короткие — квадрат не страшен)."""
     prev = list(range(len(b) + 1))
     for i, ca in enumerate(a, 1):
