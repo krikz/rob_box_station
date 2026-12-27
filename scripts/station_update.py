@@ -9,7 +9,8 @@
 Порядок: старые файлы → ``prev/``, новые — на место, ``VERSION`` = тег, перезапуск хоста. Сторож (отдельный процесс,
 ``setsid``) взводится хостом **в момент перезапуска** (``arm_watchdog``) и через ``WATCH_S`` проверяет метку
 ``/tmp/rbx_update_ok`` (хост ставит её, когда слушает и прожил 30 с); нет метки — возвращает ``prev/`` и
-перезапускает хост. При старте сверяем ядро с пином тега и, если нужно, берём архив из релиза.
+перезапускает хост. Ядро по пину тега скачивается вместе с выпуском, до того как тронут хоть один файл, и ждёт
+перезапуска в ``core.next``; колонку обновили не так — ядро скачает сам старт.
 """
 import hashlib
 import io
@@ -23,7 +24,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path, PurePosixPath
-from time import monotonic
+from time import monotonic, sleep
 from typing import Callable, Optional, Tuple
 
 REPO = os.environ.get("RBX_UPDATE_REPO", "krikz/rob_box_station")
@@ -34,6 +35,9 @@ CORE_ENV = Path("scripts/dialogue/.env")
 #: Файл, без которого ядро — не ядро: по нему видно, что архив распаковался целиком и тот.
 CORE_HEART = Path("src/rob_box_dialog/rob_box_dialog/turn.py")
 CORE_STAGE_S = 30  # оставляем время на старт и 30 с проверки старому сторожу
+#: Сеть у колонки домашняя: 27.12 имя гитхаба нашлось с третьего раза, а установка сдавалась на первом. Столько раз
+#: пробуем, столько секунд между попытками, и дольше стольких секунд не начинаем новую.
+TRIES, AGAIN_S, PATIENCE_S = 5, 3.0, 45.0
 UPDATED = ("scripts/", "assets/")  # что берётся из релиза (scripts/*.py кладутся в корень установки)
 
 
@@ -53,6 +57,21 @@ def _get(url: str, token: str, accept: str = "application/vnd.github+json") -> b
 
 
 def _read(url: str, headers: dict) -> bytes:
+    """Ответ сервера. Имя не нашлось или соединение повисло — ещё раз; отказ сервера — сразу наружу."""
+    began = monotonic()
+    for left in reversed(range(TRIES)):
+        try:
+            return _fetch(url, headers)
+        except urllib.error.HTTPError:
+            raise
+        except OSError:
+            if not left or monotonic() - began > PATIENCE_S:
+                raise
+            sleep(AGAIN_S)
+    raise AssertionError  # сюда не доходит: последняя попытка отвечает или падает
+
+
+def _fetch(url: str, headers: dict) -> bytes:
     import ssl  # noqa: PLC0415
 
     import certifi  # noqa: PLC0415
@@ -130,8 +149,22 @@ class Updater:
             return False
         if _core_ref(previous) == ref:
             return self.restore_core()
-        began = monotonic()
-        version = self.current()
+        version, ready = self.current(), self.base / "core.next"
+        if _core_ref(ready) == ref:  # скачано вместе с выпуском
+            self._switch_core(ready)
+        else:
+            began = monotonic()
+            with tempfile.TemporaryDirectory(prefix=".core-stage-", dir=self.base) as stage:
+                candidate = Path(stage) / "core"
+                self._download_core(version, ref, candidate)
+                if monotonic() - began > CORE_STAGE_S or self.current() != version:
+                    raise TimeoutError("окно обновления ядра истекло")
+                self._switch_core(candidate)
+        self.log(f"⬆ ядро диалога: {ref} из {version}")
+        return True
+
+    def _download_core(self, version: str, ref: str, target: Path) -> None:
+        """Ядро ``ref`` из релиза ``version`` — в каталог ``target``."""
         tag = urllib.parse.quote(version, safe="")
         root = f"https://api.github.com/repos/{REPO}/releases"
         token = self.token()
@@ -142,14 +175,22 @@ class Updater:
         raw = _get(f"{root}/assets/{int(asset['id'])}", token, "application/octet-stream")
         if asset.get("digest") != "sha256:" + hashlib.sha256(raw).hexdigest():
             raise ValueError("SHA-256 архива ядра не совпадает с релизом")
-        with tempfile.TemporaryDirectory(prefix=".core-stage-", dir=self.base) as stage:
-            candidate = Path(stage) / "core"
-            _extract_core(raw, candidate, ref)
-            if monotonic() - began > CORE_STAGE_S or self.current() != version:
-                raise TimeoutError("окно обновления ядра истекло")
-            self._switch_core(candidate)
-        self.log(f"⬆ ядро диалога: {ref} из {tag}")
-        return True
+        _extract_core(raw, target, ref)
+
+    def _stage_core(self, tag: str, raw: bytes) -> None:
+        """Ядро нового выпуска — рядом, в ``core.next``: на перезапуск сеть уже не нужна. То же ядро, что стоит или
+        стояло до него, скачивать незачем."""
+        ready = self.base / "core.next"
+        shutil.rmtree(ready, ignore_errors=True)
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:*") as tar:
+            pins = [tar.extractfile(m).read() for m in tar.getmembers() if m.name.endswith("/scripts/core_ref.txt")]
+        ref = pins[0].decode("utf-8").strip() if pins else ""
+        if ref and ref not in (_core_ref(self.base / "core"), _core_ref(self.base / "core.prev")):
+            try:
+                self._download_core(tag, ref, ready)
+            except BaseException:
+                shutil.rmtree(ready, ignore_errors=True)
+                raise
 
     def restore_core(self) -> bool:
         previous = self.base / "core.prev"
@@ -235,6 +276,14 @@ class Updater:
         if free < need:  # Шифу 07.11: «надо проверять, что места хватает»
             self.log(f"⬆ {tag} не поставлена: свободно {free // 2**20} МБ, нужно {need // 2**20} МБ")
             return f"Не хватает места для обновления: нужно {need // 2**20} мегабайт, свободно {free // 2**20}."
+        try:
+            self._stage_core(tag, raw)
+        except tarfile.TarError as exc:
+            self.log(f"⬆ {tag} не поставлена: {type(exc).__name__}: {exc}")
+            return "Не смог поставить обновление: архив не распаковался. Осталась прежняя версия."
+        except Exception as exc:  # noqa: BLE001 — ни один файл ещё не тронут
+            self.log(f"⬆ ядро для {tag} не скачано: {type(exc).__name__}: {exc}")
+            return ""
         prev = self.base / "prev"
         shutil.rmtree(prev, ignore_errors=True)
         prev.mkdir()
