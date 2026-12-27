@@ -6,7 +6,6 @@
 """
 
 import asyncio
-import hashlib
 import json
 import os
 import subprocess
@@ -47,8 +46,8 @@ def test_drain_idles_ring_without_speech():
 
 
 class _Result:
-    def __init__(self, addressed: bool, said: list) -> None:
-        self.addressed, self.said = addressed, said
+    def __init__(self, addressed: bool, said: list, acted: bool = False) -> None:
+        self.addressed, self.said, self.acted = addressed, said, acted
 
 
 def test_wordless_turn_keeps_ring_listening():
@@ -62,12 +61,13 @@ def test_wordless_turn_keeps_ring_listening():
     assert ring.states == ["listen"]
 
 
-def test_turn_with_speech_does_not_touch_ring():
-    """Обычный ответ кольцом управляет озвучка, а не этот хелпер."""
+@pytest.mark.parametrize("said, acted", [(["У меня всё отлично."], False), ([], True)])
+def test_answered_turn_does_not_touch_ring(said, acted):
+    """Обычным ответом и криком зверя кольцом управляет динамик, а не этот хелпер."""
     ring = _Ring()
 
     async def run() -> bool:
-        return sh.wordless_tail(ring, _Result(addressed=True, said=["У меня всё отлично."]))
+        return sh.wordless_tail(ring, _Result(addressed=True, said=said, acted=acted))
 
     assert asyncio.run(run()) is False
     assert ring.states == []
@@ -534,11 +534,11 @@ def test_action_tool_answers_with_its_own_words(monkeypatch):
     _tc, kn = _fake_core(monkeypatch)
     before = dict(kn.OUTCOME_OWNER_TEXT)
     assert sh.register_tool("sing", "Sing.", {}, "action.local", "say")
-    assert sh.register_tool("creature_sound", "Cry.", {}, "action.local")
+    assert sh.register_tool("chimera_say", "Say.", {}, "action.local")
     assert sh.register_tool("lookup", "Look up.", {})
-    assert [kn.TOOL_CLASSES[name] for name in ("sing", "creature_sound", "lookup")] == ["action.local"] * 2 + ["query"]
+    assert [kn.TOOL_CLASSES[name] for name in ("sing", "chimera_say", "lookup")] == ["action.local"] * 2 + ["query"]
     assert kn.OUTCOME_OWNER_TEXT == {**before, "sing": kn.OwnerText(whole="say")}
-    assert kn.SILENT_DONE_TOOLS == ("play_sound", "creature_sound")
+    assert kn.SILENT_DONE_TOOLS == ("play_sound", "chimera_say")
     assert sh.register_tool("sing", "Sing.", {}, "action.local", "say")  # второй раз — ничего
     assert kn.TOOLS_ALWAYS.count("sing") == 1
 
@@ -989,87 +989,31 @@ class _Proc:
         return b"", b""
 
 
-def test_chimera_bird_plays_one_clip_and_stop_cuts_it(monkeypatch, tmp_path):
-    """«Игорёк, изобрази птицу Химерой» играет ровно один клип; штатная остановка глушит его проигрыватель."""
-    import station_chimera
-
-    repo = Path(__file__).resolve().parents[1]
-    monkeypatch.setattr(sh, "BASE", repo)
+def test_stop_cuts_the_ready_sound(monkeypatch):
+    """Крик, звонок, готовая фраза: штатная остановка чистит очередь и глушит их проигрыватель."""
     spawned = []
 
-    class _Player:
-        def __init__(self):
-            self.signals, self.alive, self.pcm = [], True, b""
-
-        def poll(self):
-            return None if self.alive else 0
-
-        def terminate(self):
-            self.signals.append("TERM")
-            self.alive = False
-
-        def kill(self):
-            self.signals.append("KILL")
-            self.alive = False
-
-        def wait(self, timeout=None):
-            return 0
-
+    class _Player(_Proc):
         def communicate(self, data=None):
-            self.pcm = data or b""
+            self.pcm = data
             return b"", b""
 
-    def popen(cmd, **kw):
-        player = _Player()
-        player.cmd = cmd
-        spawned.append(player)
-        return player
+    def popen(cmd, **_kw):
+        spawned.append(_Player())
+        return spawned[-1]
 
     monkeypatch.setattr(sh.subprocess, "Popen", popen)
-    fake_update = types.ModuleType("station_update")
-    fake_update.update_command = lambda rest: ""
-    monkeypatch.setitem(sys.modules, "station_update", fake_update)
-    fake_report = types.ModuleType("station_report")
-    fake_report.report_command = lambda rest: ("", "")
-    monkeypatch.setitem(sys.modules, "station_report", fake_report)
+    voice = object.__new__(sh.Voice)
+    voice.proc, voice.cut = None, False
+    asyncio.run(voice.play_pcm(b"\x01\x00" * 100))
+    assert [player.pcm for player in spawned] == [b"\x01\x00" * 100]
 
-    voice = types.SimpleNamespace(proc=None, cut=False, render=None)
-    voice.play_wav = sh.Voice.play_wav.__get__(voice, type(voice))
-    voice.stop = sh.Voice.stop.__get__(voice, type(voice))
-    live = types.SimpleNamespace(said=[], played=[], _ring=None, _voice=voice, _mic=None, _t1=0.0)
-    live.earcon = lambda: None
-    live.speak = lambda text, key="": live.said.append(text)
-
-    async def drain():
-        return None
-
-    async def play_clip(path):
-        live.played.append(path.name)
-        await voice.play_wav(path, None)
-
-    live.drain, live.play_clip = drain, play_clip
-
-    asyncio.run(sh.code_command("Игорёк, изобрази птицу Химерой", live, None, None, None, None))
-
-    assert live.played == ["bird.wav"]
-    assert len(spawned) == 1
-    assert spawned[0].cmd[spawned[0].cmd.index("-r") + 1] == "16000"
-    import wave
-
-    expected = station_chimera.clip_for(repo, "изобрази птицу химерой")[0]
-    with wave.open(str(expected)) as wav:
-        frames = wav.readframes(wav.getnframes())
-    assert hashlib.sha256(spawned[0].pcm).hexdigest() == hashlib.sha256(frames).hexdigest()
-    assert not live.said
-
-    # Штатная остановка — LiveOut.stop: чистит очередь и зовёт Voice.stop, а тот глушит текущий aplay.
     queue = asyncio.Queue()
     queue.put_nowait(("ещё", None, ""))
     live_out = object.__new__(sh.LiveOut)
     live_out._queue, live_out._voice = queue, voice
     live_out.stop()
-    assert queue.empty()
-    assert voice.proc is spawned[0] and spawned[0].signals == ["TERM"] and not spawned[0].alive
+    assert queue.empty() and spawned[0].signals == ["TERM"] and not spawned[0].alive
 
 
 def test_stop_player_is_soft_first():
