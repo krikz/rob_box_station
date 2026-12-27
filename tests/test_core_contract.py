@@ -174,6 +174,12 @@ sh.subprocess.run = lambda command, *rest, **given: (
     mixer.append(command[-1]) if command[0] == "amixer" else run(command, *rest, **given))
 
 
+def heard_as():
+    # Чьим голосом и как прозвучит ответ.
+    how = object.__new__(sh.Voice).manner(stand.voice_now())
+    return [how, how.pop("voice")]
+
+
 async def turns():
     out = {}
     out["time"] = await turn("Игорёк, который час?", [
@@ -249,7 +255,7 @@ async def turns():
         ToolCall("c1", "command", {"speech": "Тридцать восемь."})])
     out["who_am_i"] = await turn("Игорёк, ты меня узнал?", [])
     out["still_usual"] = await turn("Игорёк, верни обычный голос", [])
-    out["still_usual"]["manner"] = [sh.Voice.manner(), stand.voice_now()]
+    out["still_usual"]["manner"] = heard_as()
     out["voice"] = await turn("Игорёк, говори голосом Весельчак", [])
     out["misheard_voice"] = await turn("Игорёк, говорить голосом Васильчак", [  # так его расслышало облако
         ToolCall("c1", "set_voice", {"voice": "Весельчак"})])
@@ -261,7 +267,11 @@ async def turns():
                         ("slower", "говори медленнее"), ("slower_yet", "говори медленнее"),
                         ("slowest", "говори медленнее"), ("usual_speed", "говори нормально")):
         out[name] = await turn("Игорёк, " + words, [])
-        out[name]["manner"] = [sh.Voice.manner(), stand.voice_now()]
+        out[name]["manner"] = heard_as()
+    sh.save_setting(sh.station_whisper.SETTING, str(time.time() + 60))
+    whispered = heard_as()
+    out["whisper_ends"] = await turn("Игорёк, говори нормально", [])
+    out["whisper_ends"]["manner"] = [whispered, heard_as()]
     out["music_volume"] = await turn("Игорёк, сделай музыку потише", [])
     ticks = asyncio.ensure_future(count_ticks())
     out["search"] = await turn("Игорёк, найди, кто открыл пенициллин", [
@@ -642,6 +652,16 @@ def test_it_speaks_slower_and_lower_when_asked(contract):
     assert told["slower_yet"] == (["Говорю медленнее."], 0.6, 0)
     assert told["slowest"] == (["Медленнее уже некуда — скорость на пределе."], 0.6, 0)
     assert told["usual_speed"] == (["Говорю как обычно."], 1.0, 0)
+
+
+def test_it_whispers_until_asked_to_speak_as_usual(contract):
+    """Шепчет другая модель MiniMax и голос, который это умеет: пол — по каталогу голосов ядра. «Говори нормально» —
+    снова вслух."""
+    ended = _turn(contract, "whisper_ends")
+    (how, voice), aloud = ended["manner"]
+    assert how["emotion"] == "whisper" and how["model"] == "speech-2.6-turbo" and voice == "Russian_ReliableMan"
+    assert ended["model_calls"] == 0 and aloud == [{"speed": 1.0, "pitch": 0}, "Russian_ReliableMan"]
+    assert "Шёпот" not in contract["voice_choice"]["voice"]["enum"] and "говори шёпотом" in contract["facts"]
 
 
 def test_music_is_turned_down_with_the_same_knob(contract):

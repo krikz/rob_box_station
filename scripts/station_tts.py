@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import audioop
 import os
 from typing import AsyncIterator, Callable, NamedTuple, Optional, Sequence
 
@@ -64,7 +65,8 @@ class Yandex:
         voice = os.environ.get("RBX_SPARE_VOICE", "").strip() or "filipp"
         return cls(key, folder, voice, station_net.steady("AsyncClient", (3.0, 8.0, 8.0, 3.0))) if key else None
 
-    async def stream(self, text: str) -> AsyncIterator[Piece]:
+    async def stream(self, text: str, gain: float = 1.0) -> AsyncIterator[Piece]:
+        """Речь кусками; ``gain`` — тише: шептать этот голос не умеет."""
         form = {"text": text, "lang": "ru-RU", "voice": self.voice, "format": "lpcm", "sampleRateHertz": str(RATE),
                 "speed": f"{SPEED.now():g}"}
         if self.folder:
@@ -73,8 +75,12 @@ class Yandex:
                                       headers={"Authorization": f"Api-Key {self.key}"}) as answer:
             if answer.status_code != 200:
                 raise RuntimeError(f"Яндекс: HTTP {answer.status_code} {(await answer.aread())[:120]!r}")
+            odd = b""
             async for data in answer.aiter_bytes():
-                yield Piece(data)
+                data = odd + data
+                whole = len(data) // 2 * 2  # отсчёт — два байта, а сеть режет где попало
+                data, odd = data[:whole], data[whole:]
+                yield Piece(audioop.mul(data, 2, gain))
 
 
 async def _until_sound(stream):

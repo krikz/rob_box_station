@@ -10,6 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_host as sh  # noqa: E402
 import station_tts as tts  # noqa: E402
+import station_whisper  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -185,6 +186,54 @@ def test_answer_is_heard_in_the_spare_voice(voice):
     asyncio.run(voice.say("Семь утра."))
     aplay, = _Aplay.runs
     assert aplay.heard == b"Y1Y2" and aplay.rate == tts.RATE
+
+
+def _core_voices(monkeypatch):
+    registry = types.SimpleNamespace(ROBOT_DEFAULT_PROVIDER="minimax", default_voice_for=lambda provider: "дядя",
+                                     gender_of=lambda provider, voice: {"дядя": "male", "тётя": "female"}[voice])
+    monkeypatch.setitem(sys.modules, "rob_box_dialog_host", types.SimpleNamespace(tts_voice_registry=registry))
+
+
+@pytest.mark.parametrize("whose, gender", [("тётя", "female"), (None, "male")])
+def test_whisper_is_asked_from_the_voice_that_can(voice, monkeypatch, whose, gender):
+    asked = []
+
+    class _MiniMax(_Singer):
+        def stream(self, text, settings):
+            asked.append(settings)
+            return super().stream()
+
+    _core_voices(monkeypatch)
+    voice.tts, voice.spare, voice.hushed = _MiniMax("M"), None, True
+    asyncio.run(voice.say("Спокойной ночи.", voice=whose))
+    assert asked[0].items() >= station_whisper.manner(gender).items() and asked[0]["speed"] == 1.0
+    voice.hushed = False
+    asyncio.run(voice.say("Доброе утро.", voice=whose))
+    assert asked[1]["voice"] == whose and "emotion" not in asked[1]
+
+
+def test_who_cannot_whisper_speaks_softly(voice, monkeypatch):
+    """Готовые фразы записаны вслух, а Яндекс шептать не умеет: пока колонка шепчет, они звучат тише."""
+    loud = (1000).to_bytes(2, "little", signed=True) * 3
+    soft = (300).to_bytes(2, "little", signed=True) * 3
+    assert voice.softly(loud) == loud
+
+    class _Answer:
+        status_code = 200
+
+        async def aiter_bytes(self):
+            for piece in (loud[:3], loud[3:4], loud[4:]):  # сеть режет, где попало
+                yield piece
+
+    @contextlib.asynccontextmanager
+    async def ask(*_args, **_given):
+        yield _Answer()
+
+    _core_voices(monkeypatch)
+    voice.tts, voice.hushed = _Singer("M", error="ConnectTimeout"), True
+    voice.spare = tts.Yandex("ключ", "", "filipp", types.SimpleNamespace(stream=ask))
+    asyncio.run(voice.say("Спокойной ночи."))
+    assert voice.softly(loud) == soft and _Aplay.runs[-1].heard == soft
 
 
 def test_no_network_is_told_at_once(voice):

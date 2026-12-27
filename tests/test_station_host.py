@@ -38,11 +38,39 @@ class _Ring:
 def test_drain_idles_ring_without_speech():
     """Ход без реплики: очередь пуста — кольцо возвращается в покой, а не висит в `think`."""
     live = object.__new__(sh.LiveOut)
-    live._ring, live._queue = _Ring(), asyncio.Queue()
+    live._ring, live._queue, live._voice = _Ring(), asyncio.Queue(), types.SimpleNamespace(hushed=True)
 
     asyncio.run(live.drain())
 
-    assert live._ring.states == ["idle"]
+    assert live._ring.states == ["idle"] and not live._voice.hushed  # шёпотом просили только этот ответ
+
+
+def test_whispered_request_goes_on_without_that_word():
+    live = object.__new__(sh.LiveOut)
+    live._voice = types.SimpleNamespace(hushed=False)
+    for said, asked, hushed in (("Игорёк, расскажи сказку шёпотом", "Игорёк, расскажи сказку", True),
+                                ("Игорёк, который час", "Игорёк, который час", False),
+                                ("расскажи сказку шёпотом", "расскажи сказку шёпотом", False)):  # не колонке
+        assert (live.hush(said), live._voice.hushed) == (asked, hushed)
+
+
+@pytest.mark.parametrize("words, kept", [("говори шёпотом", True), ("говори вслух", False)])
+def test_whisper_is_kept_in_the_settings(monkeypatch, tmp_path, words, kept):
+    """Перезапуск ночью не должен никого разбудить: шёпот переживает его до утра."""
+    monkeypatch.setattr(sh, "SETTINGS", tmp_path / "settings.json")
+    monkeypatch.setenv(sh.station_whisper.SETTING, "")  # и после теста её не останется
+    live = object.__new__(sh.LiveOut)
+    live._voice, live.said = types.SimpleNamespace(hushed=False), []
+    live.earcon, live.speak = lambda: None, live.said.append
+
+    async def drain():
+        pass
+
+    live.drain = drain
+    assert asyncio.run(sh.code_command(f"Игорёк, {words}", live, None, None, None, None))
+    assert live.said[0] in (sh.station_whisper.STARTED if kept else sh.station_whisper.ENDED)
+    assert sh.station_whisper.on() is kept
+    assert bool(json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))[sh.station_whisper.SETTING]) is kept
 
 
 class _Result:
