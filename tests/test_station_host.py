@@ -58,7 +58,7 @@ def test_whispered_request_goes_on_without_that_word():
 def test_whisper_is_kept_in_the_settings(monkeypatch, tmp_path, words, kept):
     """Перезапуск ночью не должен никого разбудить: шёпот переживает его до утра."""
     monkeypatch.setattr(sh, "SETTINGS", tmp_path / "settings.json")
-    monkeypatch.delenv(sh.station_whisper.SETTING, raising=False)
+    monkeypatch.setenv(sh.station_whisper.SETTING, "")  # и после теста её не останется
     live = object.__new__(sh.LiveOut)
     live._voice, live.said = types.SimpleNamespace(hushed=False), []
     live.earcon, live.speak = lambda: None, live.said.append
