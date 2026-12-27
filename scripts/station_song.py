@@ -397,9 +397,9 @@ def tool_table(songs: dict, library: "Library | None" = None) -> list:
     sound = ("Play the cry of a creature, made by CHIMERA. Call it when the person asks you to imitate one («изобрази "
              "слона», «порычи»). It sounds at once, no words needed.")
     return [
-        (SING_TOOL, sing, {"type": "object", "required": ["piece"], "properties": {
+        (SING_TOOL, sing, {"type": "object", "properties": {  # свои слова она поёт и без имени песни
             "piece": {**text, "description": "Real title of the song the person named, slips of speech recognition put "
-                      "right («джингл бэлс» — Jingle Bells, «братья марио» — Super Mario Bros). Empty when they named "
+                      "right («джингл бэлс» — Jingle Bells, «братья марио» — Super Mario Bros). Omit when they named "
                       "none («спой что-нибудь», «новогоднюю», «про кота»)."},
             "original": {**text, "description": "The same title in its original language, if it is another one."},
             "by": {**text, "description": "Composer or performer of the named song, if you know, spelled in Latin "

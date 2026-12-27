@@ -31,6 +31,7 @@ import threading
 import time
 import wave
 from datetime import datetime
+from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
 
@@ -1336,6 +1337,17 @@ def register_tool(name: str, description: str, parameters: dict, cls: str = "que
     return True
 
 
+def reword_tool(name: str, description: str, parameters: dict) -> None:
+    """Описать модели тул ядра словами колонки: в каталоге он описан для робота."""
+    from types import MappingProxyType  # noqa: PLC0415
+
+    from rob_box_core import tool_catalog as tc  # noqa: PLC0415
+
+    entry = replace(tc._BY_NAME[name], description=description, parameters=MappingProxyType(parameters))  # noqa: SLF001
+    tc.TOOL_CATALOG = tuple(entry if tool.name == name else tool for tool in tc.TOOL_CATALOG)
+    tc._BY_NAME = MappingProxyType({**tc._BY_NAME, name: entry})  # noqa: SLF001
+
+
 PHONE_TOOL = "phone_call"
 PHONE_TOOL_DESCRIPTION = (
     "Place, answer or end a phone call through the person's phone connected to you by Bluetooth. Call it whenever "
@@ -1529,7 +1541,8 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     for name, *tool in rows:
         if register_tool(name, *tool):
             host_tools.append(name)
-    adopted = adopt_host_tools(host_tools, hidden=station_memory.SEARCH_TOOLS)
+    reword_tool(*station_stand.voice_tool())
+    adopted = adopt_host_tools(host_tools, hidden=(*station_memory.SEARCH_TOOLS, *station_stand.NO_SUCH_TOOLS))
     owners = tuple(setup.PROFILE_OWNERS) + ((HOST_OWNER,) if adopted else ())
     if (BASE / "prompts" / "master_prompt_compact.txt").exists():
         log("⚠ prompts/master_prompt_compact.txt ядром не читается — перенеси персону в persona.txt (страница)")

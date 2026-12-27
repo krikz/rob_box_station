@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import difflib
 import inspect
 import json
 import os
@@ -34,6 +33,10 @@ FACTS_SHOWN = 100
 #: Скорость речи, знаков в секунду: столько времени занял ответ.
 SPEECH_CPS = 14.0
 PARTS_OF_DAY = ("ночь", "утро", "день", "вечер")
+#: Нерусский голос читает по-русски, но слышно, что нерусский.
+ACCENT = " (с акцентом)"
+#: Тулы речи, которых у колонки нет: движок голоса один, а длину фразы считать незачем. Голоса названы в ``set_voice``.
+NO_SUCH_TOOLS = ("set_tts_provider", "list_tts_voices", "estimate_tts_duration", "say", "say_aloud")
 
 
 def read_keys(path: Path) -> int:
@@ -53,17 +56,24 @@ def read_keys(path: Path) -> int:
     return taken
 
 
-def alike(heard: str, names: dict) -> str:
-    """Имя, расслышанное с ошибкой или в другом падеже: «Васильчак» — это Весельчак. Ни одного похожего — пусто."""
-    near = difflib.get_close_matches(heard.lower(), names, n=1, cutoff=0.7)
-    return names[near[0]] if near else ""
+def voice_tool() -> tuple:
+    """``set_voice`` словами колонки. В каталоге ядра он описан для робота: у того четыре движка и голоса зовут по id, и
+    на «Васильчак» модель подставляла первый попавшийся. Имена из списка — и расслышанное с ошибкой она узнаёт сама."""
+    names = [name.removesuffix(ACCENT) for name in voices().values()]
+    text = (
+        "Change your voice for good, until the person asks for another one. Only when they ask («говори голосом "
+        "Весельчак»); `default` is the usual voice («верни обычный голос»). Say nothing yourself: the speaker tells "
+        "the result. The voice «Химера» is not here: it only says single phrases and sings.")
+    return "set_voice", text, {"type": "object", "required": ["voice"], "properties": {"voice": {
+        "type": "string", "enum": [*names, "default"],
+        "description": "The name closest to what was heard: speech recognition garbles names."}}}
 
 
 def voices() -> dict:
     """Голоса MiniMax для страницы настроек: id → имя, каким его зовут вслух («говори голосом Весельчак»)."""
     from rob_box_dialog_host import tts_voice_registry as registry  # noqa: PLC0415
 
-    return {voice["voice_id"]: voice["display_name"] + ("" if voice["language"].startswith("ru") else " (с акцентом)")
+    return {voice["voice_id"]: voice["display_name"] + ("" if voice["language"].startswith("ru") else ACCENT)
             for voice in registry.voices_info_for(registry.ROBOT_DEFAULT_PROVIDER)
             if "legacy" not in voice["display_name"]}
 
@@ -170,13 +180,6 @@ class Tools:
                       "date": now.strftime("%d.%m.%Y"), "today": date_words(now.date()),
                       "period": PARTS_OF_DAY[now.hour // 6]}
 
-    def _t_list_tts_voices(self, args: dict) -> Tuple[bool, dict]:
-        from rob_box_dialog_host import tts_voice_registry as voices  # noqa: PLC0415
-
-        provider = str(args.get("provider") or self._stand.voice_provider)
-        return True, {"provider": provider, "voices": voices.voices_for(provider),
-                      "default_voice": voices.default_voice_for(provider)}
-
     def _t_set_voice(self, args: dict) -> Tuple[bool, dict]:
         """Сменить голос: имя из каталога («Весельчак») или «обычный» — выбранный на странице. Его помнит
         ``RBX_USUAL_VOICE``; нет её — словами голос ещё не меняли, и обычный — нынешний."""
@@ -193,8 +196,7 @@ class Tools:
             page = os.environ.get("RBX_USUAL_VOICE", os.environ.get("RBX_VOICE", ""))
             voice = page or voices.default_voice_for(provider)
         else:
-            names = {voices.voice_display_name(provider, known).lower(): known for known in available}
-            voice = voices.voice_id_by_name(provider, asked) or alike(asked, names) or asked
+            voice = voices.voice_id_by_name(provider, asked) or asked
         if voice not in available:
             status, voice, reason = "fallback", now, "voice_unavailable"
         elif usual and voice == now:
@@ -271,6 +273,7 @@ class Stand:
                                    epoch=lambda: self.session.snapshot.epoch), self.speech)
         self.engine = TurnEngine(self.session, self.ports, system_prompt=system_patch(system), sections=self._sections,
                                  turn_log=TurnLog(max_tokens=window_tokens), clock=self._clock, log=self.journal,
+                                 voices=lambda: voices.named_voices_for(self.voice_provider),
                                  phrase_voice=self._stranger)
 
     def _clock(self) -> float:
