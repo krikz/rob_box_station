@@ -26,6 +26,8 @@ HEAD_S = 3.2
 LOUD_PEAK = 600
 #: Чем кончается имя, каким его слышит облако: «Чек», «Кошелёк», «Серёг», «Горелок».
 ENDS_LIKE_NAME = re.compile(r"(?:е[кг]|ок|ик)$")
+#: MiniMax, бывает, пишет имя по-украински: «Ігорьок» (27.12).
+_UKRAINIAN = str.maketrans("іїєґ", "ииег")
 
 
 def in_sound(heard: dict, wake_words: Iterable[str]) -> float:
@@ -97,7 +99,7 @@ def _named(words: list, count: int, wake_words: list, why: str, name: float, log
 
 
 def _plain(word: str) -> str:
-    return word.strip(",.!?;:«»\"'—–-").lower().replace("ё", "е")
+    return word.strip(",.!?;:«»\"'—–-").lower().translate(_UKRAINIAN).replace("ьо", "е").replace("ё", "е")
 
 
 def _edits(a: str, b: str) -> int:
