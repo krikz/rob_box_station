@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import types
 import urllib.error
 from pathlib import Path
 
@@ -49,11 +50,61 @@ def test_install_places_scripts_keeps_prev_and_user_files(tmp_path, monkeypatch)
     assert up.current() == "v0.2.0"
 
 
+def _disk(monkeypatch, base: Path, size: int) -> None:
+    """Диск на столько байт: занято то, что лежит в ``base``."""
+    def usage(_path):
+        return types.SimpleNamespace(free=size - sum(f.stat().st_size for f in base.rglob("*") if f.is_file()))
+
+    monkeypatch.setattr(su.shutil, "disk_usage", usage)
+
+
 def test_install_refuses_without_space(tmp_path, monkeypatch):
     up = _updater(tmp_path, monkeypatch, _tarball({"scripts/station_host.py": b"new"}))
-    monkeypatch.setattr(su.shutil, "disk_usage", lambda p: type("U", (), {"free": 1024})())
-    phrase = up.install("v0.2.0")
-    assert "Не хватает места" in phrase and up.current() == "без версии"
+    _disk(monkeypatch, tmp_path, 1024)
+    assert up.install("v0.2.0") == "Не хватает места для обновления: нужно 2 мегабайт, свободно 0."
+    assert up.current() == "без версии"
+
+
+def test_what_has_not_changed_needs_no_space(tmp_path, monkeypatch):
+    """27.12: свободно 7,6 МБ, архив — 2,4 МБ, а требовалось втрое больше: колонка не поставила бы и правку в строку."""
+    voice = os.urandom(2 * 2**20)
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets/voice").write_bytes(voice)
+    up = _updater(tmp_path, monkeypatch, _tarball({"scripts/station_host.py": b"new", "assets/voice": voice}))
+    _disk(monkeypatch, tmp_path, len(voice) + su.SPARE + 100)
+    assert up.install("v0.2.0").startswith("Обновляюсь")
+
+
+@pytest.mark.parametrize("spare, left", [(100, ["core.prev", "prev"]), (-100, ["core.prev"]), (-2**20 - 100, [])])
+def test_the_past_makes_room_for_the_new(tmp_path, monkeypatch, spare, left):
+    """Мало места — уходит прошлая версия, потом прежнее ядро: с нынешними колонка уже прожила."""
+    for past in ("prev", "core.prev"):
+        (tmp_path / past).mkdir()
+        (tmp_path / past / "file").write_bytes(b"x" * 2**20)
+    up = _updater(tmp_path, monkeypatch, b"")
+    _disk(monkeypatch, tmp_path, 2 * 2**20 + 5000 + spare)
+    assert up._room(5000, "prev", "core.prev") >= 5000
+    assert sorted(path.name for path in tmp_path.iterdir()) == left
+
+
+def test_no_room_for_the_core(tmp_path, monkeypatch):
+    up, _ = _release_with_core(tmp_path, monkeypatch)
+    (tmp_path / "prev").mkdir()
+    (tmp_path / "prev/station_host.py").write_text("older", encoding="utf-8")
+    _disk(monkeypatch, tmp_path, su.SPARE + 2000)
+    assert up.install("v0.2.4") == "Не хватает места для обновления: ядру нужно 9 мегабайт."
+    assert (tmp_path / "station_host.py").read_text(encoding="utf-8") == "old"
+    assert (tmp_path / "prev/station_host.py").exists()  # на первом старте его ждёт сторож отката
+
+
+def test_release_carries_only_what_the_station_needs():
+    """Архив тега колонка держит в памяти и качает по домашней сети: проверкам и сборке в нём делать нечего."""
+    root = Path(__file__).resolve().parents[1]
+    names = ["tests/x.py", "docs/x.png", "tools/x/y.c", "training/x.py", ".github/workflows/x.yml",
+             "scripts/station_host.py", "assets/x", "prompts/persona.txt", "README.md"]
+    told = subprocess.run(["git", "-C", str(root), "check-attr", "export-ignore", "--", *names],
+                          capture_output=True, text=True, check=True).stdout
+    assert [line.endswith(": set") for line in told.splitlines()] == [True] * 5 + [False] * 4
 
 
 def test_install_does_not_arm_watchdog(tmp_path, monkeypatch):
@@ -361,10 +412,11 @@ def test_install_restores_everything_when_archive_breaks_midway(tmp_path, monkey
                                                    "scripts/station_new.py": b"new module",
                                                    "scripts/station_stt.py": b"new stt"}))
     up.log = logs.append
-    real = tarfile.TarFile.extractfile
+    real, seen = tarfile.TarFile.extractfile, []
 
     def broken(self, member):
-        if member.name.endswith("station_stt.py"):
+        seen.append(member.name)
+        if member.name.endswith("station_stt.py") and seen.count(member.name) > 1:  # место посчитано, пошла запись
             raise tarfile.ReadError("unexpected end of data")
         return real(self, member)
 

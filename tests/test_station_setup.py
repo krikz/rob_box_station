@@ -1,7 +1,9 @@
-"""Чистые функции первой настройки колонки: пакеты Improv Wi-Fi, проверка формы, ``.env``, страница."""
+"""Первая настройка колонки: Wi-Fi с телефона и смена сети, проверка формы, ``.env``, страница."""
+import asyncio
 import re
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -703,3 +705,200 @@ def test_page_without_alarms_has_no_such_section(tmp_path):
 
     assert ss.render_alarms(None) == ""
     assert asyncio.run(_server(tmp_path)._handle("POST", "/alarm", b"say=1"))[0] == "404 Not Found"
+
+
+# ---------------------------------------------------------------- смена сети Wi-Fi
+
+
+class _Wpa:
+    """``wpa_cli`` и эфир вокруг: ``around`` — сети рядом и их пароли, ``saved`` — записанные в колонку. Русские имена
+    печатает кодами, как настоящий."""
+
+    def __init__(self, around: dict, saved: dict) -> None:
+        self.around, self.now, self.kept = around, 1000.0, None
+        self.nets = {str(number): {"ssid": name, "psk": password, "priority": "0", "on": True}
+                     for number, (name, password) in enumerate(saved.items())}
+
+    async def __call__(self, *args) -> str:
+        do, rest = args[0], args[1:]
+        return getattr(self, f"_{do}", lambda *rest: "OK")(*rest) or "OK"
+
+    async def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+    def names(self) -> list:
+        return [net["ssid"] for net in self.nets.values() if net["on"]]
+
+    @staticmethod
+    def _coded(name: str) -> str:
+        return "".join(chr(byte) if 32 <= byte < 127 else f"\\x{byte:02x}" for byte in name.encode("utf-8"))
+
+    def _list_networks(self):
+        return "\n".join(["network id / ssid / bssid / flags",
+                          *(f"{nid}\t{self._coded(net['ssid'])}\tany\t" for nid, net in self.nets.items())])
+
+    def _get_network(self, nid, name):
+        return self.nets[nid][name]
+
+    def _add_network(self):
+        nid = str(max(map(int, self.nets), default=-1) + 1)
+        self.nets[nid] = {"ssid": "", "psk": "", "priority": "0", "on": False}
+        return nid
+
+    def _set_network(self, nid, name, value):
+        self.nets[nid][name] = bytes.fromhex(value).decode("utf-8") if name == "ssid" else value.strip('"')
+
+    def _select_network(self, nid):
+        for other, net in self.nets.items():
+            net["on"] = other == nid
+
+    def _enable_network(self, _all):
+        for net in self.nets.values():
+            net["on"] = True
+
+    def _remove_network(self, nid):
+        del self.nets[nid]
+
+    def _save_config(self):
+        self.kept = self.names()
+
+    def _scan_results(self):
+        return "\n".join(["bssid / frequency / signal level / flags / ssid",
+                          *(f"aa\t2412\t-50\t[WPA2]\t{self._coded(name)}" for name in self.around)])
+
+    def _status(self):
+        joined = [net for net in self.nets.values() if net["on"] and self.around.get(net["ssid"]) == net["psk"]]
+        if not joined:
+            return "wpa_state=SCANNING"
+        name = max(joined, key=lambda net: int(net["priority"]))["ssid"]
+        return f"ssid={self._coded(name)}\nwpa_state=COMPLETED\nip_address=10.0.0.{len(name)}"
+
+
+@pytest.fixture
+def air(monkeypatch):
+    """Эфир: ``air(рядом, записано)`` — ``_Wpa`` вместо ``wpa_cli``, время в нём своё."""
+    def make(around: dict, saved: dict) -> _Wpa:
+        wpa = _Wpa(around, saved)
+        monkeypatch.setattr(ss, "wpa", wpa)
+        monkeypatch.setattr(ss.asyncio, "sleep", wpa.sleep)
+        monkeypatch.setattr(ss.time, "time", lambda: wpa.now)
+        return wpa
+    return make
+
+
+def _join(ssid: str, password: str) -> tuple:
+    return asyncio.run(ss.connect_wifi(ssid, password, lambda line: None))
+
+
+@pytest.mark.parametrize("printed, name", [
+    (r"\xd0\x94\xd0\xbe\xd0\xbc", "Дом"), ("ROS2", "ROS2"), (r"a\\b \"c\"", 'a\\b "c"'), (r"\xd0", "\ufffd"), ("", "")])
+def test_name_of_a_network_as_wpa_cli_prints_it(printed, name):
+    assert ss.wpa_name(printed) == name
+
+
+def test_russian_network_is_recognised(air):
+    """До 27.12 колонка подключалась к «Мастерской», не узнавала её и через полминуты удаляла."""
+    wpa = air({"ROS2": "password1", "Мастерская": "secret123"}, {"ROS2": "password1"})
+    assert _join("Мастерская", "secret123") == (ss.JOINED, "10.0.0.10")
+    assert wpa.names() == wpa.kept == ["ROS2", "Мастерская"]  # прежняя остаётся: вернётся домой — подключится сама
+    assert _join("Мастерская", "secret123") == (ss.JOINED, "10.0.0.10") and len(wpa.nets) == 2
+    assert sorted(ss.scan_ssids(wpa._scan_results())) == ["ROS2", "Мастерская"]
+
+
+def test_wrong_password_is_forgotten_and_the_old_network_is_back(air):
+    wpa = air({"ROS2": "password1", "Кафе": "secret123"}, {"ROS2": "password1"})
+    assert _join("Кафе", "wrong-one") == (ss.REFUSED, "")
+    assert wpa.names() == ["ROS2"] and ss.wpa_status(wpa._status())["ssid"] == "ROS2"
+
+
+def test_network_of_the_new_place_is_written_down_at_home(air):
+    """Рядом её нет — не ошибка: колонку унесут, и она подключится сама."""
+    wpa = air({"ROS2": "password1"}, {"ROS2": "password1", "Дача": "old-password"})
+    assert _join("Дача", "secret123") == (ss.LATER, "")
+    assert wpa.kept == ["ROS2", "Дача"] and ss.wpa_status(wpa._status())["ssid"] == "ROS2"
+    wpa.around = {"Дача": "secret123"}
+    assert ss.wpa_status(wpa._status())["ssid"] == "Дача"
+
+
+def test_page_tells_how_the_change_of_the_network_went(tmp_path, air):
+    air({"ROS2": "password1", "Кафе": "secret123"}, {"ROS2": "password1"})
+    server, told = _server(tmp_path), []
+    server.on_wifi = told.append
+    for ssid, password, note in (("Кафе", "wrong-one", "не вышло"), ("Дача", "secret123", "Запомнила"),
+                                 ("Кафе", "secret123", "подключилась, 10.0.0.4"), ("Кафе", "short", "подключилась")):
+        asyncio.run(server._connect(ssid, password))
+        assert note in server.wifi_last
+    assert told == [ss.REFUSED, ss.LATER, ss.JOINED, ss.JOINED]  # во второй раз она уже там: пароль не нужен
+
+
+class _Phone:
+    """Телефон на странице improv-wifi.com: что видит в состоянии и ошибке. ``wait`` — отложенное колонкой."""
+
+    def __init__(self, monkeypatch, wpa: _Wpa) -> None:
+        self.wpa, self.seen, self.log, self.done, self.later = wpa, [], [], [], []
+        self.auth = ss.Auth()
+        self.improv = ss.Improv(self.auth, lambda: None, self.log.append, self.done.append)
+        chars = {uuid: types.SimpleNamespace(set=lambda value, kind=kind: self.seen.append((kind, value)))
+                 for kind, uuid in (("state", ss.CHAR_STATE), ("error", ss.CHAR_ERROR), ("result", ss.CHAR_RESULT))}
+        self.improv._chars = chars
+        monkeypatch.setattr(ss.asyncio, "get_running_loop", lambda: types.SimpleNamespace(
+            call_later=lambda seconds, what: self.later.append((wpa.now + seconds, what))))
+
+    def send(self, ssid: str, password: str) -> None:
+        asyncio.run(self.improv._run(ss.CMD_WIFI, _wifi(ssid, password)))
+
+    def pass_time(self, seconds: float) -> None:
+        self.wpa.now += seconds
+        due, self.later = [one for one in self.later if one[0] <= self.wpa.now], [
+            one for one in self.later if one[0] > self.wpa.now]
+        for _, what in due:
+            what()
+
+    def states(self) -> list:
+        return [value[0] for kind, value in self.seen if kind == "state"]
+
+    def errors(self) -> list:
+        return [value[0] for kind, value in self.seen if kind == "error" and value[0]]
+
+
+@pytest.fixture
+def phone(monkeypatch, air) -> _Phone:
+    return _Phone(monkeypatch, air({"Дом": "secret123"}, {}))
+
+
+def test_wifi_from_the_phone(phone):
+    phone.auth.grant()
+    phone.send("Дом", "secret123")
+    assert phone.states() == [ss.AUTHORIZED, ss.PROVISIONING, ss.PROVISIONED] and not phone.errors()
+    assert ("result", ss.build_result(ss.CMD_WIFI, [f"http://10.0.0.3:{ss.HTTP_PORT}/"])) in phone.seen
+    assert phone.done == [ss.JOINED]
+
+
+def test_without_the_button_nothing_changes_and_the_log_tells(phone):
+    phone.send("Дом", "secret123")
+    assert phone.errors() == [ss.ERR_NOT_AUTHORIZED] and not phone.wpa.nets and "без кнопки" in phone.log[-1]
+
+
+def test_mistake_in_the_password_can_be_corrected_at_once(phone):
+    phone.auth.grant()
+    phone.pass_time(170)
+    phone.send("Дом", "wrong-one")
+    assert phone.errors() == [ss.ERR_CONNECT] and phone.states()[-1] == ss.AUTHORIZED
+    phone.pass_time(100)  # от нажатия прошло пять минут, но окно после неудачи — новое
+    phone.send("Дом", "secret123")
+    assert phone.states()[-1] == ss.PROVISIONED and phone.done == [ss.REFUSED, ss.JOINED]
+
+
+def test_every_press_opens_the_window_anew(phone):
+    """Минуты на имя сети и пароль с телефона мало, а второе нажатие раньше оставляло окно открытым навсегда."""
+    phone.auth.grant()
+    phone.pass_time(100)
+    phone.auth.grant()
+    phone.pass_time(100)
+    assert phone.states() == [ss.AUTHORIZED]
+    phone.pass_time(100)
+    assert phone.states() == [ss.AUTHORIZED, ss.AUTH_REQUIRED] and not phone.later
+    phone.auth.grant()
+    assert phone.auth.ok() and phone.states()[-1] == ss.AUTHORIZED
+    phone.pass_time(61)
+    assert not phone.auth.ok() and phone.auth.ok(ss.IMPROV_S)  # страница закрылась, а Improv ещё ждёт

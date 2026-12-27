@@ -8,3 +8,14 @@ assets/hearing/hearing binary
 assets/kws/* binary
 assets/player/player binary
 tests/data/tone.* binary
+# в архив выпуска не идёт: колонка держит его в памяти и качает по домашней сети
+/tests export-ignore
+/tests/** export-ignore
+/docs export-ignore
+/docs/** export-ignore
+/tools export-ignore
+/tools/** export-ignore
+/training export-ignore
+/training/** export-ignore
+/.github export-ignore
+/.github/** export-ignore
