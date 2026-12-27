@@ -85,7 +85,8 @@ class VacuumPage:
             except OSError as exc:
                 return f"Ключ не записался: {exc}."
             self._joined()
-            return f"Готово, «{device.name}» подключён. {self._vacuum.do(Order('status'))}"
+            return (f"Готово, «{device.name}» подключён. {self._vacuum.do(Order('status'))} Колонка сейчас "
+                    "перезапустится, это полминуты.")
         return trouble
 
     def _forget(self) -> str:
