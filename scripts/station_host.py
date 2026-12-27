@@ -1496,6 +1496,19 @@ def remember_answer(stand, asked: str, said: str) -> None:
     stand.engine.log.said(turn, turn, said, delivered=True)
 
 
+def remember_deed(stand, asked: str, tool: str, args: dict, said: str) -> None:
+    """Просьба, которую исполнил код, — в то же окно и тем же следом, что оставил бы тул модели: сделанное и ответ. До
+    27.12 рисунки, которые код узнавал сам, модели были не видны, и «перерисуй» она понимала о том, что рисовали три
+    просьбы назад."""
+    from rob_box_dialog.respond import ActionResult  # noqa: PLC0415
+
+    turn, epoch = f"code-{time.monotonic_ns()}", stand.session.snapshot.epoch
+    stand.engine.log.begin(turn, epoch, asked)
+    stand.engine.log.result(turn, ActionResult(f"{turn}/1", epoch, "", tool, "action.local", "done", None,
+                                               {key: value for key, value in args.items() if value}))
+    stand.engine.log.said(turn, turn, said, delivered=True)
+
+
 def watch_questions(stand) -> None:
     """Замечать, что модель задала человеку вопрос: ``stand.rbx_asked`` после хода.
 
@@ -1692,7 +1705,7 @@ async def sing_now(live: "LiveOut", order: tuple) -> None:
 SEARCH_S = 1.5
 
 
-async def reply_of(live: "LiveOut", work, *args, busy: str = "") -> None:
+async def reply_of(live: "LiveOut", work, *args, busy: str = "") -> str:
     """Дело, которое ждёт сети: кольцо «думаю», ``work`` в своём потоке, его ответ — в динамик. ``busy`` — офлайн-фраза,
     если дело затянулось."""
     live.earcon()
@@ -1705,6 +1718,7 @@ async def reply_of(live: "LiveOut", work, *args, busy: str = "") -> None:
     if said:
         live.speak(said)
     await live.drain()
+    return said
 
 
 async def listening_order(live: "LiveOut", rest: str, lamp_too: bool, bt):
@@ -1755,7 +1769,8 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         await reply_of(live, live.player.do, order, busy="searching" if order.do in ("start", "other") else "")
         return True
     if wish:  # «включи лампу», «нарисуй на лампе кота», следом «а ярче» — модель не нужна
-        await reply_of(live, light.do, wish)
+        said = await reply_of(live, light.do, wish)
+        live.did(rest, station_light.LAMP_TOOL, {"do": wish.do, "what": wish.what}, said)
         return True
     if volume_question(rest):
         live.earcon()
@@ -2466,6 +2481,10 @@ class LiveOut:
         """Ответить на вопрос кодом — вслух и в память разговора."""
         remember_answer(self._stand, asked, said)
         self.speak(said)
+
+    def did(self, asked: str, tool: str, args: dict, said: str) -> None:
+        """Код исполнил просьбу сам и ответил: модель об этом должна знать."""
+        remember_deed(self._stand, asked, tool, args, said)
 
     def say_offline(self, key: str) -> None:
         """Офлайн-фраза по ключу, случайным вариантом: файл есть — звучит сразу, нет — синтезом или тоном."""

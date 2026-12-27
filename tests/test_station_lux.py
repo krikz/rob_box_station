@@ -30,6 +30,55 @@ def _lit(program: str) -> tuple:
     return tuple(int(part) for part in re.search(r"color rgb\((\d+), (\d+), (\d+)\)", program).groups())
 
 
+def _screen(*lit) -> bytes:
+    """Кадр, на котором горят эти столбцы."""
+    return bytes([90 if x in lit else 0 for _y in range(16) for x in range(32) for _rgb in range(3)])
+
+
+@pytest.mark.parametrize("frames, alone", [
+    ([_screen(*range(8, 24))], True), ([_screen(*range(7, 24))], False), ([_screen(0, 31)], True),
+    ([_screen(*range(28, 32), *range(8))], True), ([_screen(*range(0, 8), *range(16, 24))], False),
+    ([_screen(2, 3), _screen(19)], False),  # едет вокруг лампы — его увидят отовсюду
+    ([_screen()], False),
+])
+def test_picture_is_on_one_side_only(frames, alone):
+    assert lux.one_sided(frames) is alone
+
+
+def test_picture_is_put_on_the_other_side_too():
+    ring = """effect "Кольцо"
+sprite dot {
+  bitmap \"\"\"
+  #
+  \"\"\"
+}
+layer glow {
+  use dot
+  scale = 32
+  color rgb(0, 40 * nx, 90)
+  alpha = max(0, 1 - dist(x, y, 16, 8) / 8)
+}
+for k = 0; k < 6; k = k + 2 {
+layer spark {
+  use dot
+  x = 16 + 5 * cos(k + t)
+  y = 8
+}
+}"""
+    both = lux.on_both_sides(ring)
+    assert both.startswith(ring) and both.count("effect") == both.count("sprite dot") == 1
+    assert "layer glow_too {\n  use dot\n  x = 16\n" in both and "x = (16 + 5 * cos(k + t)) + 16" in both
+    assert "dist(((x + 16) % 32), y, 16, 8)" in both and "40 * ((x + 16) % 32 / 32)" in both
+    assert both.count("for k = 0; k < 6; k = k + 2 {") == 2 and both.count("layer spark") == 2
+
+
+@pytest.mark.parametrize("times, fits", [("k < 32; k = k + 1", True), ("k <= 32; k = k + 1", False),
+                                         ("k < 64; k = k + 2", True), ("k > 0; k = k - 1", False)])
+def test_other_side_needs_layers_too(times, fits):
+    source = f'effect "x"\nfor k = 0; {times} {{\nlayer a {{\n  use dot\n}}\n}}'
+    assert bool(lux.on_both_sides(source)) is fits
+
+
 @pytest.mark.parametrize("rgb", [(255, 0, 0), (255, 255, 255), (255, 150, 60), (200, 220, 255), (0, 0, 40), (0, 0, 0)])
 def test_whole_screen_of_one_colour_stays_under_the_limit(rgb):
     lit = _lit(lux.fill(rgb))

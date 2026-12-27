@@ -205,6 +205,10 @@ async def turns():
     sh.remember_answer(stand, "который час", "Сейчас полдень.")  # ответил код
     out["after_code"] = await turn("Игорёк, а в Лондоне?", [ToolCall("c1", "command", {"speech": "Девять утра."})])
     out["after_code"]["shown"] = shown[-3:]
+    sh.remember_deed(stand, "нарисуй ёжика", "lamp", {"do": "draw", "what": "ёжика"}, "Рисую.")  # нарисовал код
+    out["after_deed"] = await turn("Игорёк, а теперь надень на него шляпу и очки", [
+        ToolCall("c1", "lamp", {"do": "draw", "what": "ёжик в шляпе и очках"})])
+    out["after_deed"]["shown"] = shown[1:]
     out["complaint"] = await turn("Игорёк, у тебя сломалась страница, сообщи об этом кому следует", [
         ToolCall("c1", sh.REPORT_TOOL, {"complaint": "сломалась страница", "title": "страница не открывается"}),
         ToolCall("c2", "command", {"speech": "Завёл."})])
@@ -354,6 +358,8 @@ report = {
         <= sh.station_stand.voices().items(),
         "остаток на счёте перед вопросом не спрашивают": assembly._default_balance_checkers(chain) == {},
         "денег нет — это видно из ответа": is_quota_exhausted(ProviderError("402: Insufficient Balance")),
+        "рассуждения модели включаются тем же полем, каким ядро их выключает": set(DeepSeekProvider._ALWAYS_BODY)
+        <= set(sh.station_light.station_deepseek._THOUGHTFUL),
         "«дай подумать» озвучено заранее": sh.station_offline.PHRASES["thinking"] == yaml.safe_load(
             (base / "core/src/rob_box_dialog/rob_box_dialog/phrases/ru.yaml").read_text(encoding="utf-8")
         )["understand.progress"],
@@ -532,6 +538,16 @@ def test_model_knows_what_the_code_has_answered(contract):
     question, answer, now = turn["shown"]
     assert question.endswith("который час") and answer == "Сейчас полдень." and now.endswith("а в Лондоне?")
     assert turn["said"] == ["Девять утра."]
+
+
+def test_model_knows_what_the_code_has_drawn(contract):
+    """27.12: «нарисуй» понял код, а «перерисуй» услышала модель — и перерисовала картинку трёхминутной давности: о том,
+    что на лампе, она не знала. След от кода теперь такой же, как от её собственного тула."""
+    turn = _turn(contract, "after_deed")
+    seen = "\n".join(turn["shown"])
+    assert "нарисуй ёжика" in seen and "Рисую." in seen
+    assert re.search(r'"tool": ?"lamp"', seen) and re.search(r'"what": ?"ёжика"', seen), seen[-1500:]
+    assert turn["said"] == ["draw: ёжик в шляпе и очках"] or turn["said"] == ["effect: ёжик в шляпе и очках"]
 
 
 def test_talk_goes_by_real_time(contract):

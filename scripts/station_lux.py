@@ -9,7 +9,7 @@ import hashlib
 import re
 from functools import lru_cache
 from pathlib import Path
-from typing import Iterator, NamedTuple, Optional, Tuple
+from typing import Iterable, Iterator, NamedTuple, Optional, Tuple
 
 from station_words import alike, stem, words_of
 
@@ -51,6 +51,65 @@ def limited(source: str, share: float) -> str:
     grey, name = round(255 * share), f"igor_limit{source.count('layer igor_limit')}"
     return (source.rstrip() + "\n\n" + _DOT.format(name=name)
             + layer(name, name, f"color rgb({grey}, {grey}, {grey})", "scale = 32", "blend = multiply", "z = 99"))
+
+
+# ------------------------------------------------------------------ с обеих сторон лампы
+
+#: Экран: по кругу 32 столбца, с одной стороны видно половину. Темнее ``_SEEN`` столбец не виден, а тёмных подряд
+#: полкруга — это картинка, которой с другой стороны нет.
+_AROUND, _HALF, _SEEN = 32, 16, 60
+
+
+def one_sided(frames: list) -> bool:
+    """Картинка только на одной стороне: на всех кадрах тёмная одна и та же дуга лампы."""
+    row = 3 * _AROUND
+    lit = [any(sum(frame[at:at + 3]) > _SEEN for frame in frames for at in range(3 * column, len(frame), row))
+           for column in range(_AROUND)]
+    arcs = "".join("#" if column else "." for column in lit * 2).split("#")
+    return any(lit) and max(map(len, arcs)) >= _HALF
+
+
+#: Слой или цикл со слоями и, если это цикл, откуда, докуда и через сколько он идёт.
+_BLOCK = re.compile(r"^[ \t]*(?:layer[ \t]+\w+|for\b[^{\n]*)[ \t]*\{", re.M)
+_TIMES = re.compile(r"\s*for\s+\w+\s*=\s*(-?\d+)\s*;\s*\w+\s*<(=?)\s*(-?\d+)\s*;\s*\w+\s*=\s*\w+\s*\+\s*(\d+)")
+
+
+def on_both_sides(source: str) -> str:
+    """Та же картинка и с другой стороны лампы. Пусто — так не выйдет: слоёв станет слишком много."""
+    copies, layers, end = [], 0, 0
+    for start in _BLOCK.finditer(source):
+        if start.start() < end:  # слой внутри цикла: он уже взят вместе с ним
+            continue
+        depth, end = 1, start.end()
+        while depth and end < len(source):
+            depth += {"{": 1, "}": -1}.get(source[end], 0)
+            end += 1
+        block, count = source[start.start():end], 1
+        if block.lstrip().startswith("for"):
+            times = _TIMES.match(block)
+            if not times:
+                return ""
+            first, last, step = int(times[1]), int(times[3]) + bool(times[2]), int(times[4])
+            count = max(0, -(-(last - first) // step))
+        layers += count * len(re.findall(r"\blayer\b", block))
+        copies.append(_LAYER.sub(_moved, block))
+    return "\n".join([source.rstrip(), "", *copies, ""]) if copies and 2 * layers <= 64 else ""
+
+
+def _moved(layer: re.Match) -> str:
+    """Слой на полкруга дальше. Столбец экрана, от которого считают цвет и прозрачность, — тоже."""
+    lines = []
+    for line in re.sub(r"\blayer(\s+\w+)", r"layer\1_too", layer[0], count=1).splitlines():
+        key = re.match(r"\s*(\w+)", line)
+        if key and key[1] in ("color", "alpha"):
+            line = re.sub(r"\bnx\b", f"((x + {_HALF}) % {_AROUND} / {_AROUND})", re.sub(
+                r"\bx\b", f"((x + {_HALF}) % {_AROUND})", line))
+        elif key and key[1] == "x":
+            line = re.sub(r"=\s*(.*)$", rf"= (\1) + {_HALF}", line)
+        elif key and key[1] == "use" and not re.search(r"^\s*x\s*=", layer[0], re.M):
+            line += f"\n  x = {_HALF}"
+        lines.append(line)
+    return "\n".join(lines)
 
 
 # ------------------------------------------------------------------ надпись
@@ -494,9 +553,9 @@ def painter(folder: Path) -> str:
     return "\n\n".join([(folder / "painter.txt").read_text(encoding="utf-8").strip(), *samples])
 
 
-def order_for(what: str) -> str:
-    """Просьба художнику."""
-    return f"Нарисуй: {what}."
+def order_for(what: str, added: Iterable[str] = ()) -> str:
+    """Просьба художнику; ``added`` — чем её потом уточняли."""
+    return f"Нарисуй: {what}." + "".join(f" Человек уточнил: {more}." for more in added)
 
 
 def code_of(answer: str) -> str:

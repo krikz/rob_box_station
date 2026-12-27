@@ -12,17 +12,25 @@ from pathlib import Path
 from typing import Optional, Union
 
 import station_lux as lux
-from station_stage import (AIRY, LIGHTS, PACE, PLACES, ROUND, SHOWS, SKY, TALL, WEATHER, WIDE, Actor, Stage, big_sun,
-                           heaven, sky)
+from station_stage import (AIRY, AROUND, LAYERS, LIGHTS, PACE, PLACES, ROUND, SHOWS, SKY, TALL, WEATHER, WIDE, Actor,
+                           Stage, big_sun, heaven, sky)
 
 #: Что герой делает, что от него исходит и где второй — слова листа, которые понимает код.
-DOES = ("stand walk run ride swim fly jump flip dance sleep shake spin swing pulse fall rise eat").split()
-GIVES = ("fire water fountain lava smoke steam exhaust sparks magic hearts notes tears zzz bubbles light").split()
+DOES = ("stand walk run ride swim fly jump flip dance sleep shake spin swing pulse fall rise eat throw grow").split()
+GIVES = ("fire shot sound water fountain lava smoke steam exhaust sparks magic hearts notes tears zzz bubbles light"
+         ).split()
 WHERE = ("ahead behind above below on").split()
 #: Во сколько раз быстрее обычного всё движется.
 SPEEDS = {"slow": 0.5, "fast": 1.8}
 #: Летит вперёд — герой отступает к краю; поднимается — ему нужно место сверху.
-_FORWARD, _UPWARD = ("fire", "water", "magic"), ("fountain", "lava", "smoke", "steam", "notes", "hearts", "zzz")
+_FORWARD = ("fire", "shot", "sound", "water", "magic")
+_UPWARD = ("fountain", "lava", "smoke", "steam", "notes", "hearts", "zzz")
+#: Хоровод: танцуют несколько — и вместе идут по кругу.
+_RING_DANCE = 1.5
+#: Как часто стреляет: доля пути снаряда. На первых долях — вспышка.
+_SHOT = "fract(t * 0.5)"
+#: Превращение: сколько секунд каждый на сцене, какую долю их он растёт и сколько их бывает.
+_TURN_S, _GROWS, _TURNS_MOST = 3.2, 0.36, 5
 #: Ряд, с которого начинается надпись, и сколько в ней букв.
 _WORDS_TOP, _WORDS_MAX = 11, 24
 
@@ -42,9 +50,39 @@ def order_for(what: str, before: Optional[dict] = None) -> str:
     sheet = before.get("sheet")
     if not sheet:  # из комплекта или из самой лампы: известно только имя
         return f"Сейчас на лампе готовая картинка «{before['name']}», листа у неё нет.\n\nНовая просьба. {order}"
-    now = json.dumps({key: value for key, value in sheet.items() if key != "art"}, ensure_ascii=False)
+    now = json.dumps(_plain(sheet), ensure_ascii=False)
     art = " Героя ты рисовал сам, его art сохранён: пришли новый, только если правишь сам рисунок." * ("art" in sheet)
     return f"Сейчас на лампе твоя сценка по просьбе «{before.get('asked', '')}»:\n{now}{art}\n\nНовая просьба. {order}"
+
+
+def again_for(before: dict) -> str:
+    """Просьба нарисовать то же, но лучше: «ерунда получилась, перерисуй». Прошлые листы — перед глазами, чтобы не
+    повторить ни один: 27.12 человек сказал «перерисуй» пять раз и пять раз увидел почти ту же картинку."""
+    order = lux.order_for(before.get("asked") or before["name"], before.get("added", ()))
+    sheets = "\n".join(json.dumps(_plain(sheet), ensure_ascii=False) for sheet in tried(before))
+    drawn = " Героя ты рисовал сам в art, и вышел он неузнаваемым." * any("art" in sheet for sheet in tried(before))
+    return (f"{order}\n\nТы это уже рисовал, и человеку не понравилось"
+            + (f".{drawn} Твои прошлые листы:\n{sheets}" if sheets else f": на лампе было «{before['name']}»."))
+
+
+def tried(before: dict) -> list:
+    """Листы этой же просьбы, от первого к последнему: тот, что на лампе, — последний."""
+    return [sheet for sheet in (*before.get("tried", ()), before.get("sheet")) if sheet]
+
+
+def _plain(sheet: dict) -> dict:
+    """Лист без своего рисунка: двести точек модели уже ничего не скажут."""
+    return {key: value for key, value in sheet.items() if key != "art"}
+
+
+def fresh(sheet: dict, before: dict) -> dict:
+    """Лист, какого ещё не было. Имя не в счёт: на лампе его не видно. Узор же рисуют заново и по тому же листу."""
+    def seen(one: dict) -> dict:
+        return {key: value for key, value in one.items() if key != "name"}
+
+    if not sheet.get("lux") and seen(sheet) in map(seen, tried(before)):
+        raise SheetError("Такой лист уже был, и он не понравился. Придумай другой.")
+    return sheet
 
 
 def read(answer: str) -> dict:
@@ -82,6 +120,16 @@ def _found(book: Path, who: str) -> Optional[lux.Figure]:
     """Фигурка по имени: «пожарная машина» или ``fire_engine``."""
     slug = re.sub(r"[^a-z0-9]+", "_", who.lower()).strip("_")
     return (lux.figure_by_slug(book, slug) if slug else None) or lux.figure_called(book, who)
+
+
+def _chain(book: Path, said) -> list:
+    """В кого герой превращается по очереди: имена списком или через запятую."""
+    names = said if isinstance(said, list) else re.split(r"[,→]", str(said or ""))
+    turns = [(name, _found(book, name)) for name in (str(name).strip() for name in names) if name]
+    lost = [name for name, figure in turns if figure is None]
+    if lost:
+        raise SheetError(f"Фигурки «{lost[0]}» нет. Назови в then другую или убери её.")
+    return [figure for _, figure in turns][:_TURNS_MOST - 1]
 
 
 def _drawn(art: dict) -> lux.Drawing:
@@ -126,13 +174,16 @@ def compose(sheet: dict, book: Path) -> str:
     hero = _drawn(art) if isinstance(art, dict) and art.get("rows") else _found(book, who) if who else None
     if who and hero is None:
         raise SheetError(f"Фигурки «{who}» нет. Назови похожую из списка или нарисуй сам в art.")
-    other = _found(book, second) if second and hero else None
-    if second and hero and other is None:
+    turns = _chain(book, sheet.get("then")) if hero else []
+    other = _found(book, second) if second and hero and not turns else None
+    if second and hero and not (other or turns):
         raise SheetError(f"Фигурки «{second}» нет. Назови другую или убери second.")
 
     right = str(sheet.get("look") or "").lower() == "right"
     if does == "flip":
         place = "slope"
+    if place == "garden" and (turns or does == "grow"):  # среди чужих цветов свой не разглядеть
+        place = "field"
     if place != "clouds" or light:
         sky(stage, light)
     ground = PLACES[place](stage, PACE.get(does, 0) if hero else 0, right, light) if place else TALL
@@ -140,13 +191,18 @@ def compose(sheet: dict, book: Path) -> str:
         _ramps(stage, right)
     view = not hero and (light == "sunset" or place == "sea" and light)
     above = _word(sheet, "sky", SKY)
+    if other and above and other.slug == SKY[above]:  # единорог уже едет по радуге — второй в небе не нужно
+        above = ""
     heaven(stage, "" if view and above == "sun" else above, right)
     if view:
         big_sun(stage, light, 0 if place in ("mountains", "slope", "city") else 4 if light == "sunset" else 1)
     if weather:
         WEATHER[weather](stage)
     _write(stage, words)
-    if hero:  # последним: искрам и дыму достаются слои, которые остались
+    if turns or does == "grow":
+        floor = min(ground, _WORDS_TOP - 1) if words else ground
+        _turns(stage, [hero, *turns], (does, right, floor, place in AIRY, _word(sheet, "paint", lux.PAINTS)))
+    elif hero:  # последним: искрам и дыму достаются слои, которые остались
         _heroes(stage, sheet, hero, other, (does or "stand", right, ground, place, bool(words), 4 * bool(above)))
     return stage.program(name)
 
@@ -158,9 +214,16 @@ def _heroes(stage: Stage, sheet: dict, hero: Union[lux.Figure, lux.Drawing], oth
     paint, second_paint = (_word(sheet, key, lux.PAINTS) for key in ("paint", "second_paint"))
     gives = _word(sheet, "gives", GIVES) or ("zzz" if does == "sleep" else "")
     where, airy = _word(sheet, "where", WHERE) or "ahead", place in AIRY
+    if does == "eat" and other:  # еда — перед самым ртом и маленькая: 27.12 петух клевал зёрнышко, стоя на колосе
+        where, other = "ahead", other._replace(sizes=other.sizes[:1])
     floor = min(ground, _WORDS_TOP - 1) if words else TALL if airy else ground  # надпись занимает низ
     count = sheet.get("count")
-    if isinstance(count, int) and 2 <= count <= 5 and not other:
+    crowd = isinstance(count, int) and 2 <= count <= 5 and not other
+    speed = AROUND.get(does, _RING_DANCE if crowd and does == "dance" else 0)
+    if other and where in _STACKED and does in ("walk", "run") and not other.small.alive:
+        speed = 0  # по крыше ходят, а не разъезжают вместе с домом
+    stage.going = f" {'+' if right else '-'} t * {speed:g}" if speed else ""
+    if crowd:
         _crowd(stage, hero, count, (does, right, floor, paint, airy, roof))
         return
     drawing = mate = None
@@ -171,7 +234,7 @@ def _heroes(stage: Stage, sheet: dict, hero: Union[lux.Figure, lux.Drawing], oth
     flag = isinstance(hero, lux.Figure) and hero.slug.startswith("flag_")
     actor = Actor("flag" if flag else "hero", drawing or hero, paint, right)
     left, top = (WIDE - actor.width) / 2, floor - actor.height
-    if airy and (other or gives not in _UPWARD):
+    if airy and (other or gives not in (*_UPWARD, "shot")):  # снаряд рвётся сверху
         top = max(top / 2, min(roof, top))
     if gives in _FORWARD and not other:
         left = 0 if right else WIDE - actor.width
@@ -179,7 +242,9 @@ def _heroes(stage: Stage, sheet: dict, hero: Union[lux.Figure, lux.Drawing], oth
     if mate:
         actor, prop = _pair(actor, Actor("second", mate, second_paint, right), where, floor)
         _second(stage, prop, does, where, actor)
-    height_now = _play(stage, actor, "run" if does == "eat" else does)
+    if mate and does == "fall" and where == "below":  # яблоко падает на голову, а не сквозь неё
+        does = f"onto {prop.top - actor.height + 2:g}"
+    height_now = _play(stage, actor, "run" if does in ("eat", "throw") else does)
     if gives:
         _gives(stage, gives, actor, height_now)
 
@@ -188,10 +253,10 @@ def _room(does: str, gives: str, place: bool, tight: bool) -> int:
     """Во сколько рядов герой: один и на чёрном — во всю лампу, а чем больше вокруг дела, тем он меньше. ``tight`` —
     место нужно надписи или луне."""
     if tight or gives in _FORWARD:
-        return 9
+        return 9 if tight or place or gives == "shot" else 11
     if gives in _UPWARD or does in ("jump", "flip", "fall", "rise"):
         return 9 if place else 11
-    return 11 if place or does in PACE else 14
+    return 11 if place or does in AROUND else 14
 
 
 #: Второй под героем, на нём или над ним.
@@ -218,8 +283,13 @@ def _together(hero: Union[lux.Figure, lux.Drawing], other: lux.Figure, where: st
         (left, high), (right, low) = size(one), size(two)
         return left * high + right * low + min(left * high, right * low)  # мелочи не разглядеть, пусть растут оба
 
-    return min(((one, two) for one in ones for two in other.sizes),
-               key=lambda pair: (extra(*pair), -amount(*pair)))
+    one, two = min(((one, two) for one in ones for two in other.sizes),
+                   key=lambda pair: (extra(*pair), -amount(*pair)))
+    if extra(one, two) > 2 and where != "on" and isinstance(hero, lux.Drawing):  # свой рисунок не уменьшить
+        width, height = size(two)
+        fits = f"не выше {floor - height - 1} рядов" if where in _STACKED else f"не шире {wide - width} точек"
+        raise SheetError(f"Рисунок в art не оставил места для second. Нарисуй {fits} или убери second.")
+    return one, two
 
 
 def _pair(actor: Actor, prop: Actor, where: str, floor: int) -> tuple:
@@ -235,11 +305,17 @@ def _pair(actor: Actor, prop: Actor, where: str, floor: int) -> tuple:
 
 
 def _second(stage: Stage, prop: Actor, does: str, where: str, actor: Actor) -> None:
-    """Второй на своём месте. Того, кого едят, тянет к герою, и у самого рта он пропадает."""
+    """Второй на своём месте. Того, кого едят, тянет к герою, и у самого рта он пропадает; брошенный улетает дугой."""
+    ahead, back = ("+", "-") if actor.right else ("-", "+")
     if does == "eat":
-        way = f"{prop.left:g} {'-' if actor.right else '+'} {abs(prop.middle - actor.front):g} * fract(t * 0.4)"
+        way = f"{prop.left:g} {back} {abs(prop.middle - actor.front):g} * fract(t * 0.4)"
         stage.twice(stage.cast(prop), way, f"y = {prop.top:g} + sin(t * 4)", "visible = step(fract(t * 0.4), 0.85)",
                     "z = 5", *_look(prop, "stand"))
+        return
+    if does == "throw":
+        flown = "max(0, fract(t * 0.5) * 1.5 - 0.5)"
+        arc = f"y = {prop.top:g} - {4 * prop.top + 6:g} * {flown} * (1 - {flown})"
+        stage.twice(stage.cast(prop), f"{prop.left:g} {ahead} 16 * {flown}", arc, "z = 5", *_look(prop, "stand"))
         return
     if prop.alive and where not in _STACKED:  # вдвоём идут, танцуют и плывут
         move = {"dance": "jump"}.get(does, does if does in ("walk", "run", "jump", "swim", "fly") else "stand")
@@ -255,14 +331,41 @@ def _crowd(stage: Stage, hero: Union[lux.Figure, lux.Drawing], count: int, how: 
     """Несколько одинаковых — по кругу, каждый в свой такт."""
     does, right, floor, paint, airy, roof = how
     every, tall = ROUND / count, 12 if count < 3 and not roof else 10
+    if isinstance(hero, lux.Drawing) and len(hero.rows[0]) > every:
+        raise SheetError(f"Для count {count} рисунок в art не шире {int(every)} точек, а у тебя {len(hero.rows[0])}: "
+                         "они налезут друг на друга. Нарисуй такого же, но мелкого.")
     drawing = lux.fitting(hero, int(every) + 1, tall) if isinstance(hero, lux.Figure) else hero
     actor = Actor("hero", drawing, paint, right)
     top = floor - actor.height
     top = max(top // 2, min(roof, top)) if airy else top
     x, y, more = _moves(does, actor._replace(top=top, left=round((every - actor.width) / 2)))
     late = re.sub(r"\bt \*", "(t + k * 0.6) *", y)
-    stage.layer(stage.cast(actor), f"x = k * {every:g} + {x}", f"y = {late}", "z = 4", *_look(actor, does), *more,
-                times=count)
+    stage.layer(stage.cast(actor), f"x = k * {every:g} + {x}{stage.going}", f"y = {late}", "z = 4", *_look(actor, does),
+                *more, times=count)
+
+
+def _turns(stage: Stage, heroes: list, how: tuple) -> None:
+    """Герой растёт и превращается: семечко — росток — дерево — и снова семечко. Каждый появляется мелким и вырастает,
+    а рождается он в искрах."""
+    does, right, floor, airy, paint = how
+    number, does = len(heroes), "" if does == "grow" else does
+    now = f"fract(t * {1 / (_TURN_S * number + (number == 1)):.4f})"
+    for place, hero in enumerate(heroes):  # семечко меньше ростка, росток меньше дерева
+        high = (floor - 1) * (0.55 + 0.45 * place / (number - 1) if number > 1 else 1)
+        sizes = [hero] if isinstance(hero, lux.Drawing) else [
+            drawing for drawing in hero.sizes if len(drawing.rows) <= high and len(drawing.rows[0]) <= 14][-3:]
+        sizes = sizes or hero.sizes[:1]
+        for step, drawing in enumerate(sizes):
+            born, gone = place + step * _GROWS / 2, place + ((step + 1) * _GROWS / 2 if drawing != sizes[-1] else 1)
+            actor = Actor(f"turn{place}_{step}", drawing, "" if place else paint, right)
+            top = floor - actor.height
+            actor = actor._replace(left=int((WIDE - actor.width) / 2), top=top // 2 if airy else top)
+            x, y, more = _moves(does or "stand", actor)
+            stage.twice(stage.cast(actor), x, f"y = {y}", "z = 4", *_look(actor, does), *more,
+                        f"visible = step({born / number:.4f}, {now}) * step({now}, {gone / number - 0.0002:.4f})")
+    if number > 1:
+        _burst(stage, 9, "7.5", floor / 2, (8, 7), f"clamp(3 * fract({now} * {number}), 0, 1)",
+               "color hsv(30 + k * 8, 0.8, 1)", "alpha = 1 - {p}")
 
 
 def _ramps(stage: Stage, right: bool) -> None:
@@ -294,6 +397,9 @@ def _moves(does: str, actor: Actor) -> tuple:
     """Как движется тот, кто что-то делает: выражения для x (от левого края сценки) и y и прочие строки слоя."""
     left, top = f"{actor.left:g}", f"{actor.top:g}"
     path = 2 * actor.height + TALL
+    if does.startswith("onto "):  # упал и полежал: ниже этого ряда не проваливается
+        low = float(does[5:])
+        return left, f"min({low:g}, fmod(t * 7, {low + actor.height + 8:g}) - {actor.height})", []
     high = min(4, max(2, actor.top + 1))
     moves = {
         "walk": (left, f"{top} - abs(sin(t * 5))"),
@@ -355,11 +461,43 @@ def _play(stage: Stage, actor: Actor, does: str) -> str:
 # ------------------------------------------------------------------ что от героя исходит
 
 
+def _burst(stage: Stage, sparks: int, left: str, top: float, wide: tuple, when: str, *look: str) -> None:
+    """Искры разлетаются во все стороны, с обеих сторон лампы: ``when`` — доля их пути. Не осталось слоёв — без них."""
+    sparks = min(sparks, (LAYERS - stage.count) // 2)
+    if sparks < 4:
+        return
+    turn = f"(k * {6.2832 / sparks:.4f})"
+    stage.layer("dot", f"x = floor(k / {sparks}) * 16 + {left} + {wide[0]} * sqrt({when}) * cos{turn}",
+                f"y = {top:g} + {wide[1]} * sqrt({when}) * sin{turn}", *(line.replace("{p}", when) for line in look),
+                f"visible = step(0.01, {when}) * step({when}, 0.99)", "smooth = 1", "z = 7", times=2 * sparks)
+
+
+def _shot(stage: Stage, actor: Actor, y: str, ahead: str) -> None:
+    """Выстрел: вспышка у дула, снаряд с хвостом уходит вверх и рвётся над тем, кто впереди."""
+    muzzle = f"{y} + {actor.height * 0.3:.1f}"
+    flown, boom = f"clamp({_SHOT} * 2.6 - (k % 4) * 0.06, 0, 1)", f"clamp({_SHOT} * 2.6 - 1, 0, 1)"
+    stage.sprites["flash"] = lux.sprite("flash", ".#.", "###", ".#.")
+    stage.twice("flash", f"{actor.front + (1 if actor.right else -3):g}", f"y = {muzzle} - 1",
+                "color rgb(255, 190, 40)", f"visible = step({_SHOT}, 0.07)", "z = 7")
+    stage.layer("dot", f"x = floor(k / 4) * 16 + {ahead} 9 * {flown}{stage.going}", f"y = mix({muzzle}, 3, {flown})",
+                "color rgb(255, 170 - 40 * (k % 4), 30)", "alpha = 1 - 0.22 * (k % 4)",
+                f"visible = step(0.02, {flown}) * step({flown}, 0.99)", "z = 6", times=8)
+    _burst(stage, 10, f"{ahead} 9{stage.going}", 3, (5, 4), boom, "color hsv(50 - 46 * {p}, 1, 1)", "alpha = 1.2 - {p}")
+
+
 def _gives(stage: Stage, what: str, actor: Actor, y: str) -> None:
     middle, mouth = f"{actor.middle - 0.5:g}", f"{y} + {actor.height * 0.4:.1f}"
     ahead, behind = (f"{actor.front:g} +", f"{actor.left + 1:g} -") if actor.right else (
         f"{actor.front:g} -", f"{actor.left + actor.width - 2:g} +")
-    if what == "fire":
+    if what == "shot":
+        _shot(stage, actor, y, ahead)
+    elif what == "sound":  # дуги от самого рта: рычит, лает, гудит
+        arcs = max(1, min(3, (LAYERS - stage.count) // 8))
+        far = f"(1 + 8 * fract(t * 0.9 + floor(k % {4 * arcs} / 4) / {arcs}))"
+        stage.layer("dot", f"x = floor(k / {4 * arcs}) * 16 + {ahead} {far} * cos((k % 4 - 1.5) * 0.45){stage.going}",
+                    f"y = {mouth} + {far} * sin((k % 4 - 1.5) * 0.45)", f"color hsv(50 - 4 * {far}, 0.8, 1)",
+                    f"alpha = 1.15 - {far} / 9", "smooth = 1", "z = 6", times=8 * arcs)
+    elif what == "fire":
         stage.motes(12, f"{ahead} 8 * {{p}}", f"{mouth} + 4 * {{p}} * sin({{n}} * 2.4)",
                     "color hsv(48 - 44 * {p}, 1, 1)", "alpha = 1.2 - {p}", "smooth = 1", "blend = add",
                     "visible = step(0.35, fract(t * 0.3))", "z = 6", speed=1.1)
@@ -402,8 +540,8 @@ def _gives(stage: Stage, what: str, actor: Actor, y: str) -> None:
     elif what == "bubbles":
         stage.motes(6, f"{actor.front:g} + 1.2 * sin({{p}} * 9 + {{n}})", f"{mouth} - 10 * {{p}}",
                     "color rgb(110, 180, 220)", "alpha = 1 - 0.6 * {p}", "smooth = 1", "z = 6", speed=0.4)
-    elif what == "light":
-        middle_y = actor.top + actor.height / 2
-        stage.field(f"rgb({lux.shine(actor.drawing, actor.paint)})", " + ".join(
-            f"0.6 * max(0, 1 - dist(x, y, {actor.middle - 0.5 + side:g}, {middle_y:g}) / 9)" for side in (0, WIDE))
-            + " + 0.05 * sin(t * 2)", -9)
+    elif what == "light":  # от героя до ближайшей из двух сторон — не дальше восьми точек
+        aside = f"abs((x + 40 - ({actor.middle - 0.5:g}{stage.going}) % 16) % 16 - 8)"
+        far = f"dist({aside}, y, 0, {actor.top + actor.height / 2:g})"
+        stage.field(f"rgb({lux.shine(actor.drawing, actor.paint)})",
+                    f"0.6 * max(0, 1 - {far} / 9) + 0.05 * sin(t * 2)", -9)

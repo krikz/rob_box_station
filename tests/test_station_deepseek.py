@@ -15,13 +15,14 @@ class _Provider:
     """Модель ядра."""
 
     made: list = []
+    _ALWAYS_BODY = {"thinking": {"type": "disabled"}}
 
     def __init__(self, api_key: str, timeout: float) -> None:
         self.asked, self.closed = [], False
         _Provider.made.append(self)
 
     async def complete(self, messages, settings):
-        self.asked = [message.content for message in messages]
+        self.asked, self.settings = [message.content for message in messages], settings
         if self.asked[-1] == "сбой":
             raise ConnectionError("нет сети")
         return SimpleNamespace(content="ответ")
@@ -55,6 +56,15 @@ def test_connection_is_closed_after_a_failure():
     with pytest.raises(ConnectionError):
         station_deepseek.asker("правила", timeout=1, temperature=0, max_tokens=9)("сбой")
     assert _Provider.made[0].closed
+
+
+def test_thinks_only_when_asked_to():
+    """Ядро рассуждения выключает в каждом запросе, а картине они нужны; разговор при этом не должен задуматься тоже."""
+    station_deepseek.asker("правила", timeout=1, max_tokens=9, thinking=True)("вопрос")
+    station_deepseek.asker("правила", timeout=1, temperature=0.7, max_tokens=9)("вопрос")
+    thoughtful, quick = _Provider.made
+    assert thoughtful._ALWAYS_BODY["thinking"] == {"type": "enabled"} and thoughtful.settings.temperature is None
+    assert quick._ALWAYS_BODY["thinking"] == {"type": "disabled"} and quick.settings.temperature == 0.7
 
 
 def test_no_key_nobody_to_ask(monkeypatch):
