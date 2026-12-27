@@ -177,6 +177,81 @@ def test_bad_release_core_leaves_current_core_intact(tmp_path, monkeypatch, arch
     assert (tmp_path / "core/old-only").is_file()
 
 
+def _release_with_core(tmp_path, monkeypatch, pin="v0.7.8", offline=False):
+    """Выпуск v0.2.4, которому нужно ядро ``pin``: сам архив, а ядро — как у :func:`_core_upgrade`."""
+    up, env, requests = _core_upgrade(tmp_path, monkeypatch)
+    (tmp_path / "core_ref.txt").write_text("v0.7.2\n", encoding="utf-8")
+    (tmp_path / "station_host.py").write_text("old", encoding="utf-8")
+    files = _tarball({"scripts/station_host.py": b"new", "scripts/core_ref.txt": f"{pin}\n".encode()})
+    core = su._get
+
+    def get(url, token, accept=""):
+        if url.endswith("/tarball/v0.2.4"):
+            return files
+        if offline:
+            raise urllib.error.URLError("[Errno -3] Temporary failure in name resolution")
+        return core(url.replace("tags/v0.2.4", "tags/v0.2.3"), token, accept)
+
+    monkeypatch.setattr(su, "_get", get)
+    monkeypatch.setattr(su, "OK_MARK", tmp_path / "ok")
+    return up, requests
+
+
+def test_core_comes_with_the_release_and_restart_needs_no_network(tmp_path, monkeypatch):
+    """27.12: файлы выпуска легли, а ядро старту скачать не дала сеть — и сторож откатил бы удачное обновление."""
+    up, requests = _release_with_core(tmp_path, monkeypatch)
+    assert up.install("v0.2.4").startswith("Обновляюсь")
+    assert (tmp_path / "core/SOURCE").read_text(encoding="utf-8") == "ref v0.7.2\n"  # пока жив старый хост — старое
+    monkeypatch.setattr(su, "_get", lambda *_: pytest.fail("на старте сеть не нужна"))
+    assert up.sync_core() and (tmp_path / "core/SOURCE").read_text(encoding="utf-8") == "ref v0.7.8\n"
+    assert not (tmp_path / "core.next").exists() and (tmp_path / "core/scripts/dialogue/.env").is_file()
+
+
+def test_no_core_no_update(tmp_path, monkeypatch):
+    up, _ = _release_with_core(tmp_path, monkeypatch, offline=True)
+    assert su.install_phrase(up.install("v0.2.4")) == "Не смог скачать обновление, попробуй позже."
+    assert (tmp_path / "station_host.py").read_text(encoding="utf-8") == "old" and up.current() == "v0.2.3"
+    assert not (tmp_path / "core.next").exists()
+
+
+def test_core_that_is_here_is_not_downloaded_again(tmp_path, monkeypatch):
+    up, requests = _release_with_core(tmp_path, monkeypatch, pin="v0.7.2")
+    assert up.install("v0.2.4").startswith("Обновляюсь") and requests == []
+
+
+@pytest.mark.parametrize("failures, answer", [(2, b"[]"), (su.TRIES, None)])
+def test_network_that_blinks_is_tried_again(monkeypatch, failures, answer):
+    """Имя гитхаба на колонке нашлось с третьего раза, а «обновись» сдавалось на первом."""
+    left, naps = [urllib.error.URLError("[Errno -3]")] * failures, []
+
+    def fetch(_url, _headers):
+        if left:
+            raise left.pop()
+        return b"[]"
+
+    monkeypatch.setattr(su, "_fetch", fetch)
+    monkeypatch.setattr(su, "sleep", naps.append)
+    if answer:
+        assert su._read("https://api.github.com/x", {}) == answer and naps == [su.AGAIN_S] * 2
+    else:
+        with pytest.raises(urllib.error.URLError):
+            su._read("https://api.github.com/x", {})
+        assert len(naps) == su.TRIES - 1
+
+
+def test_refusal_is_not_tried_again(monkeypatch):
+    calls = []
+
+    def fetch(url, _headers):
+        calls.append(url)
+        raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+
+    monkeypatch.setattr(su, "_fetch", fetch)
+    with pytest.raises(urllib.error.HTTPError):
+        su._read("https://api.github.com/x", {})
+    assert len(calls) == 1
+
+
 def test_core_rollback_restores_previous_tree_without_network(tmp_path, monkeypatch):
     up, env, requests = _core_upgrade(tmp_path, monkeypatch)
     up.sync_core()
