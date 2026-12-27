@@ -655,6 +655,22 @@ def test_lamp_was_unplugged_while_the_model_was_drawing(home):
     assert len(home.told) == 1 and home.told[0] in PHRASES["lamp_lost"]
 
 
+def test_ready_drawing_survives_a_moment_without_the_network(home):
+    """27.12, живая колонка: связь с лампой пропала ровно тогда, когда дерево было готово."""
+    def blink() -> str:
+        home.lamp.there = False
+        return GIRAFFE
+
+    def back(seconds: float) -> None:
+        home.clock.go(seconds)
+        home.lamp.there = home.lamp.there or seconds == station_light.SHOW_AGAIN_S[0]
+
+    home.restarted(pause=back)
+    home.answers = [blink]
+    home.do("draw", "как жираф ест листья")
+    assert "sprite hero " in home.lamp.source and _shown(home.told[0], "Жираф ест листья") and len(home.told) == 1
+
+
 def test_no_model_no_new_drawings(home):
     home.restarted(model=None, painter=None)
     assert "нужен ключ DeepSeek" in home.do("draw", "как жираф ест листья")
@@ -767,6 +783,26 @@ def test_disliked_drawing_is_drawn_anew(home):
     home.say("не то, нарисуй ещё раз")
     assert '"does": "eat"' in home.questions[3] and '"does": "walk"' in home.questions[3]
     assert "скажи, что поправить" in home.told[2]
+
+
+def test_redraw_is_about_the_drawing_even_later(home):
+    """27.12, живая колонка: «перерисуй, не то получилось» прозвучало через две с половиной минуты — и ушло к модели."""
+    home.answers = [GIRAFFE, WALKS]
+    home.say("нарисуй на лампе жирафа")
+    home.clock.go(station_light.NEAR_S + 30)
+    assert home.light.asked("ерунда получилась") is None  # а это уже может быть о чём угодно
+    assert home.say("перерисуй, не то получилось")[0][0] == "draw" and "не понравилось" in home.questions[1]
+
+
+@pytest.mark.parametrize("heard", ["не то получилось", "пусть он идёт"])
+def test_model_does_not_retell_a_correction(home, heard):
+    """Тот же случай дальше: модель позвала лампу словами «жираф ест листья на поле» — и вышла та же картинка."""
+    home.answers = [GIRAFFE, WALKS]
+    home.say("нарисуй на лампе жирафа")
+    home.clock.go(station_light.NEAR_S + 30)
+    assert home.light.asked(heard) is None
+    home.light.answer(station_light.Order("effect", "жираф ест листья на поле"))
+    assert "жираф ест листья на поле" not in home.questions[1] and '"does": "eat"' in home.questions[1]
 
 
 def test_corrections_are_remembered_when_drawn_anew(home):

@@ -266,6 +266,11 @@ def complains(text: str) -> bool:
     return rest != line and all(map(_BESIDE.fullmatch, rest.split()))
 
 
+def redraws(text: str) -> bool:
+    """Жалоба, в которой сказано «рисуй»: «перерисуй», «нарисуй нормально». Она о рисунке, когда бы ни прозвучала."""
+    return complains(text) and "рису" in text.lower()
+
+
 #: «Раз, два, три, ёлочка, гори!»
 _TREE = re.compile(r"\W*(?:(?:раз|два|три|ну|ка|а|наша)\W+)*[её]л(?:очк|к)а\W+(?:гори|зажгись|зажигайся|светись)\W*",
                    re.I)
