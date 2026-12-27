@@ -60,10 +60,8 @@ TIMEZONES = {"MSK-3": "Москва (UTC+3)", "EET-2": "Калининград (
              "IRKT-8": "Иркутск (UTC+8)", "YAKT-9": "Якутск (UTC+9)", "VLAT-10": "Владивосток (UTC+10)",
              "MAGT-11": "Магадан (UTC+11)", "PETT-12": "Камчатка (UTC+12)",
              "CET-1CEST,M3.5.0,M10.5.0/3": "Белград, Берлин (UTC+1, летом +2)", "UTC0": "по Гринвичу (UTC+0)"}
-#: Голоса MiniMax для выбора на странице (id → как назвать); пусто — голос по умолчанию.
-VOICES = {"": "по умолчанию", "Russian_ReliableMan": "Надёжный мужчина", "Russian_BrightHeroine": "Яркая героиня",
-          "Russian_AttractiveGuy": "Обаятельный парень", "Russian_AmbitiousWoman": "Целеустремлённая женщина",
-          "English_Jovialman": "Весельчак"}  # голос Саши у робота: каталог MiniMax английский, русский читает
+#: Голоса для выбора на странице (id → имя). Остальные даёт ядро (``station_stand.voices``): имена те же, что вслух.
+VOICES = {"": "по умолчанию"}
 #: Вейк-слово — буквы, цифры, дефис и пробел. Скобка или кавычка (опечатка в поле) — слово, которого STT никогда не
 #: выдаст; до 07.12 оно ещё и ломало профиль ядра на следующем старте.
 _WAKE_WORD_RE = re.compile(r"[\w\- ]+")
@@ -192,7 +190,7 @@ def load_settings(path: Path) -> Dict[str, str]:
         return {}
 
 
-def check_settings(form: Dict[str, str]) -> Dict[str, str]:
+def check_settings(form: Dict[str, str], voices: Dict[str, str] = VOICES) -> Dict[str, str]:
     """Поля формы → настройки (``RBX_*``); неверное значение — ``ValueError`` с понятной причиной."""
     out: Dict[str, str] = {}
     wake = [w.strip().lower() for w in form.get("wake", "").split(",") if w.strip()]
@@ -208,7 +206,7 @@ def check_settings(form: Dict[str, str]) -> Dict[str, str]:
             raise ValueError(f"{key}: число {lo}–{hi}")
         out[name] = value
     voice = form.get("voice", "")
-    if voice not in VOICES:
+    if voice not in voices:
         raise ValueError("голос: нет в списке")
     out["RBX_VOICE"] = out["RBX_USUAL_VOICE"] = voice  # к нему и вернут словами «обычный голос»
     style = form.get("ring", "color") or "color"
@@ -393,12 +391,13 @@ def render_alarms(alarms) -> str:
 
 
 def render_page(settings: Dict[str, str], env: Dict[str, str], note: str = "", prompts: Optional[Prompts] = None,
-                wifi: Optional[Dict[str, object]] = None, alarms=None, memory=None) -> str:
+                wifi: Optional[Dict[str, object]] = None, alarms=None, memory=None,
+                voices: Dict[str, str] = VOICES) -> str:
     def field(label: str, name: str, value: str, kind: str = "text") -> str:
         return f'<label>{label}<input name="{name}" type="{kind}" value="{html.escape(value)}"></label>'
 
-    voices = "".join(f'<option value="{html.escape(k)}"{" selected" if k == settings.get("RBX_VOICE", "") else ""}>'
-                     f"{html.escape(v)}</option>" for k, v in VOICES.items())
+    named = "".join(f'<option value="{html.escape(k)}"{" selected" if k == settings.get("RBX_VOICE", "") else ""}>'
+                    f"{html.escape(v)}</option>" for k, v in voices.items())
     rings = "".join(f'<option value="{k}"{" selected" if k == (settings.get("RBX_RING_STYLE") or "color") else ""}>'
                     f"{html.escape(v)}</option>" for k, v in RING_STYLES.items())
     zone = settings.get("RBX_TZ") or next(iter(TIMEZONES))
@@ -439,7 +438,7 @@ def render_page(settings: Dict[str, str], env: Dict[str, str], note: str = "", p
 <p>Чтобы сохранить: нажми любую кнопку на колонке, потом кнопку на странице (на это минута).</p>
 <h3>Основное</h3><form method="post" action="/save">
 {field("Вейк-слова (через запятую)", "wake", settings.get("RBX_WAKE", ""))}
-<label>Голос<select name="voice">{voices}</select></label>
+<label>Голос<select name="voice">{named}</select></label>
 {field("Громкость (60–255)", "volume", settings.get("RBX_VOLUME", "230"), "number")}
 {field("Яркость кольца (0–255)", "led", settings.get("RBX_LED", "255"), "number")}
 <label>Кольцо<select name="ring">{rings}</select></label>
@@ -703,13 +702,15 @@ class SettingsServer:
     BODY_MAX = 262144  # промпт кириллицей в urlencoded раздувается ×6
 
     def __init__(self, settings_path: Path, env_path: Path, auth: Auth,
-                 on_saved: Callable[[Dict[str, str], List[str]], None], log, prompts: Optional[Prompts] = None,
+                 on_saved: Callable[[Dict[str, str], List[str]], Optional[bool]], log,
+                 prompts: Optional[Prompts] = None,
                  on_prompt: Optional[Callable[[], None]] = None,
                  on_wifi: Optional[Callable[[bool], None]] = None,
                  base: Optional[Path] = None, log_path: Optional[Path] = None,
-                 token: Optional[Callable[[], str]] = None, alarms=None, memory=None) -> None:
+                 token: Optional[Callable[[], str]] = None, alarms=None, memory=None,
+                 voices: Optional[Dict[str, str]] = None) -> None:
         self.settings_path, self.env_path, self.auth = settings_path, env_path, auth
-        self.alarms, self.memory = alarms, memory
+        self.alarms, self.memory, self.voices = alarms, memory, {**VOICES, **(voices or {})}
         self.on_saved, self.log = on_saved, log
         self.prompts, self.on_prompt, self.on_wifi = prompts, on_prompt, on_wifi
         self.wifi_last = ""
@@ -756,12 +757,18 @@ class SettingsServer:
         return {"ssid": status.get("ssid", ""), "ip": status.get("ip_address", ""), "nets": nets,
                 "last": self.wifi_last}
 
+    def _settings(self) -> Dict[str, str]:
+        names = ("RBX_WAKE", "RBX_VOLUME", "RBX_LED", "RBX_VOICE", "RBX_RING_STYLE", "RBX_TZ")
+        return {**{name: os.environ.get(name, "") for name in names}, **load_settings(self.settings_path)}
+
+    def _voices(self) -> Dict[str, str]:
+        """Голоса для выбора. Тот, которым колонка говорит, есть всегда: без него «Сохранить» меняло бы и голос."""
+        now = self._settings().get("RBX_VOICE", "")
+        return self.voices if now in self.voices else {**self.voices, now: now}
+
     async def _page(self, note: str = "") -> str:
-        current = {k: os.environ.get(k, "") for k in
-                        ("RBX_WAKE", "RBX_VOLUME", "RBX_LED", "RBX_VOICE", "RBX_RING_STYLE", "RBX_TZ")}
-        settings = {**current, **load_settings(self.settings_path)}
-        return render_page(settings, read_env(self.env_path), note, self.prompts, await self._wifi_info(), self.alarms,
-                           self.memory)
+        return render_page(self._settings(), read_env(self.env_path), note, self.prompts, await self._wifi_info(),
+                           self.alarms, self.memory, self._voices())
 
     async def _handle(self, method: str, target: str, body: bytes,
                       headers: Optional[Dict[str, str]] = None) -> Tuple[str, str]:
@@ -848,7 +855,7 @@ class SettingsServer:
         return ("200 OK" if note.startswith("Завёл") else "502 Bad Gateway"), text
 
     def _save(self, form: Dict[str, str]) -> str:
-        new = check_settings(form)
+        new = check_settings(form, self._voices())
         check_keys(form)  # до записи: негодный ключ не должен оставить настройки сохранёнными наполовину
         # Дополняем файл, а не заменяем: в нём живут и настройки, которых нет в форме (RBX_HEDGE_S,
         # RBX_WINDOW_TOKENS, ROBBOX_LLM_PROVIDERS…), — до 07.12 «Сохранить» их молча стирало.
@@ -858,8 +865,8 @@ class SettingsServer:
         os.replace(tmp, self.settings_path)
         keys = update_env(self.env_path, form)
         self.log(f"⚙ настройки сохранены со страницы; ключи: {', '.join(keys) or 'без изменений'}")
-        self.on_saved(new, keys)
-        return "Сохранено." + (" Ключи сменились — перезапускаюсь." if keys else "")
+        restarts = self.on_saved(new, keys)
+        return "Сохранено." + (" Перезапускаюсь: обнови страницу через полминуты." if restarts else "")
 
     def _prompt(self, form: Dict[str, str]) -> str:
         if self.prompts is None:

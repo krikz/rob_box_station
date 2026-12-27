@@ -1317,6 +1317,7 @@ def test_timezone_from_the_page_works_at_once(monkeypatch, mode):
     monkeypatch.setattr(sh.subprocess, "run", lambda *args, **kwargs: None)
     monkeypatch.setattr(setup, "SettingsServer", _Page)
     monkeypatch.setattr(setup, "Improv", _Improv)
+    monkeypatch.setattr(sh.station_stand, "voices", dict)
 
     if mode == "start_setup":
         coro = sh.start_setup(types.SimpleNamespace(), None, _Ring(), types.SimpleNamespace())
@@ -1330,6 +1331,44 @@ def test_timezone_from_the_page_works_at_once(monkeypatch, mode):
         monkeypatch.undo()
         if hasattr(time, "tzset"):
             time.tzset()
+
+
+@pytest.mark.parametrize("changed, keys, anew", [
+    ({}, [], False), ({"RBX_VOLUME": "120"}, [], False), ({"RBX_WAKE": "друг"}, [], True),
+    ({"RBX_VOICE": "English_Jovialman"}, [], True), ({}, ["DEEPSEEK_API_KEY"], True)])
+def test_new_name_voice_and_keys_need_a_fresh_start(monkeypatch, changed, keys, anew):
+    """Беседа берёт их при запуске. Новое имя со страницы ядро не узнавало, а голос, выбранный раньше словами,
+    возвращался поверх выбранного на странице."""
+    import station_setup as setup
+
+    restarts, answers = [], []
+    now = {"RBX_WAKE": "игорёк,игорек", "RBX_VOICE": "Russian_ReliableMan", "RBX_VOLUME": "200", "RBX_LED": "60"}
+
+    class _Page:
+        def __init__(self, settings_path, env_path, auth, on_saved, log, **kwargs):
+            self.on_saved = on_saved
+
+        async def start(self):
+            asyncio.get_running_loop().call_later = lambda delay, call, *args: restarts.append(call)
+            answers.append(self.on_saved({**now, **changed}, keys))
+            raise OSError("дальше этой строки тесту не надо")
+
+    for name, value in now.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(sh, "WAKE_WORDS", now["RBX_WAKE"].split(","))
+    monkeypatch.setattr(sh, "LED_BRIGHT", sh.LED_BRIGHT)
+    monkeypatch.setitem(sh.STATION_STATE, "volume", 0)
+    monkeypatch.setattr(sh.subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(setup, "SettingsServer", _Page)
+    monkeypatch.setattr(setup, "Improv", lambda *args: types.SimpleNamespace(start=_nothing))
+    monkeypatch.setattr(sh.station_stand, "voices", dict)
+
+    asyncio.run(sh.start_setup(types.SimpleNamespace(), None, _Ring(), types.SimpleNamespace()))
+    assert answers == [anew] and restarts == [sh.restart_self] * anew
+
+
+async def _nothing() -> None:
+    pass
 
 
 def test_usual_voice_is_the_one_before_the_first_ask(monkeypatch, tmp_path):

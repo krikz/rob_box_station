@@ -240,8 +240,10 @@ async def turns():
     out["after_new_talk"] = await turn("Игорёк, какой код домофона?", [
         ToolCall("c1", "command", {"speech": "Тридцать восемь."})])
     out["who_am_i"] = await turn("Игорёк, ты меня узнал?", [])
-    out["voice"] = await turn("Игорёк, говори голосом Весельчак", [
-        ToolCall("c1", "set_voice", {"voice": "Весельчак"})])
+    out["still_usual"] = await turn("Игорёк, верни обычный голос", [])
+    out["still_usual"]["manner"] = [sh.Voice.manner(), stand.voice_now()]
+    out["voice"] = await turn("Игорёк, говори голосом Весельчак", [  # а расслышало его облако так
+        ToolCall("c1", "set_voice", {"voice": "Васильчак"})])
     out["no_such_voice"] = await turn("Игорёк, говори голосом Шаляпин", [
         ToolCall("c1", "set_voice", {"voice": "Шаляпин"})])
     for name, words in (("lower", "говори пониже"), ("usual_voice", "верни обычный голос"),
@@ -303,6 +305,9 @@ report = {
         == ["https://api.deepseek.com"],
         "и живёт долго": AsyncOpenAI(api_key="x")._client._transport._pool._keepalive_expiry == sh.station_net.KEEP_S,
         "спросил один раз — соединение закрыто": once._client.is_closed(),
+        "голоса на странице зовутся как вслух": {
+            "Russian_ReliableMan": "Надёжный мужчина", "English_Jovialman": "Весельчак (с акцентом)"}.items()
+        <= sh.station_stand.voices().items(),
         "остаток на счёте перед вопросом не спрашивают": assembly._default_balance_checkers(chain) == {},
         "денег нет — это видно из ответа": is_quota_exhausted(ProviderError("402: Insufficient Balance")),
         "«дай подумать» озвучено заранее": sh.station_offline.PHRASES["thinking"] == yaml.safe_load(
@@ -363,10 +368,9 @@ def contract(tmp_path_factory):
     kit(work / "rbx")
     env = dict(os.environ, RBX_BASE=str(work / "rbx"), RBX_SCRIPTS=str(ROOT / "scripts"), PYTHONUTF8="1",
                DEEPSEEK_API_KEY="contract-test-no-network", MINIMAX_API_KEY="contract-test-no-network",
-               MINIMAX_GROUP_ID="0", RBX_HFP="1", RBX_REPORT_DRY="1", RBX_VOICE="Russian_ReliableMan",
-               RBX_USUAL_VOICE="Russian_ReliableMan")
+               MINIMAX_GROUP_ID="0", RBX_HFP="1", RBX_REPORT_DRY="1", RBX_VOICE="Russian_ReliableMan")
     for name in ("YANDEX_API_KEY", "GH_ISSUE_TOKEN", "GITHUB_TOKEN", "RBX_WAKE", "ROBBOX_LLM_PROVIDERS", "RBX_SPEED",
-                 "RBX_PITCH"):
+                 "RBX_PITCH", "RBX_USUAL_VOICE"):
         env.pop(name, None)
     done = subprocess.run([sys.executable, "-X", "utf8", "-c", PROBE], env=env, capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=180)
@@ -571,7 +575,8 @@ def test_voice_is_changed_by_its_name(contract):
     """Голос зовут по имени каталога, и сменился он или нет — говорит код по исходу."""
     changed, unknown, usual = (_turn(contract, name) for name in ("voice", "no_such_voice", "usual_voice"))
     assert changed["executed"] == unknown["executed"] == ["set_voice"]
-    assert "Весельчак" in changed["said"][0]
+    assert "Весельчак" in changed["said"][0], changed["said"]
+    assert _turn(contract, "still_usual")["manner"][1] == "Russian_ReliableMan"  # не меняли — и возвращать нечего
     assert unknown["said"] and unknown["said"] != changed["said"]
     assert usual["model_calls"] == 0 and "обычным голосом" in usual["said"][0], usual["said"]
     assert _turn(contract, "lower")["manner"][1] == "English_Jovialman"  # Весельчак, но пониже

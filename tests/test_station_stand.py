@@ -59,6 +59,14 @@ def test_a_new_speaker_has_nothing_to_return(tmp_path):
     assert ss.keep_facts(tmp_path / "empty.db") == 0
 
 
+@pytest.mark.parametrize("heard, voice", [
+    ("Васильчак", "jovial"), ("надёжного мужчины", "reliable"), ("весельчака", "jovial"), ("Шаляпин", ""),
+    ("мужчина", ""), ("", "")])
+def test_voice_is_known_by_a_misheard_name(heard, voice):
+    """Облако расслышало «Васильчак» (27.12): похож один Весельчак."""
+    assert ss.alike(heard, {"весельчак": "jovial", "надёжный мужчина": "reliable", "шёпот": "whisper"}) == voice
+
+
 def test_core_is_told_what_was_heard():
     """Реплики отзвучали: ядру — каждая, один раз; оборванные «стопом» — нет."""
     told = []
