@@ -19,6 +19,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_host as sh  # noqa: E402
+import station_unsaid  # noqa: E402
 
 
 class _Ring:
@@ -954,7 +955,7 @@ def test_bell_sounds_through_the_same_queue_as_speech(monkeypatch):
     played = []
 
     class _Voice:
-        proc = None
+        proc, hushed = None, False
 
         async def play_pcm(self, pcm, mic=None, on_sound=None):
             on_sound()
@@ -1068,6 +1069,76 @@ class _Proc:
         return b"", b""
 
 
+TALE = ("Жил на краю деревни мальчик Ваня. Каждую ночь кто-то тихо стучал к нему в окно. Три раза. Не громко. Как будто "
+        "пальцем. Ваня спрашивал у соседей, кто это ходит.")
+
+
+@pytest.mark.parametrize("mistaken", [True, False])
+def test_tale_goes_on_from_where_it_was_cut(monkeypatch, mistaken):
+    """27.12 колонка дважды услышала в своей страшной сказке своё имя и замолчала. Договаривает с той же фразы — и на
+    ней себя не слушает: остановилась бы снова. Шёпот остаётся шёпотом, а «Секунду, думаю» не повторяется."""
+    told, now = [], [1000.0]
+
+    class _Voice:
+        proc, hushed, cut, ends = None, True, False, None
+
+        async def say(self, line, mic, on_sound, voice):
+            on_sound()
+            self.cut, self.ends = False, asyncio.Event()
+            told.append((line, voice, mic.over.deaf, self.hushed))
+            if len(told) == 1:
+                await self.ends.wait()
+            return 0.5
+
+        def stop(self) -> None:
+            self.cut = True
+            self.ends.set()
+
+    monkeypatch.setattr(sh, "log", lambda line: None)
+    monkeypatch.setattr(station_unsaid, "MISTAKEN", 60)
+    monkeypatch.setattr(sh.time, "time", lambda: now[0])
+    stand = types.SimpleNamespace(ports=types.SimpleNamespace(stage=lambda *_: None),
+                                  speech=types.SimpleNamespace(say=lambda *_: None))
+    mic = types.SimpleNamespace(over=types.SimpleNamespace(deaf=False))
+
+    async def tell() -> None:
+        live = sh.LiveOut(stand, _Voice(), mic)
+        monkeypatch.setattr(live.offline, "key_for", lambda line: "")
+        monkeypatch.setattr(live.offline, "pcm", lambda key: None)
+        for item in ((TALE, "рассказчик", ""), ("Кто там?", "Ваня", ""), ("Секунду, думаю.", None, "thinking")):
+            live._queue.put_nowait(item)
+        while not told:
+            await asyncio.sleep(0)
+        now[0] += 3.0  # сорок знаков: первое предложение уже прозвучало
+        live.stop()
+        await live.drain()
+        assert len(told) == 1 and live.unsaid.line == TALE and not live._voice.hushed
+        assert live.go_on(mistaken) and not live.go_on(mistaken)
+        await live.drain()
+        live.close()
+
+    asyncio.run(tell())
+    rest = TALE[TALE.index("Каждую"):]
+    head, other = rest.split(" Как") if mistaken else (rest, "")
+    tail = [("Как" + other, "рассказчик", False, True)] if mistaken else []
+    assert told[1:] == [(head, "рассказчик", mistaken, True), *tail, ("Кто там?", "Ваня", False, True)]
+
+
+@pytest.mark.parametrize("said, playing, paused, lamp, goes", [
+    ("продолжай", False, 0.0, False, True), ("ну давай дальше", False, 0.0, False, True),
+    ("дальше", False, 0.0, True, False),  # о лампе только что говорили: «дальше» — ей
+    ("продолжай сказку", False, 0.0, True, True), ("продолжай", True, 0.0, False, False),
+    ("продолжай", False, 1e9, False, False),  # подкаст замолчал позже сказки
+    ("продолжай в том же духе", False, 0.0, False, False)])
+def test_go_on_is_about_what_was_cut_last(said, playing, paused, lamp, goes):
+    """27.12: «продолжай» после оборванной сказки включало детское радио."""
+    unsaid = station_unsaid.Unsaid()
+    live = types.SimpleNamespace(unsaid=unsaid, player=types.SimpleNamespace(playing=playing, left_at=paused))
+    assert not sh.goes_on(live, said, lamp)
+    unsaid.keep([(TALE, None, "")], 0.0, False)
+    assert sh.goes_on(live, said, lamp) is goes
+
+
 def test_stop_cuts_the_ready_sound(monkeypatch):
     """Крик, звонок, готовая фраза: штатная остановка чистит очередь и глушит их проигрыватель."""
     spawned = []
@@ -1090,7 +1161,7 @@ def test_stop_cuts_the_ready_sound(monkeypatch):
     queue = asyncio.Queue()
     queue.put_nowait(("ещё", None, ""))
     live_out = object.__new__(sh.LiveOut)
-    live_out._queue, live_out._voice = queue, voice
+    live_out._queue, live_out._voice, live_out.unsaid = queue, voice, station_unsaid.Unsaid()
     live_out.stop()
     assert queue.empty() and spawned[0].signals == ["TERM"] and not spawned[0].alive
 

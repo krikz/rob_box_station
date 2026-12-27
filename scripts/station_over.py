@@ -55,6 +55,8 @@ class Over:
         self.fresh = True
         #: Колонка сама называет своё имя («Игорёк на связи») или говорит «стоп» — это не ей.
         self.deaf = False
+        #: Насколько уверенно каждое ухо услышало последнее слово — в журнал.
+        self.sure = ""
 
     def __call__(self, frames: list, at: float, block: bytes = b"") -> None:
         """``frames`` — кадр каждого канала, первый — главный: из него потом и просьба. ``block`` — все каналы
@@ -71,4 +73,5 @@ class Over:
         said = self.word(answers) if any(answers) and not self.deaf else ""
         if said:
             self.fresh = True  # второй раз на то же слово не откликаемся
+            self.sure = "/".join(f"{heard.get(said, 0.0):.2f}" for heard in answers)
             self.act(said, list(self.kept))

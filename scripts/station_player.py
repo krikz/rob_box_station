@@ -112,6 +112,11 @@ class Player:
     def sounding(self) -> bool:
         return self._out is not None
 
+    @property
+    def left_at(self) -> float:
+        """Когда передача замолчала до «продолжи»."""
+        return self._since
+
     def near(self) -> bool:
         """Передача играет или недавно стоит на паузе: «дальше» и «выключи» — о ней."""
         return self.playing or self.show is not None and self._clock() - self._since < NEAR_S

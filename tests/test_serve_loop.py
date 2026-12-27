@@ -10,6 +10,7 @@ import array
 import asyncio
 import queue
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -26,6 +27,7 @@ import station_media_ask  # noqa: E402
 import station_netwatch  # noqa: E402
 import station_stand  # noqa: E402
 import station_stt  # noqa: E402
+import station_unsaid  # noqa: E402
 import station_update  # noqa: E402
 
 QUIET, LOUD = 20, 3000  # уровень кадра: комната и голос рядом с колонкой
@@ -111,6 +113,8 @@ class _Live:
         self.waiting = False
         self.begun: list = []
         self.said: list = []
+        self.unsaid = station_unsaid.Unsaid()
+        self.tells = ""  # что звучит, когда прервут
 
     def begin(self, t1: float) -> None:
         self.begun.append(t1)
@@ -126,6 +130,13 @@ class _Live:
 
     def stop(self) -> None:
         self.said.append("замолчала")
+        if self.tells:
+            self.unsaid.keep([(self.tells, None, "")], 0.0, False)
+
+    def go_on(self, mistaken: bool = False) -> bool:
+        left = self.unsaid.take()[0]
+        self.said += ["дальше, себя не слушая" if mistaken else "дальше"] * len(left)
+        return bool(left)
 
     def earcon(self) -> None:
         pass
@@ -430,6 +441,76 @@ def test_name_said_over_the_answer_stops_it_and_the_request_is_heard(room, reque
 
     assert room.heard == ["Игорёк, расскажи сказку", request_said][:1 + turns]
     assert "замолчала" in room.live.said and room.phrases[-1] >= 1.7 and not room.mic.caught
+
+
+def _tale(room: _Room, over: float, after: float = 0.0) -> None:
+    """Сказка, посреди которой колонке слышится имя: ``over`` секунд звука поверх её голоса и ``after`` — уже без."""
+    def tell() -> None:
+        room.live.tells, room.hears = "Никому не открывай. Кто там?", {"igorek": 0.97}
+        room.mic.muted = True
+        room.mic.over_voice(1.0, QUIET)
+        room.mic.over_voice(over, LOUD)
+        room.mic.muted, room.hears = False, {"igorek": 0.03}
+        room.mic.record(after, LOUD)
+        room.mic.record(1.0, QUIET)
+
+    room.recognise = [("Игорёк, расскажи сказку", _nothing)]
+    room.turn = [(["Жил-был пёс…"], tell)]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.5)
+
+
+@pytest.mark.parametrize("text", ["", "你看看。", "не открывай никому"])
+def test_name_that_was_only_fancied_does_not_end_the_tale(room, text):
+    """27.12, полная громкость: колонка услышала своё имя в своей же сказке и замолчала, а на шум ответила."""
+    _tale(room, 0.6, after=0.6)
+    room.recognise.append((text, _nothing))
+    _serve(room)
+    assert room.live.said[-2:] == ["замолчала", "дальше, себя не слушая"] and room.heard == ["Игорёк, расскажи сказку"]
+
+
+def test_nobody_speaks_after_the_name_so_the_tale_goes_on(room, monkeypatch):
+    monkeypatch.setattr(sh, "DOUBT_S", 0.05)
+    _tale(room, 0.1)
+    room.mic.record(3.0, QUIET)
+    room.recognise.append(("", _nothing))
+    frame = room.mic.frame
+
+    def wait_for_the_tale() -> bytes:
+        until = time.time() + 5
+        while room.mic.q.empty() and "замолчала" in room.live.said[-1:] and time.time() < until:
+            time.sleep(0.01)
+        return frame()
+
+    room.mic.frame = wait_for_the_tale
+    _serve(room)
+    assert room.live.said[-2:] == ["замолчала", "дальше, себя не слушая"]
+
+
+def test_quieter_in_the_middle_of_a_tale_does_not_end_it(room, monkeypatch):
+    monkeypatch.setitem(sh.STATION_STATE, "volume", 205)
+    _tale(room, 1.2, after=0.5)
+    room.recognise.append(("Игорёк, тише", _nothing))
+    room.turn.append((["Говорю тише."], lambda: sh.STATION_STATE.update(volume=180)))
+    _serve(room)
+    assert room.heard[-1] == "Игорёк, тише" and room.live.said[-2:] == ["замолчала", "дальше"]
+
+
+def test_fancied_name_over_the_radio_does_not_bring_an_old_tale_back(room):
+    room.stand.rbx_player = _Player()
+    _tale(room, 0.6, after=0.6)
+    tell = room.turn[0][1]
+
+    def play() -> None:
+        room.live.unsaid.keep([("Старая сказка.", None, "")], 0.0, False)
+        room.live.unsaid.at -= 60
+        tell()
+        room.live.tells = ""  # звучит не она, а передача
+
+    room.turn = [(["Включаю."], play)]
+    room.recognise.append(("", _nothing))
+    _serve(room)
+    assert room.live.said[-1] == "замолчала" and room.live.unsaid.fresh()
 
 
 @pytest.mark.parametrize("strict, said", [(False, ["замолчала"]), (True, ["замолчала", "button_only"])])

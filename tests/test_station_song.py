@@ -728,7 +728,7 @@ class _Ring:
 class _Player:
     """Проигрыватель: помнит, что звучало; ``broken`` — программа пения падает до звука."""
 
-    proc = None
+    proc, hushed = None, False
 
     def __init__(self, broken: bool = False) -> None:
         self.heard, self.broken, self.wait = [], broken, 0.0
