@@ -393,7 +393,7 @@ def render_alarms(alarms) -> str:
 
 
 def render_page(settings: Dict[str, str], env: Dict[str, str], note: str = "", prompts: Optional[Prompts] = None,
-                wifi: Optional[Dict[str, object]] = None, alarms=None) -> str:
+                wifi: Optional[Dict[str, object]] = None, alarms=None, memory=None) -> str:
     def field(label: str, name: str, value: str, kind: str = "text") -> str:
         return f'<label>{label}<input name="{name}" type="{kind}" value="{html.escape(value)}"></label>'
 
@@ -409,6 +409,7 @@ def render_page(settings: Dict[str, str], env: Dict[str, str], note: str = "", p
                    f'<input name="{k}" type="password" placeholder="пусто — не менять" autocomplete="off"></label>'
                    for k in KEY_NAMES)
     msg = f'<p class="note">{html.escape(note)}</p>' if note else ""
+    known = '<p><a href="/memory">Память дома</a> — что колонку просили запомнить.</p>' if memory else ""
     prompt_form = ""
     if prompts is not None:
         whose = "своя (правлена здесь)" if prompts.is_own() else "заводская колонки"
@@ -433,7 +434,7 @@ def render_page(settings: Dict[str, str], env: Dict[str, str], note: str = "", p
     return f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Колонка Игорёк</title>
 <style>{STYLE}</style></head><body><h1>Колонка «Игорёк»</h1>{msg}
-<p><a href="/log">Лог колонки</a> — что она слышала, что ответила, что сломалось.</p>{render_alarms(alarms)}
+<p><a href="/log">Лог колонки</a> — что она слышала, что ответила, что сломалось.</p>{known}{render_alarms(alarms)}
 <h2>Настройки</h2>
 <p>Чтобы сохранить: нажми любую кнопку на колонке, потом кнопку на странице (на это минута).</p>
 <h3>Основное</h3><form method="post" action="/save">
@@ -483,6 +484,9 @@ _CHAT_ID_RE = re.compile(r"(?i)\b(chat_id|user_id|speaker_id)\b\s*[=:]\s*\S+")
 #: Режем до конца строки, не любые одинарные кавычки: ``ход 4.01 с: ['…']`` — фраза колонки, её портить нельзя.
 #: ``[N] assistant:`` не трогаем — там колонка.
 _USER_DUMP_RE = re.compile(r"^(.*\[\d+\] user: )'.*'$")
+#: Ответ модели простым текстом: ``LLM RESPONSE: content='Код домофона — …' finish=stop``. Ответ полями команды идёт в
+#: двойных кавычках, и его режет общий регекс.
+_ANSWER_DUMP_RE = re.compile(r"(LLM RESPONSE: content=)(['\"]).+?\2(?= finish=)")
 _SPEECH_MASK = "«…»"
 
 
@@ -496,7 +500,7 @@ def mask_speech(text: str) -> str:
     dumped = _USER_DUMP_RE.sub(lambda m: f"{m.group(1)}'<…>'", text)
     if dumped != text:
         return dumped
-    return _SPEECH_RE.sub(_SPEECH_MASK, text)
+    return _SPEECH_RE.sub(_SPEECH_MASK, _ANSWER_DUMP_RE.sub(r"\1'<…>'", text))
 
 
 def read_version(base: Path) -> str:
@@ -684,11 +688,16 @@ def foreign_origin(headers: Optional[Dict[str, str]]) -> bool:
     return origin == "null" or not host or urllib.parse.urlsplit(origin).netloc.lower() != host
 
 
+def form_of(body: bytes) -> Dict[str, str]:
+    """Поля присланной формы."""
+    return {k: v[0] for k, v in urllib.parse.parse_qs(body.decode("utf-8"), keep_blank_values=True).items()}
+
+
 class SettingsServer:
     """Страница настроек: ``GET /`` — формы; ``POST /save`` (основное), ``/prompt`` (промпт), ``/wifi`` (сеть).
     Запись настроек — только в окно после нажатия любой кнопки колонки (``Auth``). «Завести баг» (``/bug``,
     ``/bug/hold``, issue #30) кнопки не требует, но ничего не публикует чаще паузы жалоб (``station_report.GAP_S``).
-    Будильники (``/alarm``) её не требуют тоже: снять звонок хотят из другой комнаты.
+    Будильники (``/alarm``) и память (``/memory``) её не требуют тоже: снять звонок хотят из другой комнаты.
     Любой ``POST`` с чужой страницы (:func:`foreign_origin`) — отказ."""
 
     BODY_MAX = 262144  # промпт кириллицей в urlencoded раздувается ×6
@@ -698,9 +707,9 @@ class SettingsServer:
                  on_prompt: Optional[Callable[[], None]] = None,
                  on_wifi: Optional[Callable[[bool], None]] = None,
                  base: Optional[Path] = None, log_path: Optional[Path] = None,
-                 token: Optional[Callable[[], str]] = None, alarms=None) -> None:
+                 token: Optional[Callable[[], str]] = None, alarms=None, memory=None) -> None:
         self.settings_path, self.env_path, self.auth = settings_path, env_path, auth
-        self.alarms = alarms
+        self.alarms, self.memory = alarms, memory
         self.on_saved, self.log = on_saved, log
         self.prompts, self.on_prompt, self.on_wifi = prompts, on_prompt, on_wifi
         self.wifi_last = ""
@@ -751,7 +760,8 @@ class SettingsServer:
         current = {k: os.environ.get(k, "") for k in
                         ("RBX_WAKE", "RBX_VOLUME", "RBX_LED", "RBX_VOICE", "RBX_RING_STYLE", "RBX_TZ")}
         settings = {**current, **load_settings(self.settings_path)}
-        return render_page(settings, read_env(self.env_path), note, self.prompts, await self._wifi_info(), self.alarms)
+        return render_page(settings, read_env(self.env_path), note, self.prompts, await self._wifi_info(), self.alarms,
+                           self.memory)
 
     async def _handle(self, method: str, target: str, body: bytes,
                       headers: Optional[Dict[str, str]] = None) -> Tuple[str, str]:
@@ -769,9 +779,11 @@ class SettingsServer:
             return await self._bug(method, target, body)
         if target.split("?")[0] == "/bug/hold":
             return await self._bug_hold(method)
+        if self.memory and target == "/memory":
+            return "200 OK", self._memory(form_of(body) if method == "POST" else {})
         if method != "POST" or target not in ("/save", "/prompt", "/wifi", *(["/alarm"] if self.alarms else [])):
             return "404 Not Found", "not found"
-        form = {k: v[0] for k, v in urllib.parse.parse_qs(body.decode("utf-8"), keep_blank_values=True).items()}
+        form = form_of(body)
         if target == "/alarm":
             drop, say = form.get("drop"), form.get("say", "")
             return "200 OK", await self._page(self.alarms.drop(drop) if drop else self.alarms.typed(say))
@@ -782,6 +794,11 @@ class SettingsServer:
         except ValueError as exc:
             return "400 Bad Request", await self._page(f"Не сохранено: {exc}")
         return "200 OK", await self._page(note)
+
+    def _memory(self, form: Dict[str, str]) -> str:
+        return f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Память дома</title><style>{STYLE}</style>
+</head><body>{self.memory.page(form)}</body></html>"""
 
     def _bug_pause(self) -> str:
         """Фраза отказа, если со страницы только что завели баг: пауза та же, что между голосовыми жалобами.
@@ -801,7 +818,7 @@ class SettingsServer:
             return "200 OK", render_bug(title, body, everything)
         if method != "POST":
             return "404 Not Found", "not found"
-        form = {k: v[0] for k, v in urllib.parse.parse_qs(raw.decode("utf-8"), keep_blank_values=True).items()}
+        form = form_of(raw)
         title, body = form.get("title", "").strip(), form.get("body", "")
         everything = form.get("all") == "1"
         if not title or not body.strip():

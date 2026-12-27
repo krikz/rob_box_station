@@ -32,15 +32,16 @@ from singing_kit import ON_LINUX, kit
 ROOT = Path(__file__).resolve().parents[1]
 PIN = (ROOT / "scripts" / "core_ref.txt").read_text(encoding="utf-8").split()[0]
 #: Тулы, без которых колонка не колонка: время, поиск, память, громкость, свой статус.
-REQUIRED_TOOLS = {"get_current_time", "search_web", "memory_save", "memory_search", "set_volume", "get_robot_status",
+REQUIRED_TOOLS = {"get_current_time", "search_web", "memory_save", "set_volume", "get_robot_status",
                   "get_battery_level"}
 #: Тулы хоста: будильник, лампа, жалоба и звонок — всегда, пение — если комплект цел (на Windows подмена программы не
 #: запускается).
-HOST_TOOLS = ["alarm", "lamp", "phone_call", "play", "report_issue"] if os.name == "nt" else [
-    "alarm", "chimera_say", "creature_sound", "lamp", "phone_call", "play", "report_issue", "sing"]
+HOST_TOOLS = ["alarm", "lamp", "memory_forget", "phone_call", "play", "report_issue"] if os.name == "nt" else [
+    "alarm", "chimera_say", "creature_sound", "lamp", "memory_forget", "phone_call", "play", "report_issue", "sing"]
 #: Движение, лицо, камера, музыка — владельцев у колонки нет (ADR-0160 §8 К3): модель этих тулов видеть не должна.
+#: Поиска по памяти — тоже: все записи и так перед ней.
 FORBIDDEN_TOOLS = {"navigate_to_waypoint", "move_direction", "stop_navigation", "play_animation", "people_list",
-                   "get_perception_context", "request_music", "dj_set", "play_sound"}
+                   "get_perception_context", "request_music", "dj_set", "play_sound", "memory_search", "memory_context"}
 
 #: Выполняется отдельным интерпретатором: хост при импорте ставит пути ядра в ``sys.path`` по ``RBX_BASE``.
 PROBE = r'''
@@ -226,6 +227,18 @@ async def turns():
         ToolCall("c1", "memory_save", {"fact": "Код домофона — 38"})])
     out["recall"] = await turn("Игорёк, какой код домофона?", [
         ToolCall("c1", "command", {"speech": "Тридцать восемь."})])
+    # Модель ответила «Запомнил» и тул не позвала: записывает код ядра, как бы колонку ни звали.
+    out["dictated"] = await turn("Игорёк, запомни: на даче две кошки", [
+        ToolCall("c1", "command", {"speech": "Запомнил!"}), ToolCall("c2", "command", {"speech": "Запомнил!"})])
+    out["changed"] = await turn("Игорёк, кошек на даче теперь три", [ToolCall("c1", "command", {"actions": [
+        {"tool": sh.station_memory.FORGET_TOOL, "args": {"record": "На даче две кошки"}},
+        {"tool": "memory_save", "args": {"fact": "На даче три кошки"}}]})])
+    out["changed"]["facts"] = [row["fact"] for row in stand.rbx_memory.facts()]
+    out["forgotten"] = await turn("Игорёк, забудь про кошек", [
+        ToolCall("c1", sh.station_memory.FORGET_TOOL, {"record": "На даче три кошки"})])
+    out["new_talk"] = await turn("Игорёк, забудь всё", [])
+    out["after_new_talk"] = await turn("Игорёк, какой код домофона?", [
+        ToolCall("c1", "command", {"speech": "Тридцать восемь."})])
     out["who_am_i"] = await turn("Игорёк, ты меня узнал?", [])
     out["voice"] = await turn("Игорёк, говори голосом Весельчак", [
         ToolCall("c1", "set_voice", {"voice": "Весельчак"})])
@@ -270,7 +283,7 @@ once = DeepSeekProvider(api_key="x", timeout=1)  # вопрос вне разг�
 asyncio.run(once.aclose())
 offered = sorted(sh.offered_tools(owners))
 host_tools = (sh.REPORT_TOOL, sh.PHONE_TOOL, sh.station_alarm.ALARM_TOOL, sh.station_light.LAMP_TOOL,
-              sh.station_player.PLAY_TOOL, *sh.station_song.TOOLS)
+              sh.station_memory.FORGET_TOOL, sh.station_player.PLAY_TOOL, *sh.station_song.TOOLS)
 source = dict(line.split(" ", 1) for line in (base / "core" / "SOURCE").read_text(encoding="utf-8").splitlines())
 report = {
     "core_ref": source.get("ref"),
@@ -535,6 +548,17 @@ def test_what_it_was_told_to_remember_survives_a_restart(contract):
     for asked in (_turn(contract, "recall")["asked"], contract["after_restart"]):
         assert "Код домофона — 38" in asked and "В доме живёт кот Батон" in asked
     assert "Код домофона" not in _turn(contract, "time")["asked"]
+
+
+def test_what_it_was_told_to_forget_is_gone(contract):
+    """«Запомни» записывает и без помощи модели, «забудь» стирает и называет стёртое, а «забудь всё» — это про
+    разговор: код домофона остаётся."""
+    dictated, changed, gone = (_turn(contract, name) for name in ("dictated", "changed", "forgotten"))
+    assert dictated["executed"] == ["memory_save"] and "две кошки" in dictated["said"][0]
+    assert changed["facts"] == ["На даче три кошки", "Код домофона — 38", "В доме живёт кот Батон"]
+    assert gone["executed"] == ["memory_forget"] and "На даче три кошки" in gone["said"][0]
+    after = _turn(contract, "after_new_talk")["asked"]
+    assert "Код домофона — 38" in after and "три кошки" not in after and "две кошки" not in after
 
 
 def test_it_does_not_pretend_to_know_the_voice(contract):
