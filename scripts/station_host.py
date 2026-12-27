@@ -2903,18 +2903,21 @@ async def start_setup(stand, mic: Mic, ring: Ring, buttons: "Buttons") -> None:
         ring.set("listen")
         asyncio.get_running_loop().call_later(1.5, ring.idle)
 
-    def on_saved(new: dict, keys: list) -> None:
+    def on_saved(new: dict, keys: list) -> bool:
+        """Сохранили на странице. Ключи, имя и голос беседа берёт при запуске: сменились — запуск новый. До v0.4 новое
+        имя ядро не узнавало, а голос, выбранный раньше словами, возвращался поверх выбранного на странице."""
         global LED_BRIGHT
+        anew = bool(keys) or new["RBX_WAKE"] != ",".join(WAKE_WORDS) or (
+            new.get("RBX_VOICE", "") != os.environ.get("RBX_VOICE", ""))
         os.environ.update(new)
         set_timezone()
-        WAKE_WORDS[:] = [w for w in new["RBX_WAKE"].split(",") if w]
-        stand.wake = list(WAKE_WORDS)
         LED_BRIGHT = int(new["RBX_LED"])
         buttons.volume = STATION_STATE["volume"] = int(new["RBX_VOLUME"])
         subprocess.run(["amixer", "-q", "sset", "Master", new["RBX_VOLUME"]], check=False)
         ring.idle()
-        if keys:  # провайдеры собраны при старте — новые ключи берёт только новый процесс
-            asyncio.get_running_loop().call_later(1.0, restart_self, mic)
+        if anew:
+            asyncio.get_running_loop().call_later(1.0, restart_self, mic, "новые ключи, имя или голос")
+        return anew
 
     # страница первой и Improv под тайм-аутом: 09.11 BlueZ не ответил на регистрацию Improv (после перезапусков
     # bluealsa для звонков), ``await improv.start()`` повис — и вместе с ним страница, приветствие и весь слух колонки
@@ -2925,7 +2928,7 @@ async def start_setup(stand, mic: Mic, ring: Ring, buttons: "Buttons") -> None:
                                        1.0, restart_self, mic, "промпт"),
                                    on_wifi=lambda ok: wifi_done(ok, ring, mic),
                                    alarms=getattr(stand, "rbx_alarms", None),
-                                   memory=getattr(stand, "rbx_memory", None)).start()
+                                   memory=getattr(stand, "rbx_memory", None), voices=station_stand.voices()).start()
     except OSError as exc:
         log(f"⚙ страница настроек не поднялась: {exc}")
     improv = setup.Improv(auth, identify, log)
@@ -2993,7 +2996,7 @@ async def serve_setup_only() -> None:
     def restart_self_soft() -> None:
         os.execv(sys.executable, [sys.executable, "-X", "utf8", "-u", SELF] + sys.argv[1:])
 
-    def on_saved(new: dict, keys: list) -> None:
+    def on_saved(new: dict, keys: list) -> bool:
         os.environ.update(new)
         set_timezone()
         volume = int(new.get("RBX_VOLUME", VOLUME))
@@ -3001,10 +3004,11 @@ async def serve_setup_only() -> None:
         if keys:  # ключи читает только новый процесс
             log("⚙ ключи сохранены — перезапуск")
             loop.call_later(1.0, restart_self_soft)
+        return bool(keys)
 
     try:
         await setup.SettingsServer(SETTINGS, KEYS, auth, on_saved, log,
-                                   prompts=station_prompts(setup)).start()
+                                   prompts=station_prompts(setup), voices=station_stand.voices()).start()
     except OSError as exc:
         log(f"⚙ страница настроек не поднялась: {exc}")
         return

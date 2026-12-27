@@ -58,7 +58,8 @@ def test_psk_ok():
 
 
 def test_check_settings_ok():
-    out = ss.check_settings({"wake": "Игорёк, игорек", "volume": "230", "led": "60", "voice": "Russian_ReliableMan"})
+    out = ss.check_settings({"wake": "Игорёк, игорек", "volume": "230", "led": "60", "voice": "Russian_ReliableMan"},
+                            {"Russian_ReliableMan": "Надёжный мужчина"})
     assert out == {"RBX_WAKE": "игорёк,игорек", "RBX_VOLUME": "230", "RBX_LED": "60",
                    "RBX_VOICE": "Russian_ReliableMan", "RBX_USUAL_VOICE": "Russian_ReliableMan",
                    "RBX_RING_STYLE": "color"}
@@ -109,11 +110,25 @@ def test_timezone_strings_mean_what_the_page_says(monkeypatch):
         time.tzset()
 
 
-def test_jovialman_on_the_page():
-    """«Весельчак» (голос Саши у робота) выбирается на странице полным id каталога MiniMax."""
-    out = ss.check_settings({"wake": "игорёк", "volume": "230", "led": "60", "voice": "English_Jovialman"})
-    assert out["RBX_VOICE"] == "English_Jovialman"
-    assert "Весельчак" in ss.render_page({"RBX_WAKE": "игорёк"}, {})
+def test_voice_on_the_page_is_the_one_that_speaks(tmp_path, monkeypatch):
+    """Голос выбрали словами, а на странице его не было: она показывала «по умолчанию», и любое «Сохранить» меняло
+    голос. Теперь он там есть всегда, чужого же не выбрать."""
+    import asyncio
+
+    server = _server(tmp_path, voices={"English_Jovialman": "Весельчак"})
+
+    async def no_wifi():
+        return {}
+
+    monkeypatch.setattr(server, "_wifi_info", no_wifi)
+    for voice, name in (("English_Jovialman", "Весельчак"), ("", "по умолчанию"), ("female-shaonv", "female-shaonv")):
+        monkeypatch.setenv("RBX_VOICE", voice)
+        server.settings_path.unlink(missing_ok=True)
+        assert f'<option value="{voice}" selected>{name}</option>' in asyncio.run(server._page())
+        assert server._save({**_FORM, "voice": voice}) == "Сохранено."
+    with pytest.raises(ValueError):
+        server._save({**_FORM, "voice": "Hacker"})
+    assert ss.load_settings(server.settings_path)["RBX_VOICE"] == "female-shaonv"
 
 
 @pytest.mark.parametrize("form", [
@@ -483,10 +498,11 @@ def test_update_env_refuses_line_break_in_key(tmp_path):
 _FORM = {"wake": "игорёк", "volume": "200", "led": "60", "voice": "", "ring": "color"}
 
 
-def _server(tmp_path, saved=None, token="tok"):
+def _server(tmp_path, saved=None, token="tok", voices=None):
     return ss.SettingsServer(tmp_path / "settings.json", tmp_path / ".env", ss.Auth(),
                              lambda new, keys: (saved if saved is not None else []).append((new, keys)),
-                             lambda *a: None, base=tmp_path, log_path=_bug_log(tmp_path), token=lambda: token)
+                             lambda *a: None, base=tmp_path, log_path=_bug_log(tmp_path), token=lambda: token,
+                             voices=voices)
 
 
 def test_page_shows_the_timezone_in_force(tmp_path, monkeypatch):

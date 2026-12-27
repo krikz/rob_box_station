@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import difflib
 import inspect
 import json
 import os
@@ -50,6 +51,21 @@ def read_keys(path: Path) -> int:
             os.environ[name] = value
             taken += 1
     return taken
+
+
+def alike(heard: str, names: dict) -> str:
+    """Имя, расслышанное с ошибкой или в другом падеже: «Васильчак» — это Весельчак. Ни одного похожего — пусто."""
+    near = difflib.get_close_matches(heard.lower(), names, n=1, cutoff=0.7)
+    return names[near[0]] if near else ""
+
+
+def voices() -> dict:
+    """Голоса MiniMax для страницы настроек: id → имя, каким его зовут вслух («говори голосом Весельчак»)."""
+    from rob_box_dialog_host import tts_voice_registry as registry  # noqa: PLC0415
+
+    return {voice["voice_id"]: voice["display_name"] + ("" if voice["language"].startswith("ru") else " (с акцентом)")
+            for voice in registry.voices_info_for(registry.ROBOT_DEFAULT_PROVIDER)
+            if "legacy" not in voice["display_name"]}
 
 
 def keep_facts(path: Path) -> int:
@@ -162,7 +178,8 @@ class Tools:
                       "default_voice": voices.default_voice_for(provider)}
 
     def _t_set_voice(self, args: dict) -> Tuple[bool, dict]:
-        """Сменить голос: имя из каталога («Весельчак») или «обычный» — выбранный на странице."""
+        """Сменить голос: имя из каталога («Весельчак») или «обычный» — выбранный на странице. Его помнит
+        ``RBX_USUAL_VOICE``; нет её — словами голос ещё не меняли, и обычный — нынешний."""
         from rob_box_dialog import knowledge  # noqa: PLC0415
         from rob_box_dialog_host import tts_voice_registry as voices  # noqa: PLC0415
         from rob_box_mcp_tools.voice_request import VoiceOutcome, outcome_data  # noqa: PLC0415
@@ -173,9 +190,11 @@ class Tools:
             return False, {"status": "rejected", "reason": "voice_empty"}
         available, usual = voices.voices_for(provider), asked.lower() == knowledge.VOICE_DEFAULT_ARG
         if usual:
-            voice = os.environ.get("RBX_USUAL_VOICE") or voices.default_voice_for(provider)
+            page = os.environ.get("RBX_USUAL_VOICE", os.environ.get("RBX_VOICE", ""))
+            voice = page or voices.default_voice_for(provider)
         else:
-            voice = voices.voice_id_by_name(provider, asked) or asked
+            names = {voices.voice_display_name(provider, known).lower(): known for known in available}
+            voice = voices.voice_id_by_name(provider, asked) or alike(asked, names) or asked
         if voice not in available:
             status, voice, reason = "fallback", now, "voice_unavailable"
         elif usual and voice == now:
