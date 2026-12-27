@@ -121,21 +121,6 @@ MOTION_FACE_CAMERA_TOOLS = (
 )
 
 
-def test_station_tools_omit_motion_face_camera() -> None:
-    """Хост отключает и унаследованные заглушки лица и камеры из DryStand."""
-
-    class ConsoleTools:
-        def _t_get_perception_context(self, args: dict) -> tuple:
-            return True, {"summary": "никого в кадре"}
-
-        def _t_play_animation(self, args: dict) -> tuple:
-            return True, {"status": "done"}
-
-    stand = types.SimpleNamespace(tools=ConsoleTools())
-    sh.install_station_tools(stand)
-    assert not [name for name in MOTION_FACE_CAMERA_TOOLS if callable(getattr(stand.tools, f"_t_{name}", None))]
-
-
 def test_device_facts_tell_model_it_can_report(monkeypatch):
     """Тул модели виден — факты велят им пользоваться (Шифу 09.11: «надо дать инструмент модели»)."""
     monkeypatch.setattr(sh, "wifi_now", lambda: {"ssid": "net", "ip": "10.1.1.13"})
@@ -305,8 +290,8 @@ def _fake_core(monkeypatch):
 
 
 def _fake_owner_tables(monkeypatch):
-    """Таблицы владельцев тулов ядра (``rob_box_dialog.owners`` и копия списка портов в ``profile``) — подмена,
-    устроенная как в ядре v0.7: неизменяемые таблицы, срез с кэшем, чужой владелец — ``ValueError``."""
+    """Таблицы владельцев тулов ядра (``rob_box_dialog.owners``) — подмена, устроенная как в ядре v0.7: неизменяемые
+    таблицы, срез с кэшем, чужой владелец — ``ValueError``."""
     import functools
     from types import MappingProxyType
 
@@ -325,26 +310,24 @@ def _fake_owner_tables(monkeypatch):
 
     ow._owned = _owned
     ow.owned_tools = lambda owners: ow._owned(tuple(owners))
-    pf = types.ModuleType("rob_box_dialog.profile")
-    pf.OWNERS = ow.OWNERS
     dialog = types.ModuleType("rob_box_dialog")
-    dialog.owners, dialog.profile = ow, pf
-    for name, mod in (("rob_box_dialog", dialog), ("rob_box_dialog.owners", ow), ("rob_box_dialog.profile", pf)):
+    dialog.owners = ow
+    for name, mod in (("rob_box_dialog", dialog), ("rob_box_dialog.owners", ow)):
         monkeypatch.setitem(sys.modules, name, mod)
-    return ow, pf
+    return ow
 
 
 def test_host_tools_get_an_owner_in_core_tables(monkeypatch):
     """07.12: модель получала 7 тулов без ``report_issue`` и ``phone_call`` — у дописанных в каталог тулов не было
     владельца, а ядро отдаёт модели только тулы владельцев профиля. Хост заводит им порт «station»."""
-    ow, pf = _fake_owner_tables(monkeypatch)
+    ow = _fake_owner_tables(monkeypatch)
     with pytest.raises(ValueError):
         ow.owned_tools(("speech", "station"))  # до правки такого владельца ядро не знает
 
     assert sh.adopt_host_tools(["report_issue", "phone_call"]) is True
 
     assert ow.TOOL_OWNERS["station"] == ("report_issue", "phone_call")
-    assert ow.OWNERS == pf.OWNERS == ("speech", "web", "station")  # профиль сверяет владельцев со своей копией
+    assert ow.OWNERS == ("speech", "web", "station")
     assert ow.owner_of("phone_call") == "station" and ow.owner_of("set_volume") == "speech"
     assert ow.owned_tools(("speech", "web", "station")) == {"set_volume", "search_web", "report_issue", "phone_call"}
     with pytest.raises(TypeError):
@@ -353,7 +336,7 @@ def test_host_tools_get_an_owner_in_core_tables(monkeypatch):
 
 def test_host_tools_owner_refreshes_cached_slice(monkeypatch):
     """Срез ядро кэширует: тул, добавленный порту позже, должен попасть в уже спрошенный срез; повтор — без дублей."""
-    ow, _ = _fake_owner_tables(monkeypatch)
+    ow = _fake_owner_tables(monkeypatch)
     assert sh.adopt_host_tools(["report_issue"])
     assert ow.owned_tools(("web", "station")) == {"search_web", "report_issue"}  # теперь это в кэше
 
@@ -365,8 +348,8 @@ def test_host_tools_owner_refreshes_cached_slice(monkeypatch):
 
 def test_host_tools_owner_fails_softly_on_another_core(monkeypatch):
     """Ядро другое (у среза нет кэша) — таблицы возвращаются как были, старт хоста не падает, в логе одна строка."""
-    ow, pf = _fake_owner_tables(monkeypatch)
-    before = (ow.TOOL_OWNERS, ow.OWNERS, ow._OWNER_OF, pf.OWNERS)
+    ow = _fake_owner_tables(monkeypatch)
+    before = (ow.TOOL_OWNERS, ow.OWNERS, ow._OWNER_OF)
     del ow._owned
     ow.owned_tools = lambda owners: frozenset()
     logs = []
@@ -374,18 +357,18 @@ def test_host_tools_owner_fails_softly_on_another_core(monkeypatch):
 
     assert sh.adopt_host_tools(["report_issue"]) is False
 
-    assert (ow.TOOL_OWNERS, ow.OWNERS, ow._OWNER_OF, pf.OWNERS) == before
+    assert (ow.TOOL_OWNERS, ow.OWNERS, ow._OWNER_OF) == before
     assert len(logs) == 1 and "модель их не увидит" in logs[0]
 
 
 def test_host_tools_owner_is_not_claimed_when_slice_ignores_it(monkeypatch):
     """Подмена легла, а срез ядра тулов не отдаёт (считает иначе) — владельца в профиль писать нельзя: ``False``."""
-    ow, pf = _fake_owner_tables(monkeypatch)
+    ow = _fake_owner_tables(monkeypatch)
     ow.owned_tools = lambda owners: frozenset({"set_volume"})
     monkeypatch.setattr(sh, "log", lambda line: None)
 
     assert sh.adopt_host_tools(["report_issue"]) is False
-    assert "station" not in ow.OWNERS and "station" not in pf.OWNERS and "station" not in ow.TOOL_OWNERS
+    assert "station" not in ow.OWNERS and "station" not in ow.TOOL_OWNERS
 
 
 def test_host_tools_owner_without_core(monkeypatch):
@@ -912,6 +895,35 @@ def test_bell_sounds_through_the_same_queue_as_speech(monkeypatch):
     assert played == [sh.station_offline.tone("ok"), b"\1\2", "стоп"]
 
 
+def test_heroes_of_a_tale_have_voices_of_their_own(monkeypatch):
+    """Сказка по ролям: рассказывает колонка, а герои говорят голосами, которые им раздало ядро. До v0.4 всех читал
+    один голос."""
+    spoken = []
+
+    class _Voice:
+        async def say(self, line, mic=None, on_sound=None, voice=None):
+            on_sound()
+            spoken.append((line, voice))
+            return 0.1
+
+    monkeypatch.setattr(sh, "log", lambda line: None)
+    monkeypatch.setenv("RBX_VOICE", "Russian_ReliableMan")
+    chosen = types.SimpleNamespace(snapshot=types.SimpleNamespace(voice=types.SimpleNamespace(applied=None)))
+    stand = types.SimpleNamespace(session=chosen, speech=sh.station_stand.Speech(),
+                                  ports=types.SimpleNamespace(stage=lambda *_: None))
+
+    async def tell() -> None:
+        live = sh.LiveOut(stand, _Voice(), None)
+        stand.speech.say("t", 0, "Вернулись медведи домой.", None)
+        stand.speech.say("t", 0, "Кто ел из моей чашки?", "Russian_PowerfulSeniorMan")
+        await live.played()
+        live.close()
+
+    asyncio.run(tell())
+    assert spoken == [("Вернулись медведи домой.", "Russian_ReliableMan"),
+                      ("Кто ел из моей чашки?", "Russian_PowerfulSeniorMan")]
+
+
 def test_what_the_lamp_says_later_is_said_in_the_event_loop(monkeypatch):
     """Рисунок готов через секунды после ответа и в своём потоке, а очередь динамика живёт в цикле событий: из чужого
     потока её трогать нельзя."""
@@ -1085,14 +1097,6 @@ def test_deaf_watchdog_leaves_phone_call_alone(monkeypatch):
 
     asyncio.run(run())
     assert mic.muted is True
-
-
-def test_window_widened_for_search_turns():
-    """09.11: ход с поиском (~4100 токенов) не влезал в окно ядра (3000) и выпадал целиком — «а повод какой?»."""
-    log_ = types.SimpleNamespace(_max_tokens=3000)
-    sh.widen_window(types.SimpleNamespace(engine=types.SimpleNamespace(log=log_)))
-    assert log_._max_tokens == sh.WINDOW_TOKENS >= 8000
-    sh.widen_window(types.SimpleNamespace())  # без журнала — молча
 
 
 def test_llm_chain_defaults_to_deepseek_then_minimax(monkeypatch):
@@ -1317,3 +1321,23 @@ def test_timezone_from_the_page_works_at_once(monkeypatch, mode):
         monkeypatch.undo()
         if hasattr(time, "tzset"):
             time.tzset()
+
+
+def test_usual_voice_is_the_one_before_the_first_ask(monkeypatch, tmp_path):
+    """«Говори голосом Весельчак», потом другим, а «верни обычный» — к голосу со страницы, а не к заводскому."""
+    settings = tmp_path / "settings.json"
+    monkeypatch.setattr(sh, "SETTINGS", settings)
+    monkeypatch.setattr(sh, "log", lambda line: None)
+    monkeypatch.setenv("RBX_VOICE", "Russian_ReliableMan")
+    monkeypatch.setenv("RBX_USUAL_VOICE", "")
+    monkeypatch.delenv("RBX_USUAL_VOICE")
+    voice = types.SimpleNamespace(applied=None)
+    live = object.__new__(sh.LiveOut)
+    live.refresh_offline = lambda delay: None
+    live._stand = types.SimpleNamespace(session=types.SimpleNamespace(snapshot=types.SimpleNamespace(voice=voice)))
+
+    assert live.voice() == "Russian_ReliableMan" and not settings.exists()
+    for voice.applied in ("English_Jovialman", "Russian_AttractiveGuy"):
+        assert live.voice() == voice.applied
+    assert json.loads(settings.read_text(encoding="utf-8")) == {
+        "RBX_USUAL_VOICE": "Russian_ReliableMan", "RBX_VOICE": "Russian_AttractiveGuy"}

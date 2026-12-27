@@ -10,27 +10,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import build_core as bc  # noqa: E402
 import build_runtime as br  # noqa: E402
 
-ENTRIES = ["src/pkg/pkg/", "scripts/dialogue/chat.py", "migrations/"]
+ENTRIES = ["src/pkg/pkg/", "tools/one.py", "migrations/"]
 
 
 def test_wanted_filters_tests_cache_docs_env():
     assert bc.wanted("src/pkg/pkg/mod.py", ENTRIES)
     assert bc.wanted("src/pkg/pkg/data/phrases.yaml", ENTRIES)
-    assert bc.wanted("scripts/dialogue/chat.py", ENTRIES)
+    assert bc.wanted("tools/one.py", ENTRIES)
     assert not bc.wanted("src/pkg/pkg/tests/test_x.py", ENTRIES)
     assert not bc.wanted("src/pkg/pkg/__pycache__/m.cpython-312.pyc", ENTRIES)
     assert not bc.wanted("src/pkg/pkg/README.md", ENTRIES)
     assert not bc.wanted("scripts/dialogue/.env", ENTRIES)
-    assert not bc.wanted("scripts/dialogue/run.sh", ENTRIES)
+    assert not bc.wanted("tools/other.py", ENTRIES)
     assert not bc.wanted("src/pkg/pkg2/x.py", ENTRIES)
 
 
 def test_manifest_covers_what_host_imports():
     names = bc.manifest()
-    assert "scripts/dialogue/chat.py" in names and "scripts/dialog/dry_stand.py" in names
-    # rob_box_voice с v0.7.2 в ядре нет (ADR-0167 Ш3): STT MiniMax — rob_box_llm.stt_providers.
-    assert all(f"src/{p}/{p}/" in names for p in ("rob_box_core", "rob_box_dialog", "rob_box_harness", "rob_box_llm",
-                                                   "rob_box_mcp_tools"))
+    assert names == [f"src/{p}/{p}/" for p in ("rob_box_core", "rob_box_dialog", "rob_box_dialog_host",
+                                               "rob_box_harness", "rob_box_llm", "rob_box_mcp_tools")]
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -41,7 +39,7 @@ def _git(repo: Path, *args: str) -> None:
 def repo(tmp_path):
     root = tmp_path / "rbp"
     for rel, text in (("src/pkg/pkg/mod.py", "x = 1\n"), ("src/pkg/pkg/tests/test_mod.py", "t\n"),
-                      ("scripts/dialogue/chat.py", "chat\n"), ("scripts/dialogue/.env", "KEY=secret\n"),
+                      ("tools/one.py", "one\n"), ("scripts/dialogue/.env", "KEY=secret\n"),
                       ("migrations/001_init.sql", "create;\n"), ("other/big.bin", "zz\n")):
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_bytes(text.encode())
@@ -61,7 +59,7 @@ def test_core_bundle_from_commit_is_deterministic(repo, tmp_path):
         names = t.getnames()
         source = t.extractfile("rbx/core/SOURCE").read().decode()
     assert names == sorted(n for n in names if n != "rbx/core/SOURCE") + ["rbx/core/SOURCE"]
-    assert set(names) == {"rbx/core/migrations/001_init.sql", "rbx/core/scripts/dialogue/chat.py",
+    assert set(names) == {"rbx/core/migrations/001_init.sql", "rbx/core/tools/one.py",
                           "rbx/core/src/pkg/pkg/mod.py", "rbx/core/SOURCE"}
     assert f"commit {info['commit']}" in source and info["files"] == 3
 

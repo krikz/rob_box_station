@@ -27,7 +27,7 @@ SSH="ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -p $PORT root@
 SSHN="ssh -n -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -p $PORT root@$HOST"
 
 RUNTIME_ASSET=station-runtime-armv7.tar.gz   # Питон 3.12 + библиотеки (tools/build_runtime.py)
-CORE_ASSET=station-core.tar.gz               # ядро диалога из коммита rob_box_project (tools/build_core.py)
+CORE_ASSET=station-core.tar.gz               # ядро диалога (tools/build_core.py)
 
 # Адрес ассета: свой URL (переменная) → релиз нашего тега → любой релиз репозитория с таким ассетом.
 asset_url() {  # $1 — имя ассета, $2 — свой адрес (может быть пустым)
@@ -85,7 +85,7 @@ say "тег $TAG"
 
 FREE=$($SSHN "df -m /data | awk 'NR==2 {print \$4}'")
 HAVE=$($SSHN "[ -x /data/opt/python/bin/python3.12 ] && [ -d $RBX/site/openai ] && echo yes || echo no")
-HAVE_CORE=$($SSHN "[ -f $RBX/core/scripts/dialogue/chat.py ] && echo yes || echo no")
+HAVE_CORE=$($SSHN "[ -f $RBX/core/SOURCE ] && echo yes || echo no")
 # место — по тому, чего НЕТ: рунтайм 48,4 МБ распакованным + __pycache__, ядро 7,2 МБ (сборки 09.11) + запас 5 МБ;
 # переустановка поверх места почти не берёт, кроме ядра (старое и новое рядом на время подмены)
 need=5
@@ -121,7 +121,7 @@ fi
 if [ "$HAVE_CORE" = no ]; then
   say "ставлю ядро диалога ($CURL)"
   # рядом, потом подмена: оборванная закачка не ломает старое ядро; ключи (.env) переезжают в новое
-  run "$SSH 'set -e; cd /data/opt; rm -rf rbx_core_new; mkdir rbx_core_new; cd rbx_core_new; gunzip -c | tar xf -; cd /data/opt; mkdir -p $RBX; [ -d $RBX/core ] && mv $RBX/core $RBX/core.old; mv rbx_core_new/rbx/core $RBX/core; E=scripts/dialogue/.env; [ -f $RBX/core.old/\$E ] && cp -p $RBX/core.old/\$E $RBX/core/\$E; rm -rf rbx_core_new $RBX/core.old; head -3 $RBX/core/SOURCE' < '$DL/$CORE_ASSET'"
+  run "$SSH 'set -e; cd /data/opt; rm -rf rbx_core_new; mkdir rbx_core_new; cd rbx_core_new; gunzip -c | tar xf -; cd /data/opt; mkdir -p $RBX; [ -d $RBX/core ] && mv $RBX/core $RBX/core.old; mv rbx_core_new/rbx/core $RBX/core; E=scripts/dialogue/.env; mkdir -p $RBX/core/\${E%/*}; [ -f $RBX/core.old/\$E ] && cp -p $RBX/core.old/\$E $RBX/core/\$E; rm -rf rbx_core_new $RBX/core.old; head -3 $RBX/core/SOURCE' < '$DL/$CORE_ASSET'"
 else
   say "ядро уже стоит — пропускаю (FORCE_CORE=1 — переставить по тегу)"
 fi
@@ -130,7 +130,7 @@ say "код колонки $TAG"
 curl -sL "https://codeload.github.com/$REPO/tar.gz/refs/tags/$TAG" | (cd "$TMP" && tar xzf - --strip-components=1)
 run "cd '$TMP/scripts' && { set -- *.py motd.sh; [ ! -f core_ref.txt ] || set -- \"\$@\" core_ref.txt; tar cf - \"\$@\"; } | $SSH 'mkdir -p $RBX && cd $RBX && tar xf - && echo $TAG > VERSION'"
 run "cd '$TMP' && tar cf - assets prompts | $SSH 'cd /tmp && rm -rf rbxnew && mkdir rbxnew && cd rbxnew && tar xf - && cp -a assets $RBX/ && mkdir -p $RBX/prompts && for f in prompts/*; do [ -f $RBX/\$f ] || cp \$f $RBX/\$f; done; cd /tmp && rm -rf rbxnew'"
-run "$SSHN 'E=$RBX/core/scripts/dialogue/.env; [ -f \$E ] || { printf \"DEEPSEEK_API_KEY=\\nMINIMAX_API_KEY=\\nMINIMAX_GROUP_ID=\\n\" > \$E; chmod 600 \$E; }'"
+run "$SSHN 'E=$RBX/core/scripts/dialogue/.env; [ -f \$E ] || { mkdir -p \${E%/*}; printf \"DEEPSEEK_API_KEY=\\nMINIMAX_API_KEY=\\nMINIMAX_GROUP_ID=\\n\" > \$E; chmod 600 \$E; }'"
 
 say "автозапуск, глушение Алисы, приветствие SSH (системная часть: remount rw → ro)"
 run "cd '$TMP/scripts' && tar cf - S99zzyandexoff S99zzzrbxhost | $SSH 'mount -o remount,rw / && cd /etc/init.d && tar xf - && chmod +x S99zzyandexoff S99zzzrbxhost && printf \"[ -f $RBX/motd.sh ] && . $RBX/motd.sh\\n\" > /etc/profile.d/rbx.sh && sync; mount -o remount,ro /'"

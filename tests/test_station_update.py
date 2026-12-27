@@ -144,7 +144,7 @@ def _core_upgrade(tmp_path, monkeypatch, archive_ref="v0.7.8", digest=None):
     (core / "SOURCE").write_text("ref v0.7.2\n", encoding="utf-8")
     (core / "old-only").write_bytes(b"old")
     raw = _tarball({"core/SOURCE": f"ref {archive_ref}\n".encode(),
-                    "core/scripts/dialogue/chat.py": b"# bundled chat"}, prefix="rbx")
+                    f"core/{su.CORE_HEART.as_posix()}": b"# turn"}, prefix="rbx")
     metadata = {"assets": [{"name": "station-core.tar.gz", "id": 123,
                             "digest": "sha256:" + (digest or hashlib.sha256(raw).hexdigest())}]}
     requests = []
@@ -183,7 +183,7 @@ def test_core_rollback_restores_previous_tree_without_network(tmp_path, monkeypa
     (tmp_path / "core_ref.txt").write_text("v0.7.2\n", encoding="utf-8")
     assert up.sync_core()
     assert (tmp_path / "core/old-only").read_bytes() == b"old"
-    assert not (tmp_path / "core/scripts/dialogue/chat.py").exists()
+    assert not (tmp_path / "core" / su.CORE_HEART).exists()
     assert env.is_file()
     assert requests == ["v0.2.3", "123"]
 

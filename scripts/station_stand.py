@@ -1,0 +1,326 @@
+"""Разговор на ядре: кто и когда сказал, что ответить, чей тул позвать.
+
+Ядро (krikz/rob_box_dialog_core) решает, колонке ли сказано, что сделать и чем ответить. Здесь — то, чем оно для этого
+пользуется: беседа и её часы, память, тулы, речь. До v0.4 это место занимал «сухой стенд» — робот без железа из
+проверок ядра. С ним ехали поддельные плеер, лицо и каталог звуков, а собеседник при каждом запуске получал новый
+номер: всё, что колонку просили запомнить, терялось с первым же обновлением.
+"""
+
+from __future__ import annotations
+
+import inspect
+import json
+import os
+import sqlite3
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, Callable, Optional, Sequence, Tuple
+
+from station_when import date_words, hour_words
+
+#: Агент ядра, которым говорит колонка: «Личность» (голос в динамик), а не оператор и не чат.
+AGENT = "personality"
+#: Откуда фраза. С микрофона колонку зовут по имени.
+MICROPHONE = "respeaker"
+#: Чья память. Голосов колонка не различает, поэтому всё, что ей велели запомнить, — память дома.
+HOME = "home"
+#: Скорость речи, знаков в секунду: столько времени занял ответ.
+SPEECH_CPS = 14.0
+PARTS_OF_DAY = ("ночь", "утро", "день", "вечер")
+
+
+def read_keys(path: Path) -> int:
+    """Ключи из ``.env`` — в окружение; заданное там важнее. Ответ — сколько взято."""
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return 0
+    taken = 0
+    for line in lines:
+        name, sep, value = (part.strip() for part in line.strip().removeprefix("export ").partition("="))
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if sep and value and not name.startswith("#") and not os.environ.get(name):
+            os.environ[name] = value
+            taken += 1
+    return taken
+
+
+def keep_facts(path: Path) -> int:
+    """Записанное до v0.4 — тоже память дома: номера собеседников, которых колонка выдумывала при запуске, ни один
+    вопрос уже не назовёт. Ответ — сколько записей вернулось."""
+    if not path.is_file():
+        return 0
+    with sqlite3.connect(path, timeout=5) as base:
+        if not base.execute("SELECT 1 FROM sqlite_master WHERE name = 'voice_facts'").fetchone():
+            return 0
+        found = base.execute("UPDATE voice_facts SET speaker_id = ? WHERE speaker_id IS NOT ?", (HOME, HOME)).rowcount
+    base.close()
+    return found
+
+
+class Journal:
+    """Что ядро пишет о ходе. Журнал у него просят и функцией, и логгером, и узлом ROS — это одно место."""
+
+    def __init__(self) -> None:
+        self.lines: list = []
+        self.info = self.warning = self.warn = self.error = self.debug = self
+
+    def __call__(self, line: str) -> None:
+        self.lines.extend(str(line).splitlines())
+
+    def get_logger(self) -> "Journal":
+        return self
+
+
+@dataclass
+class Turn:
+    """Чем кончилась фраза: колонке ли она, что сказано в ответ и что об этом пишет ядро."""
+
+    addressed: bool
+    reason: str = ""
+    said: list = field(default_factory=list)
+    log: str = ""
+
+
+class Speech:
+    """Реплики хода. Динамик берёт их прямо из ``say``, пока ход ещё идёт (``station_host.LiveOut``)."""
+
+    def __init__(self) -> None:
+        self.said, self.sounding = [], {}
+
+    def say(self, turn_id: str, epoch: int, text: str, voice: Optional[str]) -> str:
+        speech_id = uuid.uuid4().hex
+        self.said.append(text)
+        self.sounding[speech_id] = text
+        return speech_id
+
+    def heard_by(self, engine) -> float:
+        """Реплики отзвучали: ядру — что человек услышал. Ответ — сколько они звучали, с."""
+        heard, self.sounding = self.sounding, {}
+        for speech_id, text in heard.items():
+            engine.speech_started(speech_id)
+            engine.speech_ended(speech_id, len(text))
+        return sum(map(len, heard.values())) / SPEECH_CPS
+
+
+class Tools:
+    """Тулы, которые зовёт модель: память — из ядра, остальные ставят части колонки, каждая свой ``_t_<тул>``.
+
+    Обработчик — функция от аргументов, ответ — удача и данные. Долгий возвращает ``await``: пока он ждёт сети, колонка
+    говорит и слушает."""
+
+    def __init__(self, stand: "Stand") -> None:
+        from rob_box_mcp_tools.tools import memory  # noqa: PLC0415
+
+        self._stand, self.calls = stand, []
+        node = SimpleNamespace(get_logger=stand.journal.get_logger, voice_memory=stand.memory)
+        for tool in (memory.MemorySaveTool(node), memory.MemorySearchTool(node), memory.MemoryContextTool(node)):
+            setattr(self, f"_t_{tool.name}", lambda args, tool=tool: self._remember(tool, args))
+
+    async def execute(self, call):
+        """Вызов ядра — обработчику; о том, чего колонка не умеет, — честный отказ."""
+        from rob_box_llm.provider import ToolResult  # noqa: PLC0415
+        from rob_box_mcp_tools.tool_outcome import tool_outcome_line  # noqa: PLC0415
+
+        args = dict(call.arguments)
+        self.calls.append((call.name, args))
+        self._stand.journal(f"📥 {call.name} {args}")
+        handler = getattr(self, f"_t_{call.name}", None)
+        answer = handler(args) if handler else (False, {"status": "rejected", "reason": "unavailable"})
+        done, data = await answer if inspect.isawaitable(answer) else answer
+        self._stand.journal(tool_outcome_line(call.name, done, data, None if done else data.get("reason")))
+        return ToolResult(tool_call_id=call.id, content=json.dumps(data, ensure_ascii=False, default=str),
+                          is_error=not done, data=data)
+
+    @staticmethod
+    def _remember(tool, args: dict) -> Tuple[bool, dict]:
+        result = tool.execute(**args)
+        data = dict(result.data or {})
+        if not result.success:
+            data.update(status="rejected", reason=(result.message or result.error or "error")[:120])
+        return bool(result.success), data
+
+    @staticmethod
+    def _t_get_current_time(args: dict) -> Tuple[bool, dict]:
+        now = datetime.now()
+        return True, {"time": now.strftime("%H:%M"), "formatted_time": hour_words(now.hour, now.minute),
+                      "date": now.strftime("%d.%m.%Y"), "today": date_words(now.date()),
+                      "period": PARTS_OF_DAY[now.hour // 6]}
+
+    def _t_list_tts_voices(self, args: dict) -> Tuple[bool, dict]:
+        from rob_box_dialog_host import tts_voice_registry as voices  # noqa: PLC0415
+
+        provider = str(args.get("provider") or self._stand.voice_provider)
+        return True, {"provider": provider, "voices": voices.voices_for(provider),
+                      "default_voice": voices.default_voice_for(provider)}
+
+    def _t_set_voice(self, args: dict) -> Tuple[bool, dict]:
+        """Сменить голос: имя из каталога («Весельчак») или «обычный» — выбранный на странице."""
+        from rob_box_dialog import knowledge  # noqa: PLC0415
+        from rob_box_dialog_host import tts_voice_registry as voices  # noqa: PLC0415
+        from rob_box_mcp_tools.voice_request import VoiceOutcome, outcome_data  # noqa: PLC0415
+
+        provider, now = self._stand.voice_provider, self._stand.voice_now()
+        asked, reason = str(args.get("voice") or "").strip(), ""
+        if not asked:
+            return False, {"status": "rejected", "reason": "voice_empty"}
+        available, usual = voices.voices_for(provider), asked.lower() == knowledge.VOICE_DEFAULT_ARG
+        if usual:
+            voice = os.environ.get("RBX_USUAL_VOICE") or voices.default_voice_for(provider)
+        else:
+            voice = voices.voice_id_by_name(provider, asked) or asked
+        if voice not in available:
+            status, voice, reason = "fallback", now, "voice_unavailable"
+        elif usual and voice == now:
+            status = "already_default"
+        else:
+            status = "applied"
+            self._stand.session.set_voice(voice, voice, provider)
+        outcome = outcome_data(VoiceOutcome(status, asked, voice, provider, reason))
+        return not reason, {**outcome, "available": available}
+
+
+class Ports:
+    """Порты хода: мозги и тулы зовёт ядро (``V2Ports``), говорит колонка. Лица, колёс и выступлений с битом у неё
+    нет: сказка или стих звучат подряд, как обычная речь."""
+
+    def __init__(self, brains, speech: Speech) -> None:
+        self._brains, self._speech, self.performed = brains, speech, []
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.__dict__["_brains"], name)
+
+    def say(self, turn_id: str, epoch: int, text: str, voice: Optional[str] = None,
+            emotion: Optional[str] = None) -> str:
+        return self._speech.say(turn_id, epoch, text, voice)
+
+    def perform(self, turn_id: str, epoch: int, perf: Any, edit: bool) -> dict:
+        voices = perf.voice_per_segment or ("",) * len(perf.segments)
+        for segment, voice in zip(perf.segments, voices):
+            self._speech.say(turn_id, epoch, segment, voice or None)
+        self.performed.append((turn_id, len(perf.segments)))
+        return {"status": "pending"}
+
+    def stage(self, turn_id: str, epoch: int, stage: str, status: str, reason: str = "", cls: Optional[str] = None,
+              llm_calls: int = 0, provider: str = "", source: str = "") -> None:
+        pass
+
+    def cancel_speech(self, epoch: int, reason: str, boundary: str = "as_requested") -> None:
+        self._speech.sounding.clear()
+
+    def stop_perform(self, how: str) -> bool:
+        return False
+
+    def intent(self, turn_id: str, epoch: int, kind: str) -> None:
+        pass
+
+
+class Stand:
+    """Беседа с колонкой: сессия ядра, его движок хода и всё, что вокруг."""
+
+    def __init__(self, providers: Sequence[str], persona: str, owners: Sequence[str], wake: Sequence[str],
+                 memory: Path, window_tokens: int, system_patch: Callable[[str], str] = str) -> None:
+        from rob_box_dialog.backlog import Backlog  # noqa: PLC0415
+        from rob_box_dialog.prompts import parse_persona, personality_prompt  # noqa: PLC0415
+        from rob_box_dialog.session import Session  # noqa: PLC0415
+        from rob_box_dialog.turn import TurnEngine  # noqa: PLC0415
+        from rob_box_dialog.turn_log import TurnLog  # noqa: PLC0415
+        from rob_box_dialog_host import tts_voice_registry as voices  # noqa: PLC0415
+        from rob_box_dialog_host.dialog_v2_ports import CallCounter, V2Ports, assemble_llm  # noqa: PLC0415
+        from rob_box_dialog_host.voice_memory import VoiceMemory  # noqa: PLC0415
+
+        self.wake, self.voice_provider = list(wake), voices.ROBOT_DEFAULT_PROVIDER
+        self.journal, self.speech, self.backlog = Journal(), Speech(), Backlog()
+        #: Часы беседы: когда звучала фраза, знает микрофон. Сами они не идут — между фразами спрашивать их некому.
+        self.now = time.time()
+        self._phrases = 0
+        # поиска по смыслу на колонке нет: порт закрыт, отказ мгновенный, ищет по словам
+        self.memory = VoiceMemory(str(memory), ollama_base_url="http://127.0.0.1:9", ollama_timeout=0.2)
+        self.session = Session(AGENT, clock=self._clock, wake_words=self.wake, owners=tuple(owners))
+        self.tools = Tools(self)
+        counter = CallCounter()
+        llm, system = assemble_llm(providers, counter, prompt=personality_prompt(parse_persona(persona)),
+                                   log=self.journal, busy=self._voices, owners=tuple(owners))
+        self.ports = Ports(V2Ports(None, llm, counter, self.tools, log=self.journal,
+                                   epoch=lambda: self.session.snapshot.epoch), self.speech)
+        self.engine = TurnEngine(self.session, self.ports, system_prompt=system_patch(system), sections=self._sections,
+                                 turn_log=TurnLog(max_tokens=window_tokens), clock=self._clock, log=self.journal,
+                                 phrase_voice=self._stranger)
+
+    def _clock(self) -> float:
+        return self.now
+
+    @staticmethod
+    async def _stranger(utterance_id: str, wait_s: float) -> dict:
+        """«Ты меня узнал?» — нет: по голосу колонка не узнаёт никого."""
+        return {"is_known": False, "utterance_id": utterance_id}
+
+    def voice_now(self) -> str:
+        """Голос, которым колонка говорит: выбранный словами, а до этого — сохранённый или обычный."""
+        from rob_box_dialog_host.tts_voice_registry import default_voice_for  # noqa: PLC0415
+
+        chosen = self.session.snapshot.voice.applied or os.environ.get("RBX_VOICE")
+        return chosen or default_voice_for(self.voice_provider)
+
+    def _voices(self):
+        """Голоса для героев сказки: русские, кроме того, которым колонка говорит сама."""
+        from rob_box_dialog.command import Busy  # noqa: PLC0415
+        from rob_box_dialog_host import tts_voice_registry as voices  # noqa: PLC0415
+
+        roles = tuple(voices.role_voices_for(self.voice_provider, self.voice_now()))
+        return Busy(voices=roles, voice_genders=tuple((v, voices.gender_of(self.voice_provider, v)) for v in roles))
+
+    def _sections(self, snapshot, _text: str) -> dict:
+        """Что модель знает о собеседнике: имени нет, а записанное о доме — всегда перед глазами."""
+        from rob_box_dialog import knowledge  # noqa: PLC0415
+        from rob_box_dialog.memory import speaker_memory_block  # noqa: PLC0415
+        from rob_box_dialog.speaker_adapter import speaker_block  # noqa: PLC0415
+
+        facts = self.memory.get_facts(limit=knowledge.SPEAKER_FACTS_MAX, speaker_id=HOME)
+        known = speaker_memory_block(None, [row["fact"] for row in facts]) if snapshot.speaker_memory_visible else None
+        return {"speaker": speaker_block(snapshot.speaker), **({"speaker_memory": known} if known else {})}
+
+    async def hear(self, text: str, began: float, ended: float) -> Turn:
+        """Фраза, которая звучала с ``began`` до ``ended``: ответ — или запись о том, что говорили рядом."""
+        from rob_box_dialog.address import NotAddressed, decide_in_session, heard_from  # noqa: PLC0415
+        from rob_box_dialog.speaker_adapter import speaker_ref, voice_tag  # noqa: PLC0415
+
+        self.journal.lines.clear()
+        self.now, self._phrases = ended, self._phrases + 1
+        voice = {"is_known": True, "speaker_id": HOME, "name": None, "confidence": 0.0}
+        phrase = SimpleNamespace(text=text, source=MICROPHONE, started_at=_stamp(began), ended_at=_stamp(ended),
+                                 utterance_id=f"u{self._phrases}", chat_id=0)
+        heard = heard_from(phrase, now=ended, person_ref=HOME)
+        self.session.set_speaker(speaker_ref(voice, now=ended, prev=self.session.snapshot.speaker))
+        decision = decide_in_session(heard, self.backlog, self.wake, self.session.snapshot)
+        if isinstance(decision, NotAddressed):
+            self.backlog.add(heard)
+            self.backlog.note_voice(phrase.utterance_id, voice_tag(voice))
+            return Turn(False, decision.reason, log="\n".join(self.journal.lines))
+        return await self._turn(decision)
+
+    async def _turn(self, decision) -> Turn:
+        from rob_box_dialog.turn import settle  # noqa: PLC0415
+
+        self.tools.calls.clear()
+        self.speech.said, self.speech.sounding = [], {}
+        await self.engine.run(decision)
+        await settle(self.engine)  # несколько дел подряд идут уже после ответа
+        self.now += self.speech.heard_by(self.engine)
+        for turn_id, segments in self.ports.performed:
+            self.engine.log.performance_ended(turn_id, "done", segments)
+        self.ports.performed.clear()
+        return Turn(True, said=self.speech.said, log="\n".join(self.journal.lines))
+
+    def close(self) -> None:
+        self.memory.close()
+
+
+def _stamp(moment: float) -> SimpleNamespace:
+    """Время в том виде, в каком его несёт сообщение ROS: ядро читает его так."""
+    return SimpleNamespace(sec=int(moment), nanosec=int(moment % 1 * 1e9))

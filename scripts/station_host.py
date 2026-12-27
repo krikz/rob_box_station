@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Хост колонки (ADR-0160 §8 К2, #4247): микрофон → VAD → STT → ход v2 → TTS → динамик, ядро на самой колонке.
 
-Ход строит тот же стенд, что консоль (``scripts/dialogue/chat.py``): настоящие адресация (вейк «Робот»), Tier-1, цепочка
-LLM с мостом команд и исполнитель; владельцы, кроме речи, фейковые. Ядро грузится один раз, дальше процесс слушает.
+Кому сказано и что ответить, решает ядро диалога; беседа с ним — ``station_stand``. Ядро грузится один раз, дальше
+процесс слушает.
 
 Звук — штатные ``arecord``/``aplay`` колонки, громкость — ``amixer sset Master`` при старте. Пока колонка звучит,
 фраз она не слушает, только своё имя и «стоп» (``station_over``): свой звук из микрофона вычтен (``station_hearing``).
@@ -36,6 +36,8 @@ from typing import NamedTuple
 
 BASE = Path(os.environ.get("RBX_BASE", "/data/opt/rbx"))
 CORE = BASE / "core"
+#: Ключи облаков. Лежат внутри ядра с тех пор, когда с ним ехала консоль; обновление переносит их в новое.
+KEYS = CORE / "scripts/dialogue/.env"
 #: Настройки со страницы (``station_setup``): ``RBX_*`` по умолчанию, окружение процесса важнее.
 SETTINGS = BASE / "settings.json"
 try:
@@ -61,10 +63,7 @@ def set_timezone() -> str:
 
 
 set_timezone()
-for sub in ("site", "core", "core/scripts/dialog", "core/scripts/dialogue"):
-    sys.path.insert(0, str(BASE / sub))
-# rob_box_voice в ядре v0.7.2 нет (ADR-0167 Ш3): STT MiniMax — rob_box_llm.stt_providers; rob_box_dialog_host —
-# порт цепочки v2, его тянет сухой стенд (dialog_v2_ports).
+sys.path.insert(0, str(BASE / "site"))
 for pkg in ("rob_box_core", "rob_box_dialog", "rob_box_dialog_host", "rob_box_harness", "rob_box_llm",
             "rob_box_mcp_tools"):
     sys.path.insert(0, str(CORE / "src" / pkg))
@@ -82,6 +81,7 @@ import station_offline  # noqa: E402  (фразы заранее — звуча�
 import station_over  # noqa: E402  (имя поверх своего голоса)
 import station_player  # noqa: E402  (подкасты, радио, книги и сказки)
 import station_song  # noqa: E402  (пение CHIMERA — тоже без сети)
+import station_stand  # noqa: E402  (разговор на ядре: память, тулы, речь)
 import station_stt  # noqa: E402  (STT: MiniMax → Яндекс, хедж)
 import station_tts  # noqa: E402  (голос: MiniMax, а молчит — Яндекс)
 from station_words import quoted  # noqa: E402
@@ -631,8 +631,13 @@ class Voice:
         """Клиенты и адреса распознавания и голоса — открыть соединения заранее (``station_net.Ready``)."""
         return [*self.stt.lines(), (self.tts._client, f"{self.tts._base_url}/v1/t2a_v2")]  # noqa: SLF001
 
+    @staticmethod
+    def manner() -> dict:
+        """Темп и тон ответа — как просили («говори медленнее»)."""
+        return {"speed": station_tts.SPEED.now(), "pitch": int(station_tts.PITCH.now())}
+
     async def synth_pcm(self, text: str, voice: str | None = None) -> bytes:
-        """Синтез целиком в PCM 24 кГц (офлайн-фразы заранее)."""
+        """Синтез целиком в PCM 24 кГц (офлайн-фразы заранее, обычным темпом: просьба о нём — ненадолго)."""
         return await self.tts.synthesize_bytes(text, voice or None, format=TTS_FORMAT)
 
     async def play_wav(self, path: Path, mic: Mic | None = None, on_sound=None) -> None:
@@ -747,7 +752,7 @@ class Voice:
 
     async def _say_whole(self, text: str, on_sound, voice: str | None = None) -> float:
         t0 = time.time()
-        pcm = await self.tts.synthesize_bytes(text, voice, format=TTS_FORMAT)
+        pcm = await self.tts.synthesize_bytes(text, voice, format=TTS_FORMAT, **self.manner())
         synth = time.time() - t0
         if self.cut:
             return synth
@@ -766,7 +771,7 @@ class Voice:
         first = 0.0
         proc: subprocess.Popen | None = None
         pending = b""
-        settings = TTSSettings(format=TTSFormat.PCM, sample_rate=TTS_RATE, voice=voice)
+        settings = TTSSettings(format=TTSFormat.PCM, sample_rate=TTS_RATE, voice=voice, **self.manner())
 
         def start(rate: int) -> subprocess.Popen:
             nonlocal first
@@ -829,10 +834,7 @@ class Voice:
 
 
 def load_env() -> None:
-    import chat  # noqa: PLC0415  # scripts/dialogue/chat.py
-
-    for path, applied in chat.load_env_files([CORE / "scripts" / "dialogue" / ".env"]):
-        log(f"env: {path} ({applied} перем.)")
+    log(f"ключи: {KEYS} (взято {station_stand.read_keys(KEYS)})")
 
 
 async def selftest(voice: Voice, phrase: str) -> None:
@@ -1034,7 +1036,7 @@ def device_facts(offered=()) -> str:
     not_here = not_here.replace(OTHER_DEVICES, "home devices other than the lamp") if lamp else not_here
     not_here = not_here.replace(ALARMS, "") if alarms else not_here
     hears = station_name.in_sound({station_name.NAME: 1.0}, WAKE_WORDS) and station_hearing.fronts(BASE)
-    return (f"- Wi-Fi network: {net['ssid'] or 'none'}; IP address: {net['ip'] or 'none'}.\n" + state +
+    return (HEARD_FACT + f"- Wi-Fi network: {net['ssid'] or 'none'}; IP address: {net['ip'] or 'none'}.\n" + state +
             f"- Settings page (keys, prompt, Wi-Fi, voice): {page}. Saving needs the Alice button press first.\n"
             "- Say an IP address by its number groups, as people read it aloud (10.1.1.13 → «десять, один, один, "
             "тринадцать»).\n"
@@ -1043,6 +1045,15 @@ def device_facts(offered=()) -> str:
             "phone).\n"
             + (HUSH_FACT if hears else BUTTON_FACT) + report + phone + not_here + alarms + lamp + listening + singing
             + JOKE_RULES)
+
+
+#: Слова человека — это то, что расслышало облако. Робот знает, насколько оно уверено, и ядро об ошибках слуха больше
+#: не говорит (с v0.7.32); у колонки такой оценки нет.
+HEARD_FACT = (
+    "- The person's words reach you through speech recognition: similar-sounding, run-together or missing words "
+    "happen. Understand by the sense and the talk before, act on the best guess, and ask again («Я услышал «…» — ты "
+    "про …?») only when the guess decides something costly or irreversible. Do not invent a meaning for a word that "
+    "makes none.\n")
 
 
 #: Состояние колонки по просьбе: в каталоге ядра тул описан как «батарея и датчики робота», о громкости там ни слова.
@@ -1142,11 +1153,9 @@ def http_transport(method: str, url: str, headers, body, timeout: float) -> tupl
 
 def web_search(args: dict) -> tuple:
     """Поиск в интернете — тот же тул, что у робота (``rob_box_mcp_tools.tools.web_search``): DuckDuckGo, запасной —
-    поиск DeepSeek по ключу ``DEEPSEEK_API_KEY``. HTTP синхронный: ход ждёт ответа поиска."""
+    поиск DeepSeek по ключу ``DEEPSEEK_API_KEY``."""
     try:
-        from dry_stand import load_tool_module  # noqa: PLC0415  (без tools/__init__: тот тянет rclpy)
-
-        SearchWebTool = load_tool_module("web_search").SearchWebTool  # noqa: N806
+        from rob_box_mcp_tools.tools.web_search import SearchWebTool  # noqa: PLC0415
     except ImportError as exc:
         return False, {"status": "rejected", "reason": "unavailable", "detail": f"поиск не установлен: {exc}"}
     query, limit = str(args.get("query") or ""), int(args.get("max_results") or 3)
@@ -1161,8 +1170,8 @@ def web_search(args: dict) -> tuple:
 
 
 def install_station_tools(stand) -> None:
-    """Инструменты состояния — настоящие колонки, а не выдумки стенда консоли (07.11: «заряд 87 %», «никого в кадре»,
-    и колонка не знала свой адрес). Стенд ищет обработчик ``_t_<тул>`` у ``stand.tools`` — подменяем в экземпляре."""
+    """Тулы о самой колонке: где она в сети, громкость, темп и тон речи, питание; и поиск — в своём потоке: пока он
+    ждёт сети, колонка говорит и слушает."""
     tools = stand.tools
 
     def status(args: dict) -> tuple:
@@ -1196,21 +1205,24 @@ def install_station_tools(stand) -> None:
         log(f"🔈 громкость голосом: {old} → {new}")
         return True, {"status": "done", "old_volume": volume_percent(old), "new_volume": volume_percent(new)}
 
-    def unavailable(what: str):
+    def manner(which: station_tts.Manner, ways: dict):
+        """«Говори медленнее», «пониже», «как обычно»: так и говорит, пока не попросят иначе."""
         def handler(args: dict) -> tuple:
-            return False, {"status": "rejected", "reason": "unavailable", "detail": f"на колонке нет: {what}"}
+            action = str(args.get("action") or "")
+            if action not in ways:
+                return False, {"status": "rejected", "reason": "bad_action"}
+            old, new = which.now(), which.moved(ways[action])
+            if new != old:
+                save_setting(which.name, f"{new:g}")
+            edge = {"reason": "at_limit"} if new == old and ways[action] else {}
+            return True, {"status": "done", "action": action, "old": old, "new": new, **edge}
         return handler
 
     tools._t_get_robot_status, tools._t_get_battery_level = status, battery
-    tools._t_set_volume = volume
-    tools._t_search_web = web_search
-    # Заглушки стенда консоли рапортуют «готово» за то, чего у колонки нет (музыка, звуки) — честный отказ.
-    # PROFILE_OWNERS скрывает лицо и камеру, а None отключает унаследованные заглушки FakeTools.
-    tools._t_get_perception_context = tools._t_play_animation = None
-    for name, what in (("request_music", "музыки"), ("generate_music", "музыки"), ("music_library", "музыки"),
-                       ("dj_set", "музыки"), ("set_music_volume", "музыки"),
-                       ("play_sound", "библиотеки звуков"), ("get_sound_info", "библиотеки звуков")):
-        setattr(tools, f"_t_{name}", unavailable(what))
+    tools._t_set_volume = tools._t_set_music_volume = volume  # «музыку потише» — громкость у колонки одна
+    tools._t_set_speed = manner(station_tts.SPEED, {"faster": 1, "slower": -1, "normal": 0})
+    tools._t_set_pitch = manner(station_tts.PITCH, {"higher": 1, "lower": -1, "normal": 0})
+    tools._t_search_web = lambda args: asyncio.to_thread(web_search, args)
 
 
 REPORT_TOOL = "report_issue"
@@ -1247,8 +1259,8 @@ def adopt_host_tools(tools, owner: str = HOST_OWNER) -> bool:
     дописанных владельца не было. Решение Шифу 09.11 «дать инструмент модели» перестало исполняться.
 
     Таблицы ядра неизменяемые, поэтому — как и каталог в :func:`register_tool` — подменяются целиком: порт ``owner``
-    в ``owners.TOOL_OWNERS`` / ``OWNERS`` / ``_OWNER_OF``, копия ``OWNERS`` в ``profile`` (он сверяет ``owners``
-    профиля со своим списком) и сброс кэша ``_owned``. Удалось — ``True``, и владельца можно писать в профиль.
+    в ``owners.TOOL_OWNERS`` / ``OWNERS`` / ``_OWNER_OF`` и сброс кэша ``_owned``. Удалось — ``True``, и владельца
+    можно называть ядру.
     Ядро другое и подмена не легла — таблицы возвращаются как были и ``False``: хост живёт как до правки, тулов у
     модели нет, факты устройства говорят «это делает код, скажи человеку слова». На настоящем ядре это проверяет
     ``tests/test_core_contract.py``.
@@ -1259,22 +1271,21 @@ def adopt_host_tools(tools, owner: str = HOST_OWNER) -> bool:
     ow, swapped = None, []
     try:
         from rob_box_dialog import owners as ow  # noqa: PLC0415
-        from rob_box_dialog import profile as pf  # noqa: PLC0415
 
         table = dict(ow.TOOL_OWNERS)
         table[owner] = tuple(dict.fromkeys(tuple(table.get(owner, ())) + tuple(tools)))
         owner_of = {tool: port for port, owned in table.items() for tool in owned}
-        for module, name, value in ((ow, "TOOL_OWNERS", MappingProxyType(table)), (ow, "OWNERS", tuple(table)),
-                                    (ow, "_OWNER_OF", MappingProxyType(owner_of)), (pf, "OWNERS", tuple(table))):
-            swapped.append((module, name, getattr(module, name)))  # нет такого имени — ядро другое, см. except
-            setattr(module, name, value)
+        for name, value in (("TOOL_OWNERS", MappingProxyType(table)), ("OWNERS", tuple(table)),
+                            ("_OWNER_OF", MappingProxyType(owner_of))):
+            swapped.append((name, getattr(ow, name)))  # нет такого имени — ядро другое, см. except
+            setattr(ow, name, value)
         ow._owned.cache_clear()  # noqa: SLF001
         if not set(tools) <= set(ow.owned_tools((owner,))) or any(ow.owner_of(tool) != owner for tool in tools):
             raise RuntimeError("таблицы ядра подмену не приняли")
         return True
     except Exception as exc:  # noqa: BLE001 — без тулов модели колонка работает, без старта — нет
-        for module, name, value in reversed(swapped):
-            setattr(module, name, value)
+        for name, value in reversed(swapped):
+            setattr(ow, name, value)
         forget = getattr(getattr(ow, "_owned", None), "cache_clear", None)
         if forget:
             forget()  # срез не должен запомнить порт, которого уже нет
@@ -1415,13 +1426,6 @@ def install_report_tool(stand, reporter) -> bool:
 WINDOW_TOKENS = int(os.environ.get("RBX_WINDOW_TOKENS", "8000"))
 
 
-def widen_window(stand) -> None:
-    """Поднять предел окна журнала ходов (параметр конструктора ``TurnLog`` — менять после сборки стенда)."""
-    log_ = getattr(getattr(stand, "engine", None), "log", None)
-    if log_ is not None and hasattr(log_, "_max_tokens"):
-        log_._max_tokens = max(int(log_._max_tokens), WINDOW_TOKENS)  # noqa: SLF001
-
-
 def drop_face() -> None:
     """Лица у колонки нет, а модель описывала его в каждом ответе: глаза, рот, взгляд — треть всего, что она пишет.
     Поле уходит из схемы команды, какой её видит модель, и из её же прошлых вызовов в цикле тулов.
@@ -1501,15 +1505,13 @@ def watch_questions(stand) -> None:
     command_bridge.for_turn = watched
 
 
-def make_stand(args: argparse.Namespace):
-    import chat  # noqa: PLC0415
-
+def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     import station_setup as setup  # noqa: PLC0415
 
     install_llm_hedge()
     prompts = station_prompts(setup)
-    # Тулы хоста — в каталог ядра и под своего владельца: до профиля (он называет владельца) и до сборки стенда
-    # (срез тулов не должен успеть закэшироваться без них).
+    # Тулы хоста — в каталог ядра и под своего владельца: до сборки беседы, чтобы срез тулов не успел закэшироваться
+    # без них.
     host_tools = [REPORT_TOOL] if register_report_tool() else []
     if os.environ.get("RBX_HFP", "1").strip().lower() not in ("0", "off", "false", "no"):
         if register_tool(PHONE_TOOL, PHONE_TOOL_DESCRIPTION, PHONE_TOOL_PARAMETERS):
@@ -1524,17 +1526,6 @@ def make_stand(args: argparse.Namespace):
         if register_tool(name, *tool):
             host_tools.append(name)
     owners = tuple(setup.PROFILE_OWNERS) + ((HOST_OWNER,) if host_tools and adopt_host_tools(host_tools) else ())
-    # Профиль продукта колонки (формат ядра 4): его читает сухой стенд (robot_prompt/robot_owners ядра v0.7.2).
-    from rob_box_dialog.profile import load_profile  # noqa: PLC0415
-    profile_dir = CORE / "docker" / "sound" / "config"
-    try:
-        load_profile(prompts.write_profile(profile_dir, WAKE_WORDS, owners))
-    except ValueError as exc:  # ProfileError ядра
-        if HOST_OWNER not in owners:
-            raise  # битый профиль — честная ошибка на старте, а не молча безымянная колонка
-        log(f"🧰 профиль с владельцем «{HOST_OWNER}» ядро не приняло ({exc}) — пишу без него, тулов хоста у модели нет")
-        owners = tuple(setup.PROFILE_OWNERS)
-        load_profile(prompts.write_profile(profile_dir, WAKE_WORDS, owners))
     if (BASE / "prompts" / "master_prompt_compact.txt").exists():
         log("⚠ prompts/master_prompt_compact.txt ядром не читается — перенеси персону в persona.txt (страница)")
     log(f"промпт: персона {'своя' if prompts.is_own() else 'заводская колонки'}"
@@ -1546,21 +1537,19 @@ def make_stand(args: argparse.Namespace):
     own = sorted({REPORT_TOOL, PHONE_TOOL, station_alarm.ALARM_TOOL, station_light.LAMP_TOOL, station_player.PLAY_TOOL,
                   *station_song.TOOLS} & offered)
     log(f"🧰 тулы хоста у модели: {', '.join(own) if own else 'нет — жалобу и звонок делает код по словам'}")
-    # Как chat.build_stand, но с нашей правкой системного промпта (дополнение + факты устройства): у консоли шов
-    # system_patch, PROMPT_DIR в ядре v0.7.2 выпилен.
     providers, lines = llm_chain(), station_net.steady_brains()
-    memory = Path(args.db).expanduser().resolve() if args.db else None
+    memory = Path(args.db or f"{args.workdir}/memory.db").expanduser().resolve()
+    returned = station_stand.keep_facts(memory)
+    if returned:
+        log(f"🧠 память дома: снова помню записанное раньше — {returned}")
     try:
-        stand = chat.dm.build_real_stand(providers, Path(args.workdir), None, variant="A", memory_path=memory,
-                                         clock=station_clock.TalkClock(),
-                                         system_patch=prompts.system_patch(device_facts(offered)), role_voices=True)
-    except ValueError as exc:
+        stand = station_stand.Stand(providers, prompts.persona(), owners, WAKE_WORDS, memory, WINDOW_TOKENS,
+                                    prompts.system_patch(device_facts(offered)))
+    except ValueError as exc:  # персона не из двух блоков
         raise SystemExit(str(exc)) from exc
     except RuntimeError as exc:
-        raise SystemExit(f"{exc}\nПроверь ключи в {CORE / 'scripts' / 'dialogue' / '.env'}.") from exc
-    stand.wake = list(WAKE_WORDS)  # вейк из профиля колонки; поле стенда — для цепочки понимания
+        raise SystemExit(f"{exc}\nПроверь ключи в {KEYS}.") from exc
     stand.rbx_lines = lines
-    widen_window(stand)
     watch_questions(stand)
     install_station_tools(stand)
     import station_report  # noqa: PLC0415  (жалоба в GitHub: «пожалуйся» → issue с логом)
@@ -1582,14 +1571,13 @@ def make_stand(args: argparse.Namespace):
     stand.rbx_alarms = station_alarm.Alarms(BASE, log, lamp=light.known if light else lambda: False, singer=singer)
     station_alarm.install_tool(stand, stand.rbx_alarms)
     log(f"ядро готово за {time.time() - t0:.1f} с (вейк: {', '.join(WAKE_WORDS)})")
-    return chat, stand
+    return stand
 
 
-async def take_turn(stand, chat, text: str, ended: float = 0.0, seconds: float = 0.0):
+async def take_turn(stand, text: str, ended: float = 0.0, seconds: float = 0.0) -> "station_stand.Turn":
     """Ход ядра над фразой, которая кончилась в ``ended`` и звучала ``seconds``; без них — только что пришла текстом."""
     ended = ended or time.time()
-    stand.clock.phrase(ended - seconds, ended)
-    return await stand.hear(text, chat.CONSOLE_VOICE, source=chat.SOURCE_VOICE, gap_s=0.0)
+    return await stand.hear(text, ended - seconds, ended)
 
 
 async def name_alone(stand, mic: Mic, vad: Vad, ring: "Ring", now: float, aside: float) -> None:
@@ -1612,13 +1600,13 @@ async def name_alone(stand, mic: Mic, vad: Vad, ring: "Ring", now: float, aside:
 
 async def one_turn(voice: Voice, args: argparse.Namespace) -> None:
     """Один ход по тексту без микрофона, выходы живые (earcon, реплики по ходу) — проверка без голоса человека."""
-    chat, stand = make_stand(args)
+    stand = make_stand(args)
     live = LiveOut(stand, voice, None)
     try:
         t1 = time.time()
         live.begin(t1)
         remember_heard(args.turn)
-        result = await take_turn(stand, chat, args.turn)
+        result = await take_turn(stand, args.turn)
         log(f"ход {time.time() - t1:.2f} с, адресовано={result.addressed} ({result.reason}): {result.said}")
         await live.drain()
     finally:
@@ -1956,7 +1944,7 @@ def read_mic_fifo(fd: int) -> str:
             buf = b""
 
 
-async def fifo_phrase(fd, buttons, live, updater, reporter, bt, mic, hfp, stand, chat) -> bool:
+async def fifo_phrase(fd, buttons, live, updater, reporter, bt, mic, hfp, stand) -> bool:
     """Фраза из fifo — та же ветка, что ``heard.text`` после STT: адрес, код-команда, ход. Пусто — ``False``.
 
     Вынесено из цикла, чтобы ветку можно было проверить без живого микрофона и без всего, что ``serve``
@@ -1972,7 +1960,7 @@ async def fifo_phrase(fd, buttons, live, updater, reporter, bt, mic, hfp, stand,
         return True
     remember_heard(text)
     try:
-        result = await asyncio.wait_for(take_turn(stand, chat, text), TURN_TIMEOUT_S)
+        result = await asyncio.wait_for(take_turn(stand, text), TURN_TIMEOUT_S)
     except asyncio.TimeoutError:
         log(f"ход дольше {TURN_TIMEOUT_S:.0f} с — прерван")
         await live.trouble("llm_fail" if await asyncio.to_thread(net_ok) else "no_net")
@@ -2070,7 +2058,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     import station_setup as setup  # noqa: PLC0415  (порог удержания кнопки для бага)
     import station_update  # noqa: PLC0415  (обновление колонки с GitHub по тегу)
 
-    chat, stand = make_stand(args)
+    stand = make_stand(args)
     log("слушаю")
     mic = Mic()
     ring = Ring(mic)
@@ -2187,7 +2175,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     aside = float("-inf")  # когда рядом последний раз говорили не колонке
     try:
         while True:
-            if await fifo_phrase(fifo, buttons, live, updater, reporter, bt, mic, hfp, stand, chat):
+            if await fifo_phrase(fifo, buttons, live, updater, reporter, bt, mic, hfp, stand):
                 continue  # фраза из fifo ушла в ту же ветку, что heard.text после STT (#5027)
             live.waiting = True
             pcm, seconds, own, named, ahead = await asyncio.to_thread(vad.utterance, mic)
@@ -2251,7 +2239,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             remember_heard(text)  # реплика человека — тулу звонка для сверки номера
             stand.rbx_asked = False
             try:
-                result = await asyncio.wait_for(take_turn(stand, chat, text, t1, seconds), TURN_TIMEOUT_S)
+                result = await asyncio.wait_for(take_turn(stand, text, t1, seconds), TURN_TIMEOUT_S)
             except asyncio.TimeoutError:
                 log(f"ход дольше {TURN_TIMEOUT_S:.0f} с — прерван")
                 await live.trouble("llm_fail" if await asyncio.to_thread(net_ok) else "no_net")
@@ -2288,7 +2276,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
 
 
 class LiveOut:
-    """Выходы хода — в динамик сразу, а не после хода, как у стенда консоли (его ``speech`` и ``stage`` только пишут).
+    """Выходы хода — в динамик сразу, а не после хода.
 
     * ``stage("addressed", "started")`` → earcon «услышал» (у робота ``EARCON_SOUNDS["heard"]`` = ``button_click``).
     * ``speech.say`` → очередь проигрывателя: реплика-заглушка («Секунду, думаю») звучит, пока модель думает.
@@ -2336,22 +2324,17 @@ class LiveOut:
         def live_say(turn_id, epoch, text, voice_id):
             ref = say(turn_id, epoch, text, voice_id)
             if text and text.strip():
-                self._queue.put_nowait((text, self.voice(), ""))
+                self._queue.put_nowait((text, voice_id or self.voice(), ""))  # у героя сказки голос свой
             return ref
 
         stand.ports.stage, stand.speech.say = live_stage, live_say
 
     def voice(self) -> str | None:
-        """Голос сессии (``set_voice`` хода) для MiniMax; ``None`` — голос провайдера по умолчанию.
-
-        Колонка говорит только MiniMax: голос Яндекса или Silero здесь не прозвучит — пишем в лог, говорим MiniMax."""
-        provider = getattr(self._stand, "voice_provider", "minimax")
+        """Голос беседы (``set_voice`` хода) для MiniMax; ``None`` — голос провайдера по умолчанию."""
         applied = self._stand.session.snapshot.voice.applied
-        if provider != "minimax":
-            if applied:
-                log(f"голос {applied!r} провайдера {provider} на колонке не играет — говорю MiniMax по умолчанию")
-            return None
         if applied and applied != os.environ.get("RBX_VOICE"):
+            if os.environ.get("RBX_USUAL_VOICE") is None:  # «верни обычный» — к тому, что был до первой просьбы
+                save_setting("RBX_USUAL_VOICE", os.environ.get("RBX_VOICE", ""))
             save_setting("RBX_VOICE", applied)  # голос, выбранный словами, переживает перезапуск
             self.refresh_offline(delay=5.0)  # офлайн-фразы — новым голосом
         return applied or os.environ.get("RBX_VOICE") or None
@@ -2888,7 +2871,7 @@ async def file_bug_from_button(code: int) -> None:
     token = os.environ.get("GH_ISSUE_TOKEN", "").strip()
     if not token:
         try:
-            token = setup.read_env(CORE / "scripts" / "dialogue" / ".env").get("GH_ISSUE_TOKEN", "").strip()
+            token = setup.read_env(KEYS).get("GH_ISSUE_TOKEN", "").strip()
         except OSError:
             token = ""
     log(f"🔘 удержание {setup.BUG_HOLD_S:.0f} с (кнопка {code}) — завожу баг, прикладываю хвост лога")
@@ -2929,7 +2912,7 @@ async def start_setup(stand, mic: Mic, ring: Ring, buttons: "Buttons") -> None:
     # страница первой и Improv под тайм-аутом: 09.11 BlueZ не ответил на регистрацию Improv (после перезапусков
     # bluealsa для звонков), ``await improv.start()`` повис — и вместе с ним страница, приветствие и весь слух колонки
     try:
-        await setup.SettingsServer(SETTINGS, CORE / "scripts" / "dialogue" / ".env", auth, on_saved, log,
+        await setup.SettingsServer(SETTINGS, KEYS, auth, on_saved, log,
                                    prompts=station_prompts(setup),
                                    on_prompt=lambda: asyncio.get_running_loop().call_later(
                                        1.0, restart_self, mic, "промпт"),
@@ -3012,7 +2995,7 @@ async def serve_setup_only() -> None:
             loop.call_later(1.0, restart_self_soft)
 
     try:
-        await setup.SettingsServer(SETTINGS, CORE / "scripts" / "dialogue" / ".env", auth, on_saved, log,
+        await setup.SettingsServer(SETTINGS, KEYS, auth, on_saved, log,
                                    prompts=station_prompts(setup)).start()
     except OSError as exc:
         log(f"⚙ страница настроек не поднялась: {exc}")

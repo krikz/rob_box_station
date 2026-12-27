@@ -19,7 +19,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_alarm  # noqa: E402
 import station_bell  # noqa: E402
 import station_bt  # noqa: E402
-import station_clock  # noqa: E402
 import station_ear  # noqa: E402
 import station_hearing  # noqa: E402
 import station_host as sh  # noqa: E402
@@ -214,9 +213,9 @@ class _Room:
         meanwhile()
         return station_stt.Heard(text, "yandex", self.error)
 
-    async def take_turn(self, text: str, voice: str, source: str, gap_s: float) -> types.SimpleNamespace:
+    async def take_turn(self, text: str, began: float, ended: float) -> types.SimpleNamespace:
         self.heard.append(text)
-        self.times.append((self.stand.clock.advance(gap_s), self.stand.clock.advance(len(text) / 14)))
+        self.times.append((began, ended))
         said, meanwhile = self.turn.pop(0)
         meanwhile()
         return types.SimpleNamespace(addressed=said is not NOT_TO_US, said=said, reason="no_wake", log="")
@@ -262,10 +261,9 @@ def room(monkeypatch, tmp_path) -> _Room:
     log = types.SimpleNamespace(window=lambda: [], tokens=lambda: 0)
     room.alarms = station_alarm.Alarms(tmp_path, _nothing_said)
     stand = types.SimpleNamespace(rbx_reporter=None, rbx_alarms=room.alarms, engine=types.SimpleNamespace(log=log),
-                                  hear=room.take_turn, close=_nothing, rbx_lines=[], clock=station_clock.TalkClock(),
+                                  hear=room.take_turn, close=_nothing, rbx_lines=[],
                                   backlog=types.SimpleNamespace(note_addressed=room.forgotten.append))
     room.stand = stand
-    chat = types.SimpleNamespace(CONSOLE_VOICE="console", SOURCE_VOICE="voice")
 
     def live(*args) -> _Live:
         room.live = _Live(*args)
@@ -279,7 +277,7 @@ def room(monkeypatch, tmp_path) -> _Room:
     monkeypatch.setattr(sh, "Mic", lambda: room.mic)
     monkeypatch.setattr(sh, "Ring", _Ring)
     monkeypatch.setattr(sh, "LiveOut", live)
-    monkeypatch.setattr(sh, "make_stand", lambda args: (chat, stand))
+    monkeypatch.setattr(sh, "make_stand", lambda args: stand)
     monkeypatch.setattr(sh, "install_phone_tool", lambda *args: None)
     monkeypatch.setattr(sh, "Keys", lambda *args: None)
     monkeypatch.setattr(sh, "start_setup", _done)

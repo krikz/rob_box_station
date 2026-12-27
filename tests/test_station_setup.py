@@ -60,7 +60,8 @@ def test_psk_ok():
 def test_check_settings_ok():
     out = ss.check_settings({"wake": "Игорёк, игорек", "volume": "230", "led": "60", "voice": "Russian_ReliableMan"})
     assert out == {"RBX_WAKE": "игорёк,игорек", "RBX_VOLUME": "230", "RBX_LED": "60",
-                   "RBX_VOICE": "Russian_ReliableMan", "RBX_RING_STYLE": "color"}
+                   "RBX_VOICE": "Russian_ReliableMan", "RBX_USUAL_VOICE": "Russian_ReliableMan",
+                   "RBX_RING_STYLE": "color"}
 
 
 def test_ring_style_on_the_page():
@@ -163,6 +164,12 @@ def test_prompt_does_not_ask_for_a_face(tmp_path):
     assert "call yourself «Игорёк».\n- Roleplay" in patched
 
 
+def test_a_joke_is_as_long_as_it_is(tmp_path):
+    """«Упор упал» — и конец: сколько кусков в анекдоте, решает анекдот. Сказке длину оставляем."""
+    rule = "- Asked to tell a joke — perform it, in `perform` (joke ≥ 4 segments, story 5–7, poem one per stanza)."
+    assert "(story 5–7, poem one per stanza)" in ss.Prompts(tmp_path).system_patch()(rule)
+
+
 def test_prompt_equal_to_factory_keeps_no_copy(tmp_path):
     p = ss.Prompts(tmp_path / "own", default_persona="base\n\ncharacter\n")
     p.save("base\n\ncharacter\n", "", reset=False)
@@ -178,31 +185,6 @@ def test_profile_owners_omit_motion_face_camera():
     """ADR-0160 §8 К3: срез колонки — без движения, лица и камеры; новых владельцев не добавляем."""
     assert ss.PROFILE_OWNERS == ("speech", "memory", "clock", "web", "battery")
     assert not set(MOTION_FACE_CAMERA_OWNERS) & set(ss.PROFILE_OWNERS)
-
-
-def test_write_profile_product_format(tmp_path):
-    """Профиль колонки — формат ядра 4: assistant.yaml + таблица вейков и персоны рядом; одноблочная персона — ошибка."""
-    p = ss.Prompts(tmp_path / "own")
-    profile = p.write_profile(tmp_path / "prof", ["игорёк", "игорек"])
-    assert profile.name == "assistant.yaml"
-    yaml_text = profile.read_text(encoding="utf-8")
-    assert "format: 4\n" in yaml_text and "name: Игорёк\n" in yaml_text
-    for owner in ss.PROFILE_OWNERS:
-        assert f"  - {owner}\n" in yaml_text
-    for owner in MOTION_FACE_CAMERA_OWNERS:
-        assert f"  - {owner}\n" not in yaml_text
-    assert (tmp_path / "prof" / "wake_words.yaml").read_text(encoding="utf-8") == \
-        "personality:\n  - игорёк\n  - игорек\noperator: []\n"
-    assert "\n\n" in (tmp_path / "prof" / "persona.txt").read_text(encoding="utf-8")
-    with pytest.raises(ValueError):
-        ss.Prompts(tmp_path / "own2", default_persona="только один блок").write_profile(tmp_path / "prof2", [])
-
-
-def test_write_profile_names_the_owners_it_is_given(tmp_path):
-    """Хост дописывает к портам ядра своего владельца тулов (жалоба, звонок) — профиль называет ровно их."""
-    profile = ss.Prompts(tmp_path / "own").write_profile(tmp_path / "prof", ["игорёк"], ("speech", "web", "station"))
-
-    assert profile.read_text(encoding="utf-8").endswith("owners:\n  - speech\n  - web\n  - station\n")
 
 
 def test_page_has_issue_token_but_no_update_token():
@@ -482,28 +464,6 @@ def test_check_settings_rejects_wake_with_punctuation(word):
     """Скобка, кавычка, двоеточие в вейке — опечатка: такого слова STT не выдаст. Отказ словами, а не «сохранено»."""
     with pytest.raises(ValueError, match="лишние знаки"):
         ss.check_settings({"wake": f"игорёк, {word}", "volume": "230", "led": "60", "voice": ""})
-
-
-def test_wake_words_yaml_quotes_everything_but_plain_cyrillic(tmp_path):
-    """Кириллица — как раньше, байт в байт; остальное — в кавычках. До правки ``[друг`` и ``'эй`` из ``RBX_WAKE``
-    давали профиль, который ядро не читает (``ProfileError`` — хост не стартует), а ``yes`` и ``123`` меняли тип."""
-    words = ["игорёк", "yes", "123", "[друг", "'эй", "igor", "эй ты"]
-    ss.Prompts(tmp_path / "own").write_profile(tmp_path / "prof", words)
-
-    text = (tmp_path / "prof" / "wake_words.yaml").read_text(encoding="utf-8")
-
-    assert text == ('personality:\n  - игорёк\n  - "yes"\n  - "123"\n  - "[друг"\n  - "\'эй"\n  - "igor"\n'
-                    '  - "эй ты"\noperator: []\n')
-
-
-def test_wake_words_yaml_reads_back_as_the_same_strings(tmp_path):
-    yaml = pytest.importorskip("yaml")  # в CI PyYAML не ставится — там текст файла сверяет тест выше
-    words = ["игорёк", "yes", "no", "null", "123", "[друг", "'эй", 'ко"вычка', "эй: ты", "#бро", "igor"]
-    ss.Prompts(tmp_path / "own").write_profile(tmp_path / "prof", words)
-
-    loaded = yaml.safe_load((tmp_path / "prof" / "wake_words.yaml").read_text(encoding="utf-8"))
-
-    assert loaded == {"personality": words, "operator": []}
 
 
 def test_update_env_refuses_line_break_in_key(tmp_path):
