@@ -508,7 +508,25 @@ def test_draw_anything_is_something_else(home):
 
 def test_list_tells_how_many(home):
     told = home.do("list")
-    assert re.fullmatch(r"Есть ([^,]+, ){5}[^,]+ и другие, всего 28\. А могу нарисовать, что попросишь\.", told)
+    assert re.fullmatch(r"Есть ([^,]+, ){5}[^,]+ и другие, всего 37\. А могу нарисовать, что попросишь\.", told)
+
+
+@pytest.mark.parametrize("phrase, said", [
+    ("выведи на лампу эквалайзер", "На лампе — Эквалайзер."), ("выведи на лампу снеговика", "На лампе — Снеговик."),
+    ("включи лава-лампу", "На лампе — Лава-лампа."), ("выведи на лапу тетрис", "На лампе — Тетрис."),
+    ("выведи на лампу единорога", "На лампе — Единорог."), ("выведи на лампу привет", "На лампе надпись: привет."),
+    ("выведи на лампу слово снеговик", "На лампе надпись: снеговик."),
+])
+def test_what_is_put_on_the_lamp_is_a_picture_or_words(home, phrase, said):
+    """27.12: «выведи на лампу эквалайзер» — и на лампе поехало слово «эквалайзер»."""
+    home.do("now")
+    assert home.say(phrase)[1] == said and home.questions == []
+
+
+def test_hieroglyphs_are_drawn_and_not_spelled(home):
+    home.answers = [PATTERN, RINGS]
+    home.say("выводи иероглифы на лампу")
+    assert home.questions[0] == "Нарисуй: иероглифы."
 
 
 def test_pictures_in_turn(home):
@@ -694,6 +712,7 @@ def test_drawing_is_corrected(home):
 @pytest.mark.parametrize("before, phrase, order", [
     ("нарисуй на лампе жирафа", "сделай его синим", ("draw", "сделай его синим")),
     ("нарисуй на лампе жирафа", "синий", ("draw", "синий")),
+    ("нарисуй на лампе жирафа", "сделай зелёную", ("draw", "сделай зелёную")),
     ("нарисуй на лампе жирафа", "сделай лампу синей", ("color", "синей")),
     ("нарисуй на лампе жирафа", "ярче", ("brighter", "")),
     ("покажи на лампе снеговика", "добавь снег", ("draw", "добавь снег")),

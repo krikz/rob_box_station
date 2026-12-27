@@ -21,7 +21,7 @@ ROBOT = {"paints": {"R": "ff2000", "W": "#a8aab8"}, "rows": [".RRR.", "RoRoR", "
 
 #: Что умеет язык лампы: docs/LUX.md прошивки mylamp.
 WORDS = set("t x y nx ny pi k sin cos abs min max clamp mix smoothstep floor fract sqrt pow fmod step tri noise dist "
-            "if rgb hsv".split())
+            "if rgb hsv temp humidity".split())
 KEYS = set("use color x y scale rotation alpha smooth blend z frame visible enabled fade".split())
 
 
@@ -89,8 +89,30 @@ def test_every_weather(weather):
 
 @pytest.mark.parametrize("show", stage.SHOWS)
 def test_every_light_show(show):
-    for paints in (None, ["blue"], ["red", "white", "gold"], "white blue red"):
+    for paints in (None, ["blue"], ["red", "white", "gold"], "white blue red", ["temp"], ["humidity", "red"]):
         assert "layer" in _played(show=show, paints=paints)
+
+
+@pytest.mark.parametrize("show", ["lava", "waves", "glow", "waterfall", "equalizer", "spiral", "rings", "heartbeat"])
+def test_colour_follows_the_sensor(show):
+    """27.12: «лава-лампа, синхронизируйся с датчиком температуры» — и колонка назвала температуру."""
+    assert "temp()" in _played(show=show, paints=["temp"]) and "humidity()" in _played(show=show, paints=["humidity"])
+    assert "temp()" not in _played(show=show)
+
+
+def test_wax_of_the_lava_lamp_is_everywhere_around():
+    """Шесть капель на весь круг: с любой стороны видно две-три, и на стыке они не обрезаны."""
+    drops = re.findall(r"dist\(x, y, ([\d.]+) \+", _played(show="lava"))
+    assert len(drops) == 6 and [round(float(drop)) for drop in drops] == [3, 8, 13, 19, 24, 29]
+
+
+def test_shows_can_be_turned_on_by_name():
+    ready = scene.shows(BOOK)
+    others = [lux.words_of(name) for picture in lux.load_pictures(KIT) for name in (picture.name, *picture.names)]
+    assert len(ready) == len(stage.CALLED)
+    for names, source in ready:
+        assert _checked(source).startswith(f'effect "{names[0]}"')
+        assert not [name for name in names if any(lux.alike(lux.words_of(name), other) for other in others)]
 
 
 @pytest.mark.parametrize("what", stage.SKY)
@@ -486,7 +508,7 @@ def _told(field: str) -> str:
 def test_director_is_told_every_word_the_code_knows(field, known):
     words = set(re.findall(r"[a-z_]+", _told(field)))
     assert set(known) <= words, set(known) - words
-    assert words - set(known) <= {"paints", "paint", "second"}, words - set(known)
+    assert words - set(known) <= {"paints", "paint", "second", *stage.SENSORS}, words - set(known)
 
 
 def test_every_figure_the_director_is_offered_is_there():

@@ -12,8 +12,8 @@ from pathlib import Path
 from typing import Optional, Union
 
 import station_lux as lux
-from station_stage import (AIRY, AROUND, LAYERS, LIGHTS, PACE, PLACES, ROUND, SHOWS, SKY, TALL, WEATHER, WIDE, Actor,
-                           Stage, big_sun, heaven, sky)
+from station_stage import (AIRY, AROUND, CALLED, LAYERS, LIGHTS, PACE, PLACES, ROUND, SENSORS, SHOWS, SKY, TALL,
+                           WEATHER, WIDE, Actor, Stage, big_sun, heaven, sky)
 
 #: Что герой делает, что от него исходит и где второй — слова листа, которые понимает код.
 DOES = ("stand walk run ride swim fly jump flip dance sleep shake spin swing pulse fall rise eat throw grow").split()
@@ -113,7 +113,7 @@ def _word(sheet: dict, key: str, known) -> str:
 def _paints(said) -> list:
     """Цвета списком или строкой: «white blue red»."""
     words = said if isinstance(said, list) else re.findall(r"[a-z]+", str(said or "").lower())
-    return [paint for paint in (str(word).strip().lower() for word in words) if paint in lux.PAINTS]
+    return [paint for paint in (str(word).strip().lower() for word in words) if paint in lux.PAINTS or paint in SENSORS]
 
 
 def _found(book: Path, who: str) -> Optional[lux.Figure]:
@@ -151,6 +151,11 @@ def _drawn(art: dict) -> lux.Drawing:
         raise SheetError(f"В art нет краски для букв: {', '.join(unknown)}.")
     return lux.Drawing(colours, ["".join("." if dot == " " else letters.get(dot, dot) for dot in row).ljust(width, ".")
                                  for row in rows])
+
+
+def shows(book: Path) -> list:
+    """Свет без героя, который можно включить по имени и без модели: имена и программа."""
+    return [(names, compose({"name": names[0], "show": show}, book)) for show, names in CALLED.items()]
 
 
 # ------------------------------------------------------------------ расстановка

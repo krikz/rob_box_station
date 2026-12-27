@@ -386,6 +386,10 @@ WEATHER: dict[str, Callable] = {
 
 # ------------------------------------------------------------------ свет без героя: сцена и цвета, если их назвали
 
+#: Цвет по датчику лампы, угол на цветовом круге: от синего к красному. Датчик внутри, рядом с диодами, и показывает на
+#: несколько градусов больше, чем в комнате.
+SENSORS = {"temp": "clamp((34 - temp()) * 16, 0, 230)", "humidity": "clamp(4 * humidity() - 60, 20, 230)"}
+
 
 def _tint(paints: list, place: int, spare: str) -> tuple:
     return lux.PAINTS[paints[place % len(paints)] if paints else spare]
@@ -396,10 +400,17 @@ def _rgb(colour: tuple, share: float = 1.0) -> str:
 
 
 def _mixed(paints: list, share: float, by: str, *spare: str) -> str:
-    """Цвет, который переливается между двумя красками: ``by`` — 0..1."""
+    """Цвет, который переливается между двумя красками: ``by`` — 0..1. Вместо красок может быть датчик."""
+    if paints and paints[0] in SENSORS:
+        return f"hsv({SENSORS[paints[0]]} + 30 * ({by}), 1, {share:g})"
     one, two = (_tint(paints, place, spare[place] if spare else "") for place in (0, 1))
     return "rgb({})".format(", ".join(
         f"mix({round(first * share)}, {round(last * share)}, {by})" for first, last in zip(one, two)))
+
+
+def _named_paints(paints: list) -> list:
+    """Краски без датчиков: рисунку, у которого цвета посчитаны заранее, датчик не подставить."""
+    return [paint for paint in paints if paint not in SENSORS]
 
 
 def _show_waves(stage: Stage, paints: list) -> None:
@@ -415,8 +426,9 @@ def _show_glow(stage: Stage, paints: list) -> None:
 def _show_fire(stage: Stage, paints: list) -> None:
     heat = "clamp(ny * 2.2 - 1.3 + 1.1 * noise(nx * 12, y * 0.3 + t * 3, t), 0, 1)"
     flame = f"hsv(4 + 34 * {heat} * {heat}, 1, {heat})"
-    if paints:
-        flame = "rgb({})".format(", ".join(f"{part} * {heat} + 90 * pow({heat}, 4)" for part in lux.PAINTS[paints[0]]))
+    if _named_paints(paints):
+        colour = lux.PAINTS[_named_paints(paints)[0]]
+        flame = "rgb({})".format(", ".join(f"{part} * {heat} + 90 * pow({heat}, 4)" for part in colour))
     stage.field(flame)
 
 
@@ -426,9 +438,16 @@ def _show_disco(stage: Stage, _paints: list) -> None:
 
 
 def _show_lava(stage: Stage, paints: list) -> None:
-    stage.field(_rgb(_tint(paints, 1, "purple"), 0.16))
-    stage.field(_rgb(_tint(paints, 0, "orange"), 0.9),
-                "smoothstep(0.42, 0.62, noise(nx * 8, y * 0.28 - t * 0.35, t * 0.12))", -4)
+    """Лава-лампа: капли воска всплывают, сливаются и тонут, а внизу и под крышкой — его запас."""
+    wax = ["pow(max(0, y - 11.5) * 0.3, 2)", "pow(max(0, 2.5 - y) * 0.3, 2)"]
+    for number, (size, pace) in enumerate(((3.4, 0.22), (2.5, 0.33), (3, 0.28), (3.4, 0.25), (2.5, 0.36), (3, 0.3))):
+        across = f"{2.7 + 5.33 * number:.1f} + 1.6 * sin(t * {0.19 + 0.05 * (number % 3):.2f} + {1.7 * number:.1f})"
+        up = f"8 + 7.5 * sin(t * {pace:g} + {2.4 * number:.1f})"
+        wax.append(f"pow({size:g} / (0.8 + dist(x, y, {across}, {up})), 2)")
+    named = _named_paints(paints)
+    stage.field(_mixed(named[::-1], 0.14, "ny") if named else "rgb(34 + 30 * ny, 0, 46 - 26 * ny)", z=-9)
+    stage.field(_mixed(paints, 1, "1 - ny") if paints else "hsv(8 + 34 * (1 - ny), 1, 1)",
+                f"smoothstep(0.75, 1.2, {' + '.join(wax)})")
 
 
 def _show_rain(stage: Stage, _paints: list) -> None:
@@ -455,7 +474,7 @@ def _show_equalizer(stage: Stage, paints: list) -> None:
     bar = "floor(x / 2)"
     height = (f"3 + 6 * abs(sin(t * (2 + {bar} % 3) + {bar} * 1.7))"
               f" + 5 * abs(sin(t * 4.1 + {bar} * 2.9)) * pow(1 - fract(t * 2), 2)")
-    colour = _mixed(paints, 1, "1 - ny") if len(paints) > 1 else "hsv(ny * 130, 1, 0.9)"
+    colour = _mixed(paints, 1, "1 - ny") if len(paints) > 1 or set(paints) & set(SENSORS) else "hsv(ny * 130, 1, 0.9)"
     stage.field(colour, f"step(16 - ({height}), y)")
 
 
@@ -477,7 +496,7 @@ def _show_rings(stage: Stage, paints: list) -> None:
 
 
 def _show_stripes(stage: Stage, paints: list) -> None:
-    colours = [lux.PAINTS[paint] for paint in paints[:4] or ("white", "blue", "red")]
+    colours = [lux.PAINTS[paint] for paint in _named_paints(paints)[:4] or ("white", "blue", "red")]
     wave, height = "1.1 * sin(nx * 2 * pi * 2 - t * 2.5)", 12 / len(colours)
     for number, colour in enumerate(colours):
         stage.field(_rgb(colour, 0.85), f"step({2 + number * height:g} + {wave}, y)"
@@ -492,7 +511,7 @@ def _show_heartbeat(stage: Stage, paints: list) -> None:
     stage.sprites["beat"] = lux.sprite(
         "beat", "......#.........", "......#.........", ".....##.........", ".....#.#........", ".....#.#........",
         "######.#..######", ".......#.#......", ".......#.#......", "........##......", "........#.......")
-    stage.twice("beat", "32 - fmod(t * 8, 32)", "y = 3", f"color {_rgb(_tint(paints, 0, 'green'))}")
+    stage.twice("beat", "32 - fmod(t * 8, 32)", "y = 3", f"color {_mixed(paints or ['green'], 1, '0')}")
 
 
 def _show_tetris(stage: Stage, _paints: list) -> None:
@@ -510,6 +529,7 @@ def _show_fractal(stage: Stage, paints: list) -> None:
     """Множество Мандельброта, к которому приближаемся без конца: посчитано заранее, ``tools/lamp_fractal.py``."""
     picture = stage.book.with_name("fraktal.lux").read_text(encoding="utf-8")
     drawn = picture[picture.index("palette fractal"):picture.index("for k")]
+    paints = _named_paints(paints)
     if paints:  # у самого края — первая краска, дальше — вторая, и скоро темнота
         near, far = (_tint(paints, place, "") for place in (0, 1))
         for place, letter in enumerate("ABCDEFGH"):
@@ -534,4 +554,11 @@ SHOWS: dict[str, Callable] = {
     "snow": lambda stage, _paints: (_snowfall(stage), stage.field(
         "rgb(80, 95, 125)", "step(14 + sin(nx * 2 * pi * 2), y)")),
     "confetti": lambda stage, _paints: (_confetti(stage), _confetti(stage)),
+}
+
+#: Те из них, что можно просто включить: как их зовут. Остальные есть среди готовых картинок.
+CALLED = {
+    "lava": ("Лава-лампа", "лавовая лампа"), "equalizer": ("Эквалайзер", "столбики музыки"), "matrix": ("Матрица",),
+    "disco": ("Дискотека", "цветомузыка", "диско"), "waterfall": ("Водопад",), "waves": ("Волны цвета",),
+    "tetris": ("Тетрис",), "heartbeat": ("Кардиограмма",), "confetti": ("Конфетти",),
 }
