@@ -186,7 +186,8 @@ curl -sL https://raw.githubusercontent.com/krikz/rob_box_station/main/install.sh
 
 До v0.5 всё это искал поиск, а у него бывает двухмесячное: 27.12 колонка обещала назавтра плюс одиннадцать — прогноз на 20
 октября, — пересказала сводку за 9 ноября и назвала праздник третьего ноября. Источник не ответил — теперь она так и
-говорит. Код — в ядре: `rob_box_core` (`weather.py`, `news.py`, `rates.py`), `tools/web_search.py`.
+говорит. Поиск у колонки общий с роботом: `web_search.py` в `rob_box_core` ядра, рядом — `weather.py`, `news.py`,
+`rates.py`.
 
 ## Память и голос
 

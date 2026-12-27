@@ -19,6 +19,7 @@ import asyncio
 import audioop  # в 3.12 ещё есть (удалён в 3.13); numpy на колонке нет
 import collections
 import concurrent.futures
+import functools
 import io
 import itertools
 import json
@@ -33,6 +34,7 @@ import time
 import wave
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import NamedTuple
 
 BASE = Path(os.environ.get("RBX_BASE", "/data/opt/rbx"))
@@ -1119,59 +1121,25 @@ JOKE_RULES = (
     "миром? — Нет, Петька, языков не знаю.»")
 
 
-class _LogNode:
-    """Нода-заглушка для MCP-тулов робота: их ``log_info``/``log_warning`` идут в лог колонки."""
-
-    def get_logger(self):
-        return self
-
-    def info(self, msg: str) -> None:
-        log(msg)
-
-    warning = error = info
-
-    def debug(self, msg: str) -> None:
-        return
+#: Настройки для поиска: ключ и город могут смениться, а сам он один — помнит, что источники ответили.
+_SEARCH_ENV: dict = {}
 
 
-def http_transport(method: str, url: str, headers, body, timeout: float) -> tuple:
-    """Транспорт поиска ``(статус, тело)`` на urllib: боевой транспорт робота живёт в модуле KIE и тянет
-    ``rob_box_music`` (на колонке его нет). HTTP-ошибка — статус; сеть — исключение (тул считает бэкенд упавшим)."""
-    import urllib.error  # noqa: PLC0415
-    import urllib.request  # noqa: PLC0415
+@functools.lru_cache(maxsize=1)
+def _searcher():
+    from rob_box_core.web_search import WebSearch  # noqa: PLC0415
 
-    import ssl  # noqa: PLC0415
-
-    import certifi  # noqa: PLC0415  (у Питона колонки нет системных корневых сертификатов — тот же набор, что у httpx)
-
-    req = urllib.request.Request(url, data=body, method=method, headers=dict(headers))
-    ctx = ssl.create_default_context(cafile=certifi.where())
-    try:
-        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:  # noqa: S310 — https, фикс. хост
-            return resp.status, resp.read()
-    except urllib.error.HTTPError as exc:
-        return exc.code, exc.read()
+    return WebSearch(SimpleNamespace(info=log, warning=log, error=log), environ=_SEARCH_ENV)
 
 
 def web_search(args: dict) -> tuple:
-    """Поиск в интернете — тот же тул, что у робота (``rob_box_mcp_tools.tools.web_search``): погода — из прогноза,
-    новости — из ленты, остальное — поиск DeepSeek по ключу ``DEEPSEEK_API_KEY``."""
+    """Поиск в интернете — общий с роботом (``rob_box_core.web_search``): погода — из прогноза, новости — из ленты, курсы —
+    от банка, остальное — поиск DeepSeek по ключу ``DEEPSEEK_API_KEY``."""
     import station_setup as setup  # noqa: PLC0415
 
-    try:
-        from rob_box_mcp_tools.tools.web_search import SearchWebTool  # noqa: PLC0415
-    except ImportError as exc:
-        return False, {"status": "rejected", "reason": "unavailable", "detail": f"поиск не установлен: {exc}"}
-    query, limit = str(args.get("query") or ""), int(args.get("max_results") or 3)
-    environ = {**os.environ, "HOME_PLACE": setup.home_place(os.environ)}
-    res = SearchWebTool(_LogNode(), transport=http_transport, environ=environ).execute(query=query, max_results=limit)
-    data = dict(res.data or {})
-    if not res.success:
-        data.setdefault("status", "rejected")
-        data.setdefault("reason", res.error or "search_unavailable")
-    elif res.message:
-        data.setdefault("note", res.message)
-    return bool(res.success), data
+    _SEARCH_ENV.update(os.environ, HOME_PLACE=setup.home_place(os.environ))
+    found = _searcher().find(str(args.get("query") or ""), int(args.get("max_results") or 3))
+    return found.success, {**found.data, **({"note": found.note} if found.note else {})}
 
 
 def install_station_tools(stand) -> None:
