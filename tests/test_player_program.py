@@ -1,5 +1,6 @@
-"""Настоящая программа ``player``: MP3 → звук 48 кГц, ровная громкость и место в потоке. Собирает её
-``tools/player/build.sh``. В ``data/tone.mp3`` — четыре секунды тона 1 кГц, 44,1 кГц, 32 кбит/с."""
+"""Настоящая программа ``player``: MP3, AAC, Ogg, Opus и FLAC → звук 48 кГц, ровная громкость и место в потоке.
+Собирает её ``tools/player/build.sh``. В ``data/tone.*`` — четыре секунды одного тона, 1 кГц, −15 дБ: MP3 — 44,1 кГц и
+32 кбит/с, остальное сделано PyAV и libsndfile; ``tone.ts`` — так приходят куски HLS."""
 import array
 import math
 import os
@@ -10,7 +11,8 @@ from pathlib import Path
 import pytest
 
 RATE, RECORD = 48000, 8 + 9600
-TONE = (Path(__file__).resolve().parent / "data" / "tone.mp3").read_bytes()
+DATA = Path(__file__).resolve().parent / "data"
+TONE = (DATA / "tone.mp3").read_bytes()
 pytestmark = pytest.mark.skipif(not os.environ.get("PLAYER_RUN"), reason="нет собранной программы (PLAYER_RUN)")
 
 
@@ -30,12 +32,25 @@ def _pitch(sound) -> float:
     return sum(1 for one, two in zip(sound, sound[1:]) if one < 0 <= two) * RATE / len(sound)
 
 
-def test_tone_at_the_speed_and_loudness_of_the_speaker():
-    code, places, sound = _play(TONE)
+@pytest.mark.parametrize("kind", ["mp3", "aac", "ts", "ogg", "opus", "flac"])
+def test_tone_at_the_speed_and_loudness_of_the_speaker(kind):
+    stream = (DATA / f"tone.{kind}").read_bytes()
+    code, places, sound = _play(stream)
     assert code == 0 and len(sound) == pytest.approx(4 * RATE, rel=0.04)
     middle = sound[2 * RATE: 3 * RATE]
     assert _pitch(middle) == pytest.approx(1000, abs=2) and _level(middle) == pytest.approx(-21, abs=0.7)
-    assert places == sorted(places) and places[-1] == len(TONE)
+    assert places == sorted(places) and places[-1] == len(stream)
+
+
+@pytest.mark.parametrize("kind", ["mp3", "aac", "ts"])
+def test_air_is_joined_in_the_middle_and_broken_off(kind):
+    """Эфир начинается с любого байта, а после обрыва сети — с другого: программа та же, звук идёт дальше."""
+    stream = (DATA / f"tone.{kind}").read_bytes()
+    third = len(stream) // 3
+    code, _, sound = _play(stream[777:2 * third + 55] + stream[third + 111:])
+    assert code == 0 and len(sound) > 4 * RATE
+    assert _pitch(sound[RATE // 2: RATE]) == pytest.approx(1000, abs=5)
+    assert _pitch(sound[-RATE:-RATE // 2]) == pytest.approx(1000, abs=5)
 
 
 def test_goes_on_from_any_byte():

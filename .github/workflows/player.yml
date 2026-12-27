@@ -1,6 +1,6 @@
 # Программа, которая играет подкасты и радио, лежит в комплекте готовой (assets/player/player): обновлятор кладёт файлы
 # тега как есть, собрать её на колонке нечем. Здесь проверяется, что лежит ровно то, что собирается из исходника, и что
-# она верно играет MP3.
+# она верно играет всё, в чём вещает радио: MP3, AAC, Ogg, Opus, FLAC и куски HLS.
 name: player
 
 on:
@@ -8,7 +8,7 @@ on:
     paths:
       - ".github/workflows/player.yml"
       - "assets/player/player"
-      - "tests/data/tone.mp3"
+      - "tests/data/tone.*"
       - "tests/test_player_program.py"
       - "tools/player/**"
   push:
@@ -28,7 +28,7 @@ concurrency:
 jobs:
   player:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -44,7 +44,7 @@ jobs:
           sha256sum tools/player/out/player.aarch64 assets/player/player
           cmp tools/player/out/player.aarch64 assets/player/player
 
-      - name: Настоящий MP3
+      - name: Настоящий звук
         env:
           PLAYER_RUN: ${{ github.workspace }}/tools/player/out/player.x86_64
         run: |

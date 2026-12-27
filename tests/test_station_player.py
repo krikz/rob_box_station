@@ -11,6 +11,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_media  # noqa: E402
 import station_player  # noqa: E402
+import station_radio  # noqa: E402
 from station_media import BOOK, PODCAST, RADIO, TALE, Item, Show  # noqa: E402
 from station_media_ask import Order  # noqa: E402
 
@@ -18,6 +19,7 @@ BYTES = 1600  # столько байт потока в куске: 128 кбит
 SHOW, OTHER = Show(PODCAST, "Запуск завтра", "https://feed/1"), Show(PODCAST, "Синтетик", "https://feed/2")
 FM, JAZZ = Show(RADIO, "Наше Радио", "http://nashe"), Show(RADIO, "Джаз", "http://jazz")
 NUTS, TALES = Show(BOOK, "Щелкунчик", "nuts"), Show(TALE, "Папины сказки", "https://feed/3")
+KOREA, PYONGYANG = Show(RADIO, "Voice of Korea", "http://vok"), Show(RADIO, "Pyongyang FM Radio", "http://pfm")
 
 
 def _items(show: Show, count: int = 3, seconds: int = 60) -> list:
@@ -45,7 +47,7 @@ class _Catalogue:
         return []
 
     def radios(self, folder, words):
-        return [JAZZ] if words == "джаз" else [FM, JAZZ]
+        return {"": [FM, JAZZ], "джаз": [JAZZ]}.get(words, [])
 
     def books(self, folder, words):
         return [NUTS]
@@ -57,13 +59,29 @@ class _Catalogue:
         return words == "джаз"
 
 
+class _Finder:
+    """Ищет станции: всегда эти."""
+
+    def __init__(self, *shows) -> None:
+        self.shows, self.asked, self.forgotten = list(shows), [], []
+
+    def __call__(self, words) -> list:
+        self.asked.append(words)
+        return self.shows
+
+    def forget(self, link) -> None:
+        self.forgotten.append(link)
+
+
 class _Stream:
-    """Поток без сети: ``length`` кусков, место в каждом. ``breaks`` — на каком куске оборвётся, ``trouble`` — чем."""
+    """Поток без сети: ``length`` кусков, место в каждом. ``breaks`` — на каком куске оборвётся, ``trouble`` — чем;
+    ``mute`` — станции, которые молчат с самого начала."""
 
     opened: list = []
-    length, breaks, ends = 600, 10**9, ""
+    length, breaks, ends, mute, title = 600, 10**9, "", (), ""
 
     def __init__(self, program, url, start, endless, log) -> None:
+        self.breaks = 0 if url in self.mute else self.breaks
         self.start, self.at, self.trouble, self.closed = start, start, "", False
         self.size = 0 if endless else self.length * BYTES
         _Stream.opened.append((url, start))
@@ -126,13 +144,20 @@ class _Stand:
 
     def __init__(self, base: Path) -> None:
         self.base, self.quiet, self.told, self.catalogue, self.mic = base, True, [], _Catalogue(), _Mic()
-        self.log: list = []
+        self.log, self.finder = [], None
         self.start()
 
     def start(self) -> None:
-        self.player = station_player.Player(self.base, self.log.append, ["aplay"], catalogue=self.catalogue,
-                                            stream=_Stream, nap=lambda seconds: time.sleep(0.001))
+        self.player = station_player.Player(self.base, self.log.append, ["aplay"], self.finder,
+                                            catalogue=self.catalogue, stream=_Stream,
+                                            online=lambda: not self.catalogue.down,
+                                            nap=lambda seconds: time.sleep(0.001))
         self.player.mic, self.player.quiet, self.player.tell = self.mic, lambda: self.quiet, self.told.append
+
+    def finds(self, *shows) -> _Finder:
+        self.finder = _Finder(*shows)
+        self.start()
+        return self.finder
 
     def do(self, deed: str, kind: str = "", what: str = "", **given) -> str:
         return self.player.do(Order(deed, kind, what, **given))
@@ -155,6 +180,7 @@ class _Stand:
 @pytest.fixture
 def stand(tmp_path, monkeypatch) -> _Stand:
     _Stream.opened, _Stream.length, _Stream.breaks, _Stream.ends = [], 600, 10**9, ""
+    _Stream.mute, _Stream.title = (), ""
     _Speaker.all, _Speaker.limit = [], 0
     monkeypatch.setattr(station_player.subprocess, "Popen", _Speaker)
     monkeypatch.setattr(station_player, "SETTLE_S", 0.01)
@@ -338,6 +364,71 @@ def test_trouble_is_told_and_the_place_is_kept(stand, ends, said):
     stand.heard(100)
     assert stand.until(lambda: stand.told) and stand.told[0].startswith(said) and not stand.player.playing
     assert stand.book()["places"]["https://feed/1#1"] == {"at": 50 * BYTES}
+
+
+def test_station_that_is_not_in_the_kit(stand):
+    finder = stand.finds(KOREA, PYONGYANG)
+    assert stand.do("start", RADIO, "голос кореи") == "Включаю радио «Voice of Korea»."
+    stand.heard(1)
+    assert finder.asked == ["голос кореи"] and _Stream.opened == [("http://vok", 0)]
+    assert stand.do("other") == "Включаю радио «Pyongyang FM Radio»." and finder.asked == ["голос кореи"]
+    stand.do("start", RADIO, "джаз")
+    stand.do("start", RADIO)
+    assert finder.asked == ["голос кореи"]  # своё — без поиска
+
+
+def test_another_station_instead_of_the_named_one(stand):
+    stand.finds(KOREA._replace(by=station_radio.NEARBY), PYONGYANG)
+    assert stand.do("start", RADIO, "свободная корея") == (
+        "Такой станции я не нашёл, но есть другая оттуда же. Включаю радио «Voice of Korea».")
+
+
+def test_no_such_station(stand):
+    stand.finds()
+    assert stand.do("start", RADIO, "такого нет") == "Такого радио я не нашёл."
+
+
+def test_what_the_station_plays_now(stand):
+    stand.do("start", RADIO, "джаз")
+    stand.heard(1)
+    _Stream.title = "Louis Armstrong - Mack the Knife"
+    assert stand.do("now") == "Радио «Джаз», в эфире — Louis Armstrong - Mack the Knife."
+
+
+@pytest.mark.parametrize("ends", ["offline", "format"])
+def test_silent_station_gives_way_to_the_next_one(stand, ends):
+    _Stream.mute, _Stream.ends = (KOREA.link,), ends
+    finder = stand.finds(KOREA, PYONGYANG)
+    stand.do("start", RADIO, "голос кореи")
+    stand.heard(5)
+    assert stand.told == ["Эта станция молчит. Включаю радио «Pyongyang FM Radio»."]
+    assert finder.forgotten == [KOREA.link] and [link for link, _ in _Stream.opened] == [KOREA.link, PYONGYANG.link]
+
+
+def test_no_station_sounds(stand):
+    _Stream.mute, _Stream.ends = (KOREA.link, PYONGYANG.link), "offline"
+    stand.finds(KOREA, PYONGYANG)
+    stand.do("start", RADIO, "голос кореи")
+    assert stand.until(lambda: len(stand.told) == 2) and not stand.player.playing
+    assert stand.told[-1] == "Эта станция молчит. Назови другую, и я её поищу."
+
+
+def test_no_internet_is_not_the_fault_of_the_station(stand):
+    _Stream.mute, _Stream.ends = (KOREA.link,), "offline"
+    finder = stand.finds(KOREA, PYONGYANG)
+    stand.do("start", RADIO, "голос кореи")
+    stand.catalogue.down = True
+    assert stand.until(lambda: stand.told) and not finder.forgotten
+    assert stand.told == ["Интернет пропал. Появится — скажи «продолжи», и я продолжу."]
+
+
+def test_station_that_went_silent_is_not_changed(stand):
+    """Радио играло и смолкло: другую музыку никто не просил."""
+    _Stream.breaks, _Stream.ends = 50, "offline"
+    stand.finds(KOREA, PYONGYANG)
+    stand.do("start", RADIO, "голос кореи")
+    stand.heard(50)
+    assert stand.until(lambda: stand.told) and stand.told == ["Радио замолчало."] and len(_Stream.opened) == 1
 
 
 def test_no_network_while_searching(stand):

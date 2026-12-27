@@ -164,10 +164,12 @@ def test_unknown_name_is_an_error_as_before(names):
 
 def test_every_connection_asks_through_it(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", socket.getaddrinfo)  # после теста — как было
+    monkeypatch.setattr(net.os, "environ", {})
     told: list = []
     net.remember_names(told.append)
     net.remember_names(told.append)  # второй раз — тот же
     assert isinstance(socket.getaddrinfo, net.Names) and not isinstance(socket.getaddrinfo._ask, net.Names)
+    assert "timeout:1" in net.os.environ["RES_OPTIONS"]  # потерянный вопрос об имени — через секунду, а не через пять
 
     async def asyncio_asks() -> list:
         return await asyncio.get_running_loop().getaddrinfo("127.0.0.1", 80, type=socket.SOCK_STREAM)

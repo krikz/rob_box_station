@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import os
 import socket
 import threading
 import time
@@ -63,7 +64,11 @@ class Names:
 
 
 def remember_names(log: Callable[[str], None]) -> None:
-    """Всё, что открывает соединения в этом процессе, узнаёт адреса через :class:`Names`."""
+    """Всё, что открывает соединения в этом процессе, узнаёт адреса через :class:`Names`. Звать до первого из них.
+
+    Вопрос об имени в домашней сети теряется, а glibc повторяет его через пять секунд: первый запрос к каталогу радио
+    ждал 10,6 с (27.12). Повторять каждую секунду — из 56 новых имён ни одно не заняло больше секунды."""
+    os.environ.setdefault("RES_OPTIONS", "timeout:1 attempts:6")
     if not isinstance(socket.getaddrinfo, Names):
         socket.getaddrinfo = Names(socket.getaddrinfo, log)
 
