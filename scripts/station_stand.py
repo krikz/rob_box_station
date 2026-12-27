@@ -20,6 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Optional, Sequence, Tuple
 
+import station_whisper
 from station_alarm import YEAR
 from station_when import date_words, hour_words
 
@@ -317,7 +318,8 @@ class Stand:
         now = datetime.now()
         facts = [row["fact"] for row in self.memory.get_facts(limit=FACTS_SHOWN, speaker_id=HOME)]
         return {"now": moment_told(now) if now.year >= YEAR else "", "speaker": speaker_block(snapshot.speaker),
-                **({"speaker_memory": {"facts": facts}} if facts else {})}
+                **({"speaker_memory": {"facts": facts}} if facts else {}),
+                **({"tts_context": station_whisper.TOLD} if station_whisper.on() else {})}
 
     async def hear(self, text: str, began: float, ended: float) -> Turn:
         """Фраза, которая звучала с ``began`` до ``ended``: ответ — или запись о том, что говорили рядом."""

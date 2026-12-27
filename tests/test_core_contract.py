@@ -170,19 +170,19 @@ def slow_search(args):
 
 
 # Погода без места — это погода дома: город тулу ядра называет колонка.
-from rob_box_mcp_tools.tools import web_search
+from rob_box_core import web_search
 
-searched, plain_execute = {}, web_search.SearchWebTool.execute
-
-
-def execute(tool, query, max_results=5):
-    searched.update(query=query, place=tool._environ.get(web_search.HOME_ENV))
-    return web_search.MCPToolResult(success=True, data={"results": []})
+searched, plain_find = {}, web_search.WebSearch.find
 
 
-web_search.SearchWebTool.execute, os.environ["RBX_TZ"] = execute, "SAMT-4"
-sh.web_search({"query": "погода завтра"})
-web_search.SearchWebTool.execute, os.environ["RBX_TZ"] = plain_execute, "MSK-3"
+def find(search, query, max_results=5):
+    searched.update(query=query, place=search._environ.get(web_search.HOME_ENV))
+    return web_search.SearchAnswer(True, {"results": []}, "пусто")
+
+
+web_search.WebSearch.find, os.environ["RBX_TZ"] = find, "SAMT-4"
+searched["answer"] = sh.web_search({"query": "погода завтра"})
+web_search.WebSearch.find, os.environ["RBX_TZ"] = plain_find, "MSK-3"
 sh.web_search = slow_search
 run, mixer = sh.subprocess.run, []
 sh.subprocess.run = lambda command, *rest, **given: (
@@ -287,6 +287,8 @@ async def turns():
         out[name]["manner"] = heard_as()
     sh.save_setting(sh.station_whisper.SETTING, str(time.time() + 60))
     whispered = heard_as()
+    out["why_whisper"] = await turn("Игорёк, почему ты так тихо говоришь?", [
+        ToolCall("c1", "command", {"speech": "Меня просили шёпотом."})])
     out["whisper_ends"] = await turn("Игорёк, говори нормально", [])
     out["whisper_ends"]["manner"] = [whispered, heard_as()]
     out["music_volume"] = await turn("Игорёк, сделай музыку потише", [])
@@ -295,6 +297,8 @@ async def turns():
         ToolCall("c1", "search_web", {"query": "кто открыл пенициллин"}),
         ToolCall("c2", "command", {"speech": "Флеминг."})])
     ticks.cancel()
+    # За погодой, новостями и курсом идёт код ядра, модель отвечает по готовому — один вызов, а не два.
+    out["weather"] = await turn("Игорёк, какая завтра погода?", [ToolCall("c1", "command", {"speech": "Снег."})])
     # Час спустя: сказанное не колонке, потом одно имя — сразу, через четыре минуты и с просьбой вслед.
     later = time.time() + 3600
     heard = [ToolCall("c1", "command", {"speech": "Полдень."})]
@@ -510,8 +514,16 @@ def test_model_is_told_what_day_it_is(contract):
 
 
 def test_weather_is_asked_for_the_home_place(contract):
-    """Город — со страницы или по часовому поясу: тул поиска ядра берёт его из ``HOME_PLACE``."""
-    assert contract["searched"] == {"query": "погода завтра", "place": "Самара"}
+    """Город — со страницы или по часовому поясу: поиск ядра берёт его из ``HOME_PLACE``."""
+    assert contract["searched"] == {
+        "query": "погода завтра", "place": "Самара", "answer": [True, {"results": [], "note": "пусто"}]}
+
+
+def test_code_reads_the_forecast_before_the_model(contract):
+    """Живой хост 27.12: «какие новости» — 4,3 с до звука, полторы из них модель только выбирала ``search_web``."""
+    turn = _turn(contract, "weather")
+    assert turn["executed"] == ["search_web"] and turn["model_calls"] == 1 and turn["said"] == ["Снег."]
+    assert "какая завтра погода" in turn["asked"] and "query_results" in turn["asked"]
 
 
 def test_model_knows_what_the_code_has_answered(contract):
@@ -692,7 +704,9 @@ def test_it_speaks_slower_and_lower_when_asked(contract):
 
 def test_it_whispers_until_asked_to_speak_as_usual(contract):
     """Шепчет другая модель MiniMax и голос, который это умеет: пол — по каталогу голосов ядра. «Говори нормально» —
-    снова вслух."""
+    снова вслух. Что шепчет, модель знает: 27.12 она сказала шёпотом «я и не шептал»."""
+    assert "шёпотом, до утра" in _turn(contract, "why_whisper")["asked"]
+    assert "шёпотом, до утра" not in _turn(contract, "weather")["asked"]
     ended = _turn(contract, "whisper_ends")
     (how, voice), aloud = ended["manner"]
     assert how["emotion"] == "whisper" and how["model"] == "speech-2.6-turbo" and voice == "Russian_ReliableMan"
