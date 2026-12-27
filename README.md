@@ -54,6 +54,10 @@ curl -sL https://raw.githubusercontent.com/krikz/rob_box_station/main/install.sh
 заново, взять адрес заново, остановить Tailscale, выключить и включить Wi-Fi. Что помогло и что в эту минуту было
 видно, пишет в журнал — строки с `🌐` (`scripts/station_netwatch.py`). Берётся за сеть человек — она не мешает.
 
+**Сети колонка помнит сама** — в `/data/opt/rbx/networks.conf`. Родная Алиса успевает поработать секунд двадцать после
+каждого включения и за это время стирает из `/data/wpa_supplicant.conf` сети, которых не услышала; через минуту колонка
+возвращает их на место. Забыть сеть насовсем — убрать её из обоих файлов.
+
 ## Кнопки и кольцо
 
 | Кнопка | Что делает |
@@ -536,7 +540,7 @@ RBX_CORE_REPO=<чекаут ядра> RBX_CORE_REF=vX.Y.Z python -m pytest tests
 /data/opt/rbx/site/        библиотеки armv7
 /data/opt/rbx/core/        ядро; ключи — core/scripts/dialogue/.env (0600)
 /data/opt/rbx/settings.json, prompts/, station_memory.db, alarms.json, player.json, radio_found.json, lamp.json,
-                           lamp_pictures/, library/
+                           lamp_pictures/, library/, networks.conf
                            своё у каждой колонки: обновления не трогают
 /etc/init.d/S99zzyandexoff, S99zzzrbxhost    глушение Алисы и автозапуск; маркеры — /data/opt/yandex_off, /data/opt/rbx_host
 /tmp/station.log           журнал, прошлый — .1

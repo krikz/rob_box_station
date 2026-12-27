@@ -263,6 +263,7 @@ def test_restart_self_with_released_mic_does_not_crash(monkeypatch, tmp_path):
     """Перезапуск хоста при отпущенном микрофоне: раньше ``mic.proc.kill()`` падал на ``None``, и ``execv`` не
     случался — новые ключи, промпт и версия не подхватывались."""
     monkeypatch.setenv("RBX_MIC_FIFO", "/tmp/rbx_mic_test_restart")
+    monkeypatch.setenv(sh.AWAITED, "")
     monkeypatch.setattr(sh, "OFFLINE_DIR", tmp_path / "offline")
     monkeypatch.setattr(sh, "log", lambda msg: None)
     execs: list = []
@@ -272,7 +273,7 @@ def test_restart_self_with_released_mic_does_not_crash(monkeypatch, tmp_path):
 
     sh.restart_self(mic, "проверка", announce=False)
 
-    assert len(execs) == 1 and len(spawned) == 1
+    assert len(execs) == 1 and len(spawned) == 1 and os.environ[sh.AWAITED]
     mic._thread.join(2)
     assert not mic._thread.is_alive()
 

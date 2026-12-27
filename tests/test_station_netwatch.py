@@ -78,15 +78,23 @@ class _Home:
         return self
 
 
+@pytest.fixture(autouse=True)
+def remembered(monkeypatch) -> list:
+    calls: list = []
+    monkeypatch.setattr(watch, "remember_networks", calls.append)
+    return calls
+
+
 def test_short_hiccup_is_let_alone_but_the_host_knows_of_it():
     home = _Home(back=70.0).live(200)
     assert not home.did and not home.log and home.lost == [40, 45, 50, 55, 60, 65]
 
 
-def test_leaves_the_hotspot_without_internet_for_the_router_it_knows():
+def test_leaves_the_hotspot_without_internet_for_the_router_it_knows(remembered):
     """27.12: колонка сидела в раздаче телефона с домашним именем сети, а рядом была сеть роутера."""
     home = _Home(good=(ROUTER,), around=(HOTSPOT, "Чужая", ROUTER), saved=(HOTSPOT, ROUTER)).live(400)
     assert home.at == ROUTER and home.levels == {HOTSPOT: "2", ROUTER: "3"}  # и после обрыва выберет её
+    assert len(remembered) == 1  # и после перезагрузки
     assert home.log == ["🌐 интернета нет уже 60 с — Wi-Fi COMPLETED, роутер отвечает: да",
                         "🌐 интернет вернулся, помогло: перейти в другую знакомую сеть"] and not home.did
 
