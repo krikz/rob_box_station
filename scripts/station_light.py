@@ -63,6 +63,10 @@ _SUNRISE, _PACE = "Рассвет", "(0.5 - 0.5 * cos(t * 2 * pi / 120))"
 _FADE_S, _MORNING_MIN = 2.0, 60
 #: «Выведи на лампу иероглифы» — просят показать их, а не написать это слово.
 _NOT_WORDS = re.compile(r"иероглиф|узор|картин|рисун|орнамент", re.I)
+#: Как часто спрашивать лампу о ней самой, пока открыта страница колонки, и какие готовые картинки — на её кнопках.
+GLANCE_S = 3.0
+_BUTTONS = ("Ёлочка", "Огонь", "Снегопад", "Северное сияние", "Море", "Ночник", "Салют", "Радуга", "Гирлянда",
+            "Эквалайзер", "Лава-лампа", "Сердечко", "Часы")
 #: Список, который колонка заводит в лампе, если своего у неё нет, и сколько секунд горит каждый эффект.
 _CYCLE, _CYCLE_MOST, _CYCLE_S = "igor-cycle", 15, 60
 
@@ -159,7 +163,9 @@ class Light:
         self._book = self._read()
         self._lock, self._ticket, self._until, self._settled = threading.RLock(), 0, 0.0, 0.0
         self._since, self._pictured, self._heard = -FRESH_S, False, ""
-        self._painting = 0  # номер просьбы, по которой сейчас рисуют
+        self._painting, self._drawing = 0, ""  # номер просьбы, по которой сейчас рисуют, и что
+        #: Что лампа и её яркость ответили странице, когда, и спрашиваем ли сейчас.
+        self._seen, self._bright, self._glanced, self._glancing = {}, 0, -GLANCE_S, False
         #: Кто меняет картинки под то, что вокруг (``station_follow``). Даёт хост, когда начал слушать.
         self.follower = None
         self._hand = ThreadPoolExecutor(1)
@@ -237,6 +243,46 @@ class Light:
             self._ticket += 1
             job = _Job(lamp, self._ticket, what, {"asked": what}, None, again=False, quiet=True)
         return "" if self._stage(job) else "failed"
+
+    def about(self) -> Optional[dict]:
+        """Что с лампой — странице колонки: по последнему ответу, а новый спрашиваем в своём потоке, чтобы не ждать
+        погашенную. Лампы в доме нет — ``None``."""
+        if not self.known():
+            return None
+        if not self._glancing and self._clock() - self._glanced > GLANCE_S:
+            self._glancing = True
+            threading.Thread(target=self._glance, daemon=True).start()
+        seen, shown = self._corrected(self._seen), self._book.get("shown") or {}
+        power = seen.get("power") or {}
+        lit = power["on"] if "on" in power and self._glanced > self._settled else not self._book.get("dark")
+        return {"there": bool(self._seen), "on": bool(self._seen) and lit, "brightness": self._bright,
+                "name": (_on_air(seen) or shown).get("name") or shown.get("line", "").strip("."),
+                "off_in": power.get("offInSeconds", 0), "painting": self._drawing if self._painting else "",
+                "follow": bool(self.follower and self.follower.on), "pictures": self._offered()}
+
+    def _glance(self) -> None:
+        """Спросить лампу, как она. Адрес сменился — найдёт её первая же просьба, а не страница."""
+        try:
+            lamp = Lamp(self._book["url"], self._transport, KNOWN_S)
+            self._seen, self._bright = lamp.status(), round(100 * lamp.brightness() / BRIGHTNESS_MAX)
+        except LampError:
+            self._seen = {}
+        self._glanced, self._glancing = self._clock(), False
+
+    def _offered(self) -> list:
+        """Имена на кнопках: что просили запомнить и готовые, что к месту и ко времени."""
+        kept = [picture.name for picture in self._kept][-6:]
+        ready = set(self.names()) - set(kept)
+        return [*reversed(kept), *(name for name in _BUTTONS if name in ready)]
+
+    def frame(self) -> bytes:
+        """Кадр с диодов — странице; лампа погашена или не отвечает — пусто."""
+        if not self._seen:
+            return b""
+        try:
+            return Lamp(self._book["url"], self._transport, KNOWN_S).frame() or b""
+        except LampError:
+            return b""
 
     def known(self) -> bool:
         """Лампа в этом доме уже отзывалась."""
@@ -434,7 +480,7 @@ class Light:
         level = next((step for step in STEPS if step > lamp.brightness()), None)
         if level is None:
             return "Ярче некуда."
-        lamp.set_brightness(level)
+        self._shine(lamp, level)
         return self._phrase("lamp_brighter")
 
     def _dimmer(self, lamp: Lamp, seen: dict, _what: str) -> str:
@@ -443,7 +489,7 @@ class Light:
         level = next((step for step in reversed(STEPS) if step < lamp.brightness()), None)
         if level is None:
             return "Темнее некуда, могу только выключить."
-        lamp.set_brightness(level)
+        self._shine(lamp, level)
         return self._phrase("lamp_dimmer")
 
     def _brightness(self, lamp: Lamp, seen: dict, what: str) -> str:
@@ -456,10 +502,14 @@ class Light:
         percent = min(100, max(0, change + int(f"{value[1]}{value[2]}")))
         if not percent:
             return self._off(lamp, seen, "")
-        lamp.set_brightness(max(1, round(BRIGHTNESS_MAX * percent / 100)))
+        self._shine(lamp, max(1, round(BRIGHTNESS_MAX * percent / 100)))
         if self._dark(lamp, seen):
             self._on(lamp, seen, "")
         return f"Яркость лампы {percent} из ста."
+
+    def _shine(self, lamp: Lamp, level: int) -> None:
+        lamp.set_brightness(level)
+        self._bright = round(100 * level / BRIGHTNESS_MAX)
 
     def _color(self, lamp: Lamp, seen: dict, what: str) -> str:
         """Один цвет во всю лампу. «Красный с синим» — уже рисунок."""
@@ -507,7 +557,7 @@ class Light:
         if self._director is None:
             return "Такой картинки у меня нет, а чтобы рисовать новые, нужен ключ DeepSeek."
         self._ticket += 1
-        self._painting = self._ticket
+        self._painting, self._drawing = self._ticket, what
         threading.Thread(target=self._paint, args=(lamp, what, self._ticket), daemon=True).start()
         return self._phrase("lamp_again" if self._before() and complains(what) else "lamp_draw")
 

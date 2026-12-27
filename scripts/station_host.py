@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import audioop  # в 3.12 ещё есть (удалён в 3.13); numpy на колонке нет
+import contextlib
 import collections
 import concurrent.futures
 import functools
@@ -85,6 +86,7 @@ import station_netwatch  # noqa: E402  (интернет пропал — поч
 import station_memory  # noqa: E402  (что просили запомнить: показать и забыть)
 import station_offline  # noqa: E402  (фразы заранее — звучат без сети)
 import station_over  # noqa: E402  (имя поверх своего голоса)
+import station_page  # noqa: E402  (страница колонки: пульт и письма)
 import station_player  # noqa: E402  (подкасты, радио, книги и сказки)
 import station_song  # noqa: E402  (пение CHIMERA — тоже без сети)
 import station_stand  # noqa: E402  (разговор на ядре: память, тулы, речь)
@@ -145,6 +147,21 @@ VOL_MIN, VOL_MAX, VOL_STEP = 60, 255, 25
 def volume_percent(value: int) -> int:
     """Громкость ``amixer`` в процентах по шкале кнопок и ``set_volume``: человеку называем то же, что он просит."""
     return round(100 * (value - VOL_MIN) / (VOL_MAX - VOL_MIN))
+
+
+def volume_at(percent: int) -> int:
+    """Проценты → ``amixer``: обратно к :func:`volume_percent`."""
+    return VOL_MIN + percent * (VOL_MAX - VOL_MIN) // 100
+
+
+def set_volume(value: int) -> int:
+    """Громкость у колонки одна — на голос, передачи и песни; какую поставили, такая и после перезапуска."""
+    value = max(VOL_MIN, min(VOL_MAX, value))
+    subprocess.run(["amixer", "-q", "sset", "Master", str(value)], check=False)
+    STATION_STATE["volume"] = value
+    with contextlib.suppress(OSError):  # не записалось — забудется только после перезапуска
+        save_setting("RBX_VOLUME_NOW", str(value))
+    return value
 
 
 #: Кнопка Алисы без речи: следующая фраза в это окно адресована колонке без вейка.
@@ -911,7 +928,8 @@ def install_llm_hedge(hedge_s: float = HEDGE_S) -> None:
 
 
 #: Живое состояние колонки для инструментов статуса (кнопки и хост его обновляют).
-STATION_STATE = {"volume": int(VOLUME), "mic_muted": False, "started": time.time()}
+STATION_STATE = {"volume": int(os.environ.get("RBX_VOLUME_NOW") or VOLUME), "mic_muted": False,
+                 "started": time.time()}
 
 #: Последние реплики человека, ушедшие модели (время, текст): по ним тул звонка сверяет номер — ``number_was_said``.
 #: Только в памяти процесса: двадцать реплик, не старше ``HEARD_KEEP_S``.
@@ -955,6 +973,10 @@ NAME_EARLY = 0.6
 NAME_ALONE_S = 3.0
 #: Имя послышалось поверх своего голоса, а за ним столько секунд никто не говорит — никто и не звал.
 DOUBT_S = 3.0
+#: Просили на странице — что выяснится в это время, рассказать там, а не вслух, с. Рисунок с раздумьем — до минуты.
+PAGED_S = 120.0
+#: «Секунду, думаю» — вслух, чтобы не молчать; в письме это лишнее.
+STALLING = frozenset(station_offline.PHRASES["thinking"] + station_offline.PHRASES["searching"])
 #: Облака нет, а будильник звонит: «стоп» и имя слышит своя модель.
 BELL_HEARD = 0.8
 
@@ -1189,13 +1211,11 @@ def install_station_tools(stand) -> None:
         old = STATION_STATE["volume"]
         action = str(args.get("action") or "")
         if action == "set" and str(args.get("level", "")).lstrip("-").isdigit():
-            new = VOL_MIN + int(args["level"]) * (VOL_MAX - VOL_MIN) // 100
+            new = volume_at(int(args["level"]))
         else:
             new = {"louder": old + VOL_STEP, "quieter": old - VOL_STEP, "max": VOL_MAX, "normal": int(VOLUME)}.get(
                 action, old)
-        new = max(VOL_MIN, min(VOL_MAX, new))
-        subprocess.run(["amixer", "-q", "sset", "Master", str(new)], check=False)
-        STATION_STATE["volume"] = new
+        new = set_volume(new)
         log(f"🔈 громкость голосом: {old} → {new}")
         return True, {"status": "done", "old_volume": volume_percent(old), "new_volume": volume_percent(new)}
 
@@ -2029,25 +2049,41 @@ async def fifo_phrase(fd, buttons, live, updater, reporter, bt, mic, hfp, stand)
         return False
     text = buttons.address(answer_to_bell(live, phrase))
     log(f"🎤 fifo: «{text}»")
+    await typed_phrase(text, live, updater, reporter, bt, mic, hfp, stand)
+    return True
+
+
+async def answer_letter(letter: "station_page.Letter", live, updater, reporter, bt, mic, hfp, stand) -> None:
+    """Фраза, написанная на странице: ответ на неё — туда же, текстом, а вслух — только если просили."""
+    text = station_page.addressed(answer_to_bell(live, letter.text), WAKE_WORDS)
+    log(f"⌨ со страницы{' вслух' * letter.aloud}: «{text}»")
+    live.begin(time.time())
+    with live.letter(letter.aloud) as lines:
+        await typed_phrase(text, live, updater, reporter, bt, mic, hfp, stand)
+    if not letter.answer.done():  # страница могла и не дождаться
+        letter.answer.set_result(station_page.told(lines) or "Готово.")
+
+
+async def typed_phrase(text: str, live, updater, reporter, bt, mic, hfp, stand) -> None:
+    """Фраза текстом: команда кода, а нет — ход модели. Сбой хода хост не роняет."""
     if await safe_code_command(text, live, updater, reporter, bt, mic, hfp):
-        return True
+        return
     remember_heard(text)
     try:
         result = await asyncio.wait_for(take_turn(stand, text), TURN_TIMEOUT_S)
     except asyncio.TimeoutError:
         log(f"ход дольше {TURN_TIMEOUT_S:.0f} с — прерван")
         await live.trouble(await asyncio.to_thread(net_trouble) or "llm_fail")
-        return True
+        return
     except Exception as exc:  # noqa: BLE001 — сбой хода не роняет хост
         log(f"ход упал: {type(exc).__name__}: {str(exc)[:200]}")
         await live.trouble(await asyncio.to_thread(net_trouble) or "llm_fail")
-        return True
+        return
     if not result.addressed:
         log(f"… не адресовано ({result.reason})")
-        return True
+        return
     log(f"ход: {said_in_log(stand, result.said)}")
     await live.drain()
-    return True
 
 
 async def deaf_watchdog(mic: Mic, live: "LiveOut", in_call=lambda: False, every: float = 5.0) -> None:
@@ -2246,7 +2282,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
 
     if live.player:
         live.player.mic, live.player.quiet = mic, quiet
-        live.player.tell = lambda line: loop.call_soon_threadsafe(live.speak, line)
+        live.player.tell = lambda line: loop.call_soon_threadsafe(live.later, line)
     bt = station_bt.BtMedia(log)
     asyncio.ensure_future(bt.ensure_alias())  # имя для телефонов слетает с перезагрузкой
     if getattr(live, "light", None):
@@ -2276,7 +2312,12 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     buttons.hfp = hfp
     install_phone_tool(stand, hfp, live)
     Keys(asyncio.get_running_loop(), buttons.on_key, buttons.on_hold, setup.BUG_HOLD_S)
-    await start_setup(stand, mic, ring, buttons)
+    letters = station_page.Letters()
+    live.page = station_page.Page(
+        live, letters, STATION_STATE, percent=lambda: volume_percent(STATION_STATE["volume"]),
+        volume=lambda percent: ring.level(set_volume(volume_at(percent))), mute=buttons.mute,
+        wifi=lambda: wifi_now()["ssid"], version=version, path=BASE / "assets" / "page" / "index.html")
+    await start_setup(stand, mic, ring, buttons, live.page)
     asyncio.ensure_future(deaf_watchdog(mic, live, lambda: bool(hfp and hfp.in_call)))
     asyncio.ensure_future(log_keeper(setup.LOG_PATH))  # лог в /tmp (ОЗУ) не растёт без предела
     if os.environ.get("RBX_NET_GUARD", "1") != "0":  # у пробы рядом с рабочей колонкой сторож не нужен
@@ -2295,12 +2336,20 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             sing=singer and singer.wake)
         asyncio.ensure_future(bell.run())
     aside = float("-inf")  # когда рядом последний раз говорили не колонке
+    voice_heard: "asyncio.Future | None" = None  # фраза, которую ждём от микрофона
     try:
         while True:
             if await fifo_phrase(fifo, buttons, live, updater, reporter, bt, mic, hfp, stand):
                 continue  # фраза из fifo ушла в ту же ветку, что heard.text после STT (#5027)
             live.waiting = True
-            pcm, seconds, own, named, ahead = await asyncio.to_thread(vad.utterance, mic)
+            voice_heard = voice_heard or asyncio.ensure_future(asyncio.to_thread(vad.utterance, mic))
+            letter = await letters.before(voice_heard)
+            if letter:
+                live.waiting = False
+                await answer_letter(letter, live, updater, reporter, bt, mic, hfp, stand)
+                continue
+            pcm, seconds, own, named, ahead = await voice_heard
+            voice_heard = None
             live.waiting = mic.caught = False
             t1 = mic.heard_at  # конец фразы по записи: из очереди она читается позже, чем сказана
             if own_click(t1 - seconds, seconds):
@@ -2424,6 +2473,10 @@ class LiveOut:
     #: Что сейчас звучит и с какого времени; фраза, на которой своё имя уже послышалось.
     _now: "tuple | None" = None
     _since, _deaf_to = 0.0, ""
+    #: Страница колонки; что ответили на письмо с неё и отвечать ли на него ещё и вслух; когда с неё просили.
+    page: "station_page.Page | None" = None
+    _letter: "list | None" = None
+    _aloud, _paged = True, 0.0
 
     def __init__(self, stand, voice: Voice, mic: Mic | None, ring: "Ring | None" = None) -> None:
         import functools  # noqa: PLC0415
@@ -2436,7 +2489,7 @@ class LiveOut:
         self.player = getattr(stand, "rbx_player", None)
         loop = asyncio.get_running_loop()
         for device in filter(None, (self.light, self.vacuum)):  # «рисунок готов» — позже ответа и из своего потока
-            device.tell = lambda line: loop.call_soon_threadsafe(self.speak, line)
+            device.tell = lambda line: loop.call_soon_threadsafe(self.later, line)
         #: (текст, голос, офлайн-ключ | Render песни | готовый звук)
         self._queue: asyncio.Queue = asyncio.Queue()
         self.unsaid = station_unsaid.Unsaid()
@@ -2460,7 +2513,7 @@ class LiveOut:
         def live_say(turn_id, epoch, text, voice_id):
             ref = say(turn_id, epoch, text, voice_id)
             if text and text.strip():
-                self._queue.put_nowait((text, voice_id or self.voice(), ""))  # у героя сказки голос свой
+                self._put(text, voice_id or self.voice(), "")  # у героя сказки голос свой
             return ref
 
         stand.ports.stage, stand.speech.say = live_stage, live_say
@@ -2491,6 +2544,9 @@ class LiveOut:
         self._t1 = t1
 
     def earcon(self) -> None:
+        if self._letter is not None:  # письмо — не голос: щёлкать «услышал» незачем
+            return
+        self._paged = 0.0
         try:
             play_click()
             log(f"🔔 услышал, от конца фразы {time.time() - self._t1:.2f} с")
@@ -2591,7 +2647,38 @@ class LiveOut:
 
     def speak(self, text: str, key: str = "") -> None:
         """Фраза кода (не хода модели) — в ту же очередь динамика; ``key`` — офлайн-фраза, если она уже есть."""
-        self._queue.put_nowait((text, self.voice(), key))
+        self._put(text, self.voice(), key)
+
+    def _put(self, line: str, voice: str | None, key: str) -> None:
+        """Слова — в очередь динамика. Отвечаем на письмо — они уходят и на страницу, а вслух — только если просили.
+        Песен и звуков это не касается: их не прочитать."""
+        if self._letter is not None:
+            if line not in STALLING:
+                self._letter.append(line)
+            if not self._aloud:
+                return
+        self._queue.put_nowait((line, voice, key))
+
+    @contextlib.contextmanager
+    def letter(self, aloud: bool):
+        """Ответить на письмо со страницы: всё, что скажем за это время, — в список, который отдаём."""
+        self._letter, self._aloud = [], aloud
+        self.from_page()
+        try:
+            yield self._letter
+        finally:
+            self._letter, self._aloud = None, True
+
+    def from_page(self) -> None:
+        """Просят на странице: что выяснится позже ответа, рассказать там же."""
+        self._paged = time.time()
+
+    def later(self, line: str) -> None:
+        """Выяснилось уже после ответа («готово: кот на крыше»): тому, кто просил, — вслух или на страницу."""
+        if self.page and time.time() - self._paged < PAGED_S:
+            self.page.note(line)
+        else:
+            self.speak(line)
 
     def answer(self, asked: str, said: str) -> None:
         """Ответить на вопрос кодом — вслух и в память разговора."""
@@ -2608,7 +2695,8 @@ class LiveOut:
         self.speak(text or key, vid or key)
 
     def tone(self, kind: str) -> None:
-        self._queue.put_nowait((kind, None, "tone"))
+        if self._letter is None or self._aloud:
+            self._queue.put_nowait((kind, None, "tone"))
 
     def sound(self, pcm: bytes, what: str) -> None:
         """Готовый звук — в ту же очередь."""
@@ -2630,7 +2718,8 @@ class LiveOut:
         log(f"⚠ {key}: {self.offline.text(key)}")
         if self._ring:
             self._ring.flash("error", 2.5)
-        if self.offline.pcm(key) is None and key in ("no_net", "no_internet", "stt_fail", "llm_fail", "stt_limited"):
+        unready = self.offline.pcm(key) is None and self._letter is None
+        if unready and key in ("no_net", "no_internet", "stt_fail", "llm_fail", "stt_limited"):
             self.tone("error")  # фразы ещё нет, а сеть, скорее всего, и есть причина — тон точно прозвучит
         else:
             self.say_offline(key)
@@ -2639,6 +2728,11 @@ class LiveOut:
     def asking(self) -> bool:
         """Спросила ли колонка сама, а не моделью: «на когда поставить?», «запустить пылесос?». Второй раз — уже нет."""
         return any([device.asking() for device in (self.alarms, self.vacuum) if device])
+
+    @property
+    def doing(self) -> str:
+        """Чем колонка занята — как это показывает кольцо."""
+        return self._ring.state if self._ring else "off"
 
     def busy(self) -> bool:
         return (not self._queue.empty() or self.performing()
@@ -2921,7 +3015,6 @@ class Buttons:
 
     def __init__(self, mic: Mic, ring: Ring, live: LiveOut, auth=None) -> None:
         self._mic, self._ring, self._live, self.auth = mic, ring, live, auth
-        self.volume = int(VOLUME)
         self.armed_until = 0.0
         self.doubted = 0.0  # когда окно открыло имя, услышанное поверх своего голоса: оно могло и послышаться
         self.hfp = None  # звонок: кнопка Алисы принимает/сбрасывает (station_hfp)
@@ -2942,27 +3035,28 @@ class Buttons:
         if code in (KEY_VOL_UP, KEY_VOL_DOWN):
             self.louder(VOL_STEP if code == KEY_VOL_UP else -VOL_STEP)
         elif code == KEY_MUTE:
-            self._mic.user_muted = not self._mic.user_muted
-            STATION_STATE["mic_muted"] = self._mic.user_muted
-            self._mic.flush()
-            if not self._live.busy():
-                self._ring.idle()
+            self.mute(not self._mic.user_muted)
             # голосом, а не только красным кольцом: днём кольцо плохо видно (Шифу 09.11: «непонятно, что произошло»)
             self._live.say_offline("mic_off" if self._mic.user_muted else "mic_on")
-            log(f"🔘 микрофон {'выключен' if self._mic.user_muted else 'включён'}")
         elif code == KEY_ACTION:
             self._action()
 
+    def mute(self, on: bool) -> None:
+        """Выключить микрофон или включить: кнопкой на колонке или на странице."""
+        self._mic.user_muted = STATION_STATE["mic_muted"] = on
+        self._mic.flush()
+        if not self._live.busy():
+            self._ring.idle()
+        log(f"🔘 микрофон {'выключен' if on else 'включён'}")
+
     def louder(self, step: int) -> None:
         """Прибавить громкости или убавить. Прежняя — из общего состояния: голосом её мог поменять ``set_volume``."""
-        self.volume = max(VOL_MIN, min(VOL_MAX, STATION_STATE["volume"] + step))
-        STATION_STATE["volume"] = self.volume
-        subprocess.run(["amixer", "-q", "sset", "Master", str(self.volume)], check=False)
-        self._ring.level(self.volume)
+        volume = set_volume(STATION_STATE["volume"] + step)
+        self._ring.level(volume)
         player = getattr(self._live, "player", None)
         if not self._live.busy() and not (player and player.sounding):  # играет — громкость и так слышна
             self._click()
-        log(f"🔘 громкость {self.volume}")
+        log(f"🔘 громкость {volume}")
 
     def on_hold(self, code: int) -> None:
         """Удержание любой кнопки дольше порога: завести баг. Короткое нажатие сюда не приходит."""
@@ -3047,7 +3141,7 @@ async def file_bug_from_button(code: int) -> None:
     log(f"📮 {note}" + (f" {url}" if url else ""))
 
 
-async def start_setup(stand, mic: Mic, ring: Ring, buttons: "Buttons") -> None:
+async def start_setup(stand, mic: Mic, ring: Ring, buttons: "Buttons", page=None) -> None:
     """Improv Wi-Fi по Bluetooth и страница настроек (``station_setup``); сбой одного не роняет хост."""
     import station_setup as setup  # noqa: PLC0415
 
@@ -3073,8 +3167,7 @@ async def start_setup(stand, mic: Mic, ring: Ring, buttons: "Buttons") -> None:
         os.environ.update(new)
         set_timezone()
         LED_BRIGHT = int(new["RBX_LED"])
-        buttons.volume = STATION_STATE["volume"] = int(new["RBX_VOLUME"])
-        subprocess.run(["amixer", "-q", "sset", "Master", new["RBX_VOLUME"]], check=False)
+        set_volume(int(new["RBX_VOLUME"]))
         ring.idle()
         if anew:
             asyncio.get_running_loop().call_later(1.0, restart_self, mic, "новые ключи, имя или голос")
@@ -3098,8 +3191,7 @@ async def start_setup(stand, mic: Mic, ring: Ring, buttons: "Buttons") -> None:
                                    on_prompt=lambda: asyncio.get_running_loop().call_later(
                                        1.0, restart_self, mic, "промпт"),
                                    on_wifi=wifi_tried,
-                                   alarms=getattr(stand, "rbx_alarms", None),
-                                   memory=getattr(stand, "rbx_memory", None),
+                                   page=page, memory=getattr(stand, "rbx_memory", None),
                                    vacuum=vacuum and station_vacuum_page.VacuumPage(vacuum, log, vacuum_joined),
                                    voices=station_stand.voices()).start()
     except OSError as exc:
@@ -3254,7 +3346,7 @@ def run_host(args: argparse.Namespace) -> int:
     os.makedirs(args.workdir, exist_ok=True)
     os.chdir(CORE)
     load_env()
-    subprocess.run(["amixer", "-q", "sset", "Master", VOLUME], check=False)
+    subprocess.run(["amixer", "-q", "sset", "Master", str(STATION_STATE["volume"])], check=False)
     try:
         voice = Voice()
     except SystemExit as exc:  # ключа STT нет: диалога не будет, но страницу для ввода ключа отдаём

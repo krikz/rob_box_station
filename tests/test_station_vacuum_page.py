@@ -83,10 +83,9 @@ def _signed_in(site) -> str:
 
 
 def test_the_way_to_it_is_on_the_main_page(site):
-    page = asyncio.run(site._handle("GET", "/", b""))[1]
-    assert '<a href="/vacuum">Пылесос</a>' in page
+    assert ["/vacuum", "Пылесос"] in site._links()
     without = ss.SettingsServer(site.settings_path, site.env_path, ss.Auth(), lambda *a: None, print)
-    assert "/vacuum" not in asyncio.run(without._handle("GET", "/", b""))[1]
+    assert "/vacuum" not in str(without._links())
     assert asyncio.run(without._handle("GET", "/vacuum", b""))[0].startswith("404")
 
 

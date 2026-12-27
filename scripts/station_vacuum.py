@@ -181,6 +181,14 @@ class Vacuum:
         """Кто подключён, без ключа: ``name``, ``model``, ``host``."""
         return {field: self._book.get(field, "") for field in ("name", "model", "host")} if self._book else {}
 
+    def glance(self) -> str:
+        """Как у него дела — странице колонки. Она спрашивает каждые несколько секунд, поэтому в журнал не пишем."""
+        try:
+            with self._lock:
+                return _told(self._seen(self._reach()))
+        except (MiioError, OSError):
+            return "Не отвечает: выключен или вне вайфая."
+
     def _keep(self, book: dict) -> None:
         spare = self._path.with_suffix(".tmp")
         spare.write_text(json.dumps(book, ensure_ascii=False), encoding="utf-8")

@@ -124,7 +124,7 @@ class _Lamp:
 class _AtOnce:
     """Вместо потока: рисунок готов, пока тест ждёт."""
 
-    def __init__(self, target, args, daemon) -> None:
+    def __init__(self, target, args=(), daemon=False) -> None:
         self.start = lambda: target(*args)
 
 
@@ -1128,3 +1128,41 @@ def test_pictures_in_turn_end_the_drawing(home):
 
 def test_nobody_to_think_pictures_up(home):
     assert "DeepSeek" in home.do("follow", "5")
+
+
+# ------------------------------------------------------------------ страница колонки
+
+
+def _seen(home) -> dict:
+    """Страница спросила, лампа ответила — и страница спросила снова."""
+    home.clock.go(station_light.GLANCE_S + 1)
+    home.light.about()
+    return home.light.about()
+
+
+def test_page_sees_the_lamp(home):
+    assert home.light.about() is None and home.light.frame() == b""  # лампы в доме ещё не было
+    home.do("effect", "огонь")
+    seen = _seen(home)
+    assert seen["there"] and seen["on"] and seen["name"] == "Огонь" and seen["brightness"] == 33 and not seen["follow"]
+    assert "Ёлочка" in seen["pictures"] and "Огонь" in seen["pictures"] and len(home.light.frame()) == 1536
+    home.do("brightness", "50")
+    assert home.light.about()["brightness"] == 50  # сразу, а не когда лампа ответит
+    home.do("off")
+    assert not home.light.about()["on"] and not _seen(home)["on"]
+
+
+def test_page_does_not_wait_for_a_lamp_without_power(home):
+    home.do("on")
+    home.lamp.there = False
+    seen, searches = _seen(home), home.searches
+    assert not seen["there"] and not seen["on"] and home.light.frame() == b"" and home.searches == searches
+
+
+def test_page_sees_what_is_being_drawn(home):
+    home.do("on")
+    home.answers = [lambda: (home.told.append(home.light.about()["painting"]), GIRAFFE)[1]]
+    home.do("draw", "жираф ест листья")
+    assert home.told[0] == "жираф ест листья" and home.light.about()["painting"] == ""
+    home.do("save", "")
+    assert home.light.about()["pictures"][0] == "Жираф ест листья"  # запомненные — первыми

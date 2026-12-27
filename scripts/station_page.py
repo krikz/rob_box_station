@@ -1,0 +1,184 @@
+"""Страница колонки (``assets/page/index.html``): что происходит сейчас и пульт ко всему, что она умеет.
+
+Раз в пару секунд страница спрашивает ``GET /state``, нажатое шлёт в ``POST /do``, написанную фразу — в
+``POST /say``: та идёт тем же путём, что и сказанная вслух, только ответ на неё — текстом. Решают всё те же разборы и
+устройства, которые слушаются голоса; здесь — перевод с кнопок на их язык."""
+from __future__ import annotations
+
+import asyncio
+import re
+import time
+from pathlib import Path
+from typing import Callable, NamedTuple, Optional
+
+import station_light
+import station_media_ask
+import station_vacuum_ask
+
+#: Столько страница ждёт ответа на письмо и столько знаков в нём самое большее.
+LETTER_S, LETTER_CHARS = 90.0, 500
+#: Как часто спрашивать у устройств, что с ними, пока страница открыта.
+GLANCE_S = 5.0
+#: Что странице можно попросить у проигрывателя, лампы и пылесоса.
+PLAYER = ("pause", "resume", "next", "previous", "back", "ahead", "again", "sleep")
+LAMP = ("on", "off", "brightness", "effect", "draw", "follow")
+VACUUM = {"start": "start", "pause": "stop", "home": "home"}
+#: «Сказка Золушка» в поле «Включить» — то же, что «включи сказку Золушка» вслух.
+_THINGS = {"сказка": "сказку", "книга": "книгу", "аудиокнига": "аудиокнигу", "передача": "передачу",
+           "станция": "станцию", "музыка": "музыку"}
+
+
+class Letter(NamedTuple):
+    """Фраза со страницы. ``aloud`` — ответить и вслух, ``answer`` — куда положить ответ."""
+
+    text: str
+    aloud: bool
+    answer: asyncio.Future
+
+
+class Letters:
+    """Фразы, написанные на странице: по одной, между сказанными вслух."""
+
+    def __init__(self) -> None:
+        self._queue: asyncio.Queue = asyncio.Queue()
+
+    async def ask(self, text: str, aloud: bool) -> str:
+        """Отдать фразу разговору и дождаться, что на неё ответят."""
+        letter = Letter(text, aloud, asyncio.get_running_loop().create_future())
+        self._queue.put_nowait(letter)
+        return await asyncio.wait_for(letter.answer, LETTER_S)
+
+    async def before(self, voice: asyncio.Future) -> Optional[Letter]:
+        """Письмо, если оно пришло раньше, чем кто-то договорил вслух; иначе ``None``."""
+        waiting = asyncio.ensure_future(self._queue.get())
+        try:
+            await asyncio.wait({voice, waiting}, return_when=asyncio.FIRST_COMPLETED)
+            return waiting.result() if waiting.done() else None
+        finally:
+            waiting.cancel()
+
+
+class Page:
+    """Что страница видит и что может. ``volume(проценты)`` и ``mute(выключить)`` — громкость и микрофон колонки,
+    ``wifi()`` — имя её сети."""
+
+    def __init__(self, live, letters: Letters, state: dict, *, percent: Callable[[], int],
+                 volume: Callable[[int], None], mute: Callable[[bool], None], wifi: Callable[[], str], version: str,
+                 path: Path) -> None:
+        self._live, self._letters, self._state, self._percent = live, letters, state, percent
+        self._volume, self._mute, self._wifi, self._version, self._path = volume, mute, wifi, version, path
+        self._note = [0, ""]
+        self._swept, self._swept_at, self._net, self._net_at = "", -GLANCE_S, "", -60.0
+
+    def html(self) -> str:
+        return self._path.read_text(encoding="utf-8")
+
+    def note(self, line: str) -> None:
+        """Сказать тому, кто на странице, что выяснилось позже ответа: «Готово: кот на крыше»."""
+        self._note = [self._note[0] + 1, line]
+
+    # ---------------------------------------------------------------- что видно
+
+    def state(self) -> dict:
+        """Всё, что показывает страница. Спрашивает устройства — звать не из цикла событий."""
+        live, now = self._live, time.monotonic()
+        if now - self._net_at > 30.0:
+            self._net, self._net_at = self._wifi(), now
+        return {"version": self._version, "time": time.strftime("%H:%M"), "wifi": self._net, "note": self._note,
+                "doing": live.doing, "muted": bool(self._state["mic_muted"]), "volume": self._percent(),
+                "player": live.player.about() if live.player else {},
+                "lamp": live.light.about() if live.light else None,
+                "alarms": live.alarms and {"ringing": bool(live.alarms.ringing), "rows": live.alarms.rows()},
+                "vacuum": self._sweeper()}
+
+    def _sweeper(self) -> Optional[dict]:
+        vacuum = self._live.vacuum
+        if not vacuum or not vacuum.known():
+            return None
+        if time.monotonic() - self._swept_at > GLANCE_S:
+            self._swept, self._swept_at = vacuum.glance(), time.monotonic()
+        return {"name": vacuum.about()["name"] or "Пылесос", "line": self._swept}
+
+    def frame(self) -> bytes:
+        """Кадр с диодов лампы; погашена или не отвечает — пусто."""
+        return self._live.light.frame() if self._live.light else b""
+
+    # ---------------------------------------------------------------- что нажали
+
+    async def do(self, wish: dict) -> str:
+        """Выполнить нажатое и сказать, что вышло. Непонятное — ``ValueError``."""
+        deeds = {"volume": self._to_volume, "mic": self._to_mic, "player": self._to_player, "play": self._to_play,
+                 "lamp": self._to_lamp, "alarm": self._to_alarm, "vacuum": self._to_vacuum}
+        deed = deeds.get(str(wish.get("what")))
+        if deed is None:
+            raise ValueError("страница просит то, чего колонка не умеет")
+        self._live.from_page()
+        return await deed(wish)
+
+    async def say(self, text: str, aloud: bool) -> str:
+        """Написанная фраза — в разговор."""
+        text = " ".join(text.split())[:LETTER_CHARS]
+        if not text:
+            raise ValueError("фраза пустая")
+        return await self._letters.ask(text, aloud)
+
+    async def _to_volume(self, wish: dict) -> str:
+        self._volume(max(0, min(100, int(wish["percent"]))))
+        return ""
+
+    async def _to_mic(self, wish: dict) -> str:
+        self._mute(not wish["on"])
+        return "Снова слушаю." if wish["on"] else "Микрофон выключен: меня не позвать, пока не включишь."
+
+    async def _to_player(self, wish: dict) -> str:
+        do = str(wish.get("do"))
+        if not self._live.player or do not in PLAYER:
+            raise ValueError("такой кнопки у проигрывателя нет")
+        order = station_media_ask.Order(do, seconds=int(wish.get("seconds") or 0))
+        return await asyncio.to_thread(self._live.player.do, order)
+
+    async def _to_play(self, wish: dict) -> str:
+        """«Радио джаз», «сказка Золушка». Код не понял — решит модель, как и вслух."""
+        text = " ".join(str(wish.get("text", "")).split())[:LETTER_CHARS]
+        first, _, rest = text.partition(" ")
+        text = f"включи {_THINGS.get(first.lower(), first)} {rest}".strip()
+        order = self._live.player.asked(text) if self._live.player else None
+        return await asyncio.to_thread(self._live.player.do, order) if order else await self.say(text, False)
+
+    async def _to_lamp(self, wish: dict) -> str:
+        do = str(wish.get("do"))
+        if not self._live.light or do not in LAMP:
+            raise ValueError("такой кнопки у лампы нет")
+        order = station_light.Order(do, str(wish.get("text", ""))[:LETTER_CHARS])
+        return await asyncio.to_thread(self._live.light.do, order)
+
+    async def _to_alarm(self, wish: dict) -> str:
+        alarms = self._live.alarms
+        if not alarms:
+            raise ValueError("будильников у колонки нет")
+        if wish.get("drop"):
+            return alarms.drop(str(wish["drop"]))
+        return alarms.typed(str(wish.get("say", ""))[:LETTER_CHARS])
+
+    async def _to_vacuum(self, wish: dict) -> str:
+        """Нажали «Убрать» — значит, уборки и хотят: переспрашивать, как вслух, незачем. Сел или застрял — скажет."""
+        vacuum, do = self._live.vacuum, VACUUM.get(str(wish.get("do")))
+        if not vacuum or not do:
+            raise ValueError("такой кнопки у пылесоса нет")
+        said = await asyncio.to_thread(vacuum.do, station_vacuum_ask.Order(do))
+        if do == "start" and vacuum.asking():
+            said = await asyncio.to_thread(vacuum.do, station_vacuum_ask.Order("go"))
+        self._swept_at = -GLANCE_S
+        return said
+
+
+def addressed(text: str, wake_words) -> str:
+    """Письмо — колонке, даже если её не назвали."""
+    return text if any(word in text.lower() for word in wake_words) else f"Игорёк, {text}"
+
+
+def told(lines: list) -> str:
+    """Ответ для страницы: по строке на реплику, одинаковые подряд — один раз."""
+    whole = [line.strip() for line in lines if line.strip()]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(
+        line for before, line in zip([None, *whole], whole) if line != before))

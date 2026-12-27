@@ -153,7 +153,6 @@ def test_page_is_served_without_the_button(home, tmp_path):
     assert ask("POST", drop="2")[0] == "200 OK" and CATS not in home.store.facts
     foreign = asyncio.run(server._handle("POST", "/memory", b"drop=1", {"host": "station", "origin": "http://evil"}))
     assert foreign[0] == "403 Forbidden" and CODE in home.store.facts
-    assert 'href="/memory"' in ss.render_page({}, {}, memory=home.memory)
-    assert 'href="/memory"' not in ss.render_page({}, {})
+    assert ["/memory", "Память дома"] in server._links()
     server.memory = None
-    assert ask("GET")[0] == "404 Not Found"
+    assert ask("GET")[0] == "404 Not Found" and len(server._links()) == 2

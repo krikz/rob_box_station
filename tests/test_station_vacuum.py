@@ -130,6 +130,14 @@ def test_it_says_why_not_to_start(home, props, said):
     assert home.say("пропылесось") == said and home.robot.done == []
 
 
+def test_page_sees_how_it_is_and_does_not_fill_the_log(home):
+    home.robot.props.update({STATE: CHARGES, CHARGE: 80})
+    lines = len(home.lines)
+    assert "80" in home.vacuum.glance() and len(home.lines) == lines
+    home.robot.close()
+    assert home.vacuum.glance().startswith("Не отвечает")
+
+
 def test_it_is_started_again_when_the_trouble_is_over(home):
     home.robot.props.update({STATE: HALTED, FAULT: 12})
     home.say("пропылесось")
