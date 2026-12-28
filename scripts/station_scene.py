@@ -9,12 +9,13 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Optional, Union
+from typing import Iterable, Optional, Union
 
 import station_lux as lux
 from station_stage import (AIRY, AROUND, CALLED, LAYERS, LIGHTS, PACE, PLACES, ROUND, SENSORS, SHOWS, SKY, TALL,
                            WEATHER, WIDE, Actor, Stage, big_sun, heaven, sky)
 from station_wear import HATS, worn
+from station_words import alike, words_of
 
 #: Что герой делает, что от него исходит и где второй — слова листа, которые понимает код.
 DOES = ("stand walk run ride swim fly jump flip dance circle sleep shake spin swing pulse fall rise eat throw grow"
@@ -43,12 +44,19 @@ class SheetError(ValueError):
     """Лист не сыграть: что в нём не так, словами для модели."""
 
 
+class Stranger(SheetError):
+    """Героя нет ни в наборе, ни среди нарисованных дома, и художник его не нарисовал."""
+
+
 # ------------------------------------------------------------------ лист
 
 
-def order_for(what: str, before: Optional[dict] = None) -> str:
-    """Просьба модели. ``before`` — картинка, которая сейчас на лампе: вдруг это поправка к ней."""
+def order_for(what: str, before: Optional[dict] = None, own: Iterable[str] = ()) -> str:
+    """Просьба модели. ``before`` — картинка, которая сейчас на лампе: вдруг это поправка к ней; ``own`` — герои,
+    которых художник уже рисовал дома."""
     order = f"Нарисуй: {what.strip(' .')}."
+    if names := ", ".join(own):
+        order = f"Кроме ФИГУРОК, у этой лампы есть: {names}.\n{order}"
     if not before:
         return order
     sheet = before.get("sheet")
@@ -56,6 +64,8 @@ def order_for(what: str, before: Optional[dict] = None) -> str:
         return f"Сейчас на лампе готовая картинка «{before['name']}», листа у неё нет.\n\nНовая просьба. {order}"
     now = json.dumps(_plain(sheet), ensure_ascii=False)
     art = " Героя ты рисовал сам, его art сохранён: пришли новый, только если правишь сам рисунок." * ("art" in sheet)
+    art += (" Тех, кто в draw, нарисовал художник. Описание меняй, только если правят их самих: по новому он нарисует"
+            " заново.") * ("draw" in sheet)
     return f"Сейчас на лампе твоя сценка по просьбе «{before.get('asked', '')}»:\n{now}{art}\n\nНовая просьба. {order}"
 
 
@@ -65,6 +75,8 @@ def again_for(before: dict) -> str:
     order = lux.order_for(before.get("asked") or before["name"], before.get("added", ()))
     sheets = "\n".join(json.dumps(_plain(sheet), ensure_ascii=False) for sheet in tried(before))
     drawn = " Героя ты рисовал сам в art, и вышел он неузнаваемым." * any("art" in sheet for sheet in tried(before))
+    drawn += (" Тех, кто в draw, художник нарисует заново: опиши их точнее, по каким приметам их узнают, — или смени"
+              " подход.") * any("draw" in sheet for sheet in tried(before))
     return (f"{order}\n\nТы это уже рисовал, и человеку не понравилось"
             + (f".{drawn} Твои прошлые листы:\n{sheets}" if sheets else f": на лампе было «{before['name']}»."))
 
@@ -80,11 +92,12 @@ def _plain(sheet: dict) -> dict:
 
 
 def fresh(sheet: dict, before: dict) -> dict:
-    """Лист, какого ещё не было. Имя не в счёт: на лампе его не видно. Узор же рисуют заново и по тому же листу."""
+    """Лист, какого ещё не было. Имя не в счёт: на лампе его не видно. Узор и героя художник по тому же листу рисует
+    заново."""
     def seen(one: dict) -> dict:
         return {key: value for key, value in one.items() if key != "name"}
 
-    if not sheet.get("lux") and seen(sheet) in map(seen, tried(before)):
+    if not (sheet.get("lux") or sheet.get("draw")) and seen(sheet) in map(seen, tried(before)):
         raise SheetError("Такой лист уже был, и он не понравился. Придумай другой.")
     return sheet
 
@@ -104,7 +117,8 @@ def read(answer: str) -> dict:
 def kept(sheet: dict, before: Optional[dict]) -> dict:
     """Лист с рисунком, который модель сделала раньше: героя она оставила, а сам рисунок не повторила."""
     drawn = (before or {}).get("sheet", {})
-    same = "art" in drawn and "art" not in sheet and sheet.get("who") and sheet.get("who") == drawn.get("who")
+    same = "art" in drawn and not {"art", "draw"} & set(sheet) and sheet.get("who") and (
+        sheet["who"] == drawn.get("who"))
     return {**sheet, "art": drawn["art"]} if same else sheet
 
 
@@ -126,14 +140,41 @@ def _found(book: Path, who: str) -> Optional[lux.Figure]:
     return (lux.figure_by_slug(book, slug) if slug else None) or lux.figure_called(book, who)
 
 
-def _chain(book: Path, said) -> list:
+def _turns_into(sheet: dict) -> list:
     """В кого герой превращается по очереди: имена списком или через запятую."""
+    said = sheet.get("then")
     names = said if isinstance(said, list) else re.split(r"[,→]", str(said or ""))
-    turns = [(name, _found(book, name)) for name in (str(name).strip() for name in names) if name]
-    lost = [name for name, figure in turns if figure is None]
-    if lost:
-        raise SheetError(f"Фигурки «{lost[0]}» нет. Назови в then другую или убери её.")
-    return [figure for _, figure in turns][:_TURNS_MOST - 1]
+    return [name for name in (str(name).strip() for name in names) if name][:_TURNS_MOST - 1]
+
+
+def _by_letters(sheet: dict) -> bool:
+    """Героя модель нарисовала сама."""
+    return isinstance(sheet.get("art"), dict) and bool(sheet["art"].get("rows"))
+
+
+def strangers(sheet: dict, book: Path) -> dict:
+    """Кого из героев листа нет в наборе: имя → описание для художника. Модель его не дала — пусто.
+
+    «Бэтмен» в наборе — прозвище супергероя в синем: описали его художнику — значит, нужен свой."""
+    looks = sheet["draw"] if isinstance(sheet.get("draw"), dict) else {}
+    names = [str(sheet.get(key) or "").strip() for key in ("who", "second")] + _turns_into(sheet)
+    names = [name for name in names[_by_letters(sheet):] if name]
+    said = {name: next((str(look) for key, look in looks.items() if alike(words_of(str(key)), words_of(name))), "")
+            for name in names}
+    found = {name: _found(book, name) for name in names}
+    lost = [name for name in names if not found[name]
+            or said[name] and not alike(words_of(found[name].names[0]), words_of(name))]
+    if len(lost) == len(looks) == 1:  # «Соник» в who и «ёжик Соник» в draw — один и тот же
+        return dict(zip(lost, map(str, looks.values())))
+    return {name: said[name] for name in lost}
+
+
+def _cast(name: str, book: Path, drawn: Optional[dict], otherwise: str) -> lux.Figure:
+    """Герой листа: из тех, кого нарисовал художник, или из набора. Нет нигде — ``otherwise``: что делать модели."""
+    figure = (drawn or {}).get(name) or _found(book, name)
+    if figure is None:
+        raise Stranger(f"Фигурки «{name}» нет. {otherwise}")
+    return figure
 
 
 def _drawn(art: dict) -> lux.Drawing:
@@ -165,8 +206,9 @@ def shows(book: Path) -> list:
 # ------------------------------------------------------------------ расстановка
 
 
-def compose(sheet: dict, book: Path) -> str:
-    """Лист → программа. ``book`` — набор фигурок. Не сыграть — :class:`SheetError`: её слова уйдут модели."""
+def compose(sheet: dict, book: Path, drawn: Optional[dict] = None) -> str:
+    """Лист → программа. ``book`` — набор фигурок, ``drawn`` — кого из героев нарисовал художник, по именам в листе. Не
+    сыграть — :class:`SheetError`: её слова уйдут модели."""
     stage = Stage(book, SPEEDS.get(_word(sheet, "speed", SPEEDS), 1))
     name = lux.titled(str(sheet.get("name") or ""))
     who, second, words = (str(sheet.get(key) or "").strip() for key in ("who", "second", "text"))
@@ -180,15 +222,13 @@ def compose(sheet: dict, book: Path) -> str:
     if not (who or place or weather or words):
         raise SheetError("Лист пустой: нет ни героя, ни места, ни show.")
     art = sheet.get("art")
-    hero = _drawn(art) if isinstance(art, dict) and art.get("rows") else _found(book, who) if who else None
-    if who and hero is None:
-        raise SheetError(f"Фигурки «{who}» нет. Назови похожую из списка или нарисуй сам в art.")
+    hero = _drawn(art) if _by_letters(sheet) else _cast(
+        who, book, drawn, "Назови похожую из списка или нарисуй сам в art.") if who else None
     hat = _word(sheet, "wears", HATS)
     hero = worn(hero, hat) if hero and hat else hero
-    turns = _chain(book, sheet.get("then")) if hero else []
-    other = _found(book, second) if second and hero and not turns else None
-    if second and hero and not (other or turns):
-        raise SheetError(f"Фигурки «{second}» нет. Назови другую или убери second.")
+    turns = [_cast(one, book, drawn, "Назови в then другую или убери её.")
+             for one in _turns_into(sheet)] if hero else []
+    other = _cast(second, book, drawn, "Назови другую или убери second.") if second and hero and not turns else None
 
     right = str(sheet.get("look") or "").lower() == "right"
     if does == "flip":

@@ -1,0 +1,203 @@
+"""Художник: три рисунка, взгляд на них точками, лучший — в память. Облака здесь нет: отвечает :class:`_Cloud`."""
+
+import base64
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import station_artist  # noqa: E402
+from station_artist import Artist, Refused, artist_here, nameless  # noqa: E402
+from station_dots import sheet  # noqa: E402
+
+HERO = base64.b64encode((ROOT / "tests" / "data" / "hero.jpg").read_bytes()).decode()
+SONIC = "Sonic the Hedgehog, blue spiky hedgehog, side view, red shoes"
+#: Рисунки, какими их отдаёт :mod:`station_dots`: первый, второй и третий.
+DRAFTS = ["ff0000|A.../AAAA|ff0000|AA../AAAA", "00ff00|A.../AAAA|00ff00|AA../AAAA", "0000ff|A.../AAAA|0000ff|AA../AAAA"]
+
+
+class _Cloud:
+    """Рисует и смотрит. ``refuses`` — слово, на котором отказывает, ``stuck`` — чем рисовать не отвечает."""
+
+    def __init__(self) -> None:
+        self.orders, self.looks = [], []
+        self.best, self.faces, self.refuses, self.stuck, self.blind = 2, "left", "", "", False
+
+    def __call__(self, path: str, body: dict, within: float) -> dict:
+        assert 0 < within <= 60
+        if self.refuses and self.refuses in body["prompt"]:
+            raise Refused("1026 input new_sensitive")
+        if path == "coding_plan/vlm":
+            self.looks.append(body)
+            if self.blind:
+                raise TimeoutError("молчит")
+            seen = ["красное пятно", "зелёная черепаха", "синее пятно"]
+            return {"content": f"```json\n{json.dumps({'seen': seen, 'best': self.best, 'faces': self.faces})}\n```"}
+        assert path == "image_generation"
+        self.orders.append(body)
+        if self.stuck and self.stuck in body["prompt"]:
+            raise TimeoutError("The write operation timed out")
+        return {"data": {"image_base64": [HERO] * body["n"]}}
+
+
+@pytest.fixture
+def cloud() -> _Cloud:
+    return _Cloud()
+
+
+@pytest.fixture
+def studio(tmp_path, cloud):
+    """Художник, его журнал и то, что он отдал считать."""
+    log, counted = [], []
+
+    def count(argv, *, input, **_how):  # noqa: A002 — имя, как у subprocess.run
+        pictures = json.loads(input)
+        counted.append(len(pictures))
+        drafts = DRAFTS[:2] if len(pictures) == 2 else DRAFTS[2:]  # два из бумаги и один из фетра
+        return subprocess.CompletedProcess(argv, 0, json.dumps(drafts).encode(), b"")
+
+    artist = Artist(tmp_path, log.append, ask=cloud, run=count)
+    artist.said, artist.counted = log, counted
+    return artist
+
+
+def test_the_best_of_three_is_kept_and_found_in_any_form(studio, cloud):
+    figure = studio.draw("Черепашка-ниндзя", "ninja turtle, front view, green skin, blue mask")
+    assert figure.big.colours == [(0, 255, 0)], "второй: на нём героя узнали"
+    assert sum(body["n"] for body in cloud.orders) == 3 and sorted(studio.counted) == [1, 2]
+    assert "front view, green skin, blue mask" in cloud.looks[0]["prompt"]
+    seen = cloud.looks[0]["image_url"].removeprefix("data:image/png;base64,")
+    assert base64.b64decode(seen) == sheet(DRAFTS), "смотрит на точки, а не на красивый рисунок"
+    assert "2 из 3 — зелёная черепаха" in studio.said[0]
+    assert studio.known("черепашку-ниндзя") == studio.known("Черепашки ниндзя") == figure
+    assert studio.known("черепаха") is None and studio.known("") is None
+    assert studio.names() == ["Черепашка-ниндзя"]
+
+
+def test_hero_who_looks_right_is_turned_left(studio, cloud):
+    """В наборе все смотрят влево, а повернуть вправо умеет сценка."""
+    cloud.faces = "right"
+    assert studio.draw("утюг", "steam iron").big.rows == ["..AA", "AAAA"]
+    cloud.faces = "front"
+    assert studio.draw("утюг", "steam iron").big.rows == ["AA..", "AAAA"]
+
+
+def test_new_drawing_takes_the_place_of_the_old_one(studio, cloud):
+    studio.draw("утюг", "steam iron")
+    studio.draw("самовар", "golden samovar")
+    cloud.best = 3
+    redrawn = studio.draw("Утюг", "steam iron, side view")
+    assert studio.known("утюг") == redrawn and redrawn.big.colours == [(0, 0, 255)]
+    assert studio.names() == ["самовар", "Утюг"]
+
+
+def test_only_so_many_are_remembered(studio, monkeypatch):
+    monkeypatch.setattr(station_artist, "_KEPT", 2)
+    for name in ("утюг", "самовар", "маяк"):
+        studio.draw(name, "a thing")
+    assert studio.names() == ["самовар", "маяк"]
+
+
+def test_forbidden_name_is_told_by_its_marks(studio, cloud):
+    """Имя героя из игры облако не пропускает — ни художнику, ни тому, кто смотрит."""
+    cloud.refuses = "Sonic"
+    assert studio.draw("Соник", SONIC)
+    assert all("blue spiky hedgehog, side view, red shoes" in body["prompt"] for body in (*cloud.orders, *cloud.looks))
+
+
+def test_critic_minds_the_name_alone(studio, cloud):
+    """Рисовать не отказались, а смотреть — да: рисунки те же, вопрос без имени."""
+    cloud.refuses = "Each is meant to show: Sonic"
+    assert studio.draw("Соник", SONIC).big.colours == [(0, 255, 0)]
+    assert len(cloud.orders) == 2 and "Sonic" in cloud.orders[0]["prompt"]
+    assert "Sonic" not in cloud.looks[0]["prompt"]
+
+
+@pytest.mark.parametrize("look, left", [
+    (SONIC, "blue spiky hedgehog, side view, red shoes"),
+    ("Spider-Man in red and blue suit, front view", "red and blue suit, front view"),
+    ("Winnie-the-Pooh bear, red shirt", "bear, red shirt"), ("steam iron, blue body", "steam iron, blue body")])
+def test_names_are_dropped(look, left):
+    assert nameless(look) == left
+
+
+def test_one_answer_is_enough(studio, cloud, monkeypatch):
+    """29.12 в плохой час из пяти соединений с облаком одно зависало насовсем."""
+    monkeypatch.setattr(station_artist, "_LATE_S", 0.05)
+
+    def slow(path, body, within):
+        if path == "image_generation" and "felt" in body["prompt"]:
+            time.sleep(0.4)
+        return cloud(path, body, within)
+
+    studio._ask = slow
+    started = time.monotonic()
+    assert studio.draw("утюг", "steam iron") and "2 из 2" in studio.said[0]
+    assert time.monotonic() - started < 0.35, "опоздавших не ждём"
+
+
+def test_failed_half_is_not_a_failure(studio, cloud):
+    cloud.stuck = "paper"
+    assert studio.draw("утюг", "steam iron").big.colours == [(0, 0, 255)], "остался один — он и лучший"
+    assert "1 из 1" in studio.said[0]
+
+
+def test_blind_critic_takes_the_first(studio, cloud):
+    cloud.blind = True
+    assert studio.draw("утюг", "steam iron").big.colours == [(255, 0, 0)]
+    assert "не разглядел" in studio.said[0]
+
+
+@pytest.mark.parametrize("told", ["", "{}", '{"best": "второй"}', '{"best": 9, "seen": []}', "[1]"])
+def test_critic_who_says_nonsense_is_not_a_dead_end(studio, cloud, told):
+    studio._ask = lambda path, body, within: {"content": told} if "vlm" in path else cloud(path, body, within)
+    assert studio.draw("утюг", "steam iron").big.colours == [(255, 0, 0)]
+
+
+def test_nothing_came_out(studio, cloud, tmp_path):
+    cloud.stuck = "Children's"
+    assert studio.draw("утюг", "steam iron") is None
+    assert "«утюг» не нарисовал" in studio.said[0] and studio.names() == []
+    cloud.stuck = ""
+    broken = Artist(tmp_path, studio.said.append, ask=cloud, run=lambda argv, **_: subprocess.CompletedProcess(
+        argv, 1, b"", "Traceback: рисунок кончился".encode()))
+    assert broken.draw("утюг", "steam iron") is None and "рисунок кончился" in studio.said[-1]
+    empty = Artist(tmp_path, studio.said.append, ask=cloud, run=lambda argv, **_: subprocess.CompletedProcess(
+        argv, 0, b'["", ""]', b""))
+    assert empty.draw("утюг", "steam iron") is None and "пусто" in studio.said[-1]
+
+
+@pytest.mark.parametrize("look, back", [
+    ("steam iron, blue body, white handle", "magenta"), ("pink pig, red dress", "green"),
+    ("red mushroom with green grass", "cyan"), ("Spider-Man, red and blue suit", "green"),
+    ("clown, red nose, green hair, blue trousers", "magenta")])
+def test_back_is_of_a_colour_the_hero_has_not(studio, cloud, look, back):
+    studio.draw("герой", look)
+    assert all(f"plain solid {back} #" in body["prompt"] for body in cloud.orders)
+
+
+def test_name_cannot_spoil_the_book(studio):
+    studio.draw("кот|пёс, оба", "a cat and a dog")
+    assert studio.names() == ["кот пёс оба"] and studio.known("кот пёс оба")
+
+
+def test_real_count_of_a_real_drawing(cloud, tmp_path):
+    """Без подмены: рисунок считает та же программа, что и дома."""
+    log = []
+    cloud.best = 1
+    artist = Artist(tmp_path, log.append, ask=cloud, run=lambda argv, **how: subprocess.run(
+        argv[argv.index(sys.executable):], **how))
+    robot = artist.draw("робот с флажком", "green robot, yellow belly, black boots")
+    assert robot.big.alive and len(robot.sizes) == 4, log
+
+
+def test_no_key_no_artist(tmp_path, monkeypatch):
+    monkeypatch.delenv("MINIMAX_API_KEY", raising=False)
+    assert artist_here(tmp_path, print) is None
+    monkeypatch.setenv("MINIMAX_API_KEY", "ключ")
+    assert artist_here(tmp_path, print).names() == []

@@ -852,6 +852,154 @@ def test_after_the_picture_appears_the_talk_is_about_it(home):
     assert home.say("ерунда")[0] == ("draw", "ерунда")
 
 
+# ------------------------------------------------------------------ героя нет в наборе: его рисует художник
+
+IRON = '{"name": "Утюг", "who": "утюг", "draw": {"утюг": "steam iron, side view, blue body"}}'
+IRON_ALONE = '{"name": "Утюг", "who": "утюг"}'
+LETTERS = ('{"name": "Утюг", "who": "утюг", "art": {"paints": {"R": "ff2000"}, "rows": [".RRR.", "RoRoR", "RRRRR", '
+           '".R.R."]}}')
+FIGURES = [f"hero|утюг|{colour}|.AA./AAAA|{colour}|.AAA./AAAAA" for colour in ("0050ff", "ff0000", "00c814")]
+
+
+class _Portraitist:
+    """Художник без облака: первый его утюг синий, второй — красный, третий — зелёный."""
+
+    def __init__(self) -> None:
+        self.orders, self.drawn, self.able = [], {}, True
+
+    def names(self) -> list:
+        return list(self.drawn)
+
+    def known(self, name: str):
+        return self.drawn.get(name.lower())
+
+    def draw(self, name: str, look: str):
+        self.orders.append(look)
+        if self.able:
+            self.drawn[name] = lux.figure_of(FIGURES[len(self.orders) - 1])
+        return self.drawn.get(name) if self.able else None
+
+
+@pytest.fixture
+def studio(home) -> _Home:
+    """Дом, где есть художник."""
+    home.artist = _Portraitist()
+    home.restarted(artist=home.artist)
+    return home
+
+
+def _iron(home, paint: str) -> bool:
+    """На лампе утюг этого цвета."""
+    return f"A = rgb({paint})" in home.lamp.source and "sprite hero " in home.lamp.source
+
+
+def test_unknown_hero_is_drawn_by_the_artist(studio):
+    """28.12: «Игорёк туповатый, с каждой просьбой всё хуже» — неизвестного героя модель выкладывала буквами."""
+    def pencil() -> str:
+        studio.told.append(studio.lamp.source)
+        return lux.figure_of(FIGURES[0])
+
+    studio.artist.draw = lambda name, look: (studio.artist.orders.append(look), pencil())[1]
+    studio.answers = [IRON]
+    assert studio.do("draw", "утюг") in PHRASES["lamp_draw"]
+    assert studio.artist.orders == ["steam iron, side view, blue body"] and len(studio.questions) == 1
+    waiting, drawing, done = studio.told
+    assert waiting in station_light._NEW and "полминуты" in waiting
+    assert "sprite hero " in drawing and not _iron(studio, "255, 0, 0") and drawing != studio.lamp.source, "карандаш"
+    assert _shown(done, "Утюг") and _iron(studio, "0, 80, 255")
+
+
+def test_second_time_the_hero_is_ready(studio):
+    studio.answers = [IRON, IRON_ALONE, GIRAFFE]
+    studio.do("draw", "утюг")
+    studio.told.clear()
+    studio.clock.go(station_light.FRESH_S + 1)
+    studio.do("draw", "утюг")
+    assert len(studio.artist.orders) == 1 and len(studio.told) == 1 and _shown(studio.told[0], "Утюг")
+    assert "у этой лампы есть: утюг." in studio.questions[1], "и модель о нём знает"
+
+
+def test_hero_stays_while_the_scene_is_corrected(studio):
+    moon = IRON.replace('"who"', '"sky": "moon", "who"')
+    fixed = moon.replace("blue body", "blue body, red handle")
+    studio.answers = [IRON, moon, fixed]
+    studio.say("нарисуй на лампе утюг")
+    studio.say("добавь луну")
+    assert len(studio.artist.orders) == 1 and _iron(studio, "0, 80, 255") and "prop_crescent_moon" in studio.lamp.source
+    studio.told.clear()
+    studio.say("пусть ручка будет красной")
+    assert studio.artist.orders[1:] == ["steam iron, side view, blue body, red handle"] and _iron(studio, "255, 0, 0")
+    assert studio.told[0] in station_light._ANEW
+
+
+def test_disliked_hero_is_drawn_anew(studio):
+    """«Не похож» — это и о нём: он будет другим, даже если лист тот же, и в третий раз тоже."""
+    studio.restarted(artist=studio.artist, thinker=lambda question: pytest.fail("рисует художник, а не программа"))
+    studio.answers = [IRON] * 3
+    studio.say("нарисуй на лампе утюг")
+    studio.say("не похоже, перерисуй")
+    assert len(studio.artist.orders) == 2 and _iron(studio, "255, 0, 0")
+    studio.say("опять не то")
+    assert len(studio.artist.orders) == 3 and _iron(studio, "0, 200, 20")
+
+
+def test_artist_could_not(studio):
+    """Облака нет — модель рисует буквами, как умеет, и художника больше не зовут."""
+    studio.artist.able = False
+    studio.answers = [IRON, IRON, LETTERS]
+    studio.do("draw", "утюг")
+    assert "«утюг» нет" in studio.questions[1] and '"rows"' in studio.questions[1]
+    assert len(studio.artist.orders) == 1 and _iron(studio, "255, 32, 0") and _shown(studio.told[-1], "Утюг")
+
+
+def test_nobody_could(studio):
+    studio.do("color", "красный")
+    red = studio.lamp.source
+    studio.artist.able, studio.answers = False, [IRON] * 3
+    studio.do("draw", "утюг")
+    assert studio.told[-1].startswith("Нарисовать это не получилось") and studio.lamp.source == red, "карандаш убран"
+
+
+def test_home_without_an_artist(home):
+    """Ключ только от DeepSeek: рисовать картинки там некому."""
+    home.answers = [IRON, LETTERS]
+    home.do("draw", "утюг")
+    assert '"rows"' in home.questions[1] and len(home.told) == 1 and _iron(home, "255, 32, 0")
+
+
+def test_model_forgot_to_describe_the_hero(studio):
+    studio.answers = [IRON_ALONE, IRON]
+    studio.do("draw", "утюг")
+    assert "Опиши её в draw" in studio.questions[1] and '"rows"' not in studio.questions[1]
+    assert _iron(studio, "0, 80, 255")
+
+
+def test_by_itself_the_speaker_orders_no_new_heroes(studio):
+    """Картинки под музыку колонка меняет каждые пять минут: запаса подписки на это не хватило бы."""
+    studio.answers = [IRON, GIRAFFE]
+    assert studio.light.paint("что-нибудь к песне", wake=True) == ""
+    assert studio.artist.orders == [] and studio.told == [] and "Жираф" in studio.lamp.source
+    studio.artist.draw("утюг", "steam iron")
+    studio.answers = [IRON]
+    assert studio.light.paint("что-нибудь к песне", wake=True) == "" and _iron(studio, "0, 80, 255")
+
+
+def test_drawn_hero_is_shown_without_the_model(studio):
+    studio.artist.draw("утюг", "steam iron")
+    studio.answers = [ConnectionError("no route")]
+    studio.do("draw", "утюг")
+    assert studio.told == ["На лампе — Утюг."] and "sprite big_hero " in studio.lamp.source
+
+
+def test_two_new_heroes_at_once(studio):
+    both = ('{"name": "Утюг и рубашка", "who": "утюг", "second": "сорочка", '
+            '"draw": {"утюг": "iron", "сорочка": "shirt"}}')
+    studio.answers = [both]
+    studio.do("draw", "как утюг гладит рубашку")
+    assert sorted(studio.artist.orders) == ["iron", "shirt"] and "sprite second " in studio.lamp.source
+    assert len(studio.told) == 2, "о том, что ждать, — один раз"
+
+
 # ------------------------------------------------------------------ узор и прибор: понравился — быстро, нет — подумав
 
 BETTER = RINGS.replace("на воде", "по воде")

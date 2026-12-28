@@ -274,7 +274,8 @@ class Figure(NamedTuple):
         return self.sizes[-1]
 
 
-def _figure(line: str) -> Figure:
+def figure_of(line: str) -> Figure:
+    """Фигурка из строки набора."""
     slug, names, *drawings = line.rstrip("\n").split("|")
     upright = slug.startswith(UPRIGHT)
     return Figure(slug, names.split(","), [
@@ -287,7 +288,7 @@ def _figure(line: str) -> Figure:
 def figure_by_slug(book: Path, slug: str) -> Optional[Figure]:
     """Фигурка по имени для модели."""
     with book.open(encoding="utf-8") as lines:
-        return next((_figure(line) for line in lines if line.startswith(f"{slug}|")), None)
+        return next((figure_of(line) for line in lines if line.startswith(f"{slug}|")), None)
 
 
 def fitting(figure: Figure, width: int, height: int) -> Drawing:
@@ -299,7 +300,7 @@ def fitting(figure: Figure, width: int, height: int) -> Drawing:
 def figures(book: Path):
     """Набор по одной фигурке: целиком колонка его в памяти не держит."""
     with book.open(encoding="utf-8") as lines:
-        yield from map(_figure, lines)
+        yield from map(figure_of, lines)
 
 
 #: О какой картинке речь, эти слова не говорят: «большого дракона», «две красивые ракеты», «картинку с морем».
@@ -336,7 +337,7 @@ def figures_called(book: Path, asked: list) -> dict:
                         rank = words != wanted, place
                         if number not in found or rank < found[number][0]:
                             found[number] = rank, line
-    return {number: _figure(line) for number, (_, line) in found.items()}
+    return {number: figure_of(line) for number, (_, line) in found.items()}
 
 
 def figure_called(book: Path, what: str) -> Optional[Figure]:
