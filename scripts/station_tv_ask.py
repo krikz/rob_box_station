@@ -101,6 +101,8 @@ _DESCRIBED = re.compile(rf"(?:\S+ ){{0,3}}{_MOVIE}|{_MOVIE} (?:про|о|об|д
                         r"(?:.+ )?(?:\w+-)?(?:нибудь|любо[йе]|любую)(?: .+)?")
 #: «Что-нибудь» — это не то, что искать: выберет тоже она.
 _ANY = frozenset("что то что-то интересное хорошее веселое".split())
+#: «Покажи на телевизоре надпись: ужин готов» — написать, а не искать видео: это умеет тул модели (``note``).
+_WRITTEN = re.compile(r"надпис\w*|сообщени\w*|текст\w{0,2}|напоминани\w*|записк\w*")
 
 
 def _own(text: str) -> str:
@@ -218,7 +220,7 @@ def _wish(rest: list) -> Optional[Order]:
     while wish and wish[-1][0] in _MINE:
         wish = wish[:-1]
     if all(word in _ANY | _FILLERS for word, _own in wish) or _DESCRIBED.fullmatch(
-            " ".join(word for word, _own in wish)):
+            " ".join(word for word, _own in wish)) or any(_WRITTEN.fullmatch(word) for word, _own in wish[:3]):
         return None
     opens = any(rest[at][0] in ("открой", "откройте", "открыть") for at in verbs) or _APP.fullmatch(
         " ".join(word for word, _own in wish))

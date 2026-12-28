@@ -3,6 +3,7 @@
 
 import base64
 import contextlib
+import json
 import re
 import secrets
 import socket
@@ -13,7 +14,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from station_adb import _SHA1, message  # noqa: E402
-from station_tv import _AWAKE, _BOOT, _CABLE, _FRONT, _PINNED, _WHO  # noqa: E402
+from station_tv import (_AWAKE, _BOOT, _CABLE, _FRONT, _OVERLAY_ALLOWED, _OVERLAY_START, _PINNED,  # noqa: E402
+                        _WHO, OVERLAY_APP)
 
 FOUND = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0">
 <node resource-id="com.vk.vkvideo:id/search" text="{query}" bounds="[84,16][1890,68]" />
@@ -39,6 +41,9 @@ class Box(threading.Thread):
         self.pinned = ""  # кто висит маленьким окном поверх остального
         self.front = "com.google.android.apps.tv.launcherx"  # чьё окно на экране
         self.lit = True  # горит ли сам телевизор: погашенный пультом пропадает с кабеля
+        #: Приложение надписей (его нет, пока не добавят в ``packages``): разрешено ли ему рисовать поверх и встанет ли
+        #: его служба — ``up``, ``silent`` (запустилась, а не слушает) или ``gone`` (такой службы нет).
+        self.overlay, self.allowed, self.service = Overlay(), "SYSTEM_ALERT_WINDOW: allow; time=+1m ago\n", "up"
         #: ``ready`` — загрузилась ли, ``free`` — отладочный ли у неё Android.
         self.ready, self.boot, self.free, self.root = "1", "boot-1", "1", False
         self._ear = socket.create_server(("127.0.0.1", 0))
@@ -58,6 +63,7 @@ class Box(threading.Thread):
         with contextlib.suppress(OSError):
             self._ear.shutdown(socket.SHUT_RDWR)
         self._ear.close()
+        self.overlay.close()
 
     # ---------------------------------------------------------------- вход
 
@@ -134,7 +140,8 @@ class Box(threading.Thread):
                  _PINNED: f"  * Task{{1 #2 type=standard A=10069:{self.pinned} U=0 mode=pinned sz=1}}\n" * bool(
                      self.pinned),
                  "cmd media_session volume --stream 3 --get":
-                     f"[V] will get volume\n[V] volume is {0 if self.muted else self.level} in range [0..15]\n"}
+                     f"[V] will get volume\n[V] volume is {0 if self.muted else self.level} in range [0..15]\n",
+                 _OVERLAY_ALLOWED: self.allowed if OVERLAY_APP in self.packages else "No operations.\n"}
         if command in known:
             return known[command]
         if command.startswith("dumpsys media_session"):
@@ -144,6 +151,12 @@ class Box(threading.Thread):
         self.done.append(command)
         if command == _AWAKE:
             return "" if self.root else "sh: can't create /sys/power/wake_lock: Permission denied\n"
+        if command == _OVERLAY_START:
+            if OVERLAY_APP not in self.packages or self.service == "gone":
+                return "Error: Not found; no service started.\n"
+            if self.service == "up":
+                self.overlay.up()
+            return f"Starting service: Intent {{ cmp={OVERLAY_APP}/.OverlayService }}\n"
         if command == "input keyevent KEYCODE_VOLUME_MUTE":
             self.muted = not self.muted
         elif command.endswith(("KEYCODE_WAKEUP", "KEYCODE_SLEEP")):
@@ -185,6 +198,56 @@ class Box(threading.Thread):
             return self.sessions
         self.ads -= 1
         return session("com.vk.vkvideo", 3, 334 if self.ads < 0 else 6, "Кот Басик, Мультики, null")
+
+
+class Overlay(threading.Thread):
+    """Приложение надписей TvOverlay понарошку: порт его занят сразу, а слушает он, только когда службу запустили.
+    ``got`` — что ему прислали (путь и тело), ``answer`` — что он ответит на надпись."""
+
+    def __init__(self) -> None:
+        super().__init__(daemon=True)
+        self._ear = socket.socket()
+        self._ear.bind(("127.0.0.1", 0))
+        self.port = self._ear.getsockname()[1]
+        self.got, self.answer = [], b'{"success":true,"message":"Notification received"}'
+
+    def up(self) -> None:
+        if not self.is_alive():
+            self._ear.listen()
+            self.start()
+
+    def close(self) -> None:
+        with contextlib.suppress(OSError):
+            self._ear.shutdown(socket.SHUT_RDWR)
+        self._ear.close()
+
+    def run(self) -> None:
+        while True:
+            try:
+                link, _who = self._ear.accept()
+            except OSError:  # закрыли
+                return
+            with link:
+                link.settimeout(5)
+                with contextlib.suppress(OSError):
+                    self._serve(link)
+
+    def _serve(self, link: socket.socket) -> None:
+        heard = b""
+        while b"\r\n\r\n" not in heard:
+            piece = link.recv(65536)
+            if not piece:  # только проверили, слушает ли
+                return
+            heard += piece
+        head, _, body = heard.partition(b"\r\n\r\n")
+        size = int(re.search(rb"(?i)content-length: *(\d+)", head).group(1))
+        while len(body) < size:
+            body += link.recv(size - len(body))
+        path = head.split(b" ")[1].decode("ascii")
+        self.got.append((path, json.loads(body)))
+        answer = self.answer if path == "/notify" else b'{"success":true,"message":"Info updated"}'
+        link.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n"
+                     b"Connection: close\r\n\r\n%s" % (len(answer), answer))
 
 
 def session(app: str, state: int, actions: int = 334, about: str = "", since: int = 0, at: int = 0) -> str:

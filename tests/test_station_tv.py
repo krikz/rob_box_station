@@ -1,5 +1,6 @@
 """Телевизор целиком: просьба → что нажали на приставке → что услышал человек. Приставка отвечает по настоящему ADB."""
 
+import base64
 import contextlib
 import json
 import os
@@ -15,7 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_tv  # noqa: E402
 from station_adb import AdbError, Key  # noqa: E402
 from station_media import Offline  # noqa: E402
-from station_tv import GLANCED_S, NEAR_S, SILENT_S, Order, Tv, app_of, install_tool, tool_row  # noqa: E402
+from station_tv import (GLANCED_S, NEAR_S, OVERLAY_APP, OVERLAY_CHARS, OVERLAY_PICTURE_MOST,  # noqa: E402
+                        OVERLAY_UP_S, SILENT_S, Order, Tv, _OVERLAY_START, app_of, install_tool, tool_row)
 from station_youtube import Video  # noqa: E402
 from tv_kit import Box, session  # noqa: E402
 
@@ -35,7 +37,7 @@ class _Home:
     def again(self) -> Tv:
         """Колонку перезапустили."""
         made = Tv(self.base, self.lines.append, port=self.box.port, waits=(2.0,), clock=lambda: self.now,
-                  pause=self._rest, tube=self._tube)
+                  pause=self._rest, tube=self._tube, overlay_port=self.box.overlay.port)
         made.tell = self._told
         return made
 
@@ -709,6 +711,84 @@ def test_it_is_found_at_a_new_address(home, monkeypatch):
     assert len(looks) == 1
 
 
+# ------------------------------------------------------------------ надписи поверх экрана
+
+
+def _cards(home) -> list:
+    """Надписи, которые приняло приложение на приставке."""
+    return [body for path, body in home.box.overlay.got if path == "/notify"]
+
+
+def test_a_note_goes_over_whatever_is_on(home):
+    """29.12: надпись легла поверх SmartTube на паузе. Служба надписей после перезапуска приставки может не встать —
+    колонка поднимает её сама и гасит её часы. Плеер и экран не трогает, что написано — в журнал не пишет."""
+    home.box.packages.append(OVERLAY_APP)
+    home.box.front = "org.smarttube.stable"
+    assert home.tv.overlay("Траты за декабрь", "Еда — 12 400 ₽\nКружки — 3 000 ₽", seconds=20) == "shown"
+    assert home.box.done == [_OVERLAY_START]
+    assert home.box.overlay.got[0] == ("/set/overlay", {"clockOverlayVisibility": 0, "overlayVisibility": 0})
+    card, = _cards(home)
+    assert card.pop("id").startswith("igorek-")
+    assert card == {"title": "Траты за декабрь", "message": "Еда — 12 400 ₽\nКружки — 3 000 ₽", "source": "Игорёк",
+                    "corner": "top_end", "duration": 20}
+    assert home.tv.overlay("График", picture=b"\x89PNG") == "shown"  # служба уже слушает — второй раз не поднимаем
+    assert home.box.done == [_OVERLAY_START] and home.box.front == "org.smarttube.stable"
+    assert base64.b64decode(_cards(home)[1]["image"]) == b"\x89PNG"
+    assert not any("Траты" in line or "Еда" in line for line in home.lines)
+    assert home.lines[-1] == "📺 надпись на 15 с: shown"
+
+
+def test_a_note_does_not_wake_a_dark_tv(home):
+    """Надпись — не повод будить приставку: экран погашен, приставка спит или пропала — показать некому."""
+    home.box.packages.append(OVERLAY_APP)
+    home.box.lit = False
+    assert home.tv.overlay("Ужин готов") == "dark"
+    home.box.lit, home.box.awake = True, False
+    assert home.tv.overlay("Ужин готов") == "dark"
+    home.lose()
+    assert home.tv.overlay("Ужин готов") == "dark"
+    assert home.box.done == [] and home.box.overlay.got == []
+
+
+def test_without_the_app_there_is_nothing_to_write_with(home):
+    assert home.tv.overlay("Ужин готов") == "missing"
+    home.box.packages.append(OVERLAY_APP)
+    home.box.allowed = "SYSTEM_ALERT_WINDOW: ignore; time=+1m ago\n"  # поставили, а рисовать поверх не разрешили
+    assert home.tv.overlay("Ужин готов") == "missing"
+    assert home.box.done == [] and home.box.overlay.got == []
+
+
+def test_a_speaker_without_a_tv_writes_nowhere(stranger):
+    assert stranger.tv.overlay("Ужин готов") == "missing"
+
+
+@pytest.mark.parametrize("service", ["gone", "silent"])
+def test_a_note_fails_when_the_app_does_not_start(home, service):
+    """Служба не нашлась — сразу; запустилась, а не слушает, — ждём её недолго."""
+    home.box.packages.append(OVERLAY_APP)
+    home.box.service, begun = service, home.now
+    assert home.tv.overlay("Ужин готов") == "failed"
+    assert home.box.done == [_OVERLAY_START] and home.now - begun <= OVERLAY_UP_S + 1.5
+    assert "📺 надписи: служба не поднялась" in home.lines and home.box.overlay.got == []
+
+
+def test_a_refused_note_is_not_shown(home):
+    home.box.packages.append(OVERLAY_APP)
+    home.box.overlay.answer = b'{"success":false,"message":"Invalid notification"}'
+    assert home.tv.overlay("Ужин готов") == "failed"
+
+
+def test_a_note_is_bounded(home):
+    home.box.packages.append(OVERLAY_APP)
+    assert home.tv.overlay(" ", "") == "failed" and home.box.done == []  # писать нечего
+    assert home.tv.overlay("x", picture=b"0" * (OVERLAY_PICTURE_MOST + 1)) == "failed"
+    assert home.tv.overlay("Долго", seconds=600) == home.tv.overlay("Коротко", seconds=0) == "shown"
+    assert [card["duration"] for card in _cards(home)] == [60, 1]
+    assert home.tv.overlay("Длинно", "я" * 900) == "shown"
+    message = _cards(home)[-1]["message"]
+    assert len(message) == OVERLAY_CHARS and message.endswith("я…")
+
+
 # ------------------------------------------------------------------ тул модели
 
 
@@ -717,6 +797,24 @@ def test_tool_describes_what_it_can(home):
     assert name == "tv" and "say nothing yourself" in text
     for do in schema["properties"]["do"]["enum"]:
         assert callable(getattr(home.tv, f"_{do}"))
+
+
+def test_the_model_writes_on_the_tv(home):
+    """«Напиши на телевизоре, что ужин готов»: коротко — жирным заголовком, длинно — текстом под ним."""
+    stand = SimpleNamespace(tools=SimpleNamespace())
+    install_tool(stand, home.tv)
+    tool = stand.tools._t_tv  # noqa: SLF001
+    home.box.packages.append(OVERLAY_APP)
+    home.box.overlay.up()  # служба уже слушает: тул ждёт приставку недолго
+    assert tool({"do": "note", "what": "Ужин готов!"}) == (True, {"status": "done", "say": "Написал на телевизоре."})
+    walk = "Через десять минут выходим гулять: возьмите шапки, варежки и самокат, он в коридоре"
+    assert tool({"do": "note", "what": walk})[1]["say"] == "Написал на телевизоре."
+    assert [(card["title"], card["message"]) for card in _cards(home)] == [("Ужин готов!", ""), ("", walk)]
+    assert tool({"do": "note"})[1]["say"] == "Что написать на телевизоре?"
+    home.box.lit = False
+    assert tool({"do": "note", "what": "Ужин готов!"})[1]["say"] == (
+        "Не написал: телевизор не горит. Включи его и попроси снова.")
+    assert home.box.done == []
 
 
 def test_the_model_uses_it_too(home):
