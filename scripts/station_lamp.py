@@ -123,14 +123,14 @@ def find_lamp(own_ip: str, port: int = 80, wait: float = 2.5) -> str:
         neighbours = ipaddress.ip_network(f"{own_ip}/24", strict=False).hosts()
     except ValueError:
         return ""
-    named = _called(own_ip)
+    named = address_by_name(own_ip, NAME)
     return (named and _lamp_among([named], port, wait)) or _lamp_among(map(str, neighbours), port, wait)
 
 
-def _called(own_ip: str) -> str:
-    """Адрес того, кто откликнулся на :data:`NAME`, или пусто. Вопрос задан не с порта 5353, поэтому отвечают прямо
+def address_by_name(own_ip: str, hostname: str) -> str:
+    """Адрес того, кто откликнулся на ``hostname``, или пусто. Вопрос задан не с порта 5353, поэтому отвечают прямо
     нам (RFC 6762, 5.1) и адрес виден по самому ответу."""
-    name = b"".join(bytes([len(part)]) + part for part in NAME.encode("ascii").split(b"."))
+    name = b"".join(bytes([len(part)]) + part for part in hostname.encode("ascii").split(b"."))
     ask = struct.pack("!6H", 0, 0, 1, 0, 0, 0) + name + struct.pack("!B2H", 0, 1, 1)
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as link:
