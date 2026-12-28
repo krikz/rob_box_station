@@ -79,6 +79,8 @@ _CYCLE, _CYCLE_MOST, _CYCLE_S = "igor-cycle", 15, 60
 _BY_HAND, _SHOW, _SHOW_S, _STUDIO_SINCE = "drawing-", "drawings", 20, (0, 3)
 _STUDIO = ("Рисуй на телефоне или планшете: открой мою страницу и нажми под лампой «Рисовать самим».",
            "Давай! Открой мою страницу на телефоне или планшете, под лампой там кнопка «Рисовать самим».")
+#: Столько секунд подряд таймера нет — значит, он отзвонил или его сняли: пора вернуть лампе её картинку.
+_RUNG = 3
 #: Столько помним, какие картинки в лампе: рисунок мог появиться минуту назад, мимо колонки.
 _LEARNT_S, _WATCH_S = 30.0, 90.0
 
@@ -188,6 +190,8 @@ class Light:
         #: Что лампа и её яркость ответили странице, когда, и спрашиваем ли сейчас.
         self._seen, self._bright, self._glanced, self._glancing = {}, 0, -GLANCE_S, False
         self._learnt = -_LEARNT_S
+        #: Просьба, по которой лампа отдана таймеру (:meth:`_lend`).
+        self._lent = -1
         #: Кто меняет картинки под то, что вокруг (``station_follow``). Даёт хост, когда начал слушать.
         self.follower = None
         self.fields = station_fields.Fields(base, log, clock=clock, pause=pause)
@@ -268,7 +272,7 @@ class Light:
         дорисует. Пусто — готово или уже попросили другое; ``off`` — лампа погашена или в ней рассвет, ``busy`` —
         рисуют то, что попросил человек, ``failed`` — не вышло."""
         with self._lock:
-            if self._painting:
+            if self._painting or self._on_loan():
                 return "busy"
             lamp, seen = self._reach()
             if self._book.get("dawned") or not wake and self._dark(lamp, seen):
@@ -289,7 +293,8 @@ class Light:
         power = seen.get("power") or {}
         lit = power["on"] if "on" in power and self._glanced > self._settled else not self._book.get("dark")
         return {"there": bool(self._seen), "on": bool(self._seen) and lit, "brightness": self._bright,
-                "name": (_on_air(seen) or shown).get("name") or shown.get("line", "").strip("."),
+                "name": "Песочные часы" if self._on_loan() else (
+                    (_on_air(seen) or shown).get("name") or shown.get("line", "").strip(".")),
                 "off_in": power.get("offInSeconds", 0), "painting": self._drawing if self._painting else "",
                 "studio": f"{self._book['url']}/draw" if _has_studio(self._seen) else "",
                 "follow": bool(self.follower and self.follower.on), "pictures": self._offered()}
@@ -541,11 +546,63 @@ class Light:
     def _show(self, lamp: Lamp, picture: dict, looks: int = 1) -> str:
         """Зажечь и запомнить: после «выключи» «включи» вернёт то же."""
         self._ticket += 1
+        if picture.get("field") == station_fields.HOURGLASS and self.fields.timer():
+            return self._lend(lamp)
         shown, _ = self._light(lamp, picture, looks)
         self._remember(shown, dark=False)
         self._since = self._clock()
         self._keep(dawned=False)
         return picture["line"]
+
+    # ---------------------------------------------------------------- лампа — таймеру
+
+    def show_timer(self) -> None:
+        """«Песочные часы на пять минут»: таймер поставлен — показать его. Лампу ждать незачем, колонка уже ответила."""
+        threading.Thread(target=self.do, args=(Order("effect", "песочные часы"),), daemon=True).start()
+
+    def _lend(self, lamp: Lamp) -> str:
+        """Песочные часы на лампе, пока таймер идёт и звонит. Книга помнит прежнюю картинку: она потом и вернётся."""
+        dark = self._dark(lamp, lamp.status())
+        self._animate(lamp, station_fields.HOURGLASS)
+        self._lent = self._ticket
+        threading.Thread(target=self._give_back, args=(lamp, self._ticket, dark), daemon=True).start()
+        return self._on_loan()
+
+    def _on_loan(self) -> str:
+        """Что сказать о таймере, если лампа сейчас его; нет — пусто."""
+        timer = self.fields.timer() if self._lent == self._ticket and self.fields.on else None
+        if not timer:
+            return ""
+        left = round(timer[0] - time.time())
+        if left <= 0:
+            return "На лампе колокольчик: таймер звонит."
+        step = 5 if left < 2 * MINUTE else MINUTE
+        return f"На лампе песочные часы: {span_words(math.ceil(left / step) * step, left=True)}."
+
+    def _give_back(self, lamp: Lamp, ticket: int, dark: bool) -> None:
+        """Дождаться, пока таймер отзвонит или его снимут, и вернуть лампе то, что было. Отложили — песок заново. Свой
+        поток; попросили лампу о другом — она уже не наша."""
+        told, silent = self.fields.timer(), 0
+        while silent < _RUNG:  # таймер кончился — звонок начнётся не в тот же миг
+            self._pause(1.0)
+            timer = self.fields.timer()
+            silent = 0 if timer else silent + 1
+            with self._lock:
+                if self._ticket != ticket or not self.fields.on:
+                    return
+                if timer and timer != told:
+                    told = timer
+                    self.fields.show(lamp.base_url, station_fields.HOURGLASS)
+        with self._lock, contextlib.suppress(LampError):
+            if self._ticket != ticket:
+                return
+            shown = self._book.get("shown") or {}
+            if not dark and "field" in shown:
+                self._animate(lamp, shown["field"])
+                return
+            self.fields.stop()  # к своей картинке лампа вернётся сама
+            if dark:
+                lamp.turn_off()
 
     def _remember(self, shown: Optional[dict], dark: bool) -> None:
         self._settled = self._clock() + SETTLE_S
@@ -726,8 +783,8 @@ class Light:
         if self._dark(lamp, seen):
             return "Лампа не горит."
         shown = _named(_SUNRISE) if self._book.get("dawned") and not _on_air(seen) else self._burning(seen)
-        line = (shown or {"line": "Лампа горит, а что на ней, я не знаю."})["line"]
-        if shown and "field" in shown:  # новогодний отсчёт со вчера ушёл вперёд
+        line = self._on_loan() or (shown or {"line": "Лампа горит, а что на ней, я не знаю."})["line"]
+        if not self._on_loan() and shown and "field" in shown:  # новогодний отсчёт со вчера ушёл вперёд
             line = next((field.line for field in station_fields.FIELDS if field.draws == shown["field"]), line)
         left = seen.get("power", {}).get("offInSeconds")
         return f"{line} Погаснет через {span_words(MINUTE * math.ceil(left / MINUTE))}." if left else line
@@ -960,7 +1017,8 @@ def tool_row(light: Light) -> tuple:
         "лампой», «напиши на ней, как меня зовут»), and say nothing yourself: the speaker does it and answers. It acts "
         "at once; the only timer it has is `sleep`, to go out later. `draw` shows a ready picture by its name ("
         + ", ".join(light.names()) + ") and draws anything else anew in a few seconds: any creature, thing, scene "
-        "or pattern. `next` — the next ready picture, `cycle` — all of them in turn, `exhibit` — in turn those that "
+        "or pattern; «Песочные часы» shows how much is left of the timer set with `alarm`. "
+        "`next` — the next ready picture, `cycle` — all of them in turn, `exhibit` — in turn those that "
         "people of this home drew by hand on the lamp's own page («покажи, что дети нарисовали»), `studio` — tell how "
         "to draw by hand there («хочу порисовать»), `list` — which there are, `now` — "
         "what is on the lamp, `save` — remember the present picture, to show it by its name later, `climate` — "

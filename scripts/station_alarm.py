@@ -109,6 +109,8 @@ class Alarms:
         #: Последний ответ: в нём слова человека, и журнал хода их прячет.
         self.told = ""
         self._asks = False
+        #: Показать ближайший таймер на лампе. Даёт хост, когда лампа есть.
+        self.show: Callable[[], None] = lambda: None
         #: Что поставили последним и когда.
         self._last: tuple = (None, float("-inf"))
         self._gap = clock() - steady()
@@ -151,6 +153,12 @@ class Alarms:
         self.told = getattr(self, f"_{order.do}")(order)
         self.log(f"⏰ {order.do}: {quoted(self.told)}")
         return self.told
+
+    def timer(self) -> Optional[tuple]:
+        """Таймер, который кончится первым, а кончился — тот, что звонит: когда, секундами от 1970 года, и на сколько он
+        поставлен. Нет такого — ``None``."""
+        near = [alarm for alarm in self.ringing if alarm.kind == "timer"] or self._of("timer")
+        return (near[0].when(), near[0].span) if near else None
 
     # ---------------------------------------------------------------- страница настроек
 
@@ -227,7 +235,14 @@ class Alarms:
 
     def _timer(self, order: Order) -> str:
         what = f" {order.text}" if _FOR.match(order.text) else f" «{order.text}»" if order.text else ""
-        return self._set(order, f"Таймер{what} на {span_words(order.when.after)} поставил.")
+        done = f"Таймер{what} на {span_words(order.when.after)} поставил."
+        said = self._set(order, done)
+        if said != done or not order.glass:
+            return said
+        if not self._lamp():
+            return f"{said} Показал бы его на лампе, но самой лампы в сети я ещё не видел."
+        self.show()
+        return f"{said} Песочные часы — на лампе."
 
     def _alarm(self, order: Order) -> str:
         dawn = ", с рассветом на лампе" if order.dawn else ""

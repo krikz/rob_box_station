@@ -4,7 +4,8 @@
  * показывает: кадры 32×16 уходят ей по DDP двадцать пять раз в секунду, переходы между ними она рисует сама.
  *
  *   fields АДРЕС                  просьбы — строками на stdin: «имя зерно»; конец stdin — попрощаться и выйти. Новогоднему
- *                                 отсчёту нужны ещё полночь (секунды от 1970 года) и год: «newyear 7 1798750800 2027»
+ *                                 отсчёту нужны ещё полночь (секунды от 1970 года) и год: «newyear 7 1798750800 2027»,
+ *                                 песочным часам — когда кончится таймер и на сколько он: «hourglass 7 1798750800 300»
  *   fields - ИМЯ ЗЕРНО СЕКУНД     те же кадры в stdout, по 1536 байт: проверки и предпросмотр. Светомузыке звук — на stdin,
  *                                 отсчёту — ещё сколько до полуночи и год: «fields - newyear 7 20 15 2027»
  *   fields -                      имена
@@ -1100,11 +1101,12 @@ static void liquid_step(float t) {
     breathe(t);
 }
 
-/* ------------------------------------------------------------------ новогодний отсчёт */
+/* ------------------------------------------------------------------ отсчёт */
 
-/* Сколько секунд до полуночи, говорит перед каждым кадром тот, кто знает время; меньше нуля — Новый год уже наступил. */
+/* Сколько секунд до срока, говорит перед каждым кадром тот, кто знает время; меньше нуля — срок уже наступил. ``given`` —
+ * второе число просьбы: какой год встречаем или на сколько секунд поставлен таймер. */
 static double left;
-static int year;
+static int given;
 
 /* Знаки: строка — число, старший бит — слева. */
 static const uint8_t small[10][5] = {       /* 3×5 */
@@ -1207,11 +1209,9 @@ static void garland(long second, float part) {
 }
 
 /* Больше суток — дни и часы, больше часа — часы и минуты, последний час — минуты и секунды. */
-static void far_from_midnight(long whole, float t, float part) {
+static void write_time(long whole, float power) {
     static const float gold[3] = {1, 0.42f, 0.04f}, frost[3] = {0.40f, 0.68f, 1};
     long days = whole / 86400, hours = whole / 3600, minutes = whole / 60;
-    memset(canvas, 0, sizeof canvas);
-    snow(t);
     if (days) {
         int digits = days > 99 ? 3 : days > 9 ? 2 : 1, column = digits == 3 ? 1 : digits == 2 ? 0 : 3;
         column = put_number(*slim, 4, 7, 1, days, digits, column, 0);
@@ -1224,16 +1224,13 @@ static void far_from_midnight(long whole, float t, float part) {
         put_number(*broad, 5, 7, 1, minutes, 2, 2, 0);
         put_number(*broad, 5, 7, 1, whole % 60, 2, 2, 9);
     }
-    show_ink(gold, frost, 0.8f, 0);
-    garland(whole, part);
+    show_ink(gold, frost, 0.8f * power, 0);
 }
 
 /* Последняя минута: крупные секунды, а сверху и снизу догорает фитиль. */
-static void last_minute(long whole, float t, float part) {
+static void last_minute(long whole, float part) {
     float color[3], heat = clamp((float)left / 60);
     memcpy(color, rise(FIRE, 0.95f - 0.35f * (1 - heat)), sizeof color);
-    memset(canvas, 0, sizeof canvas);
-    snow(t);
     put_number(*small, 3, 5, 2, whole, 2, 1, 3);
     show_ink(color, color, 0.75f + 0.25f * expf(-5 * part), 0.25f);
     float half = 8 * heat;
@@ -1298,9 +1295,9 @@ static void feast(float t, float since) {
     for (int i = 0; i < W * H * 3; i++) (&canvas[0][0][0])[i] = fmaxf((&canvas[0][0][0])[i], 0.9f * expf(-3 * since));
     if (since < 3) return;
     float at = fmodf(since - 3, YEAR_S + LINE_S + FIR_S), power = turn_of(at, 0, YEAR_S);
-    if (power > 0 && year > 0) {
-        put_number(*broad, 5, 7, 1, year / 100, 2, 2, 0);
-        put_number(*broad, 5, 7, 1, year % 100, 2, 2, 9);
+    if (power > 0 && given > 0) {
+        put_number(*broad, 5, 7, 1, given / 100, 2, 2, 0);
+        put_number(*broad, 5, 7, 1, given % 100, 2, 2, 9);
         show_ink(gold, gold, power * (0.75f + 0.2f * sinf(5 * t)), 0.1f);
     }
     if (at > YEAR_S && at < YEAR_S + LINE_S) {      /* бежит вокруг лампы: видно отовсюду. Буквы — цветов гирлянды */
@@ -1322,10 +1319,109 @@ static void newyear_step(float t) {
     long whole = (long)ceil(left);      /* «1» горит всю последнюю секунду */
     float part = (float)((double)whole - left);
     memset(ink, 0, sizeof ink);
-    if (left <= 0) feast(t, (float)-left);
-    else if (whole <= 10) last_ten(whole, part);
-    else if (whole < 60) last_minute(whole, t, part);
-    else far_from_midnight(whole, t, part);
+    if (left <= 0) {
+        feast(t, (float)-left);
+        return;
+    }
+    memset(canvas, 0, sizeof canvas);
+    if (whole <= 10) {
+        last_ten(whole, part);
+        return;
+    }
+    snow(t);
+    if (whole < 60) {
+        last_minute(whole, part);
+        return;
+    }
+    write_time(whole, 1);
+    garland(whole, part);
+}
+
+/* Песочные часы, по одним на каждую сторону. Полуширина колбы по строкам, сверху вниз; крышка и дно — деревянные. */
+static const uint8_t bulb[H] = {0, 5, 5, 5, 4, 3, 2, 1, 1, 2, 3, 4, 5, 5, 5, 0};
+enum { CELLS = 50, SAND = 44 };
+typedef struct { int x, y; float order; } Cell;
+static Cell upper[CELLS], lower[CELLS];
+
+static int by_order(const void *one_of, const void *other) {
+    float a = ((const Cell *)one_of)->order, b = ((const Cell *)other)->order;
+    return (a > b) - (a < b);
+}
+
+/* Наверху песок уходит воронкой, внизу ложится горкой: клетки — в том порядке, в каком пустеют и заполняются. */
+static void hourglass_start(void) {
+    int above = 0, below = 0;
+    for (int y = 1; y < H - 1; y++)
+        for (int x = 8 - bulb[y]; x < 8 + bulb[y]; x++) {
+            float aside = fabsf((float)x - 7.5f), uneven = between(0, 0.05f);
+            if (y < H / 2) upper[above++] = (Cell){x, y, (float)y + 0.40f * aside + uneven};
+            else lower[below++] = (Cell){x, y, -(float)y + 0.55f * aside + uneven};
+        }
+    qsort(upper, CELLS, sizeof *upper, by_order);
+    qsort(lower, CELLS, sizeof *lower, by_order);
+}
+
+static void grain(int x, int y, const float *color, float power) {
+    for (int c = 0; c < 3; c++) canvas[y][x][c] += color[c] * power, canvas[y][x + W / 2][c] += color[c] * power;
+}
+
+/* ``share`` — сколько песка ещё наверху. */
+static void glass(float t, float share, float power) {
+    static const float wood[3] = {0.36f, 0.12f, 0.02f}, edge[3] = {0.10f, 0.20f, 0.32f};
+    float high = SAND * share, low_ = SAND - high, top = H - 2;
+    for (int y = 0; y < H; y++) {
+        if (!bulb[y])
+            for (int x = 2; x < 14; x++) grain(x, y, wood, power);
+        else grain(7 - bulb[y], y, edge, power), grain(8 + bulb[y], y, edge, power);
+    }
+    for (int n = 0; n < CELLS; n++) {
+        const float *color = rise(FIRE, 0.86f - 0.10f * (1 - share) + 0.10f * (float)((upper[n].x * 5 + upper[n].y * 3) % 4) / 3);
+        grain(upper[n].x, upper[n].y, color, 0.62f * power * clamp(high - (float)(CELLS - 1 - n)));
+        float full = clamp(low_ - (float)n);
+        color = rise(FIRE, 0.80f + 0.10f * (float)((lower[n].x * 5 + lower[n].y * 3) % 4) / 3);
+        grain(lower[n].x, lower[n].y, color, 0.62f * power * full);
+        if (full > 0.5f && abs(2 * lower[n].x - 15) < 2) top = fminf(top, (float)lower[n].y - 1);
+    }
+    for (int n = 0; n < 4 && share > 0; n++) {     /* струйка — от горлышка до горки */
+        float y = 7 + fmodf(9 * t + 2.3f * (float)n, 9.2f);
+        if (y > top + 0.5f) continue;
+        for (int side = 0; side < 2; side++) spark((float)(7 + (n & 1) + side * W / 2), y, rise(FIRE, 0.95f), 0.5f * power);
+    }
+}
+
+/* Время вышло: колокольчик, пока таймер звонит. */
+static void ring(float t) {
+    static const uint16_t bell[12] = {0x010, 0x038, 0x07C, 0x07C, 0x07C, 0x07C, 0x07C, 0x0FE, 0x1FF, 0x000, 0x000, 0x000};
+    static const float gold[3] = {1, 0.40f, 0.03f};
+    float beat = expf(-4 * fmodf(t, 1));
+    int swing = (int)lroundf(1.4f * sinf((float)TURN * 3 * t) * (0.3f + beat));
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            const float *color = rise(FIRE, 0.45f);
+            float far = hypotf((float)(x % (W / 2)) - 7.5f, (float)y - 7.5f) - 12 * fmodf(t, 1);
+            for (int c = 0; c < 3; c++) canvas[y][x][c] = color[c] * (0.55f * expf(-far * far / 3) + 0.10f * beat);
+        }
+    for (int y = 0; y < 9; y++)
+        for (int x = 0; x < 9; x++)
+            if (bell[y] >> (8 - x) & 1) ink[y + 2][around(x + 3 + swing * (y < 5 ? 1 : 0), W / 2)] = ink[y + 2][W / 2 + around(x + 3 + swing * (y < 5 ? 1 : 0), W / 2)] = 1;
+    ink[12][7 - swing] = ink[12][7 - swing + W / 2] = 1;
+    show_ink(gold, gold, 0.6f + 0.4f * beat, 0.15f);
+}
+
+/* Таймер: песок и — каждые десять секунд — время цифрами. Без таймера часы просто текут, минуту за минутой. */
+static void hourglass_step(float t) {
+    float at = fmodf(t, 10), digits = given > 0 ? turn_of(at, 6.5f, 9.7f) : 0, minute = fmodf(t, 60);
+    long whole = (long)ceil(left);
+    memset(ink, 0, sizeof ink);
+    memset(canvas, 0, sizeof canvas);
+    if (given <= 0) glass(t, 1 - minute / 59, 1);
+    else if (left <= 0) ring(t);
+    else if (whole <= 10) last_ten(whole, (float)((double)whole - left));
+    else if (whole < 60 && given > 90) last_minute(whole, (float)((double)whole - left));
+    else {
+        glass(t, clamp((float)(left / given)), 1 - digits);
+        if (digits > 0) write_time(whole, digits);
+    }
 }
 
 /* ------------------------------------------------------------------ показ */
@@ -1340,6 +1436,7 @@ static const struct { const char *name; void (*start)(void); void (*step)(float)
     {"life", life_start, life_step},              {"fireflies", fireflies_start, fireflies_step},
     {"flock", flock_start, flock_step},           {"sand", sand_start, sand_step},
     {"nebula", nebula_start, nebula_step},       {"newyear", newyear_start, newyear_step},
+    {"hourglass", hourglass_start, hourglass_step},
     {"spectrum", music_start, spectrum_step},  {"waterfall", music_start, waterfall_step},
     {"scope", music_start, scope_step},        {"bursts", bursts_start, bursts_step},
     {"liquid", liquid_start, liquid_step},
@@ -1441,7 +1538,7 @@ static int perform(const char *host) {
     static int16_t sound[2048];
     char line[80];
     size_t length = 0;
-    double due = now(), midnight = 0;
+    double due = now(), moment = 0;
     int ear = open_ear();
     for (;;) {
         double idle = shown < 0 ? 1 : due - now();
@@ -1462,13 +1559,14 @@ static int perform(const char *host) {
             length = 0;
             char name[24] = "";
             unsigned seed = 1;
-            sscanf(line, "%23s %u %lf %d", name, &seed, &midnight, &year);
+            moment = given = 0;
+            sscanf(line, "%23s %u %lf %d", name, &seed, &moment, &given);
             printf(choose(name, seed) ? "+%s\n" : "?%s\n", name);
             fflush(stdout);
             continue;
         }
         if (shown < 0 || now() < due) continue;
-        left = midnight - told_by(CLOCK_REALTIME);
+        left = moment - told_by(CLOCK_REALTIME);
         render(light);
         for (int offset = 0; offset < FRAME; offset += PART) {
             int size = FRAME - offset < PART ? FRAME - offset : PART;
@@ -1497,7 +1595,7 @@ int main(int count, char **words) {
     }
     if ((count != 5 && count != 7) || !choose(words[2], (unsigned)atoi(words[3]))) return 2;
     double ahead_of = count == 7 ? atof(words[5]) : 0;
-    if (count == 7) year = atoi(words[6]);
+    if (count == 7) given = atoi(words[6]);
 #ifdef FIELDS_ONLY_FILES
     _setmode(0, _O_BINARY);
     _setmode(1, _O_BINARY);

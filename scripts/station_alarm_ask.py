@@ -16,7 +16,8 @@ class Order(NamedTuple):
     """Что сделать: поставить ``timer``, ``alarm`` или ``reminder``, исполнить в срок просьбу ``text`` — ``deed``,
     ``cancel`` или ``list``, а звонящему — ``stop`` или ``snooze``. ``kind`` — что снять или назвать (пусто — всё),
     ``every`` — снять все такие, ``dawn`` — будить ещё и светом, ``song`` — и песней: её ключ у певца или :data:`ANY`,
-    ``button`` — замолчит он только от кнопки. ``undo`` — снять то, что поставили только что."""
+    ``button`` — замолчит он только от кнопки, ``glass`` — таймер ещё и показать на лампе песочными часами. ``undo`` —
+    снять то, что поставили только что."""
 
     do: str
     when: Optional[Moment] = None
@@ -26,13 +27,14 @@ class Order(NamedTuple):
     dawn: bool = False
     song: str = ""
     button: bool = False
+    glass: bool = False
 
 
 NOUNS = {"timer": r"таймер\w*", "alarm": r"будильник\w*", "reminder": r"напоминани\w+|напоминалк\w+",
          "deed": r"запланирован\w*|расписани\w*"}
 _NOUN = "|".join(NOUNS.values())
 _SET = ("поставь(?:те)?|поставить|заведи(?:те)?|завести|включи(?:те)?|запусти(?:те)?|установи(?:те)?|сделай(?:те)?"
-        "|засеки(?:те)?|создай(?:те)?|добавь(?:те)?|нужен|нужно|хочу")
+        "|засеки(?:те)?|создай(?:те)?|добавь(?:те)?|переверни(?:те)?|нужен|нужно|хочу")
 _WAKE = "разбуди(?:те|шь)?|разбудить|буди(?:те)?|подними(?:те)?"
 _REMIND = "напомни(?:те|шь)?|напомнить|напоминай(?:те)?|напоминать"
 _OFF = ("отмени(?:те|ть)?|выключи(?:те|ть)?|отключи(?:те|ть)?|убери(?:те)?|убрать|удали(?:те|ть)?|сними(?:те)?|снять"
@@ -69,6 +71,25 @@ def _timer(phrase: Phrase, now: datetime) -> Optional[Order]:
         return None
     when = Moment(now + timedelta(seconds=span.seconds), after=span.seconds)
     return Order("timer", when, rest.cut(0, len(known) - 1).spoken() if label and known else "")
+
+
+#: Таймер, который видно: «песочные часы на пять минут», «таймер на пять минут и покажи на лампе».
+_GLASS = re.compile(r"(?<!\S)песочн\w+ час(?:ы|ов|ам|ах|ами)(?!\S)")
+_SHOW = re.compile(r"(?<!\S)(?:и )?(?:покажи|показывай|выведи|выводи)(?:те)? (?:его )?на ламп[еу](?!\S)")
+_THERE = re.compile(r"(?<!\S)на ламп[еу](?!\S)")
+
+
+def _shown(phrase: Phrase, now: datetime) -> Optional[Order]:
+    """Таймер, который покажут на лампе песочными часами, — поставить или снять. Не сказано, на сколько, — просьба не
+    сюда, а лампе: такая картинка у неё есть."""
+    glass, show = _GLASS.search(phrase.line), _SHOW.search(phrase.line)
+    if not (glass or show):
+        return None
+    phrase = phrase.cut(*glass.span(), put="таймер") if glass else phrase.cut(*show.span())
+    where = _THERE.search(phrase.line)
+    phrase = phrase.cut(*where.span()) if where else phrase
+    order = _timer(phrase, now)
+    return order._replace(glass=True) if order else _cancel(phrase, now) if glass else None
 
 
 def _hours_and_minutes(line: str) -> Optional[Span]:
@@ -240,8 +261,9 @@ def asked(text: str, now: datetime, song: Callable[[str], str] = lambda named: "
     пусто. ``can`` — исполнит ли какое-нибудь устройство просьбу, из которой вынули срок: она и вся фраза."""
     phrase = Phrase(text)
     phrase = Phrase(text, [word for word in phrase.words if word.said != "пожалуйста"])
-    if _LAMP.search(phrase.line) and _has(phrase.line, NOUNS["timer"]):
-        return None
+    shown = _shown(phrase, now)
+    if shown or _LAMP.search(phrase.line) and _has(phrase.line, NOUNS["timer"]):
+        return shown
     return (_cancel(phrase, now) or _list(phrase) or _timer(phrase, now) or _reminder(phrase, now)
             or _alarm(phrase, now, song) or _deed(phrase, now, can))
 

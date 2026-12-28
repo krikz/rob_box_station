@@ -1,5 +1,5 @@
 """Живые картинки лампы: странные аттракторы, фракталы, жидкость, «Жизнь» — всё, что вырастает из прошлого кадра и
-на Lux не записывается, — светомузыка и новогодний отсчёт.
+на Lux не записывается, — светомузыка, песочные часы для таймера и новогодний отсчёт.
 
 Считает их программа ``assets/fields/fields`` (исходник — ``tools/fields``): колонке это стоит нескольких процентов
 одного ядра. Кадры она шлёт лампе сама, по домашней сети, а лампа — с прошивки v0.4.0 — показывает. Что играет динамик,
@@ -45,6 +45,8 @@ class Field(NamedTuple):
         """Что сказать, когда загорится."""
         if self.draws == COUNTDOWN:
             return _till_new_year(time.time())
+        if self.draws == HOURGLASS:
+            return "На лампе песочные часы. Поставь таймер — покажут, сколько ему осталось."
         if self.draws == MUSIC:
             return "На лампе светомузыка: танцует под всё, что я играю."
         if " " in self.draws:
@@ -59,6 +61,8 @@ _ALL = ("mandelbrot coral lorenz spirals smoke julia nebula aizawa flock sand th
 MUSIC = "spectrum liquid bursts waterfall scope"
 #: Сколько осталось до Нового года; последние десять секунд — во весь рост, в полночь — салют, год и поздравление.
 COUNTDOWN = "newyear"
+#: Песочные часы. Идёт таймер — песка ровно на столько, сколько ему осталось, а кончился — на лампе колокольчик.
+HOURGLASS = "hourglass"
 FIELDS = (
     Field(_ALL, "Живые картинки", ("живая картинка", "математические картинки"), (
         "математика", "что-нибудь живое", "что-нибудь математическое", "что-нибудь завораживающее",
@@ -92,6 +96,7 @@ FIELDS = (
         "отсчёт до Нового года", "обратный отсчёт до Нового года", "сколько осталось до Нового года",
         "сколько до Нового года", "новогодний обратный отсчёт", "новогодний таймер", "таймер до Нового года",
         "новогодние часы"), ("обратный отсчёт", "Новый год")),
+    Field(HOURGLASS, "Песочные часы", (), ("таймер", "сколько осталось", "часы с песком")),
 )
 
 
@@ -131,6 +136,8 @@ class Fields:
     def __init__(self, base: Path, log: Callable[[str], None], *, start=subprocess.Popen, clock=time.monotonic,
                  pause=time.sleep) -> None:
         self._program, self._log, self._start = base / PROGRAM, log, start
+        #: Ближайший таймер: когда кончится — секундами от 1970 года — и на сколько он. Даёт хост.
+        self.timer: Callable[[], Optional[tuple]] = lambda: None
         self._clock, self._pause = clock, pause
         self._work: Optional[subprocess.Popen] = None
         self._host, self._quiet_at, self._over = "", -HUSH_S, threading.Event()
@@ -162,12 +169,13 @@ class Fields:
             threading.Thread(target=self._take_turns, args=(names, over), daemon=True).start()
 
     def _draw(self, name: str) -> bool:
-        """Попросить программу. Зерно — случай: и цвета, и узор каждый раз другие. Отсчёту — ещё полночь и год."""
-        work, about = self._work, [name, random.randrange(1, 10 ** 6)]
-        if name == COUNTDOWN:
-            about += map(int, new_year(time.time()))
+        """Попросить программу. Зерно — случай: и цвета, и узор каждый раз другие. Отсчёту — ещё срок: полночь и какой
+        год, конец таймера и на сколько он."""
+        work = self._work
+        until = {COUNTDOWN: lambda: new_year(time.time()), HOURGLASS: self.timer}.get(name, lambda: None)()
+        about = " {:.2f} {:d}".format(*until) if until else ""
         try:
-            work.stdin.write((" ".join(map(str, about)) + "\n").encode())
+            work.stdin.write(f"{name} {random.randrange(1, 10 ** 6)}{about}\n".encode())
             work.stdin.flush()
         except (AttributeError, OSError, ValueError) as exc:  # остановили или упала сама
             self._log(f"💡 живая картинка: {type(exc).__name__}: {exc}")

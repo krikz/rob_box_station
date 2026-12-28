@@ -135,7 +135,15 @@ def test_countdown_is_told_when_midnight_is(studio, monkeypatch):
     monkeypatch.setattr(sf.time, "time", lambda: _at("2026-12-31 23:10:00"))
     studio.show("http://10.1.1.50", "newyear")
     name, seed, midnight, year = studio.started[0].asked[0]
-    assert (name, int(midnight), year) == ("newyear", _at("2027-01-01 00:00:00"), "2027") and int(seed) > 0
+    assert (name, float(midnight), year) == ("newyear", _at("2027-01-01 00:00:00"), "2027") and int(seed) > 0
+
+
+def test_hourglass_is_told_about_the_timer(studio):
+    studio.show("http://10.1.1.50", "hourglass")
+    studio.timer = lambda: (1798750800.25, 300)
+    studio.show("http://10.1.1.50", "hourglass")
+    plain, timed = studio.started[0].asked
+    assert len(plain) == 2 and timed[0] == "hourglass" and timed[2:] == ["1798750800.25", "300"]
 
 
 @pytest.mark.parametrize("now, year, said", [

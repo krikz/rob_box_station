@@ -87,8 +87,27 @@ def test_reminder(said, when, text):
     assert _short(said) == ("reminder", when, text)
 
 
+@pytest.mark.parametrize("said, seconds, text", [
+    ("песочные часы на пять минут", 300, ""), ("поставь песочные часы на 3 минуты", 180, ""),
+    ("включи на лампе песочные часы на две минуты", 120, ""), ("переверни песочные часы на минуту", 60, ""),
+    ("поставь на лампе песочные часы на пять минут для зубов", 300, "для зубов"),
+    ("поставь таймер на десять минут и покажи на лампе", 600, ""),
+    ("таймер для пиццы на 15 минут, и покажи его на лампе", 900, "для пиццы")])
+def test_timer_that_is_seen_on_the_lamp(said, seconds, text):
+    order = asked(said, NOON)
+    assert (order.do, order.when.after, order.text, order.glass) == ("timer", seconds, text, True)
+    assert not asked("таймер на пять минут", NOON).glass
+
+
+@pytest.mark.parametrize("said", [
+    "песочные часы", "включи песочные часы", "покажи таймер на лампе", "покажи на лампе песочные часы",
+    "нарисуй песочные часы", "таймер на лампе на полчаса"])
+def test_picture_of_a_timer_is_for_the_lamp(said):
+    assert asked(said, NOON) is None
+
+
 @pytest.mark.parametrize("said, order", [
-    ("отмени таймер", Order("cancel", kind="timer")),
+    ("отмени таймер", Order("cancel", kind="timer")), ("убери песочные часы", Order("cancel", kind="timer")),
     ("отмени все таймеры, пожалуйста", Order("cancel", kind="timer", every=True)),
     ("убери таймер для пиццы", Order("cancel", kind="timer", text="для пиццы")),
     ("выключи будильник", Order("cancel", kind="alarm")),

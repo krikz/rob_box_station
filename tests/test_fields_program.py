@@ -112,6 +112,35 @@ def test_time_left_is_seen_from_both_sides(left):
     assert all(0.02 < lux.load(frame) <= lux.LOAD_MAX and min(_lit(frame, 0), _lit(frame, 1)) > 20 for frame in frames)
 
 
+def _sand(frame: bytes, rows: range) -> int:
+    """Сколько огоньков песочных на этих строках одной стороны: красного в них больше, чем синего, — и не стекло."""
+    cells = (frame[row * ROW + column * 3:][:3] for row in rows for column in range(16))
+    return sum(red > 40 and red > 3 * blue for red, _, blue in cells)
+
+
+@pytest.mark.parametrize("span", [90, 300, 3600])
+def test_sand_runs_out_together_with_the_timer(span):
+    """Наверху песка — на столько, сколько осталось, внизу — сколько прошло."""
+    share = {left: _frames("hourglass", 3, 0.2, about=(left * span, span))[1] for left in (1.0, 0.75, 0.5, 0.25)}
+    above, below = ([_sand(frame, rows) for frame in share.values()] for rows in (range(1, 8), range(8, 15)))
+    assert above == sorted(above, reverse=True) and below == sorted(below)
+    assert above[0] > 38 and 18 <= above[2] <= 27 and below[0] < 8 and 18 <= below[2] <= 27  # внизу ещё и струйка
+
+
+def test_timer_ends_with_a_countdown_and_a_bell():
+    frames = _frames("hourglass", 3, 14, about=(10.5, 300))
+    counted = _frames("newyear", 3, 14, about=(10.5, 2027))
+    assert all(_apart(frames[at], counted[at]) < 1 for at in range(FPS, 10 * FPS))  # цифры — те же, что под Новый год
+    bell = frames[11 * FPS:]
+    assert all(0.02 < lux.load(frame) <= lux.LOAD_MAX and _sand(frame, range(16)) > 40 for frame in bell)
+
+
+def test_time_left_is_told_in_figures_now_and_then():
+    frames = _frames("hourglass", 3, 10, about=(280, 300))
+    glass, figures = frames[3 * FPS], frames[8 * FPS]
+    assert _apart(glass, figures) > 8 and _apart(glass, frames[4 * FPS]) < 3
+
+
 def test_midnight_comes_by_the_clock_of_the_speaker():
     lamp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     lamp.bind(("127.0.0.1", 4048))
