@@ -223,6 +223,13 @@ def test_stop_and_put_off_need_a_ringing_bell(home):
     assert home.alarms.answered("стоп") and not home.alarms.answered("который час")
 
 
+def test_putting_off_until_an_hour(home):
+    home.say("разбуди меня в 13:00")
+    home.rings(55 * 60)
+    assert home.say("разбуди в полвторого") == "Хорошо, разбужу сегодня в час тридцать дня."
+    assert home.rings(1800) == ["Час тридцать дня, подъём!"]
+
+
 def test_putting_off_a_daily_alarm_keeps_it(home):
     home.say("разбуди меня каждый день в 13:00")
     home.rings(55 * 60)

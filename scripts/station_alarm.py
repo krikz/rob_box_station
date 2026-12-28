@@ -315,11 +315,13 @@ class Alarms:
         return "Доброе утро!" if woken else ""
 
     def _snooze(self, order: Order) -> str:
-        again = [alarm._replace(due=self._clock() + order.when.after, at="", days="", dawn=False)
-                 for alarm in self.ringing if not alarm.button]
+        after = order.when.after
+        due = self._clock() + after if after else order.when.at.timestamp()
+        again = [alarm._replace(due=due, at="", days="", dawn=False) for alarm in self.ringing if not alarm.button]
         if again:
             self._keep([*self.items, *again])
-        return f"Хорошо, ещё {span_words(order.when.after)}." if self.heard() else random.choice(PHRASES["button_only"])
+        said = f"ещё {span_words(after)}" if after else f"разбужу {moment_words(order.when, self._now())}"
+        return f"Хорошо, {said}." if self.heard() else random.choice(PHRASES["button_only"])
 
     # ---------------------------------------------------------------- как их назвать
 
