@@ -67,9 +67,9 @@ class _TapeMic(sh.Mic):
             self.now += sh.FRAME_S
             self._take(frame, self.now)
 
-    def phrase(self, seconds: float) -> float:
+    def phrase(self, seconds: float, level: int = LOUD) -> float:
         """Сказать и замолчать на секунду — этого хватает, чтобы VAD закончил фразу. Ответ — конец речи."""
-        spoken = self.record(seconds, LOUD)
+        spoken = self.record(seconds, level)
         self.record(1.0, QUIET)
         return spoken
 
@@ -228,6 +228,7 @@ class _Room:
         self.alarms: "station_alarm.Alarms | None" = None
         self.bell: dict = {}  # что цикл дал звонку
         self.hears: dict = {}  # что слышит своё ухо; пусто — его нет
+        self.named_above = QUIET  # в звуке громче этого
         self.phrases: list = []  # длина каждой фразы, ушедшей в распознавание, с
         self.rushed: list = []  # какие из них колонке спешно: спросить оба облака сразу
         self.heard: list = []  # текст каждого хода
@@ -263,14 +264,16 @@ async def _done(*args, **kwargs) -> None:
 
 
 class _Ear:
-    """Своё ухо: что ему слышится в звуке громче комнаты, решает тест (``room.hears``). Судит о последней секунде."""
+    """Своё ухо: что ему слышится и насколько громким должен быть звук (по умолчанию — громче комнаты), решает тест.
+    Судит о последней секунде."""
 
     def __init__(self, room) -> None:
         self.room, self.levels = room, []
 
     def hear(self, frame: bytes) -> dict:
         self.levels = [*self.levels, max(array.array("h", frame))][-33:]
-        return self.room.hears if max(self.levels) > QUIET else dict.fromkeys(self.room.hears, 0.01)
+        named = max(self.levels) > self.room.named_above
+        return self.room.hears if named else dict.fromkeys(self.room.hears, 0.01)
 
 
 class _Bell:
@@ -378,6 +381,44 @@ def test_name_after_a_talk_waits_for_the_request(room, monkeypatch, silence, bef
 
     assert room.heard == ["Который час", "Игорёк"] + ([] if before else ["Игорёк, Включи подкаст"])
     assert room.forgotten == [pytest.approx(called - (sh.BEFORE_NAME_S if before else 0), abs=0.1)]
+
+
+@pytest.mark.parametrize("gate, asked", [("1", 0), ("0", 1)])
+def test_talk_in_which_the_name_is_not_heard_stays_home(room, monkeypatch, gate, asked):
+    """#7270: до облака чужой разговор не доходит, а не только до ответа."""
+    monkeypatch.setenv("RBX_EAR_GATE", gate)
+    room.hears, room.turn = {"igorek": 0.03}, [(NOT_TO_US, _nothing)]
+    _say(room, "Купи по дороге молока")
+    _serve(room)
+    assert len(room.phrases) == len(room.heard) == asked and room.live.said == []
+
+
+@pytest.mark.parametrize("goes_on", [False, True], ids=["замолчали", "говорят дальше"])
+def test_request_said_before_the_name_is_recognised_when_it_is_called(room, monkeypatch, goes_on):
+    """«Который час… Игорёк!»: просьба осталась дома, а имя прозвучало — тогда её и распознают. Скажут просьбу после
+    имени — сказанное до него так и остаётся дома."""
+    monkeypatch.setattr(sh, "NAME_PAUSE_S", 0.3)
+    room.hears, room.named_above = {"igorek": 0.97}, LOUD
+
+    def name() -> None:
+        room.mic.record(1.2 if goes_on else 30.0, QUIET)
+        if goes_on:
+            room.mic.phrase(1.8)
+
+    room.recognise = [("Игорёк", name), ("Включи подкаст" if goes_on else "Который час", _nothing)]
+    room.turn = [([], _nothing), (["Включаю."], _nothing)] if goes_on else [
+        (NOT_TO_US, _nothing), (["Полдень."], _nothing)]
+    room.mic.record(1.0, QUIET)
+    asked = room.mic.phrase(1.5)
+    called = room.mic.phrase(0.6, LOUD + 500)
+
+    _serve(room)
+
+    assert room.heard == (["Игорёк", "Игорёк, Включи подкаст"] if goes_on else ["Который час", "Игорёк"])
+    assert len(room.phrases) == 2
+    if not goes_on:  # ядру — когда она звучала на самом деле, и что она ещё не стара
+        assert room.times[0] == (pytest.approx(asked - 1.5, abs=0.3), pytest.approx(asked + sh.END_SILENCE_S, abs=0.1))
+        assert room.forgotten == [pytest.approx(called + sh.END_SILENCE_S - sh.BEFORE_NAME_S, abs=0.1)]
 
 
 def test_name_long_after_a_talk_is_only_a_name(room, monkeypatch):
@@ -708,7 +749,7 @@ def test_short_request_under_the_click_is_not_lost(room):
 
 
 @pytest.mark.parametrize("error, answer", [("", "heard"), ("offline", "no_net")])
-@pytest.mark.parametrize("level, name, called", [(LOUD, 0.97, True), (NOISE, 0.97, False), (LOUD, 0.03, False)])
+@pytest.mark.parametrize("level, name, called", [(LOUD, 0.97, True), (NOISE, 0.97, False), (LOUD, 0.3, False)])
 def test_name_heard_only_by_own_model_must_be_louder_than_the_room(
         room, monkeypatch, level, name, called, error, answer):
     """Облако слов не дало (или не ответило), а своя модель уверена, что это имя. Голосу колонка отвечает — «Слушаю»
@@ -728,7 +769,7 @@ def test_name_heard_only_by_own_model_must_be_louder_than_the_room(
 
 
 @pytest.mark.parametrize("name, trouble, asked, said", [
-    (0.03, "no_internet", 0, []), (0.97, "no_internet", 0, ["no_internet"]), (0.97, "", 1, ["heard"])])
+    (0.3, "no_internet", 0, []), (0.97, "no_internet", 0, ["no_internet"]), (0.97, "", 1, ["heard"])])
 def test_without_the_internet_the_cloud_is_not_waited_for(room, monkeypatch, name, trouble, asked, said):
     """27.12: Wi-Fi был, а интернета в нём нет. Каждый шум ждал облако по 15–20 с, очередь стояла — колонка «висла».
     Теперь шум туда не идёт, а позвали — ответ сразу. Вернулся интернет, а сторож ещё не заметил, — как обычно."""
@@ -742,7 +783,7 @@ def test_without_the_internet_the_cloud_is_not_waited_for(room, monkeypatch, nam
     assert len(room.phrases) == asked and room.live.said == said and len(checked) == (name > 0.5)
 
 
-@pytest.mark.parametrize("name, turns", [(0.95, 1), (0.03, 0)])
+@pytest.mark.parametrize("name, turns", [(0.95, 1), (0.3, 0)])
 def test_request_is_heard_though_the_cloud_lost_the_name(room, name, turns):
     """25.12: «Чек выведи на лампу часы» — имя слышала только своя модель, колонка молчала, и человек звал снова."""
     room.hears = {"igorek": name}
@@ -753,7 +794,7 @@ def test_request_is_heard_though_the_cloud_lost_the_name(room, name, turns):
     assert len(list(sh.KWS_DIR.glob("miss/*.wav"))) == turns  # промах облака — на нём модель и учится
 
 
-@pytest.mark.parametrize("name, ringing, rushed", [(0.97, False, True), (0.03, False, False), (0.03, True, True)])
+@pytest.mark.parametrize("name, ringing, rushed", [(0.97, False, True), (0.3, False, False), (0.03, True, True)])
 def test_both_clouds_are_asked_at_once_only_when_the_speaker_was_called(room, name, ringing, rushed):
     """25.12: ухо стало отвечать раньше распознавания, и второе облако спрашивали по следам прошлой фразы — ответ
     ждали 2,2–2,9 с вместо 0,6–0,9. Второе — платное: на разговор в комнате его сразу не зовут."""
