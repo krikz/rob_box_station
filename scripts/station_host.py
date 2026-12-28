@@ -89,6 +89,7 @@ import station_netwatch  # noqa: E402  (интернет пропал — поч
 import station_mail  # noqa: E402  (письма бригаде и от неё)
 import station_memory  # noqa: E402  (что просили запомнить: показать и забыть)
 import station_midnight  # noqa: E402  (новогодняя полночь вслух)
+import station_mood  # noqa: E402  (радость и беда: картинка к словам)
 import station_offline  # noqa: E402  (фразы заранее — звучат без сети)
 import station_opus  # noqa: E402  (голосовые сообщения)
 import station_over  # noqa: E402  (имя поверх своего голоса)
@@ -1394,6 +1395,13 @@ def heard_anyway(name: str) -> None:
     kn.SILENT_DONE_TOOLS = tuple(kn.SILENT_DONE_TOOLS) + (name,)
 
 
+def beside_speech(name: str) -> None:
+    """Рядом с этим тулом слова модели звучат: сам он молчит. У прочих действий ядро их отбирает."""
+    from rob_box_dialog import knowledge as kn  # noqa: PLC0415
+
+    kn.QUIET_WITH_SPEECH_TOOLS = tuple(kn.QUIET_WITH_SPEECH_TOOLS) + (name,)
+
+
 def only_when_named(tool: str, words: tuple) -> None:
     """Этот тул модель видит, только когда о нём сказали слово, начинающееся с одного из ``words``, — как группы тулов у
     ядра. Решает код: правило «только по просьбе» в описании тула модель, бывает, нарушает, а так тул не сработает
@@ -1630,18 +1638,21 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     rows = [station_alarm.tool_row(), station_memory.tool_row(), station_routine.tool_row(),
             *(station_song.tool_table(singer.songs, singer.library) if singer else ())]
     rows += [station_light.tool_row(light)] if light else []
+    rows += [station_mood.tool_row()] if light and light.known() else []
     rows += [station_vacuum.tool_row()] if vacuum.known() else []  # не подключён — и предлагать его модели незачем
     rows += [station_tv.tool_row()] if tv.known() else []
     rows += [station_player.tool_row()] if player else []
     for name, *tool in rows:
         if register_tool(name, *tool):
             host_tools.append(name)
+    beside_speech(station_mood.MOOD_TOOL)
     if cries:
         host_tools.append(station_chimera.CRY_TOOL)
         heard_anyway(station_chimera.CRY_TOOL)
     for tool, words in ((REPORT_TOOL, REPORT_WORDS), (PHONE_TOOL, PHONE_WORDS),
                         (station_song.SAY_TOOL, station_song.SAY_WORDS),
                         (station_routine.ROUTINE_TOOL, station_routine.ROUTINE_WORDS),
+                        (station_mood.MOOD_TOOL, station_mood.MOOD_WORDS),
                         (station_chimera.CRY_TOOL, station_chimera.CRY_WORDS)):
         only_when_named(tool, words)
     reword_tool(station_chimera.CRY_TOOL, station_chimera.CRY_TOOL_DESCRIPTION)
@@ -1657,7 +1668,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     drop_face()
     # что из тулов хоста модель реально увидит: по этому факты устройства и говорят «вызови тул» или «скажи слова»
     offered = offered_tools(owners)
-    own = sorted({REPORT_TOOL, PHONE_TOOL, station_alarm.ALARM_TOOL, station_light.LAMP_TOOL,
+    own = sorted({REPORT_TOOL, PHONE_TOOL, station_alarm.ALARM_TOOL, station_light.LAMP_TOOL, station_mood.MOOD_TOOL,
                   station_memory.FORGET_TOOL, station_player.PLAY_TOOL, station_chimera.CRY_TOOL, station_tv.TV_TOOL,
                   station_vacuum.VACUUM_TOOL, station_routine.ROUTINE_TOOL, *station_song.TOOLS} & offered)
     log(f"🧰 тулы хоста у модели: {', '.join(own) if own else 'нет — жалобу и звонок делает код по словам'}")
@@ -1693,6 +1704,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     stand.rbx_light = light
     if light:
         station_light.install_tool(stand, light)
+        station_mood.install_tool(stand, light)
     stand.rbx_mail = station_mail.Mail(BASE, log)
     name = "игорёк" if "игорёк" in WAKE_WORDS else WAKE_WORDS[0]
     stand.rbx_chat = station_telegram.Chat(BASE, log, stand.rbx_mail, name=name.capitalize())

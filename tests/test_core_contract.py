@@ -37,8 +37,8 @@ REQUIRED_TOOLS = {"get_current_time", "search_web", "memory_save", "set_volume",
                   "get_battery_level"}
 #: Тулы хоста: будильник, лампа, жалоба и звонок — всегда, пылесос и телевизор — если подключены, пение — если комплект
 #: цел (на Windows подмена программы не запускается).
-HOST_TOOLS = ["alarm", "chimera_perform", "forget_record", "lamp", "phone_call", "play", "report_issue", "routine",
-              "tv", "vacuum"]
+HOST_TOOLS = ["alarm", "chimera_perform", "forget_record", "lamp", "mood", "phone_call", "play", "report_issue",
+              "routine", "tv", "vacuum"]
 if os.name != "nt":
     HOST_TOOLS = sorted([*HOST_TOOLS, "chimera_say", "sing"])
 #: Движение, лицо, камера, музыка — владельцев у колонки нет (ADR-0160 §8 К3): модель этих тулов видеть не должна.
@@ -104,6 +104,7 @@ old.close()
 (base / "vacuum.json").write_text(json.dumps(
     {"device": 1, "host": "127.0.0.1", "token": "0" * 32, "model": "dreame.vacuum.mc1808", "name": "Пылесос"}))
 (base / "tv.json").write_text(json.dumps({"key": ["f", "3"], "host": "127.0.0.1", "name": "DQ08"}))
+(base / "lamp.json").write_text(json.dumps({"url": "http://127.0.0.1:9", "version": "0.4.0"}))
 stand = sh.make_stand(argparse.Namespace(db=str(memory), workdir=str(base / "work"), turn="", say="", selftest=None))
 
 
@@ -276,6 +277,10 @@ async def turns():
     # Второго круга у модели нет: о лампе и о песне говорит колонка.
     out["lamp"] = await turn("Игорёк, сделай уютно", [
         ToolCall("c1", "lamp", {"do": "color", "what": "тёплый белый"})])
+    # Радость: слова говорит модель, а лампа рядом с ними молчит.
+    out["mood"] = await turn("Игорёк, я получила пятёрку по математике", [
+        ToolCall("c1", "command", {"speech": "Пятёрка! Ура! За что её дали?", "actions": [
+            {"tool": "mood", "args": {"scene": "щенок с медалью прыгает под салютом"}}]})])
     out["no_such_deed"] = await turn("Игорёк, пусть лампа споёт", [
         ToolCall("c1", "lamp", {"do": "sing"}),
         ToolCall("c2", "command", {"speech": "Петь лампа не умеет."})])
@@ -404,8 +409,10 @@ offered = sorted(sh.offered_tools(owners))
 host_tools = (sh.REPORT_TOOL, sh.PHONE_TOOL, sh.station_alarm.ALARM_TOOL, sh.station_light.LAMP_TOOL,
               sh.station_memory.FORGET_TOOL, sh.station_player.PLAY_TOOL, sh.station_chimera.CRY_TOOL,
               sh.station_tv.TV_TOOL, sh.station_vacuum.VACUUM_TOOL, sh.station_routine.ROUTINE_TOOL,
-              *sh.station_song.TOOLS)
+              sh.station_mood.MOOD_TOOL, *sh.station_song.TOOLS)
 source = dict(line.split(" ", 1) for line in (base / "core" / "SOURCE").read_text(encoding="utf-8").splitlines())
+words = yaml.safe_load(
+    (base / "core/src/rob_box_dialog/rob_box_dialog/phrases/ru.yaml").read_text(encoding="utf-8"))
 report = {
     "core_ref": source.get("ref"),
     "owners": list(owners),
@@ -433,9 +440,8 @@ report = {
         "денег нет — это видно из ответа": is_quota_exhausted(ProviderError("402: Insufficient Balance")),
         "рассуждения модели включаются тем же полем, каким ядро их выключает": set(DeepSeekProvider._ALWAYS_BODY)
         <= set(sh.station_light.station_deepseek._THOUGHTFUL),
-        "«дай подумать» озвучено заранее": sh.station_offline.PHRASES["thinking"] == yaml.safe_load(
-            (base / "core/src/rob_box_dialog/rob_box_dialog/phrases/ru.yaml").read_text(encoding="utf-8")
-        )["understand.progress"],
+        "«дай подумать» озвучено заранее": sh.station_offline.PHRASES["thinking"] == words["understand.progress"],
+        "«сейчас поищу» — тоже": set(words["search.progress"]) <= set(sh.station_offline.PHRASES["searching"]),
         "соединения распознавания и голоса": [url for _client, url in sh.Voice().lines()] == [
             "https://api.minimax.io", MiniMaxTTSProvider.DEFAULT_BASE_URL + "/v1/t2a_v2"],
     },
@@ -610,7 +616,7 @@ def test_forecast_of_the_home_place_is_always_at_hand(contract):
 def test_code_reads_the_forecast_before_the_model(contract):
     """Живой хост 27.12: «какие новости» — 4,3 с до звука, полторы из них модель только выбирала ``search_web``."""
     turn = _turn(contract, "weather")
-    assert turn["executed"] == ["search_web"] and turn["model_calls"] == 1 and turn["said"] == ["Снег."]
+    assert turn["executed"] == ["search_web"] and turn["model_calls"] == 1 and turn["said"][-1] == "Снег."
     assert "какая завтра погода" in turn["asked"] and "query_results" in turn["asked"]
 
 
@@ -674,6 +680,13 @@ def test_model_can_dial_a_contact_and_a_number_the_person_said(contract):
     _turn(contract, "dial_said_number")
     assert contract["phone_asked"][:2] == ["набери Киру", "набери +7 916 111-22-33"]
     assert contract["phone_said"][:2] == ["Звоню: Кир.", "Звоню: Кир."]
+
+
+def test_joy_is_said_by_the_model_and_shown_by_the_lamp(contract):
+    """Слова рядом с этим тулом ядро не отбирает, а виден он, только когда речь о радости или беде."""
+    turn = _turn(contract, "mood")
+    assert turn["said"] == ["Пятёрка! Ура! За что её дали?"] and turn["executed"] == ["mood"]
+    assert turn["model_calls"] == 1 and "mood" not in _turn(contract, "lamp")["offered"]
 
 
 def test_model_can_control_the_lamp(contract):
@@ -887,8 +900,9 @@ def test_prompt_speaks_only_of_what_it_can(contract):
 
 
 def test_it_lives_while_the_search_waits(contract):
-    """Поиск ждёт сети в своём потоке: речь, кольцо и «стоп» в это время работают."""
-    assert _turn(contract, "search")["said"] == ["Флеминг."]
+    """Поиск ждёт сети в своём потоке: речь, кольцо и «стоп» в это время работают. Не ответил сразу — «сейчас поищу»."""
+    waiting, found = _turn(contract, "search")["said"]
+    assert waiting in ("Сейчас поищу.", "Секунду, ищу.", "Сейчас посмотрю.") and found == "Флеминг."
     assert contract["ticks"] > 10  # полсекунды поиска по двадцать миллисекунд
 
 

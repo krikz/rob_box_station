@@ -46,6 +46,8 @@ SHOW_AGAIN_S = (2.0, 5.0)
 _TRIED_MOST = 4
 #: Столько секунд картинку ещё можно поправить: «добавь луну», «пусть прыгает выше».
 FRESH_S = 600.0
+#: Столько секунд гостит картинка к случаю (:meth:`Light.moment`).
+MOMENT_S = 240.0
 #: «Сделай её красной» — о картинке, если последним делом показали её, и о самой лампе, если её включили.
 _PICTURES, _ITSELF = ("draw", "effect", "next"), ("on", "off")
 #: Человек выбрал, что гореть: оно и горит, пока он не выберет другое, а сама колонка картинок больше не меняет.
@@ -297,6 +299,32 @@ class Light:
             self._ticket += 1
             job = _Job(lamp, self._ticket, what, {"asked": what}, None, again=False, quiet=True)
         return "" if self._stage(job) else "failed"
+
+    def moment(self, what: str, wake: bool) -> None:
+        """Картинка к случаю (:mod:`station_mood`): молча нарисовать, а через ``MOMENT_S`` вернуть прежнюю — если за это
+        время не попросили другую. ``wake`` — можно и погашенную: погаснет снова. Ждёт — звать из своего потока."""
+        try:
+            with self._lock:
+                lamp, seen = self._reach()
+                dark, was = self._dark(lamp, seen), self._burning(seen) or self._book.get("shown")
+            why = self.paint(what, wake)
+            with self._lock:
+                ticket = self._ticket if (self._book.get("shown") or {}).get("asked") == what else None
+            if why or ticket is None:
+                self.log(f"💡 к случаю не нарисовал: {why or 'попросили другое'}")
+                return
+            self.log(f"💡 к случаю: {quoted(what)}")
+            self._pause(MOMENT_S)
+            with self._lock:
+                if self._ticket != ticket:
+                    return
+                if dark:
+                    self._off(lamp, lamp.status(), "")
+                    self._remember(was, dark=True)
+                elif was:
+                    self._show(lamp, was)
+        except Exception as exc:  # noqa: BLE001 — лампа, сеть, модель: слова уже прозвучали и без картинки
+            self.log(f"💡 к случаю не вышло: {type(exc).__name__}: {exc}")
 
     def about(self) -> Optional[dict]:
         """Что с лампой — странице колонки: по последнему ответу, а новый спрашиваем в своём потоке, чтобы не ждать
