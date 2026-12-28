@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 import zlib
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from typing import Iterator, NamedTuple
 
 from station_media import SQUEEZED, Offline, fetch, unpacked
@@ -17,6 +18,9 @@ _URL = "https://youtubei.googleapis.com/youtubei/v1/search?prettyPrint=false"
 #: подборок.
 _ABOUT = {"context": {"client": {"clientName": "WEB", "clientVersion": "2.20261201.00.00", "hl": "ru", "gl": "RU"}},
           "params": "EgIQAQ=="}
+#: Рукопожатие с YouTube изредка повисает, а соседнее тут же проходит за 0,2 с. Молчит столько секунд — спросить рядом
+#: ещё раз; всего раз — столько, и столько ждать последний.
+HEDGE_S, HEDGES, LAST_S = 2.0, 4, 6.0
 #: Короче минуты — заставка или шутка, а просят обычно не её; фильм короче сорока минут — трейлер или обзор.
 _SHORT_S, _FILM_S = 60, 40 * 60
 _FILM = re.compile(r"\b(?:фильм\w*|кино)\b", re.IGNORECASE)
@@ -40,15 +44,34 @@ def search(wish: str) -> list:
     """Видео по запросу, как их расставил YouTube, — только слишком короткие в конце, а те, где в названии есть всё, что
     просили, — впереди: 28.12 ребёнок просил «колобка», а первым стоял ролик о политике. Не ответил —
     :class:`station_media.Offline`."""
-    body = json.dumps({**_ABOUT, "query": wish}).encode("utf-8")
-    try:
-        with fetch(_URL, headers={"Content-Type": "application/json", **SQUEEZED}, data=body) as answer:
-            found = list(_videos(json.load(unpacked(answer))))
-    except (OSError, EOFError, ValueError, zlib.error) as exc:
-        raise Offline(f"youtube: {exc}") from exc
+    found = list(_videos(_hedged(json.dumps({**_ABOUT, "query": wish}).encode("utf-8"))))
     least = _FILM_S if _FILM.search(wish) else _SHORT_S
     asked = [word for word in words_of(wish) if not _ASIDE.fullmatch(word)]
     return sorted(found, key=lambda video: (0 < video.seconds < least, not _named(asked, video.title)))
+
+
+def _hedged(body: bytes):
+    """Первый ответ из нескольких запросов, начатых один за другим."""
+    crowd, jobs, trouble = ThreadPoolExecutor(HEDGES), set(), Offline("youtube: не ответил")
+    try:
+        for number in range(1, HEDGES + 1):
+            jobs.add(crowd.submit(_ask, body))
+            done, jobs = wait(jobs, HEDGE_S if number < HEDGES else LAST_S, FIRST_COMPLETED)
+            for job in done:
+                if not job.exception():
+                    return job.result()
+                trouble = job.exception()
+        raise trouble
+    finally:
+        crowd.shutdown(wait=False)
+
+
+def _ask(body: bytes):
+    try:
+        with fetch(_URL, headers={"Content-Type": "application/json", **SQUEEZED}, data=body) as answer:
+            return json.load(unpacked(answer))
+    except (OSError, EOFError, ValueError, zlib.error) as exc:
+        raise Offline(f"youtube: {exc}") from exc
 
 
 def _named(asked: list, title: str) -> bool:
