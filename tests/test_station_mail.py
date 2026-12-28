@@ -10,7 +10,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_setup as ss  # noqa: E402
-from station_mail import LETTERS_MOST, MOST, NEAR_S, REPLY_S, TIMES, Mail, Order, asked, whom_of  # noqa: E402
+import station_mail  # noqa: E402
+from station_mail import (DRAFT_S, LETTERS_MOST, MOST, NEAR_S, REPLY_S, TIMES, Mail, Order, asked,  # noqa: E402
+                          whom_of)
 
 #: Кто живёт дома: их вписывают на странице «Телеграм».
 FAMILY = ("Папа", "Юля", "Андрей", "Ия")
@@ -105,7 +107,8 @@ class _Home:
         return self.mail.do(order) if order else ""
 
     def due(self, hour: int = 12, busy: bool = False, playing: bool = False) -> str:
-        return self.mail.due(hour, busy, playing)
+        """Что звучит: слова подряд, запись голоса — в скобках."""
+        return " ".join(f"[{line}]" if sound else line for line, sound in self.mail.due(hour, busy, playing))
 
 
 @pytest.fixture
@@ -128,7 +131,73 @@ def test_a_letter_waits_for_the_crew(home):
 @pytest.mark.parametrize("phrase", ["передай Кульману", "напиши письмо Кульману.", "передай Кульману, что",
                                     "скажи Кульману то что", "передай Кульману чтобы", "спроси у Кульмана, когда"])
 def test_a_letter_without_words_is_asked_about(home, phrase):
-    assert home.say(phrase).startswith("Что передать Кульману?") and home.mail.box()["letters"] == []
+    assert home.say(phrase) == "Что передать Кульману?" and home.mail.box()["letters"] == [] and home.mail.asking()
+
+
+@pytest.mark.parametrize("phrase", ["чтобы он включил Маше интернет", "включи Маше интернет", "я поел", "что на ужин?"])
+def test_what_is_said_after_the_question_is_the_letter(home, phrase):
+    """28.12, 13:18: «передай папе» — «что передать? скажи одной фразой…». Ребёнок начинал с имени заново."""
+    home.mail.family = FAMILY
+    home.say("передай папе")
+    order = home.mail.asked(phrase, called=False)
+    assert home.mail.do(order) == f"Передал папе: {phrase}" and not home.mail.asking()
+    assert home.mail.asked(phrase, called=False) is None  # второй раз — уже не письмо
+
+
+@pytest.mark.parametrize("phrase", ["ничего", "не надо", "Да забудь!", "ничего не надо, спасибо", "я передумал"])
+def test_never_mind(home, phrase):
+    home.say("передай Кульману")
+    assert home.say(phrase) == "Хорошо, не передаю." and home.mail.box()["letters"] == []
+    home.say("передай Кульману")
+    assert home.say("ничего страшного, само прошло").startswith("Передал Кульману: ничего страшного")
+
+
+def test_the_question_is_not_answered_by_something_else(home):
+    home.mail.family = FAMILY
+    home.say("передай папе")
+    assert home.mail.asked("включи музыку", called=True) is None and not home.mail.asking()  # позвали и просят о другом
+    home.say("передай папе")
+    assert home.mail.asked("я скоро", "Юля") is None and home.mail.asking()  # это пишут из чата, а спрашивали дома
+    home.now += DRAFT_S
+    assert home.mail.asked("я поел", called=False) is None and not home.mail.asking()
+
+
+def test_who_writes_from_the_chat_is_not_near(home):
+    """Дома никого: чужое письмо не читают вслух, хотя колонке только что писали."""
+    home.mail.arrive("Кульман", "Приставка готова")
+    home.mail.asked("который час", "Папа")
+    assert home.due() == ""
+    home.say("который час")
+    home.mail.arrive("Кульман", "Проверь приставку", again=10)
+    assert "Проверь приставку" in home.due() and home.mail.asked("ладно", "Папа") is None  # и отвечают не из чата
+
+
+def test_a_letter_goes_with_the_voice(home):
+    home.mail.family = FAMILY
+    home.mail.do(home.mail.asked("передай папе, что я поел"), sound=b"ate")
+    home.mail.do(home.mail.asked("передай Кульману спасибо"), sound=b"thanks")
+    first, second = home.mail.letters_to("Папа", 0)[0]["id"], home.mail.box()["letters"][0]["id"]
+    assert home.mail.sound(first) == b"ate" and home.mail.sound(second) == b""  # бригаде — словами
+    home.mail.delivered(first)
+    assert home.mail.sound(first) == b""  # отдали — и забыли
+
+
+def test_a_voice_from_the_chat_sounds_itself(home):
+    home.mail.family = FAMILY
+    home.mail.arrive("Папа", "еду домой", urgent=True, sound=b"voice")
+    home.mail.arrive("Папа", "купил хлеб", urgent=True)
+    assert home.mail.due(12, False, False) == [
+        ("Папа передаёт:", b""), ("еду домой", b"voice"), ("Папа передаёт: купил хлеб.", b"")]
+    home.mail.arrive("Папа", "Ночью записал", urgent=True, sound=b"voice")
+    assert home.due(hour=23) == "" and home.again().due(12, False, False)[0][0] == "Папа передаёт: Ночью записал."
+
+
+def test_recordings_do_not_fill_the_memory(home, monkeypatch):
+    home.mail.family = FAMILY
+    monkeypatch.setattr(station_mail, "SOUNDS_MOST", 25)
+    for number in range(4):
+        home.mail.arrive("Папа", f"письмо {number}", sound=bytes(10))
+    assert sorted(home.mail._sounds) == [3, 4]
 
 
 def test_theirs_is_said_when_somebody_is_near(home):
@@ -138,7 +207,7 @@ def test_theirs_is_said_when_somebody_is_near(home):
     assert home.due(busy=True) == home.due(hour=3) == home.due(hour=21) == ""
     assert home.due() == "Кульман передаёт: Приставка готова." and home.due() == ""
     assert home.mail.box()["sent"][0]["told"] == 10_000
-    assert home.again().due(12, False, False) == ""  # после перезапуска второй раз не читает
+    assert home.again().due(12, False, False) == []  # после перезапуска второй раз не читает
 
 
 def test_after_a_tale_it_waits_for_a_word(home):
@@ -209,7 +278,7 @@ def test_a_letter_to_the_one_without_a_chat_waits(home):
     home.mail.family, home.mail.reached = FAMILY, lambda name: name == "Папа"
     assert home.say("передай папе спасибо") == "Передал папе: спасибо"
     assert home.say("передай Юле спасибо") == "Записал. Юля прочтёт это, когда откроет чат со мной."
-    assert home.say("передай Юле") == "Что передать Юле? Скажи одной фразой, например: «передай Юле, что всё работает»."
+    assert home.say("передай Юле") == "Что передать Юле?"
 
 
 ASKS = "Кульман передаёт: Проверь приставку. Что ответить Кульману? Говори сразу, звать меня не нужно."
@@ -272,7 +341,7 @@ def test_seen_on_the_page_it_is_not_said_again(home):
     home.due()
     home.mail.seen(1)
     home.now += 600
-    assert home.due() == "" and home.again().due(12, False, False) == ""
+    assert home.due() == "" and home.again().due(12, False, False) == []
 
 
 def test_letters_are_read_and_read_again(home):

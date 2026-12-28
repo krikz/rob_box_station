@@ -89,6 +89,7 @@ import station_netwatch  # noqa: E402  (интернет пропал — поч
 import station_mail  # noqa: E402  (письма бригаде и от неё)
 import station_memory  # noqa: E402  (что просили запомнить: показать и забыть)
 import station_offline  # noqa: E402  (фразы заранее — звучат без сети)
+import station_opus  # noqa: E402  (голосовые сообщения)
 import station_over  # noqa: E402  (имя поверх своего голоса)
 import station_page  # noqa: E402  (страница колонки: пульт и письма)
 import station_player  # noqa: E402  (подкасты, радио, книги и сказки)
@@ -1897,10 +1898,11 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         await live.drain()
         return True
     mail = getattr(live, "mail", None)
-    letter = mail.asked(rest) if mail else None
+    writer = getattr(live, "writer", "")
+    letter = mail.asked(rest, writer, getattr(live, "called", True)) if mail else None
     if letter:  # «передай Кульману, что лампа погасла»: и лампа, и пылесос в нём — чужие слова
         live.earcon()
-        live.answer(rest, mail.do(letter, getattr(live, "writer", "")))
+        live.answer(rest, mail.do(letter, writer, getattr(live, "phrase", b"")))
         await live.drain()
         return True
     light = getattr(live, "light", None)
@@ -2175,6 +2177,7 @@ async def fifo_phrase(fd, buttons, live, updater, reporter, bt, mic, hfp, stand)
 
 async def answer_letter(letter: "station_page.Letter", live, updater, reporter, bt, mic, hfp, stand) -> None:
     """Фраза, написанная на странице: ответ на неё — туда же, текстом, а вслух — только если просили."""
+    live.called = station_name.in_text(letter.text, WAKE_WORDS) == "start"
     text = station_page.addressed(answer_to_bell(live, letter.text), WAKE_WORDS)
     log(f"⌨ {'из чата' if letter.who else 'со страницы'}{' вслух' * letter.aloud}: «{text}»")
     live.begin(time.time())
@@ -2243,11 +2246,12 @@ async def mail_carrier(live: "LiveOut", in_call, every: float = 5.0, expect=lamb
     while live.mail:
         await asyncio.sleep(every)
         ringing = live.alarms and live.alarms.ringing
-        line = live.mail.due(time.localtime().tm_hour, live.busy() or not live.waiting or bool(ringing) or in_call(),
-                             bool(live.player and live.player.playing))
-        if line:
+        parts = live.mail.due(time.localtime().tm_hour, live.busy() or not live.waiting or bool(ringing) or in_call(),
+                              bool(live.player and live.player.playing))
+        if parts:
             live.tone("ok")
-            live.speak(line)
+            for line, sound in parts:  # слова говорит колонка, а голосовое звучит само
+                live.recording(sound, line) if sound else live.speak(line)
             await live.drain()
             if live.mail.listen(ANSWER_S):
                 expect()
@@ -2475,9 +2479,12 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     await start_setup(stand, mic, ring, buttons, live.page)
     chat = getattr(stand, "rbx_chat", None)
     if chat:
-        live.page.chat = chat.later
-        chat.start(lambda text, aloud, who: asyncio.run_coroutine_threadsafe(
-            live.page.say(text, aloud, who), loop).result(station_page.LETTER_S + 5), live.page.shot)
+        live.page.chat, opus = chat.later, station_opus.Opus(BASE, log)
+        chat.start(station_telegram.Station(
+            ask=lambda text, aloud, who: asyncio.run_coroutine_threadsafe(
+                live.page.say(text, aloud, who), loop).result(station_page.LETTER_S + 5),
+            bare=without_wake, frame=live.page.shot, sound=opus.sound, message=opus.message,
+            words=lambda sound: voice.hear(audioop.ratecv(sound, 2, 1, station_opus.OPEN_RATE, RATE, None)[0]).text))
     asyncio.ensure_future(deaf_watchdog(mic, live, lambda: bool(hfp and hfp.in_call)))
     asyncio.ensure_future(log_keeper(setup.LOG_PATH))  # лог в /tmp (ОЗУ) не растёт без предела
     asyncio.ensure_future(mail_carrier(live, lambda: bool(hfp and hfp.in_call),
@@ -2504,7 +2511,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         while True:
             if await fifo_phrase(fifo, buttons, live, updater, reporter, bt, mic, hfp, stand):
                 continue  # фраза из fifo ушла в ту же ветку, что heard.text после STT (#5027)
-            live.waiting = True
+            live.waiting, live.phrase = True, b""
             voice_heard = voice_heard or asyncio.ensure_future(asyncio.to_thread(vad.utterance, mic))
             letter = await letters.before(voice_heard)
             if letter:
@@ -2525,6 +2532,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 aside = t1
                 continue
             live.begin(t1)
+            live.phrase = pcm
             if early and ring.state in ("off", "listen"):
                 ring.set("think")  # своя модель слышит имя: показать сразу, а не через 2–3 с облака
             asked, trouble = time.time(), ""
@@ -2569,7 +2577,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                     ring.idle()
                 continue  # очередь не чистим: после своего «Слушаю» её очистила озвучка, после шума в ней — человек
             text = station_name.called(text, WAKE_WORDS, name, log)
-            if station_name.in_text(text, WAKE_WORDS) == "start":  # назвал человек, а не код — ниже
+            live.called = station_name.in_text(text, WAKE_WORDS) == "start"  # назвал человек, а не код — ниже
+            if live.called:
                 tries = kws.promote_misses(now=t1)
                 if tries:
                     log(f"🔑 вейк с {tries + 1}-й попытки: до этого {tries} фраз(ы) без имени — в kws_real/miss")
@@ -2647,6 +2656,8 @@ class LiveOut:
     routines: "station_routine.Routines | None" = None
     _letter: "list | None" = None
     _aloud, _paged, _called, _writer = True, 0.0, 0.0, ""
+    #: Фраза, на которую отвечаем, как она прозвучала (написанная — пусто), и назвали ли в ней колонку по имени.
+    phrase, called = b"", True
 
     def __init__(self, stand, voice: Voice, mic: Mic | None, ring: "Ring | None" = None) -> None:
         import functools  # noqa: PLC0415
@@ -2890,6 +2901,10 @@ class LiveOut:
         """Готовый звук — в ту же очередь."""
         self._queue.put_nowait((what, None, pcm))
 
+    def recording(self, pcm: bytes, words: str) -> None:
+        """Чей-то голос, и что он говорит: назовёт колонку — это не её зовут. Просили шёпотом — тише и он."""
+        self.sound(self._voice.softly(pcm), words)
+
     def wordy(self) -> bool:
         """Рассказ — одни слова: его читают на странице или шепчут. Крикам зверей в нём не место."""
         return self._voice.whispers() or self._letter is not None and not self._aloud
@@ -2919,7 +2934,7 @@ class LiveOut:
 
     def asking(self) -> bool:
         """Спросила ли колонка сама, а не моделью: «на когда поставить?», «запустить пылесос?». Второй раз — уже нет."""
-        return any([device.asking() for device in (self.alarms, self.vacuum, self.memory) if device])
+        return any([device.asking() for device in (self.alarms, self.vacuum, self.memory, self.mail) if device])
 
     @property
     def doing(self) -> str:

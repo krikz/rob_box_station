@@ -5,7 +5,8 @@
 
 Пишут ему, как сказали бы вслух: «что играет?», «погаси лампу», — ответ придёт текстом, а о лампе — и снимком с неё.
 Чтобы прозвучало дома: «передай маме, что буду в семь», «скажи всем: еду домой» — или ответить на то, что пришло из
-дома; «произнеси по-китайски „как дела“» колонка скажет сама.
+дома; «произнеси по-китайски „как дела“» колонка скажет сама. А голосовое прозвучит само — тем голосом, каким записано;
+письма из дома тоже приходят с записью.
 
 Из дома Telegram бывает не виден. Тогда нужен проход — машина, с которой он виден: её адрес и порт вписывают рядом с
 токеном. Шифрует и проверяет собеседника всё равно сама колонка, проход видит только шифр. Токен, имена и чаты лежат в
@@ -25,7 +26,7 @@ import threading
 import time
 import zlib
 from pathlib import Path
-from typing import Callable
+from typing import Callable, NamedTuple, Optional
 
 import station_net
 from station_mail import CREW_TO, DAY, LETTERS_MOST, Mail, asked, whom_of
@@ -42,13 +43,16 @@ CARRY_S = 3.0
 LATE_S = 600.0
 #: Столько загорается на лампе новая картинка: раньше снимать её рано.
 LIT_S = 1.0
+#: Голосовое длиннее дома не дослушают.
+VOICE_MOST_S = 60
 PEOPLE_MOST, NAME_MOST = 12, 24
 #: Так начинается письмо из дома: ответили на него — значит, вслух. А так — от бригады, и ответ ей.
 HOME, CREW = "🏠 ", "✉ "
 HELLO = ("Я {name}, домашняя колонка. Пиши мне, как сказал бы вслух: «что играет?», «погаси лампу», «поставь таймер "
          "на десять минут».\n\nЧтобы я сказал это дома голосом: «передай маме, что буду в семь», «скажи всем: еду "
          "домой». Прозвучит — отмечу 👌. А когда дома скажут «{name}, передай {whom}…», я напишу сюда, и ответ на "
-         "такое письмо тоже прочту вслух.\n\nСказать самому: «произнеси по-китайски „как дела“», «расскажи вслух "
+         "такое письмо тоже прочту вслух.\n\nЗапишешь голосовое — дома прозвучит твой голос. А начнёшь его с имени, "
+         "«{name}, погаси лампу», — сделаю сам.\n\nМоим голосом: «произнеси по-китайски „как дела“», «расскажи вслух "
          "сказку». Про лампу — ещё и снимок: «что горит на лампе?».")
 STRANGER = "Я домашняя колонка и говорю только со своими. Ссылка на чат — на моей странице, «Телеграм»."
 #: «Передай Маше, что ужин в духовке», «передай сообщение для Кирилла: …», «скажи всем: еду домой», «передай на колонку:
@@ -57,7 +61,7 @@ _ALOUD = re.compile(
     r"(?:(?:а|и|ну|пожалуйста),? )*(?:"
     r"(?:(?:передай|сообщи)(?:те)?(?:,? пожалуйста)?,?(?: (?:сообщение|письмо|записку|весточку))?"
     r"|отправь(?:те)? (?:сообщение|письмо|записку|весточку))"
-    r" (?:(?P<home>(?:на|в|через) (?:колонку|станцию|дом)|колонк[еу]|домой|дома|всем|домашним|вслух)"
+    r" (?:(?P<home>(?:на|в|через) (?:колонку|станцию|дом)|колонк[еу]|домой|дома|[🏠🏡]|всем|домашним|вслух)"
     r"|(?P<whom>(?:для )?(?!(?:на|в|к|с|из|от|по|о|об|для|через|что|чтобы|пожалуйста)\b)\w+))"
     r"|скажи(?:те)?(?:,? пожалуйста)?,? "
     r"(?:(?P<too>всем|домашним|дома|вслух)|(?P<him>детям|маме|папе|жене|мужу|бабушке|дедушке|ребятам"
@@ -71,12 +75,27 @@ _LAMP = re.compile(r"\bламп\w*", re.IGNORECASE)
 _GIFTS = ("привет", "приветы", "спасибо", "поздравления", "поцелуй")
 
 
+class Station(NamedTuple):
+    """Что чату нужно от самой колонки."""
+
+    ask: Callable[[str, bool, str], str]  # фразу — разговору, как написанную на странице: слова, вслух ли, кто → ответ
+    bare: Callable[[str], Optional[str]] = lambda words: None  # позвали колонку по имени — остальные слова, нет — None
+    frame: Callable[[], bytes] = lambda: b""  # кадр с лампы
+    sound: Callable[[bytes], bytes] = lambda message: b""  # голосовое → звук
+    message: Callable[[bytes], bytes] = lambda sound: b""  # звук → голосовое
+    words: Callable[[bytes], str] = lambda sound: ""  # что в звуке сказано
+
+
 class TelegramError(Exception):
     """Telegram отказал (``code`` — его ответ: 401 — токен не тот) или не ответил (0)."""
 
     def __init__(self, code: int, what: str) -> None:
         super().__init__(what)
         self.code = code
+
+
+#: Как назвать файл: по имени Telegram узнаёт, что в нём.
+_FILES = {"photo": "photo.png", "voice": "voice.ogg"}
 
 
 def line(token: str, via: str = "") -> Callable[..., object]:
@@ -88,11 +107,16 @@ def line(token: str, via: str = "") -> Callable[..., object]:
     client = station_net.steady("Client", httpx.Timeout(HOLD_S + 15.0, connect=CONNECT_S))
 
     def call(method: str, **fields) -> object:
-        files = {name: (f"{name}.png", value) for name, value in fields.items() if isinstance(value, bytes)}
+        """Метод Telegram; ``file`` — забрать файл по пути ``path``."""
+        files = {name: (_FILES[name], value) for name, value in fields.items() if isinstance(value, bytes)}
         body = {"files": files, "data": {name: value for name, value in fields.items() if name not in files}}
+        where = {"headers": {"Host": HOST}, "extensions": {"sni_hostname": HOST}}
         try:
-            told = client.post(f"https://{via or HOST}/bot{token}/{method}", headers={"Host": HOST},
-                               extensions={"sni_hostname": HOST}, **(body if files else {"json": fields})).json()
+            if method == "file":
+                got = client.get(f"https://{via or HOST}/file/bot{token}/{fields['path']}", **where)
+                return got.content if got.status_code == 200 else b""
+            told = client.post(f"https://{via or HOST}/bot{token}/{method}", **where,
+                               **(body if files else {"json": fields})).json()
         except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
             raise TelegramError(0, type(exc).__name__) from None
         if not told.get("ok"):
@@ -103,21 +127,20 @@ def line(token: str, via: str = "") -> Callable[..., object]:
 
 
 class Chat:
-    """Бот колонки и чаты своих. ``ask(слова, вслух ли, кто)`` — отдать фразу разговору, как написанную на странице, и
-    дождаться ответа, ``frame`` — кадр с лампы: их даёт :meth:`start`."""
+    """Бот колонки и чаты своих. ``station`` — сама колонка: её даёт :meth:`start`."""
 
     def __init__(self, base: Path, log: Callable[[str], None], mail: Mail, *, name: str = "Игорёк", dial=line,
                  pause=time.sleep, clock=time.time) -> None:
         self._path, self._log, self._mail, self._name = base / "telegram.json", log, mail, name
         self._dial, self._pause, self._clock = dial, pause, clock
         self._lock, self._joined = threading.RLock(), threading.Event()
-        self.ask: Callable[[str, bool, str], str] = lambda words, aloud, who: ""
-        self.frame: Callable[[], bytes] = lambda: b""
+        self.station = Station(lambda words, aloud, who: "")
         self.trouble = ""  # чем кончился последний разговор с Telegram; пусто — всё хорошо
         self._spoken: dict = {}  # письмо домой → чат и сообщение, из которых оно вышло
         self._late: collections.deque = collections.deque()  # что выяснилось позже ответа: кому, что и о лампе ли
         #: ``people`` — {name, code, chat, sent}: код приглашения, чат (0 — ещё не открыт) и последнее письмо в нём.
-        self._book = {"token": "", "via": "", "bot": "", "offset": 0, "people": []}
+        #: ``voices`` — отдавать ли с письмом из дома и запись голоса.
+        self._book = {"token": "", "via": "", "bot": "", "offset": 0, "voices": True, "people": []}
         try:
             self._book.update(json.loads(self._path.read_text(encoding="utf-8")))
         except (OSError, ValueError, TypeError):
@@ -138,6 +161,14 @@ class Chat:
     def via(self) -> str:
         """Проход до Telegram — адрес и порт; пусто — напрямую."""
         return self._book["via"]
+
+    @property
+    def voices(self) -> bool:
+        """Уходит ли в чат и запись голоса."""
+        return self._book["voices"]
+
+    def with_voices(self) -> None:
+        self._keep(voices=not self.voices)
 
     @property
     def people(self) -> list:
@@ -190,8 +221,8 @@ class Chat:
 
     # ---------------------------------------------------------------- из Telegram
 
-    def start(self, ask: Callable[[str, bool, str], str], frame: Callable[[], bytes] = lambda: b"") -> None:
-        self.ask, self.frame = ask, frame
+    def start(self, station: Station) -> None:
+        self.station = station
         for work in (self._listen, self._carry):
             threading.Thread(target=work, daemon=True).start()
 
@@ -224,30 +255,52 @@ class Chat:
         who = next((one for one in self._book["people"] if one["chat"] == chat), None)
         if who is None:
             return self._meet(chat, words)
-        if not words or words.startswith("/"):
-            return self._say(chat, self._hello(who) if words else "Я понимаю только слова.")
-        self._log(f"✈ {quoted(who['name'])}: {quoted(words)}")
-        replied = str((message.get("reply_to_message") or {}).get("text") or "")
+        sound = b""
+        if message.get("voice"):
+            sound, words = self._listened(message["voice"])
+            if not sound:
+                return self._say(chat, words)
+        elif not words or words.startswith("/"):
+            return self._say(chat, self._hello(who) if words else "Я понимаю только слова и голосовые.")
+        self._log(f"✈ {quoted(who['name'])}{' голосом' * bool(sound)}: {quoted(words)}")
+        replied = message.get("reply_to_message") or {}
+        replied = str(replied.get("text") or replied.get("caption") or "")
         author = replied.removeprefix(CREW).partition(":")[0] if replied.startswith(CREW) else ""
         if author in CREW_TO:
-            self._mail.write(author, words, who["name"])
+            self._mail.write(author, words or "голосовое без слов", who["name"])
             return self._nod(chat, message["message_id"])
-        aloud = words if replied.startswith(HOME) else spoken(words)
+        mine = self.station.bare(words)
+        if mine:  # «Игорёк, погаси лампу» — и голосом это просьба к нему, а не домашним
+            words, sound = mine, b""
+        aloud = words or "голосовое сообщение" if sound or replied.startswith(HOME) else spoken(words)
         night = not DAY[0] <= time.localtime(self._clock()).tm_hour < DAY[1]
         if not aloud:
             loud = bool(_LOUD.search(words))
             said = self._asked(words, loud and not night, who["name"])
             quiet = "Ночью вслух не говорю: дома, может быть, спят. " * (loud and night)
             return self._say(chat, quiet + said, lamp=bool(_LAMP.search(words)))
-        if len(aloud) > LETTERS_MOST:
+        if len(aloud) > LETTERS_MOST and not sound:
             return self._say(chat, f"Вслух длинное не слушают: уложись в {LETTERS_MOST} букв.")
-        self._spoken[self._mail.arrive(who["name"], aloud, urgent=True)["id"]] = (chat, message["message_id"])
+        letter = self._mail.arrive(who["name"], aloud[:LETTERS_MOST], urgent=True, sound=sound)
+        self._spoken[letter["id"]] = (chat, message["message_id"])
         if night:
             self._say(chat, f"Скажу в {DAY[0]} утра: сейчас дома, может быть, спят.")
 
+    def _listened(self, voice: dict) -> tuple:
+        """Голосовое → звук и слова в нём. Нет звука — вместо слов, что ответить."""
+        if voice.get("duration", 0) > VOICE_MOST_S:
+            return b"", "Длиннее минуты дома не дослушают. Скажи короче."
+        try:
+            path = self._call("getFile", file_id=voice["file_id"])["file_path"]
+            sound = self.station.sound(self._call("file", path=path))
+        except TelegramError as exc:
+            self._log(f"✈ голосовое не скачать: {exc.code} {exc}")
+            sound = b""
+        return sound, " ".join(self.station.words(sound).split()) if sound else "Запись не открылась. Пришли ещё раз."
+
     def _asked(self, words: str, aloud: bool, who: str) -> str:
         try:
-            return self.ask(words, aloud, who) or "Готово."
+            return self.station.ask(words, aloud, who) or "Готово."
         except Exception as exc:  # noqa: BLE001 — разговор мог и повиснуть, а чат жить должен
             self._log(f"✈ не ответила: {type(exc).__name__}: {exc}")
             return "Думаю слишком долго. Спроси ещё раз."
@@ -292,7 +345,7 @@ class Chat:
                 when = time.strftime("%d.%m %H:%M", time.localtime(letter["at"])) + " — " if late else ""
                 sign = f"{CREW}{letter['from']}: " if "told" in letter else HOME
                 try:
-                    self._send(who["chat"], sign + when + letter["text"])
+                    self._hand(who["chat"], sign + when + letter["text"], letter["id"])
                 except TelegramError as exc:
                     if exc.code not in (400, 403):
                         raise
@@ -312,6 +365,18 @@ class Chat:
         call = self._call
         if call:
             call(method, **fields)
+
+    def _hand(self, chat: int, words: str, number: int) -> None:
+        """Отдать письмо; прозвучало оно дома голосом — вместе с записью. Голосовых человек не принимает — словами."""
+        voice = self.station.message(self._mail.sound(number)) if self._book["voices"] else b""
+        try:
+            if voice:
+                return self._talk("sendVoice", chat_id=chat, voice=voice, caption=words[:1000])
+        except TelegramError as exc:
+            if exc.code != 400:
+                raise
+            self._log(f"✈ голос не взяли: {exc}")
+        self._send(chat, words)
 
     def _nod(self, chat: int, message: int) -> None:
         """Отметить сообщение: дошло. Не отметилось — не беда."""
@@ -336,7 +401,7 @@ class Chat:
     def _shot(self) -> bytes:
         self._pause(LIT_S)
         try:
-            frame = self.frame()
+            frame = self.station.frame()
         except Exception as exc:  # noqa: BLE001 — без снимка можно, без ответа нельзя
             self._log(f"✈ лампу не снять: {type(exc).__name__}: {exc}")
             frame = b""

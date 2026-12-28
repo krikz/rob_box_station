@@ -1,0 +1,53 @@
+# Голосовые сообщения. Программа лежит в комплекте готовой (assets/voice): обновлятор кладёт файлы тега как есть, собрать её
+# на колонке нечем. Здесь проверяется, что лежит ровно то, что собирается из исходника, и что её понимает и чужая
+# программа: Telegram читает и пишет такие же файлы.
+name: voice
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/voice.yml"
+      - "assets/voice/**"
+      - "tests/test_voice_program.py"
+      - "tools/voice/**"
+  push:
+    branches: [main]
+    paths:
+      - "assets/voice/**"
+      - "tools/voice/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: voice-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  voice:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Сборка для колонки и для этой машины
+        run: bash tools/voice/build.sh
+
+      - name: В комплекте — эта же программа
+        run: |
+          sha256sum tools/voice/out/voice.aarch64 assets/voice/voice
+          cmp tools/voice/out/voice.aarch64 assets/voice/voice
+
+      - name: Настоящей программой, вместе с ffmpeg
+        env:
+          VOICE_RUN: ${{ github.workspace }}/tools/voice/out/voice.x86_64
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg >/dev/null
+          python -m pip install --quiet "pytest>=8,<10"
+          python -m pytest tests/test_voice_program.py -q -rs
