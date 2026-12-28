@@ -6,6 +6,7 @@ import re
 from typing import NamedTuple, Optional
 
 import station_tv_channels
+from station_when import Phrase, spans
 
 
 class Order(NamedTuple):
@@ -36,6 +37,8 @@ _SENSE = re.compile("|".join(f"(?P<{sense}>{words})" for sense, words in {
     "back": "назад|обратно|вернись|верни(?:те)?",
     "home": r"домой|главн\w+|меню",
     "close": "закро(?:й|йте)|закрыть|закрывай|сверни(?:те)?|выйди(?:те)?|выход",
+    "start": "начала|сначала|заново",
+    "begin": "начни(?:те)?|начать",
     "louder": "(?:по)?громче|прибавь(?:те)?",
     "quieter": "(?:по)?тише|убавь(?:те)?",
     "sound": r"звук\w*|громкост\w*",
@@ -62,10 +65,13 @@ _RULES = [(set(needed.split()), set((needed + " " + beside).split()), order) for
     ("louder", "put sound thing", Order("louder")), ("quieter", "put sound thing", Order("quieter")),
     ("pause", "put thing on", Order("pause")), ("go", "thing", Order("play")),
     ("next", "thing on put", Order("next")), ("previous", "thing on put", Order("previous")),
+    ("start", "thing on put begin", Order("wind", "0")),
     ("back", "thing", Order("back")), ("home", "thing back close", Order("home")), ("close", "thing", Order("home")),
     ("what runs", "thing", Order("status")), ("runs", "", Order("status")),
     ("off", "thing", Order("off")), ("on", "", Order("on")),
 )]
+#: «Перемотай на пять минут назад»: глагол и на сколько мотать, когда не сказано, с. «Отмотай» — это назад.
+_WIND, WIND_S = re.compile("(?:пере|про|от)?мотай(?:те)?"), 30
 #: С чего начинается просьба показать. Дальше — то, что искать, как человек и сказал.
 _SHOW = frozenset("включи включите включить включай вруби покажи покажите показать показывай найди найдите найти поищи "
                   "отыщи поставь поставьте поставить запусти запустите запустить запускай хочу хотим посмотреть "
@@ -111,7 +117,22 @@ def asked(text: str, near: bool = False) -> Optional[Order]:
     tube = any(re.fullmatch(_TUBE, word) for word in words)
     if not (named or near or tube):
         return None
-    return _deed([word for word, _own in rest], bool(named)) or (_wish(rest) if named or tube else None)
+    return _wound(text) or _deed([word for word, _own in rest], bool(named)) or (
+        _wish(rest) if named or tube else None)
+
+
+def _wound(text: str) -> Optional[Order]:
+    """«Перемотай на пять минут вперёд», «на минуту назад»."""
+    phrase = Phrase(text)
+    span = next(iter(spans(phrase.line)), None)
+    words = (phrase.cut(span.start, span.end) if span else phrase).line.split()
+    verb = next((word for word in words if _WIND.fullmatch(word)), "")
+    ways = {word for word in words if word != verb and word not in _FILLERS | _AT and not _TV.fullmatch(word) and not (
+        (sense := _SENSE.fullmatch(word)) and sense.lastgroup == "thing")}
+    if not ways <= {"вперед", "назад"} or not (verb or span and ways):
+        return None
+    back = "назад" in ways or verb.startswith("от") and not ways
+    return Order("wind", f"{'-' if back else '+'}{span.seconds if span else WIND_S}")
 
 
 def _deed(words: list, named: bool) -> Optional[Order]:

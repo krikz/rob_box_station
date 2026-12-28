@@ -253,6 +253,33 @@ def test_a_title_is_cut_for_the_voice(title, spoken):
     assert station_tv._spoken(title) == spoken  # noqa: SLF001
 
 
+@pytest.mark.parametrize("text, place, said", [
+    ("перемотай на пять минут вперёд на телевизоре", 910, "Перемотал вперёд на пять минут."),
+    ("отмотай на минуту", 550, "Перемотал назад на минуту."), ("включи с начала", 1, "Включаю с начала."),
+    ("перемотай", 640, "Перемотал вперёд на тридцать секунд."),
+    ("перемотай на час назад", 1, "Перемотал назад на час.")])
+def test_what_was_found_is_opened_from_the_right_second(home, text, place, said):
+    """Место известно на десять секунд раньше: пока смотрели, оно ушло вперёд."""
+    home.tubes = CATS
+    home.shown("включи на телевизоре котиков")
+    home.box.at, home.box.uptime = 600, 112
+    home.box.links = 1  # играет с сотой секунды её часов
+    home.box._player = lambda: session(home.box.tube, 3, since=102, at=600)  # noqa: SLF001
+    assert home.say(text) == said and home.box.done[-1] == _link(f"cat-1&t={place}")
+    assert home.say("другое") == "Включаю другое."  # найденное не забыто
+
+
+@pytest.mark.parametrize("text, keys", [
+    ("телевизор, перемотай вперёд", " KEYCODE_MEDIA_FAST_FORWARD" * 3),
+    ("телевизор, назад на 5 секунд", " KEYCODE_MEDIA_REWIND"),
+    ("включи фильм на телевизоре с начала", " KEYCODE_MEDIA_REWIND" * 60),
+    ("перемотай на телевизоре на два часа вперёд", " KEYCODE_MEDIA_FAST_FORWARD" * station_tv.KEYS)])
+def test_the_rest_is_wound_by_keys(home, text, keys):
+    assert home.say(text) == "На телевизоре сейчас ничего не играет."
+    home.box.sessions = session("ru.ivi.client", 2, about="Кот, x, null", at=600)
+    assert home.say(text) and home.box.done == [f"input keyevent{keys}"]
+
+
 def test_a_video_is_found_and_shown_on_the_whole_screen(home):
     """Поиск → первое найденное → переждать рекламу: нажать на неё — открыть чужой сайт → на весь экран."""
     home.box.awake = False

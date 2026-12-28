@@ -33,6 +33,18 @@ def test_the_remote_is_ruled_by_words(phrase, do):
     assert asked(phrase) == Order(do)
 
 
+@pytest.mark.parametrize("phrase, near, step", [
+    ("перемотай на телевизоре на пять минут вперёд", False, "+300"), ("перемотай вперёд на полчаса", True, "+1800"),
+    ("телевизор, на минуту назад", False, "-60"), ("отмотай видео на 10 секунд", True, "-10"),
+    ("промотай рекламу", True, None), ("перемотай", True, "+30"), ("перемотай назад", True, "-30"),
+    ("отмотай", True, "-30"), ("ещё на минуту вперёд", True, "+60"), ("включи с начала", True, "0"),
+    ("начни фильм сначала", True, "0"), ("телевизор, заново", False, "0"), ("перемотай на минуту", False, None),
+    ("на пять минут", True, None), ("через минуту вперёд за водой", True, None), ("назад", True, None)])
+def test_it_is_wound_back_and_forth(phrase, near, step):
+    order = asked(phrase, near)
+    assert order == Order("wind", step) if step else order is None or order.do != "wind"
+
+
 @pytest.mark.parametrize("phrase, percent", [
     ("громкость телевизора 30 процентов", "30"), ("поставь громкость телевизора на 50", "50"),
     ("громкость телевизора на максимум", "100"), ("громкость телевизора на минимум", "10")])

@@ -35,6 +35,7 @@ class Box(threading.Thread):
         self.packages = ["com.vk.vkvideo", "com.google.android.youtube.tv", "ru.ivi.client", "com.android.settings"]
         self.results, self.ads, self.query, self.video = 1, 2, "", False
         self.links, self.tube, self.uptime = 0, "", 100  # через сколько взглядов видео по ссылке заиграет
+        self.at = 0  # и на какой оно секунде
         self._ear = socket.create_server(("127.0.0.1", 0))
         self.port = self._ear.getsockname()[1]
         self.start()
@@ -157,16 +158,18 @@ class Box(threading.Thread):
     def _player(self) -> str:
         if self.tube and self.links is not None:  # сперва ещё видно то, что играло до ссылки
             self.links -= 1
-            return session(self.tube, 3, since=self.uptime + (2 if self.links < 0 else -60))
+            return session(self.tube, 3, since=self.uptime + (2 if self.links < 0 else -60), at=self.at)
         if not self.video:
             return self.sessions
         self.ads -= 1
         return session("com.vk.vkvideo", 3, 334 if self.ads < 0 else 6, "Кот Басик, Мультики, null")
 
 
-def session(app: str, state: int, actions: int = 334, about: str = "", since: int = 0) -> str:
-    """Плеер, как его показывает ``dumpsys media_session``. ``since`` — с какой секунды по часам приставки."""
+def session(app: str, state: int, actions: int = 334, about: str = "", since: int = 0, at: int = 0) -> str:
+    """Плеер, как его показывает ``dumpsys media_session``. ``at`` — на какой он секунде, ``since`` — когда по часам
+    приставки это было."""
     metadata = f"size=5, description={about}" if about else "null"
     return (f"  MEDIA {app}/x (userId=0)\n      package={app}\n      active=true\n      state=PlaybackState "
-            f"{{state={state}, position=0, updated={since * 1000}, actions={actions}, custom actions=[], error=null}}\n"
+            f"{{state={state}, position={at * 1000}, buffered position=0, updated={since * 1000}, "
+            f"actions={actions}, custom actions=[], error=null}}\n"
             f"      metadata: {metadata}\n")

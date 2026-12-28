@@ -27,7 +27,9 @@ from station_adb import PORT, Adb, AdbError, Key
 from station_media import Offline
 from station_tv_ask import Order, asked, names_tv, place
 from station_tv_channels import APPS, CHANNELS, named
+from station_when import span_words
 from station_words import quoted, words_of
+from station_youtube import Video
 
 #: Столько секунд после разговора о телевизоре «пауза» и «громче» — о нём.
 NEAR_S = 120.0
@@ -42,6 +44,8 @@ STEP = 2
 #: Сколько ждать, пока поиск покажет найденное, и пока видео начнётся: перед ним бывает реклама. По ссылке — быстрее:
 #: 5 с, а если приложение не открыто — 13.
 FOUND_S, STARTS_S, LOOK_S, LINK_S = 30.0, 90.0, 1.5, 30.0
+#: На сколько секунд мотает одно нажатие и сколько их самое большее.
+KEY_S, KEYS = 10, 120
 #: Страница открыта: раз во столько секунд смотреть, что на телевизоре; закрыли — перестать через столько; не ответил —
 #: столько не беспокоить.
 GLANCE_S, GLANCED_S, SILENT_S = 5.0, 15.0, 30.0
@@ -83,14 +87,15 @@ _JOIN = "Телевизор я ещё не знаю. Открой мою стр�
 
 
 class Playing(NamedTuple):
-    """Что делает плеер приставки. ``title`` пусто — приложение названия не говорит. ``since`` — с какой секунды по её
-    часам."""
+    """Что делает плеер приставки. ``title`` пусто — приложение названия не говорит. ``at`` — на какой секунде видео,
+    ``since`` — когда по её часам это было."""
 
     state: int = 0
     actions: int = 0
     title: str = ""
     app: str = ""
     since: float = 0.0
+    at: float = 0.0
 
 
 class Tv:
@@ -105,9 +110,9 @@ class Tv:
         self.tell: Callable[[str], object] = log
         self._own_ip, self._adb, self._port, self._waits = own_ip, adb, port, waits
         self._clock, self._rest, self._tube = clock, pause, tube
-        #: Что ещё нашлось на YouTube — на «другое» сразу после поиска — и как назвать то, что включили по ссылке: сам
-        #: плеер этого не говорит.
-        self._more, self._more_till, self._linked = [], 0.0, ""
+        #: Что ещё нашлось на YouTube — на «другое» сразу после поиска — и что включили по ссылке: сам плеер, как
+        #: оно зовётся, не говорит.
+        self._more, self._more_till, self._linked = [], 0.0, None
         self._path, self._book = base / "tv.json", {}
         self._hand, self._until, self._turn = ThreadPoolExecutor(1), 0.0, 0
         #: Когда искали её по всей сети и пропала ли она: о пропавшей журналу хватит одной строки.
@@ -354,9 +359,29 @@ class Tv:
         """«Другое» сразу после поиска — следующее из найденного, а позже — то, что следующим считает плеер."""
         if not self._more or self._clock() >= self._more_till:
             return self._press("next", "Включаю следующее.")
+        self._more_till = self._clock() + NEAR_S
         with self._box() as box:
-            self._link(box, _tube_of(_packages(box)), self._more)
+            self._link(box, _tube_of(_packages(box)), self._more.pop(0))
         return "Включаю другое."
+
+    def _wind(self, what: str) -> str:
+        """Перемотать на столько секунд: «+300», «-30»; «0» — к началу. Видео, которое нашла колонка, открываем заново с
+        нужной секунды, в остальных нажимаем кнопку."""
+        step = int(what) if re.fullmatch(r"[+-]?\d+", what) else 0
+        with self._box() as box:
+            now = _playing(box)
+            if not now.state:
+                return "На телевизоре сейчас ничего не играет."
+            place = max(0.0, now.at + (_uptime(box) - now.since) * (now.state == PLAYS))
+            goal = max(0, round(place + step)) if step else 0
+            if self._ours(now):
+                self._link(box, now.app, self._linked, max(1, goal))  # ноль — «с того места, где бросили»
+            else:
+                presses = min(KEYS, round(abs(goal - place) / KEY_S) or 1)
+                key = "KEYCODE_MEDIA_FAST_FORWARD" if goal > place else "KEYCODE_MEDIA_REWIND"
+                box.shell("input keyevent" + f" {key}" * presses)
+        way = "вперёд" if step > 0 else "назад"
+        return f"Перемотал {way} на {span_words(abs(step))}." if step else "Включаю с начала."
 
     def _previous(self, _what: str) -> str:
         return self._press("previous", "Включаю предыдущее.")
@@ -371,8 +396,12 @@ class Tv:
             box.shell("input keyevent KEYCODE_HOME")
         return "Главный экран."
 
+    def _ours(self, now: Playing) -> bool:
+        """Играет то, что включили по ссылке: названия такого видео плеер не говорит, а следующего за ним — говорит."""
+        return bool(self._linked) and now.app in TUBES and not now.title
+
     def _titled(self, now: Playing) -> str:
-        return now.title or (self._linked if now.app in TUBES else "")
+        return self._linked.title if self._ours(now) else now.title
 
     def _status(self, _what: str) -> str:
         with self._box() as box:
@@ -502,22 +531,22 @@ class Tv:
             return False
         if not found or not wanted():
             return False
-        begun = float(box.shell("cut -d' ' -f1 /proc/uptime"))  # что играло до ссылки, играет дольше
-        if not self._link(box, tube, found):
+        self._more, self._more_till, begun = found[1:], self._clock() + NEAR_S, _uptime(box)
+        self.log(f"📺 {found[0].link} {quoted(found[0].title)}")
+        if not self._link(box, tube, found[0]):
             return False
         try:
             return bool(self._waited(LINK_S, wanted, lambda: (
-                now := _playing(box)).state == PLAYS and now.app == tube and now.since > begun))
+                now := _playing(box)).state == PLAYS and now.app == tube and now.since > begun))  # а не прежнее
         except AdbError as exc:  # пропала из сети, а ссылка уже у неё: покажет и без нас
             self.log(f"📺 {exc.kind}: {exc}")
             return exc.kind == "offline"
 
-    def _link(self, box: Adb, tube: str, found: list) -> bool:
-        """Включить первое из найденного, остальное придержать на «другое»."""
-        self._linked, self._more, self._more_till = found[0].title, found[1:], self._clock() + NEAR_S
-        self.log(f"📺 {found[0].link} {quoted(found[0].title)}")
-        said = box.shell(f"am start -a android.intent.action.VIEW -d '{found[0].link}' -p {tube}")
-        return "Error" not in said
+    def _link(self, box: Adb, tube: str, video: Video, place: int = 0) -> bool:
+        """Включить видео, с секунды ``place``."""
+        self._linked = video
+        link = video.link + (f"&t={place}" if place else "")
+        return "Error" not in box.shell(f"am start -a android.intent.action.VIEW -d '{link}' -p {tube}")
 
     def _played(self, box: Adb, what: str, wanted: Callable[[], bool]) -> str:
         """Чем кончился поиск в «ВК Видео», если не видео на весь экран. ``-S`` — начать приложение заново: от прошлого
@@ -569,18 +598,27 @@ def _tube_of(packages: set) -> str:
     return next((package for package in TUBES if package in packages), "")
 
 
+def _uptime(box: Adb) -> float:
+    """Сколько секунд она включена: по этим часам живёт и плеер."""
+    return float(box.shell("cut -d' ' -f1 /proc/uptime"))
+
+
 def _playing(box: Adb) -> Playing:
     """Что делает плеер. Их на приставке бывает несколько: главный — тот, что играет, за ним — тот, что на паузе."""
     found = [Playing()]
     for block in box.shell("dumpsys media_session").split("package=")[1:]:
         state = re.search(r"state=(?:PlaybackState \{state=)?(?:\w+\()?(\d+)", block)
-        actions, since = re.search(r"actions=(\d+)", block), re.search(r"updated=(\d+)", block)
         about = re.search(r"metadata:.*?description=(.*)", block)
         title = about.group(1).rsplit(", ", 2)[0].strip() if about else ""
-        found.append(Playing(int(state.group(1)) if state else 0, int(actions.group(1)) if actions else 0,
-                             "" if title == "null" else title, block.split()[0],
-                             int(since.group(1)) / 1000 if since else 0.0))
+        found.append(Playing(int(state.group(1)) if state else 0, _number("actions", block),
+                             "" if title == "null" else title, block.split()[0], _number("updated", block) / 1000,
+                             _number("position", block) / 1000))
     return max(found, key=lambda now: {PLAYS: 2, PAUSED: 1}.get(now.state, 0))
+
+
+def _number(field: str, block: str) -> int:
+    found = re.search(rf"\b{field}=(\d+)", block)
+    return int(found.group(1)) if found else 0
 
 
 def _spoken(title: str) -> str:
@@ -616,8 +654,8 @@ def app_of(name: str, packages: set) -> str:
 # ------------------------------------------------------------------ тул модели
 
 TV_TOOL = "tv"
-_DEEDS = ("show", "channel", "open", "pause", "play", "next", "previous", "louder", "quieter", "volume", "mute", "loud",
-          "on", "off", "home", "back", "status")
+_DEEDS = ("show", "channel", "open", "pause", "play", "next", "previous", "wind", "louder", "quieter", "volume", "mute",
+          "loud", "on", "off", "home", "back", "status")
 TV_FACTS = f"- The TV at this home is yours to control: the `{TV_TOOL}` tool; never say you cannot.\n"
 
 
@@ -630,12 +668,13 @@ def tool_row() -> tuple:
         "query in `what`; asked for «something good», choose what to search for yourself. `next` right after `show` "
         "plays another one it has found. `channel` turns on a live TV channel "
         f"named in `what`: {_TITLES}. `open` opens an app named in `what`. "
+        "`wind` takes seconds in `what`: «+300» — forward, «-60» — back, «0» — from the beginning. "
         "`volume` takes percent in `what`. `loud` brings the sound back after `mute`. `on` wakes the box, `off` puts "
         "it to sleep. The speaker's own music, radio and stories are not the TV: use this only when the TV is meant.")
     return TV_TOOL, text, {"type": "object", "required": ["do"], "properties": {
         "do": {"type": "string", "enum": list(_DEEDS)},
         "what": {"type": "string", "description": "For `show` — what to search for, for `channel` — the channel, for "
-                 "`open` — the app, for `volume` — percent. Otherwise omit."}},
+                 "`open` — the app, for `volume` — percent, for `wind` — seconds. Otherwise omit."}},
     }, "action.local", "say"
 
 
