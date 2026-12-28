@@ -1288,6 +1288,9 @@ class _Artist:
     def write(self, line: bytes) -> None:
         name, _seed, *until = line.decode().split()
         self.asked.append(name)
+        if name == station_fields.DANCE:  # сначала слушает, есть ли ритм: чужих кадров на лампе ещё нет
+            self.home.lamp.streaming, self.until = False, Path(until[0]).read_text(encoding="utf-8")
+            return
         self.until = [float(number) for number in until]
         self.home.lamp.streaming = not self.deaf
 
@@ -1382,6 +1385,82 @@ def test_nobody_draws_for_a_dark_lamp(living):
     living.clock.go(100)
     living.do("on")
     assert living.artist.working
+
+
+def test_drawn_picture_dances(living):
+    """Лампа показывает рисунок сама, а танцор ждёт музыку — с той же самой программой."""
+    living.answers = [GIRAFFE]
+    living.do("draw", "жираф ест листья")
+    assert living.artist.asked == ["dance"] and "Жираф" in living.lamp.source
+    assert living.artist.until.strip() == living.lamp.source.strip()
+    living.clock.go(100)
+    _look_after(living)
+    assert living.artist.working and living.do("now") == "На лампе — Жираф ест листья."
+    living.lamp.streaming = True  # заиграла музыка
+    _look_after(living)
+    assert living.artist.asked == ["dance"] and living.do("now") == "На лампе — Жираф ест листья."
+
+
+@pytest.mark.parametrize("deed, what", [
+    ("effect", "дождь"), ("effect", "рассвет"), ("color", "синий"), ("text", "привет")])
+def test_ready_pictures_colours_and_words_do_not_dance(living, deed, what):
+    living.answers = [GIRAFFE]
+    living.do("draw", "жираф ест листья")
+    living.do(deed, what)
+    assert not living.artist.working and living.artist.asked == ["dance"]
+
+
+def test_dancer_comes_back_after_off_and_after_a_restart(living):
+    living.answers = [GIRAFFE]
+    living.do("draw", "жираф ест листья")
+    living.do("off")
+    assert not living.artist.working
+    living.clock.go(60)
+    living.do("on")
+    assert living.artist.working
+    living.artist.working = False  # колонку обновили
+    living.start_anew()
+    _look_after(living)
+    assert living.artist.asked == ["dance"] * 3
+
+
+def test_picture_chosen_on_the_lamp_sends_the_dancer_away(living):
+    living.answers = [GIRAFFE]
+    living.do("draw", "жираф ест листья")
+    living.lamp.shows(preset="rain")
+    living.clock.go(100)
+    _look_after(living)
+    assert not living.artist.working and living.do("now") == "На лампе — Дождь."
+    living.start_anew()
+    _look_after(living)
+    assert living.artist.asked == ["dance"]
+
+
+def test_dancing_is_turned_off_and_on(living):
+    assert living.say("не танцуй")[0] is None  # на лампе не рисунок: просят не её
+    living.answers = [GIRAFFE]
+    living.do("draw", "жираф ест листья")
+    assert _seen(living)["dance"] is True
+    assert living.say("не танцуй") == (("dance", "0"), "Хорошо, рисунки под музыку больше не пляшут.")
+    assert not living.artist.working and _seen(living)["dance"] is False and "Жираф" in living.lamp.source
+    _look_after(living)
+    living.start_anew()
+    _look_after(living)
+    assert not living.artist.working
+    living.say("пусть картинка танцует под музыку")
+    assert living.artist.working
+
+
+def test_dancer_yields_to_the_timer(timed):
+    timed.answers = [GIRAFFE]
+    timed.do("draw", "жираф ест листья")
+    paint = [one for one in timed.later if one[0].__name__ == "_paint"]
+    paint[0][0](*paint[0][1])
+    timed.later = []
+    timed.do("effect", "песочные часы")
+    assert timed.artist.asked[-1] == "hourglass"
+    _wait_for_the_timer(timed)
+    assert timed.artist.asked[-1] == "dance" and timed.do("now") == "На лампе — Жираф ест листья."
 
 
 def test_countdown_is_told_as_of_now(living, monkeypatch):

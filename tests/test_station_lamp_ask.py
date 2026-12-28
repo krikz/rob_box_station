@@ -284,6 +284,22 @@ def test_change_the_picture_by_yourself(phrase, every, named):
     assert asked(phrase) == asked(phrase, near=True) == Order("follow", every, guess=not named)
 
 
+@pytest.mark.parametrize("phrase, dance, named", [
+    ("пусть танцует под музыку", "1", False), ("Пусть картинка танцует под музыку!", "1", True),
+    ("пускай лампа пляшет в такт музыке", "1", True), ("не танцуй", "0", False), ("хватит танцевать", "0", False),
+    ("пусть картинка больше не танцует", "0", True), ("перестань плясать под музыку", "0", False)])
+def test_whether_drawings_dance(phrase, dance, named):
+    assert asked(phrase) == asked(phrase, near=True) == Order("dance", dance, guess=not named)
+
+
+@pytest.mark.parametrize("phrase", [
+    "пусть танцует", "танцуй", "потанцуем", "пусть кот танцует под музыку", "нарисуй, как кот танцует",
+    "включи танцевальную музыку", "не танцуй на столе", "ты умеешь танцевать под музыку"])
+def test_not_every_dance_is_to_the_music(phrase):
+    order = asked(phrase)
+    assert order is None or order.do != "dance"
+
+
 @pytest.mark.parametrize("phrase", [
     "рисуй кота", "меняй радио каждый час", "рисуй на лампе кота под музыку", "не меняй тему разговора",
     "меняй картинку", "обновляй программу раз в день", "напоминай про лампу раз в час"])

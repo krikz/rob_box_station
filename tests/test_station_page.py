@@ -133,6 +133,7 @@ def test_what_turned_out_later_is_told_on_the_page(room):
     ({"what": "play", "text": "радио джаз"}, "player", ("start", RADIO, "джаз")),
     ({"what": "lamp", "do": "draw", "text": "кот"}, "light", ("draw", "кот", False)),
     ({"what": "lamp", "do": "off"}, "light", ("off", "", False)),
+    ({"what": "lamp", "do": "dance", "text": "0"}, "light", ("dance", "0", False)),
     ({"what": "vacuum", "do": "home"}, "vacuum", ("home", "", False))])
 def test_button_asks_the_device(room, wish, device, order):
     assert room.do(**wish) == "Хорошо." and getattr(room, device).orders == [order]

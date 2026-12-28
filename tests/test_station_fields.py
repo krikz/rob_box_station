@@ -108,6 +108,18 @@ def test_new_one_waits_until_the_lamp_forgets_the_last(studio):
     assert studio.waited == [0.0, sf.HUSH_S - 1] and len(studio.started) == 2
 
 
+def test_dancer_gets_the_picture_and_is_not_waited_for(studio):
+    """Танцор сначала сам молчит и слушает: лампе, на которой только что зажгли картинку, он не мешает."""
+    studio.show("http://10.1.1.50", "lorenz")
+    studio.stop()
+    studio.dance("http://10.1.1.50", 'effect "Кот"')
+    studio.dance("http://10.1.1.50", 'effect "Пёс"')
+    (name, seed, path), (_, _, same) = studio.started[1].asked
+    assert name == sf.DANCE and int(seed) > 0 and path == same
+    assert Path(path).read_text(encoding="utf-8") == 'effect "Пёс"'
+    assert studio.waited == [0.0] and len(studio.started) == 2
+
+
 def test_program_that_fell_or_hangs_is_not_a_trouble(studio):
     studio.show("http://10.1.1.50", "lorenz")
     studio.started[0].left = True  # упала сама

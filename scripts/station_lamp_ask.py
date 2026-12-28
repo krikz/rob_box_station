@@ -356,11 +356,30 @@ def _follows(text: str) -> Optional[Order]:
     return Order("follow", every, not ours) if every or sounds or _UNDER.search(bare) else None
 
 
+#: «Пусть танцует под музыку», «не танцуй». Просто «пусть танцует» — поправка к картинке: танец в ней, без музыки.
+_DANCES = re.compile(
+    r"(?:(?:а|и|ну|давай|пожалуйста|пусть|пускай|чтобы?) )*"
+    r"(?P<ours>(?:лампа|картинк[аи]|рисун(?:ок|ки)) )?(?:он[аи]? )?"
+    r"(?P<enough>(?:больше )?не |хватит |перестань(?:те)? )?(?:больше )?"
+    r"(?:танц(?:уют|ует|уй|евать)|пля(?:шут|шет|ши|сать))(?: на лампе)?"
+    r"(?P<music> (?:под|в такт) (?:музык\w+|песн\w+|радио))?(?: на лампе)?(?: пожалуйста)?", re.I)
+
+
+def _dances(text: str) -> Optional[Order]:
+    """Плясать ли тому, что нарисовано, под музыку: ``what`` — «1» или «0»."""
+    said = _DANCES.fullmatch(" ".join(re.findall(r"[\w-]+", text)))
+    if not said or not (said["enough"] or said["music"]):
+        return None
+    return Order("dance", "0" if said["enough"] else "1", guess="ламп" not in text.lower() and not said["ours"])
+
+
 def asked(text: str, near: bool = False) -> Optional[Order]:
     """Фраза без имени колонки → просьба к лампе или ``None``: решит модель. ``near`` — только что говорили о лампе:
     «выключи», «другой», «синий» — это о ней."""
     if _TREE.fullmatch(text):
         return Order("effect", "ёлочка", guess=True)
+    if dances := _dances(text):
+        return dances
     if _NEW_YEAR.fullmatch(text):
         return Order("effect", "новогодний отсчёт", guess="ламп" not in text.lower())
     return _hands(text) or _follows(text) or _sleepy(text, near) or _closed(text, near) or _open(text, near)

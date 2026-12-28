@@ -131,6 +131,7 @@ nav a{color:var(--text);text-decoration:none;border:1px solid var(--line);border
   <div class="line"><span>Яркость <b id="b-now"></b></span></div>
   <input type="range" id="bright" min="1" max="100" step="1" aria-label="Яркость лампы">
   <div class="line" id="l-follow-line"><span>Рисовать самой под то, что играет<br><small class="sub">новая картинка раз в пять минут</small></span><button class="switch" id="l-follow" role="switch" aria-checked="false" aria-label="Рисовать самой"></button></div>
+  <div class="line" id="l-dance-line"><span>Рисунки пляшут под музыку<br><small class="sub">нарисованное, пока колонка играет</small></span><button class="switch" id="l-dance" role="switch" aria-checked="true" aria-label="Рисунки пляшут под музыку"></button></div>
 </section>
 
 <section id="bells" aria-labelledby="h-bells">
@@ -271,6 +272,7 @@ function show(state) {
   $("lamp-card").hidden = !lamp;
   if (lamp) {
     check($("l-on"), lamp.on); check($("l-follow"), lamp.follow);
+    $("l-dance-line").hidden = lamp.dance == null; check($("l-dance"), lamp.dance);
     $("l-name").textContent = lamp.there ? (lamp.on ? lamp.name || "Горит" : "Погашена") : "Лампы в сети не видно";
     $("l-sub").textContent = lamp.painting ? "Рисую: " + lamp.painting : lamp.off_in ? `Погаснет через ${Math.ceil(lamp.off_in / 60)} мин` : "";
     slide($("bright"), lamp.brightness || 1, $("b-now"));
@@ -451,6 +453,7 @@ const flip = (button, act) => button.onclick = () => { const on = button.getAttr
 flip($("aloud"), () => {});
 flip($("l-on"), on => press({what: "lamp", do: on ? "on" : "off"}));
 flip($("l-follow"), on => press({what: "lamp", do: "follow", text: on ? "5" : "0"}));
+flip($("l-dance"), on => press({what: "lamp", do: "dance", text: on ? "1" : "0"}));
 $("mic").onclick = () => press({what: "mic", on: !!(now && now.muted)});
 $("a-stop").onclick = () => press({what: "alarm", say: "стоп"});
 $("p-go").onclick = () => press({what: "player", do: now && now.player && now.player.playing ? "pause" : "resume"}, true);

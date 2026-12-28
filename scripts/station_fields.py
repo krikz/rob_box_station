@@ -1,5 +1,6 @@
 """Живые картинки лампы: странные аттракторы, фракталы, жидкость, «Жизнь» — всё, что вырастает из прошлого кадра и
-на Lux не записывается, — светомузыка, песочные часы для таймера и новогодний отсчёт.
+на Lux не записывается, — светомузыка, песочные часы для таймера и новогодний отсчёт. И ещё танец: картинка на Lux,
+которую лампа показывает сама, пляшет, пока играет музыка.
 
 Считает их программа ``assets/fields/fields`` (исходник — ``tools/fields``): колонке это стоит нескольких процентов
 одного ядра. Кадры она шлёт лампе сама, по домашней сети, а лампа — с прошивки v0.4.0 — показывает. Что играет динамик,
@@ -13,6 +14,7 @@ import os
 import random
 import re
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -63,6 +65,8 @@ MUSIC = "spectrum liquid bursts waterfall scope"
 COUNTDOWN = "newyear"
 #: Песочные часы. Идёт таймер — песка ровно на столько, сколько ему осталось, а кончился — на лампе колокольчик.
 HOURGLASS = "hourglass"
+#: Картинка на Lux под музыку. Не слышно ритма — программа молчит, и лампа показывает картинку сама.
+DANCE = "dance"
 FIELDS = (
     Field(_ALL, "Живые картинки", ("живая картинка", "математические картинки"), (
         "математика", "что-нибудь живое", "что-нибудь математическое", "что-нибудь завораживающее",
@@ -139,6 +143,7 @@ class Fields:
         #: Ближайший таймер: когда кончится — секундами от 1970 года — и на сколько он. Даёт хост.
         self.timer: Callable[[], Optional[tuple]] = lambda: None
         self._clock, self._pause = clock, pause
+        self._sheet = Path(tempfile.gettempdir()) / "rbx_dance.lux"  # картинка танцору
         self._work: Optional[subprocess.Popen] = None
         self._host, self._quiet_at, self._over = "", -HUSH_S, threading.Event()
 
@@ -150,12 +155,18 @@ class Fields:
     def on(self) -> bool:
         return self._work is not None and self._work.poll() is None
 
+    def dance(self, url: str, source: str) -> None:
+        """Заиграет музыка — картинка, которую лампа показывает сейчас, затанцует."""
+        self._sheet.write_text(source, encoding="utf-8")
+        self.show(url, DANCE)
+
     def show(self, url: str, draws: str) -> None:
         """Рисовать на лампе по этому адресу. Имён несколько — по очереди."""
         host = urlsplit(url).hostname or ""
         if not self.on or host != self._host:
             self.stop()
-            self._pause(max(0.0, HUSH_S - (self._clock() - self._quiet_at)))
+            if draws != DANCE:  # танцор и сам сначала молчит: слушает, играет ли музыка
+                self._pause(max(0.0, HUSH_S - (self._clock() - self._quiet_at)))
             if not os.access(self._program, os.X_OK):
                 self._program.chmod(0o755)  # обновление кладёт файлы без права запуска
             self._work = self._start([str(self._program), host], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
@@ -170,10 +181,10 @@ class Fields:
 
     def _draw(self, name: str) -> bool:
         """Попросить программу. Зерно — случай: и цвета, и узор каждый раз другие. Отсчёту — ещё срок: полночь и какой
-        год, конец таймера и на сколько он."""
+        год, конец таймера и на сколько он, а танцору — картинка."""
         work = self._work
         until = {COUNTDOWN: lambda: new_year(time.time()), HOURGLASS: self.timer}.get(name, lambda: None)()
-        about = " {:.2f} {:d}".format(*until) if until else ""
+        about = " {:.2f} {:d}".format(*until) if until else f" {self._sheet}" if name == DANCE else ""
         try:
             work.stdin.write(f"{name} {random.randrange(1, 10 ** 6)}{about}\n".encode())
             work.stdin.flush()
