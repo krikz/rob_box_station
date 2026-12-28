@@ -898,6 +898,48 @@ def test_refusal_of_a_vacuum_that_is_not_joined_is_told_as_a_refusal():
     assert live.done[0][-1] == "not_joined"
 
 
+def test_memory_of_the_home_is_erased_with_the_talk_about_it():
+    """«Сотри всё, что ты обо мне знаешь» — вопрос, «да» — стёрто: и записи, и разговор, в котором они звучали."""
+    import station_memory
+
+    class _Facts:
+        def __init__(self):
+            self.rows = {1: "Код домофона — 38", 2: "На даче две кошки"}
+
+        def get_facts(self, limit, speaker_id):
+            return [{"id": number, "fact": fact} for number, fact in self.rows.items()]
+
+        def delete_fact(self, number):
+            del self.rows[number]
+
+    async def talk(*phrases):
+        for phrase in phrases:
+            assert await sh.code_command(f"Игорёк, {phrase}", live, None, None, None, None)
+
+    live, facts, forgotten = _Live(), _Facts(), []
+    live.memory = station_memory.Memory(facts, print)
+    live.forget_talk = lambda: forgotten.append(len(facts.rows))
+
+    asyncio.run(talk("сотри всё, что ты обо мне знаешь", "нет, не надо"))
+    assert live.said[0].startswith("Стереть всё, что я помню? Это две записи.") and len(facts.rows) == 2
+    assert forgotten == []
+    asyncio.run(talk("забудь меня", "да, сотри всё"))
+    assert facts.rows == {} and forgotten == [2] and "две записи" in live.said[-1]
+
+
+@pytest.mark.parametrize("phrase, told", [("выключись", ["quiet"]), ("хватит", [])])
+def test_told_to_turn_off_it_falls_silent_and_says_so(phrase, told):
+    """28.12: на «выключайся» модель погасила лампу. Замолкает колонка сама, лампа горит."""
+    live, light, stopped, offline = _Live(), _Slow(), [], []
+    light.asked = lambda rest: None
+    live.light, live.say_offline = light, offline.append
+    live.stop, live.player = lambda: stopped.append("речь"), types.SimpleNamespace(
+        playing=False, asked=lambda _rest: None, pause=lambda: stopped.append("передача"))
+    bluetooth = types.SimpleNamespace(handle=lambda _rest: asyncio.sleep(0))
+    assert asyncio.run(sh.code_command(f"Игорёк, {phrase}", live, None, None, bluetooth, None))
+    assert stopped == ["речь", "передача"] and offline == told and live.said == [] and light.work == []
+
+
 def test_a_letter_about_the_lamp_is_a_letter(tmp_path):
     """«Передай Кульману, что лампа погасла»: слова о лампе в письме — не просьба к ней."""
     live, light = _Live(), _Slow()
@@ -1089,12 +1131,12 @@ def test_what_the_lamp_says_later_is_said_in_the_event_loop(monkeypatch):
 
 
 def test_what_the_code_asked_is_asked_once():
-    """Спросил будильник или пылесос — ответ без имени; второй раз его не ждём, даже если спросили оба разом."""
-    asks = [True, True]
+    """Спросил будильник, пылесос или память — ответ без имени; второй раз его не ждём, даже если спросили разом."""
+    asks = [True, True, True]
     device = types.SimpleNamespace(asking=lambda: asks.pop() if asks else False)
-    live = types.SimpleNamespace(alarms=device, vacuum=device)
+    live = types.SimpleNamespace(alarms=device, vacuum=device, memory=device)
     assert sh.LiveOut.asking(live) and not sh.LiveOut.asking(live)
-    assert not sh.LiveOut.asking(types.SimpleNamespace(alarms=None, vacuum=None))
+    assert not sh.LiveOut.asking(types.SimpleNamespace(alarms=None, vacuum=None, memory=None))
 
 
 class _Proc:

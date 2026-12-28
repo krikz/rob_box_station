@@ -1837,6 +1837,8 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
     wish = light.asked(rest) if light else None  # лампа слышит всё: заговорили о другом — «выключи» уже не о ней
     vacuum, player = getattr(live, "vacuum", None), getattr(live, "player", None)
     sweep = vacuum.asked(rest, aside=bool(player and player.playing)) if vacuum else None  # пылесос — тоже всё
+    memory = getattr(live, "memory", None)
+    records = memory.asked(rest) if memory else ""  # и память: «да» — её, пока о ней и спросили
     if bell:  # «разбуди меня в семь», «сколько осталось», а пока звонит — «стоп» и «ещё пять минут»
         live.earcon()
         said = alarms.do(bell)
@@ -1846,6 +1848,13 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         return True
     if alarms:
         alarms.heard()  # заговорили о другом — звонок услышан
+    if records:  # «сотри всё, что ты обо мне знаешь», а на «стереть?» — «да, сотри всё»
+        live.earcon()
+        if records == "wipe":
+            live.forget_talk()
+        live.answer(rest, memory.do(records))
+        await live.drain()
+        return True
     if sweep:  # «пропылесось», «пылесос, на базу», а на «запустить?» — «да»
         said = await reply_of(live, vacuum.do, sweep)
         live.did(rest, station_vacuum.VACUUM_TOOL, station_vacuum.deed(sweep), said,
@@ -1917,12 +1926,15 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         live.speak(reply)
         await live.drain()
         return True
-    if station_over.told_to_hush(rest):
+    off = station_over.told_to_turn_off(rest)
+    if off or station_over.told_to_hush(rest):
         # замолчала она, ещё когда услышала имя. Ядру не отдаём: у робота «замолчи» — десять минут не отвечать никому
         live.stop()
         if getattr(live, "player", None):
             live.player.pause()
         live.earcon()
+        if off:
+            live.say_offline("quiet")
         await live.drain()
         return True
     return False
@@ -2526,6 +2538,7 @@ class LiveOut:
         self.alarms = getattr(stand, "rbx_alarms", None)
         self.light = getattr(stand, "rbx_light", None)
         self.vacuum, self.mail = getattr(stand, "rbx_vacuum", None), getattr(stand, "rbx_mail", None)
+        self.memory = getattr(stand, "rbx_memory", None)
         self.player = getattr(stand, "rbx_player", None)
         loop = asyncio.get_running_loop()
         for device in filter(None, (self.light, self.vacuum)):  # «рисунок готов» — позже ответа и из своего потока
@@ -2729,6 +2742,10 @@ class LiveOut:
         """Код исполнил просьбу сам (или отказал: ``refused``) и ответил: модель об этом должна знать."""
         remember_deed(self._stand, asked, tool, args, said, refused)
 
+    def forget_talk(self) -> None:
+        """Память дома стёрта — забыт и разговор: в прошлых репликах записи ещё звучат."""
+        self._stand.engine.reset_window("память дома стёрта")
+
     def say_offline(self, key: str) -> None:
         """Офлайн-фраза по ключу, случайным вариантом: файл есть — звучит сразу, нет — синтезом или тоном."""
         vid, text = self.offline.pick(key)
@@ -2767,7 +2784,7 @@ class LiveOut:
 
     def asking(self) -> bool:
         """Спросила ли колонка сама, а не моделью: «на когда поставить?», «запустить пылесос?». Второй раз — уже нет."""
-        return any([device.asking() for device in (self.alarms, self.vacuum) if device])
+        return any([device.asking() for device in (self.alarms, self.vacuum, self.memory) if device])
 
     @property
     def doing(self) -> str:

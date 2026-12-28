@@ -58,6 +58,7 @@ import sys
 import time
 import urllib.parse
 from pathlib import Path
+from types import SimpleNamespace
 
 base = Path(os.environ["RBX_BASE"])
 sys.path.insert(0, os.environ["RBX_SCRIPTS"])
@@ -312,6 +313,11 @@ async def turns():
     out["new_talk"] = await turn("Игорёк, забудь всё", [])
     out["after_new_talk"] = await turn("Игорёк, какой код домофона?", [
         ToolCall("c1", "command", {"speech": "Тридцать восемь."})])
+    out["everything"] = await turn("Игорёк, сотри вообще всё, что накопилось", [
+        ToolCall("c1", sh.station_memory.FORGET_TOOL, {"record": "всё"})])
+    out["everything"]["left"] = len(stand.rbx_memory.facts())
+    sh.LiveOut.forget_talk(SimpleNamespace(_stand=stand))
+    out["everything"]["window"] = [out["everything"]["window"], len(stand.engine.log.window())]
     out["who_am_i"] = await turn("Игорёк, ты меня узнал?", [])
     out["still_usual"] = await turn("Игорёк, верни обычный голос", [])
     out["still_usual"]["manner"] = heard_as()
@@ -746,6 +752,14 @@ def test_what_it_was_told_to_forget_is_gone(contract):
     assert gone["executed"] == ["forget_record"] and "На даче три кошки" in gone["said"][0]
     after = _turn(contract, "after_new_talk")["asked"]
     assert "Код домофона — 38" in after and "три кошки" not in after and "две кошки" not in after
+
+
+def test_everything_is_not_erased_by_the_model(contract):
+    """«Сотри всё» модель передаёт колонке, а та спрашивает человека. Стёрто — и разговор начат заново."""
+    turn = _turn(contract, "everything")
+    assert turn["said"][0].startswith("Стереть всё, что я помню? Это две записи.") and turn["asks"] and turn["left"] == 2
+    before, after = turn["window"]
+    assert before > 0 and after == 0
 
 
 def test_it_does_not_pretend_to_know_the_voice(contract):
