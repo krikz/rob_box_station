@@ -472,7 +472,7 @@ def test_slow_vacuum_does_not_hold_the_model(home, monkeypatch):
 
 def test_tool_describes_what_it_can(home):
     name, text, schema, *_ = tool_row()
-    assert name == "vacuum" and "`goto`" in text and "No schedule here" in text
+    assert name == "vacuum" and "`goto`" in text and "call `alarm` with `deed`" in text
     can = [method[1:] for method in dir(home.vacuum) if f"_{method[1:]}" == method]
     assert set(schema["properties"]["do"]["enum"]) <= set(can)
 
