@@ -13,7 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from station_adb import _SHA1, message  # noqa: E402
-from station_tv import _PINNED, _WHO  # noqa: E402
+from station_tv import _AWAKE, _BOOT, _PINNED, _WHO  # noqa: E402
 
 FOUND = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0">
 <node resource-id="com.vk.vkvideo:id/search" text="{query}" bounds="[84,16][1890,68]" />
@@ -37,6 +37,8 @@ class Box(threading.Thread):
         self.links, self.tube, self.uptime = 0, "", 100  # через сколько взглядов видео по ссылке заиграет
         self.at = 0  # и на какой оно секунде
         self.pinned = ""  # кто висит маленьким окном поверх остального
+        #: ``ready`` — загрузилась ли, ``free`` — отладочный ли у неё Android.
+        self.ready, self.boot, self.free, self.root = "1", "boot-1", "1", False
         self._ear = socket.create_server(("127.0.0.1", 0))
         self.port = self._ear.getsockname()[1]
         self.start()
@@ -109,6 +111,10 @@ class Box(threading.Thread):
 
     def _run(self, link, theirs: int, service: str) -> None:
         link.sendall(message(b"OKAY", 7, theirs))
+        if service in ("root:", "unroot:"):  # adbd перезапускается
+            self.done.append(service)
+            self.root = service == "root:"
+            raise OSError("перезапуск")
         out = self._shell(service.partition(":")[2]).encode("utf-8")
         for at in range(0, len(out), 1000):  # длинное — кусками, и каждого ждёт «принято»
             link.sendall(message(b"WRTE", 7, theirs, out[at:at + 1000]))
@@ -117,7 +123,8 @@ class Box(threading.Thread):
 
     def _shell(self, command: str) -> str:
         known = {_WHO: self.who, "getprop ro.product.model": "DQ08\n", "wm size": "Physical size: 1920x1080\n",
-                 "cut -d' ' -f1 /proc/uptime": f"{self.uptime}.50\n",
+                 "cut -d' ' -f1 /proc/uptime": f"{self.uptime}.50\n", 
+                 _BOOT: f"{self.ready}\n{self.free}\n{self.boot}\n",
                  "dumpsys power | grep mWakefulness=": f"  mWakefulness={'Awake' if self.awake else 'Asleep'}\n",
                  "pm list packages": "".join(f"package:{name}\n" for name in self.packages),
                  _PINNED: f"  * Task{{1 #2 type=standard A=10069:{self.pinned} U=0 mode=pinned sz=1}}\n" * bool(
@@ -131,6 +138,8 @@ class Box(threading.Thread):
         if command.startswith("uiautomator dump"):
             return self._screen()
         self.done.append(command)
+        if command == _AWAKE:
+            return "" if self.root else "sh: can't create /sys/power/wake_lock: Permission denied\n"
         if command == "input keyevent KEYCODE_VOLUME_MUTE":
             self.muted = not self.muted
         elif command.endswith(("KEYCODE_WAKEUP", "KEYCODE_SLEEP")):

@@ -2448,6 +2448,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             live.player, words, lambda: asyncio.run_coroutine_threadsafe(bt.track(), loop).result(5), recently_heard,
             log), log)
         threading.Thread(target=live.light.watch, daemon=True).start()
+    if getattr(live, "tv", None):
+        threading.Thread(target=live.tv.watch, daemon=True).start()
     threading.Thread(target=keep_forecast, daemon=True).start()
 
     def on_bt(name: str, up: bool) -> None:
