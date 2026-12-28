@@ -391,9 +391,24 @@ def test_silence_and_a_changed_mind_are_told_apart(home):
     home.box.trusts.clear()
     assert "больше не впускает" in home.say("телевизор потише")
     home.box.close()
-    assert home.say("телевизор потише") == "Телевизор не отвечает. Похоже, приставка выключена или не в сети."
+    assert home.say("телевизор потише") == "Приставка не отвечает: спит или выключена. Разбуди её пультом и повтори."
     home.shown("включи на телевизоре котики")
-    assert home.told == ["Телевизор не отвечает. Похоже, приставка выключена или не в сети."]
+    assert home.told == ["Приставка не отвечает: спит или выключена. Разбуди её пультом и повтори."]
+
+
+def test_the_journal_is_told_once_that_it_is_gone(home, monkeypatch):
+    """Страница открыта, приставка спит — и журнал, а он в памяти, каждые секунды получал ту же строку."""
+    home.tv._book["host"] = "127.0.0.9"  # noqa: SLF001
+    home.tv._waits = (0.3, 0.3)  # noqa: SLF001
+    monkeypatch.setattr(home.tv, "near", list)
+    for _ in range(3):
+        home.tv.glance()
+        home.tv.settle(10)
+        home.now += SILENT_S + 1
+    assert len(home.lines) == 2 and "offline" in home.lines[0] and "взгляд" in home.lines[1]
+    home.tv._book["host"] = "127.0.0.1"  # noqa: SLF001
+    home.say("телевизор потише")
+    assert home.lines[2] == "📺 приставка снова отвечает"
 
 
 def test_the_speaker_does_not_take_itself_for_a_tv(tmp_path, monkeypatch):
