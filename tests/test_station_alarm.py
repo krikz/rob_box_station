@@ -84,6 +84,22 @@ def test_new_request_stops_the_bell(home):
     assert home.alarms.ringing
 
 
+def test_put_off_right_after_the_button(home):
+    """Спросонья сначала жмут, а потом просят: «ещё полчаса» сразу после кнопки — о том же звонке."""
+    home.say("поставь строгий будильник через час")
+    home.rings(3600)
+    assert home.alarms.heard(button=True) and home.say("хватит") == "модель"
+    home.wait(20)
+    assert home.say("ещё полчаса") == "Хорошо, ещё полчаса."
+    (again,) = home.alarms.items
+    assert again.when() == home.now + 1800 and again.button
+    assert home.say("ещё полчаса") == "модель"  # уже отложен
+    home.rings(1800)
+    home.alarms.heard(button=True)
+    home.wait(61)
+    assert home.say("ещё пять минут") == "модель" and not home.alarms.items
+
+
 def test_reminder_says_what_for(home):
     assert home.say("напомни через час выключить духовку") == "Напомню через час: выключить духовку."
     assert home.say("завтра в девять напомни мне про врача") == "Напомню завтра в девять утра про врача."

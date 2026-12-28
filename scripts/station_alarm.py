@@ -24,6 +24,8 @@ LATE_S = 30 * MINUTE
 MOST, TOLD = 20, 5
 #: Столько секунд после «поставил» хватает одного «отмени».
 UNDO_S = 120.0
+#: Столько секунд после кнопки «ещё пять минут» — о звонке, который ею остановили.
+DOZE_S = 60.0
 #: Часы прыгнули (колонка узнала время из сети) — таймеры прыгают вместе с ними.
 JUMP_S = 5.0
 #: За столько до будильника лампа начинает светать.
@@ -111,8 +113,9 @@ class Alarms:
         self._asks = False
         #: Показать ближайший таймер на лампе. Даёт хост, когда лампа есть.
         self.show: Callable[[], None] = lambda: None
-        #: Что поставили последним и когда.
+        #: Что поставили последним и когда. И что остановили кнопкой.
         self._last: tuple = (None, float("-inf"))
+        self._pressed: tuple = ((), float("-inf"))
         self._gap = clock() - steady()
 
     # ---------------------------------------------------------------- просьба
@@ -121,7 +124,10 @@ class Alarms:
         """Фраза человека → просьба или ``None``: решит модель. Пока звонит — ещё и ответ звонку."""
         now = self._now()
         song = self.singer.meant if self.singer else lambda named: ""
-        order = (hushed(text, now) if self.ringing else None) or asked(text, now, song, self.can)
+        reply = hushed(text, now) if self.ringing or self._dozing() else None
+        if reply and reply.do == "stop" and not self.ringing:
+            reply = None  # звонок уже молчит, и «хватит» — не ему
+        order = reply or asked(text, now, song, self.can)
         alarm, since = self._last
         if not order and alarm in self.items and self._steady() - since < UNDO_S and undone(text):
             order = Order("undo")
@@ -135,8 +141,15 @@ class Alarms:
 
     def heard(self, button: bool = False) -> bool:
         """Человек услышал звонок — замолчать. Тот, что просили выключать кнопкой, слов не слушает. Все ли замолчали."""
+        if button and self.ringing:
+            self._pressed = self.ringing, self._steady()
         self.ringing = () if button else tuple(alarm for alarm in self.ringing if alarm.button)
         return not self.ringing
+
+    def _dozing(self) -> tuple:
+        """Что только что остановили кнопкой: «ещё пять минут» сразу после неё — просьба отложить этот звонок."""
+        alarms, since = self._pressed
+        return alarms if self._steady() - since < DOZE_S else ()
 
     def ask(self, question: str) -> str:
         """Переспросить: ответ человек скажет без имени (:meth:`asking`)."""
@@ -317,7 +330,9 @@ class Alarms:
     def _snooze(self, order: Order) -> str:
         after = order.when.after
         due = self._clock() + after if after else order.when.at.timestamp()
-        again = [alarm._replace(due=due, at="", days="", dawn=False) for alarm in self.ringing if not alarm.button]
+        late = [alarm for alarm in self.ringing if not alarm.button] if self.ringing else self._dozing()
+        again = [alarm._replace(due=due, at="", days="", dawn=False) for alarm in late]
+        self._pressed = (), float("-inf")
         if again:
             self._keep([*self.items, *again])
         said = f"ещё {span_words(after)}" if after else f"разбужу {moment_words(order.when, self._now())}"
