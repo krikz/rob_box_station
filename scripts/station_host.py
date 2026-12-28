@@ -1845,6 +1845,8 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
     sweep = vacuum.asked(rest, aside=bool(player and player.playing)) if vacuum else None  # пылесос — тоже всё
     memory = getattr(live, "memory", None)
     records = memory.asked(rest) if memory else ""  # и память: «да» — её, пока о ней и спросили
+    if (sweep or records) and bell and bell.do == "undo":
+        bell = None  # «не надо» — ответ на вопрос пылесоса, а не о таймере, который поставили до него
     if bell:  # «разбуди меня в семь», «сколько осталось», а пока звонит — «стоп» и «ещё пять минут»
         live.earcon()
         said = alarms.do(bell)

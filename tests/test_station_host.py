@@ -1031,6 +1031,20 @@ def test_alarm_is_asked_first_and_any_request_silences_it(phrase, done, said):
     assert len(light.heard) == 1
 
 
+@pytest.mark.parametrize("asks, said, timers", [
+    (True, "Хорошо, не запускаю.", 1), (False, "Отменил: таймер на десять минут.", 0)])
+def test_not_needed_is_about_the_last_question(tmp_path, asks, said, timers):
+    """Поставили таймер, потом колонка спросила, запускать ли пылесос: «не надо» — о нём. Не спрашивала — о таймере."""
+    live = _Live()
+    live.alarms, live._ring = sh.station_alarm.Alarms(tmp_path, lambda line: None), _Ring()
+    live.alarms.do(live.alarms.asked("таймер на 10 минут"))
+    leave = sh.station_vacuum.Order("leave")
+    live.vacuum = types.SimpleNamespace(asked=lambda rest, aside: leave if asks else None, known=lambda: True,
+                                        do=lambda order: "Хорошо, не запускаю.")
+    assert asyncio.run(sh.code_command("Игорёк, не надо", live, None, None, None, None))
+    assert live.said == [said] and len(live.alarms.items) == timers
+
+
 def test_words_of_a_person_do_not_leave_with_a_complaint(tmp_path):
     """«Завести баг» уносит хвост журнала в открытый GitHub. Что делал будильник — видно, о чём напомнить — нет."""
     import station_setup

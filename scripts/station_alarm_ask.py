@@ -16,7 +16,7 @@ class Order(NamedTuple):
     """Что сделать: поставить ``timer``, ``alarm`` или ``reminder``, исполнить в срок просьбу ``text`` — ``deed``,
     ``cancel`` или ``list``, а звонящему — ``stop`` или ``snooze``. ``kind`` — что снять или назвать (пусто — всё),
     ``every`` — снять все такие, ``dawn`` — будить ещё и светом, ``song`` — и песней: её ключ у певца или :data:`ANY`,
-    ``button`` — замолчит он только от кнопки."""
+    ``button`` — замолчит он только от кнопки. ``undo`` — снять то, что поставили только что."""
 
     do: str
     when: Optional[Moment] = None
@@ -195,6 +195,18 @@ def _cancel(phrase: Phrase, now: datetime) -> Optional[Order]:
     known = (kind in ("reminder", "deed") or kind == "timer" and re.match("(?:для|на|про) ", rest.line)
              or kind == "alarm" and _only(rest.line, _SOME_DAY))
     return Order("cancel", when, rest.spoken(), kind, every) if known or not rest.words else None
+
+
+#: Сразу после «поставил»: «отмени», «ой, не надо», «нет, передумал». Что именно, понятно и так. А «выключи» — это
+#: скорее лампе или радио.
+_UNDO = re.compile(r"(?:(?:нет|ой|а|и|ну|лучше|я|стоп|это|уже) )*"
+                   r"(?:отмени(?:те|ть)?|отмена|сними|удали|убери|передумал[аи]?|не надо|не нужно|не стоит)"
+                   r"(?: (?:его|ее|это|эту?|этот|последн\w+|не надо|не нужно|передумал[аи]?|спасибо))*")
+
+
+def undone(text: str) -> bool:
+    """Человек берёт слова назад."""
+    return bool(_UNDO.fullmatch(Phrase(text).line.replace(" пожалуйста", "")))
 
 
 _ASK = ("какой|какая|какое|какие|что|чем|есть|сколько|когда|покажи(?:те)?|перечисли(?:те)?|назови(?:те)?"
