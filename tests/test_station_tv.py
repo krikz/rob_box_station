@@ -124,6 +124,32 @@ def test_the_player_is_ruled_whatever_the_app(home, text, key, said):
     assert home.say(text) == said and home.box.done == [f"cmd media_session dispatch {key}"]
 
 
+def test_a_film_that_was_left_goes_on(home):
+    """Вышли из плеера, выключили телевизор, перезапустили колонку — «продолжи» открывает то же видео: где его бросили,
+    приложение помнит само."""
+    home.tubes = CATS
+    home.shown("включи на телевизоре котиков")
+    assert home.say("продолжай") == "Продолжаю." and home.box.done[-1] == "cmd media_session dispatch play"
+    home.say("телевизор, домой")
+    assert home.say("продолжай") == "Продолжаю: Кот Басик." and home.box.done[-1] == _link("cat-1")
+    home.box.tube, home.box.awake, home.tv = "", False, home.again()
+    assert home.say("продолжаем просмотр") == "Продолжаю: Кот Басик."
+    assert home.box.done[-2:] == ["input keyevent KEYCODE_WAKEUP", _link("cat-1")]
+    home.box.packages.append("limehd.ru.ctv")
+    home.say("включи НТВ")
+    assert home.say("верни фильм") == "Продолжаю: Кот Басик." and home.box.done[-1] == _link("cat-1")
+
+
+def test_without_a_film_there_is_nothing_to_go_on_with(home):
+    assert home.say("продолжаем просмотр") == "На телевизоре сейчас ничего не играет." and home.box.done == []
+    home.tubes = CATS
+    home.shown("включи на телевизоре котиков")
+    home.box.tube, home.box.packages = "", ["com.vk.vkvideo"]  # YouTube с приставки убрали
+    home.box._shell = lambda command, shell=home.box._shell: (  # noqa: SLF001
+        "Error: unable to resolve Intent" if command.endswith("-p ") else shell(command))
+    assert home.say("продолжай") == "На телевизоре сейчас ничего не играет."
+
+
 @pytest.mark.parametrize("text, level", [
     ("сделай телевизор погромче", 11), ("телевизор потише", 7), ("громкость телевизора 20 процентов", 3),
     ("громкость телевизора на максимум", 15), ("громкость телевизора 900", 15)])
@@ -250,6 +276,17 @@ def test_another_one_right_after_the_search(home):
     home.shown("включи на телевизоре котиков")
     home.say("телевизор, домой")
     assert home.say("телевизор, дальше") == "Включаю следующее."
+
+
+def test_another_one_is_chosen_by_who_chose_the_first(home):
+    """Просили «какой-нибудь мультик», название придумала модель: «другое» — это другое название, а не та же серия с
+    другого канала."""
+    home.tubes = CATS
+    home.tv.answer(Order("show", "мультик Простоквашино"))
+    home.sought()
+    assert home.tv.asked("громче") and home.tv.asked("другое") is None
+    home.shown("включи на телевизоре котиков")
+    assert home.say("другое") == "Включаю другое."
 
 
 @pytest.mark.parametrize("text", ["включи ютуб", "включи youtube на приставке", "открой ютуб на телевизоре"])

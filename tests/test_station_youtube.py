@@ -66,6 +66,15 @@ def test_what_was_named_goes_first(net, wish, order):
     assert [video.key for video in search(wish)] == list(order)
 
 
+@pytest.mark.parametrize("wish", ["фильм это никто 2", "фильм Никто 2 полностью", "ну фильм никто 2 онлайн"])
+def test_words_said_in_passing_are_not_looked_for_in_the_title(net, wish):
+    """28.12 20:26: на «включи фильм это никто 2» включился чужой триллер — «это» не нашлось ни в одном названии."""
+    net.cards = [_card("a", "⚠️ Ты не оторвёшься от этого фильма! Никто не сможет выбраться из игры", "1:26:02"),
+                 _card("b", "Никто 2 Полный фильм | Реакция и обзоры", "1:28:41"),
+                 _card("c", "Никто 2 — Русский трейлер (4К, Дубляж, 2025)", "2:58")]
+    assert [video.key for video in search(wish)] == ["b", "a", "c"]
+
+
 def test_a_stuck_answer_is_not_waited_for(net, monkeypatch):
     """28.12: одно соединение молчало восемь секунд, а два соседних ответили за 0,2 с."""
     net.cards, stuck, fetch = [_card("a", "Кот Басик", "12:27")], threading.Event(), net.fetch

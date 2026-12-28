@@ -148,6 +148,8 @@ class Box(threading.Thread):
             self.awake = command.endswith("KEYCODE_WAKEUP")
         elif "volume --stream 3 --set" in command:
             self.level, self.muted = int(command.split()[-1]), False
+        elif command.endswith("KEYCODE_HOME"):
+            self.front = "com.google.android.apps.tv.launcherx"
         elif command.startswith("am force-stop"):
             self.pinned = "" if command.split()[-1] == self.pinned else self.pinned
         elif command.startswith("cmd package resolve-activity"):
