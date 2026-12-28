@@ -1171,12 +1171,27 @@ def _searcher():
     return WebSearch(SimpleNamespace(info=log, warning=log, error=log), environ=_SEARCH_ENV)
 
 
-def web_search(args: dict) -> tuple:
-    """Поиск в интернете — общий с роботом (``rob_box_core.web_search``): погода — из прогноза, новости — из ленты, курсы —
-    от банка, остальное — поиск DeepSeek по ключу ``DEEPSEEK_API_KEY``."""
+def _tell_the_home() -> None:
+    """Город и ключ поиску называет колонка: на странице их меняют на ходу."""
     import station_setup as setup  # noqa: PLC0415
 
     _SEARCH_ENV.update(os.environ, HOME_PLACE=setup.home_place(os.environ))
+
+
+def keep_forecast(sleep=time.sleep) -> None:
+    """Прогноз дома всегда под рукой: «какая погода» не ждёт сети. Свой поток, на всё время работы."""
+    def pause(seconds: float) -> None:
+        sleep(seconds)
+        _tell_the_home()
+
+    _tell_the_home()
+    _searcher().keep_home_forecast(pause)
+
+
+def web_search(args: dict) -> tuple:
+    """Поиск в интернете — общий с роботом (``rob_box_core.web_search``): погода — из прогноза, новости — из ленты, курсы —
+    от банка, остальное — поиск DeepSeek по ключу ``DEEPSEEK_API_KEY``."""
+    _tell_the_home()
     found = _searcher().find(str(args.get("query") or ""), int(args.get("max_results") or 3))
     return found.success, {**found.data, **({"note": found.note} if found.note else {})}
 
@@ -1611,7 +1626,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     reword_tool(station_chimera.CRY_TOOL, station_chimera.CRY_TOOL_DESCRIPTION)
     reword_tool(*station_stand.voice_tool())
     reword_tool("memory_save", station_memory.SAVE_TOOL_DESCRIPTION)
-    adopted = adopt_host_tools(host_tools, hidden=(*station_memory.SEARCH_TOOLS, *station_stand.NO_SUCH_TOOLS))
+    adopted = adopt_host_tools(host_tools, hidden=(*station_memory.HIDDEN_TOOLS, *station_stand.NO_SUCH_TOOLS))
     owners = tuple(setup.PROFILE_OWNERS) + ((HOST_OWNER,) if adopted else ())
     if (BASE / "prompts" / "master_prompt_compact.txt").exists():
         log("⚠ prompts/master_prompt_compact.txt ядром не читается — перенеси персону в persona.txt (страница)")
@@ -2313,6 +2328,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             live.player, words, lambda: asyncio.run_coroutine_threadsafe(bt.track(), loop).result(5), recently_heard,
             log), log)
         threading.Thread(target=live.light.watch, daemon=True).start()
+    threading.Thread(target=keep_forecast, daemon=True).start()
 
     def on_bt(name: str, up: bool) -> None:
         """Телефон подключился — перезвон и «Телефон подключён»; отключился — две ноты вниз и «отключён»."""

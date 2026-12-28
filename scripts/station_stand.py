@@ -39,8 +39,9 @@ PARTS_OF_DAY = ("ночь", "утро", "день", "вечер")
 ACCENT = " (с акцентом)"
 #: Англичанка, которая шепчет по-русски с акцентом: колонка шепчет сама (``station_whisper``).
 ENGLISH_WHISPER = "English_Whispering_girl"
-#: Тулы речи, которых у колонки нет: движок голоса один, а длину фразы считать незачем. Голоса названы в ``set_voice``.
-NO_SUCH_TOOLS = ("set_tts_provider", "list_tts_voices", "estimate_tts_duration", "say", "say_aloud")
+#: Тулы, которых у колонки нет: движок голоса один, а длину фразы считать незачем; голоса названы в ``set_voice``.
+#: Выключить она себя не может: ``power_off`` гасит платы робота.
+NO_SUCH_TOOLS = ("set_tts_provider", "list_tts_voices", "estimate_tts_duration", "say", "say_aloud", "power_off")
 
 
 def read_keys(path: Path) -> int:
