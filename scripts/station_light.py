@@ -1050,7 +1050,8 @@ def open_light(base: Path, log: Callable[[str], None], own_ip: Callable[[], str]
     except OSError as exc:
         log(f"💡 лампы нет: {exc}")
         return None
-    director, painter = (station_deepseek.asker(rules, timeout=60, temperature=0.7, max_tokens=limit)
-                         for rules, limit in ((play, 1500), (language, 4000)))
+    # Лист готов за секунду-две, программа — секунд за пять: молчит дольше — спрошено ещё раз
+    director, painter = (station_deepseek.asker(rules, timeout=60, temperature=0.7, max_tokens=limit, again=again)
+                         for rules, limit, again in ((play, 1500, 5.0), (language, 4000, 15.0)))
     thinker = station_deepseek.asker(language, timeout=150, max_tokens=20000, thinking=True)
     return Light(base, log, own_ip, director, painter, thinker)

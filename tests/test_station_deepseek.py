@@ -58,6 +58,32 @@ def test_connection_is_closed_after_a_failure():
     assert _Provider.made[0].closed
 
 
+@pytest.mark.parametrize("waits, trouble, answer", [
+    ((60, 0), (), "ответ 2"), ((0.05, 60), (), "ответ 1"), ((0.05, 0), (2,), "ответ 1"),
+    ((0.05, 0.1), (1,), "ответ 2")])
+def test_silent_cloud_is_asked_again(monkeypatch, waits, trouble, answer):
+    """28.12: два запроса из сорока пяти замолчали на три минуты. Спрошено дважды — берём, что придёт первым, а отказ
+    одного — не отказ."""
+    async def complete(self, messages, settings):
+        turn = _Provider.made.index(self) + 1
+        await asyncio.sleep(waits[turn - 1])
+        if turn in trouble:
+            raise ConnectionError(turn)
+        return SimpleNamespace(content=f"ответ {turn}")
+
+    monkeypatch.setattr(_Provider, "complete", complete)
+    assert station_deepseek.asker("правила", timeout=90, max_tokens=9, again=0.02)("вопрос") == answer
+    assert len(_Provider.made) == 2 and all(provider.closed for provider in _Provider.made)
+
+
+def test_quick_answer_and_quick_refusal_are_not_asked_twice():
+    ask = station_deepseek.asker("правила", timeout=1, max_tokens=9, again=5)
+    assert ask("вопрос") == "ответ"
+    with pytest.raises(ConnectionError):
+        ask("сбой")
+    assert len(_Provider.made) == 2
+
+
 def test_thinks_only_when_asked_to():
     """Ядро рассуждения выключает в каждом запросе, а картине они нужны; разговор при этом не должен задуматься тоже."""
     station_deepseek.asker("правила", timeout=1, max_tokens=9, thinking=True)("вопрос")
