@@ -804,9 +804,11 @@ class Tv:
             with self._box() as box:
                 self._wake(box)
                 tube = "" if where == "vk" else _tube_of(_packages(box))
-                done = tube and self._tubed(box, tube, what, wanted)
+                done, stuck = self._tubed(box, tube, what, wanted) if tube else (False, None)
                 line = "" if done or not wanted() else self._played(box, what, wanted)
-                if line == _NO_VIDEO and tube:
+                if line and stuck:
+                    line = self._stuck(stuck, line)
+                elif line == _NO_VIDEO and tube:
                     line = "YouTube сейчас не отвечает. Попробуй чуть позже."
                 if not line and wanted() and _dark(box):  # «видно и так» — только если экран горит
                     line = f"Включил, только экран погашен — {_BY_HAND}."
@@ -818,25 +820,38 @@ class Tv:
         if line and turn == self._turn and not (self._trying and self._wish):  # ждём её дальше: об этом уже сказано
             self.tell(line)
 
-    def _tubed(self, box: Adb, tube: str, what: str, wanted: Callable[[], bool]) -> bool:
-        """Найти на YouTube и включить. Не вышло — ``False``: поищет «ВК Видео»."""
+    def _tubed(self, box: Adb, tube: str, what: str, wanted: Callable[[], bool]) -> tuple:
+        """Найти на YouTube и включить. Итог — заиграло ли и какое видео приставке отдали, а оно не заиграло. Не вышло
+        — поищет «ВК Видео»."""
         try:
             found = self._tube(what)
         except Offline as exc:
             self.log(f"📺 {exc}")
-            return False
+            return False, None
         if not found or not wanted():
-            return False
+            return False, None
         self._more, self._more_till, begun = found[1:], self._clock() + NEAR_S, _uptime(box)
         self.log(f"📺 {found[0].link} {quoted(found[0].title)}")
         if not self._link(box, tube, found[0]):
-            return False
+            return False, None
         try:
-            return bool(self._waited(LINK_S, wanted, lambda: (
+            played = bool(self._waited(LINK_S, wanted, lambda: (
                 now := _playing(box)).state == PLAYS and now.app == tube and now.since > begun))  # а не прежнее
         except AdbError as exc:  # пропала из сети, а ссылка уже у неё: покажет и без нас
             self.log(f"📺 {exc.kind}: {exc}")
-            return exc.kind == "offline"
+            return exc.kind == "offline", None
+        return played, None if played else found[0]
+
+    def _stuck(self, video: Video, vk: str) -> str:
+        """Ссылку приставке отдали, а видео не заиграло, и «ВК Видео» не помог. 28.12 так было с «Кофе Дэнс»: к нему
+        YouTube пускает только после входа в аккаунт, а колонка сказала «ничего не нашлось». Сказать как есть и
+        предложить следующее найденное."""
+        said = f"На YouTube нашлось «{_spoken(video.title)}», но не включилось"
+        said += "" if vk == _NO_VIDEO else ", в «ВК Видео» тоже не вышло"
+        if not self._more:
+            return f"{said}."
+        self._more_till = self._clock() + NEAR_S  # «другое» — из найденного, даже если «ВК Видео» искал долго
+        return f"{said}. Скажи «другое» — включу следующее."
 
     def _link(self, box: Adb, tube: str, video: Video, place: int = 0) -> bool:
         """Включить видео, с секунды ``place``."""
