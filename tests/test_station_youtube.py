@@ -54,6 +54,16 @@ def test_too_short_ones_are_the_last(net, wish, order):
     assert [video.key for video in search(wish)] == list(order)
 
 
+@pytest.mark.parametrize("wish, order", [
+    ("колобка", "bca"), ("мультик про колобка", "bca"), ("сказку Колобок и Жихарка", "cab"),
+    ("фильм Колобок 2", "abc")])
+def test_what_was_named_goes_first(net, wish, order):
+    """28.12: на «колобка» первым стоял ролик канала с таким именем, а мультик — за ним."""
+    net.cards = [_card("a", "ПРЕДСКАЗАНИЕ СБЫВАЕТСЯ❗", "45:52"), _card("b", "Колобок | русский мультфильм", "41:21"),
+                 _card("c", "Сказка «Колобок и Жихарка» 💥 Super Toons", "41:38")]
+    assert [video.key for video in search(wish)] == list(order)
+
+
 @pytest.mark.parametrize("broken", [b"<html>", b"", b"[1, 2"])
 def test_a_strange_answer_is_no_answer(net, broken):
     net.broken = broken

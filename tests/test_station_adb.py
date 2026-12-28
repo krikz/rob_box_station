@@ -3,6 +3,7 @@
 import base64
 import struct
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -78,3 +79,11 @@ def test_long_answers_come_whole(box):
     box.packages = [f"app.number{number}" for number in range(400)]
     with _adb(box) as talk:
         assert len(talk.shell("pm list packages").split()) == 400
+
+
+def test_a_command_may_take_longer_than_the_way_in(box):
+    """28.12: «VK Видео» открывалось дольше трёх секунд, и колонка решила, что приставка пропала."""
+    box.trusts.add(KEY.n)
+    slow, box._shell = box._shell, lambda command: time.sleep(1.7) or slow(command)  # noqa: SLF001
+    with Adb("127.0.0.1", KEY, port=box.port, wait=1.5) as talk:
+        assert talk.shell("getprop ro.product.model") == "DQ08\n"

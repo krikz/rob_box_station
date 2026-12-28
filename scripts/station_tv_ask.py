@@ -84,10 +84,24 @@ _MINE = frozenset("мне нам нас там тут пожалуйста".spli
 _CARTOON = re.compile(r"мульт(?:ик\w{0,2}|фильм\w{0,2}|яшк\w{1,2}|ы)?")
 _FILM = re.compile(r"фильм\w{0,2}|кино\w{0,3}|сериал\w{0,2}|видео\w{0,5}|ролик\w{0,2}|клип\w{0,2}")
 _HEARD = re.compile(r"ламп\w+|светильник\w*|пес[не]\w+|музык\w+|мелоди\w+|радио|подкаст\w*|сказк\w+|аудио\w*|"
-                    r"книг\w+")
+                    r"книг\w+|колонк\w+|пылесос\w*")
 #: «Что-нибудь» — это не то, что искать: выберет модель.
 _ANY = frozenset("что-нибудь что-то чего-нибудь что нибудь какое-нибудь какой-нибудь какую-нибудь интересное хорошее "
                  "веселое".split())
+
+
+def _own(text: str) -> str:
+    """Просьбы две подряд, и одна — самой колонке: «поставь на паузу колонку и включи телевизор». Вернуть вторую."""
+    parts = re.split(r",?\s+и\s+", text)
+    rest = " и ".join(part for part in parts if not _to_speaker(part))
+    return rest if names_tv(rest) else text
+
+
+def _to_speaker(part: str) -> bool:
+    """«Выключи музыку» — это ей, а «найди там сказку» — телевизору."""
+    _own_words, words, tv = _said(part)
+    return bool(words) and not tv and not {"там", "нем"} & set(words) and any(map(_HEARD.fullmatch, words)) and bool(
+        words[0] in _SHOW or _SENSE.fullmatch(words[0]))
 
 
 def _said(text: str) -> tuple:
@@ -114,6 +128,7 @@ def place(wish: str) -> tuple:
 def asked(text: str, near: bool = False) -> Optional[Order]:
     """Фраза без имени колонки → просьба или ``None``: решит модель. ``near`` — только что говорили о телевизоре. О нём
     же и «включи ютуб»: у самой колонки экрана нет."""
+    text = _own(text)
     said, words, named = _said(text)
     gone = {*named, *(number - 1 for number in named if number and words[number - 1] in _AT)}
     rest = [(word, own) for number, (word, own) in enumerate(zip(words, said)) if number not in gone]

@@ -18,6 +18,9 @@ from typing import NamedTuple, Optional
 PORT = 5555
 #: Ответ по Wi-Fi: задремавшая приставка отзывается не сразу.
 WAIT_S = 8.0
+#: А на команду — дольше: «VK Видео» с нуля открывается не за три секунды. 28.12 колонка столько и ждала — и сказала,
+#: что приставка не отвечает.
+TALK_S = 15.0
 #: Столько ждём «Разрешить» с пульта.
 ALLOW_S = 60.0
 _BYTES = 256  # RSA-2048
@@ -107,6 +110,7 @@ class Adb:
             self._socket = socket.create_connection(self._where, self._wait)
             self._socket.settimeout(self._wait)
             self._enter()
+            self._socket.settimeout(max(self._wait, TALK_S))
         except OSError as exc:
             self.__exit__()
             raise AdbError("offline", f"{self._where[0]}: {type(exc).__name__}: {exc}") from exc
