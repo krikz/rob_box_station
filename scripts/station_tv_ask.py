@@ -55,7 +55,8 @@ _SENSE = re.compile("|".join(f"(?P<{sense}>{words})" for sense, words in {
     "thing": rf"видео|ролик\w*|фильм\w*|кино|мультик\w*|мультфильм\w*|сери[яию]|серий|передач\w+|канал\w*|экран\w*|"
              rf"приложени\w+|{_TUBE}",
     "what": "что|какой|какая|какое|чего",
-    "runs": r"идет|показыва\w+|играет|включен\w*|работает|крутят|смотрим|там",
+    "runs": r"идет|показыва\w+|играет|включен\w*|работает|крутят|смотрим|там|сети|связи",
+    "check": "найди(?:те)?|поищи(?:те)?|отыщи|проверь(?:те)?",
 }.items()))
 _FILLERS = frozenset("а и ну ка же да ли на во в по за у к с со до из мне нам наш это этот эту его ее ты он сейчас "
                      "теперь давай можешь можете нужно надо немного немножко чуть еще опять снова уже пожалуйста пусть "
@@ -71,7 +72,7 @@ _RULES = [(set(needed.split()), set((needed + " " + beside).split()), order) for
     ("next", "thing on put", Order("next")), ("previous", "thing on put", Order("previous")),
     ("start", "thing on put begin", Order("wind", "0")),
     ("back", "thing", Order("back")), ("home", "thing back close", Order("home")), ("close", "thing", Order("home")),
-    ("what runs", "thing", Order("status")), ("runs", "", Order("status")),
+    ("what runs", "thing", Order("status")), ("runs", "", Order("status")), ("check", "runs", Order("status")),
     ("off", "thing", Order("off")), ("on", "", Order("on")),
 )]
 #: «Перемотай на пять минут назад»: глагол и на сколько мотать, когда не сказано, с. «Отмотай» — это назад.
