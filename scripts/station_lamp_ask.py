@@ -46,6 +46,9 @@ _SENSE = re.compile("|".join(f"(?P<{sense}>{words})" for sense, words in {
     "warmth": r"температур\w+|градус\w*",
     "damp": r"влажност\w+",
     "home": "дома|доме|комнате|квартире|помещении",
+    "address": r"адрес\w{0,2}|айпи|ip|ссылк\w{1,2}",
+    "tell": "(?:под)?скажи(?:те)?|назови(?:те)?|продиктуй(?:те)?|напомни(?:те)?|повтори(?:те)?|дай(?:те)?",
+    "net": r"сет[иь]|интернете|браузер\w?|страни(?:ц|чк)\w+|сайта?|телефон[ае]",
 }.items()))
 _FILLERS = set("а и ну ка же да ли на в во по за у пожалуйста мне нам наш нашу моя мою эту этот эта это есть сейчас "
                "теперь давай можешь можете немного немножко чуть чуточку еще опять снова обратно ее его лучше тогда "
@@ -71,6 +74,7 @@ _RULES = [(set(needed.split()), set((needed + " " + beside).split()), order) for
     ("warmth home", "ask damp lamp", Order("climate", guess=True)),
     ("warmth lamp", "ask damp", Order("climate", guess=True)),
     ("damp", "ask warmth home lamp", Order("climate", guess=True)),
+    ("address lamp", "ask tell net", Order("address")),
 )]
 
 _VALUES = {word: value for value, word in enumerate(UNITS)}
