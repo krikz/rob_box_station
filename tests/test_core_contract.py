@@ -136,6 +136,11 @@ class Live:
     def sound(self, pcm, what):
         self.cried.append(what)
 
+    def wordy(self):
+        return self.whisper
+
+    whisper = False
+
 
 phone, live = Phone(), Live()
 stand.rbx_live = live
@@ -149,7 +154,7 @@ async def turn(text, steps, ended=0.0):
     # Одна реплика человека (кончилась в ``ended``) и ответы модели по шагам; возвращает то, что видно снаружи.
     script[:] = steps
     del asked[:]
-    before, stand.rbx_asked = len(lines), False
+    before, cried, stand.rbx_asked = len(lines), len(live.cried), False
     del stand.tools.calls[:]  # журнал исполненных тулов — с чистого листа, чтобы видеть только этот ход
     sh.remember_heard(text)  # как цикл serve перед ходом
     result = await sh.take_turn(stand, text, ended, 1.0)
@@ -159,7 +164,7 @@ async def turn(text, steps, ended=0.0):
             "offered": sorted(set(asked[0])) if asked else [], "unused_steps": len(script),
             "window": len(stand.engine.log.window()), "asked": shown[-1] if asked else "",
             "executed": [name for name, _args in stand.tools.calls],  # кто бы ни позвал: модель или код ядра
-            "host_log": lines[before:], "core_log": result.log}
+            "cried": live.cried[cried:], "host_log": lines[before:], "core_log": result.log}
 
 
 ticked = []
@@ -299,6 +304,16 @@ async def turns():
     out["cry_louder"]["choice"] = schemas["chimera_perform"]["creature"]["enum"]
     out["about_animals"] = await turn("Игорёк, чем отличается крокодил от аллигатора?", [
         ToolCall("c1", "command", {"speech": "Мордой."})])
+    out["cat"] = await turn("Игорёк, помяукай", [])
+    # Сказка: зверь подаёт голос за абзацем, где он назван; шёпотом и на ночь — тихо.
+    told = ["Жил-был серый волк.", "Прискакала к нему лягушка.", "Заходи, чай стынет!"]
+    for name, whisper, last in (("tale", False, []), ("tale_whispered", True, []), ("tale_to_bed", False, ["Сладких снов."])):
+        live.whisper = whisper
+        out[name] = await turn("Игорёк, расскажи сказку про волка", [
+            ToolCall("c1", "command", {"perform": {
+                "kind": "tale", "segments": [*told, *last], "cast": [{"name": "Волк", "gender": "male"}],
+                "role_per_segment": ["", "", "Волк", *("" for _ in last)]}})])
+    live.whisper = False
     # Память, голос и поиск: их обработчики — в station_stand и station_host.
     out["remember"] = await turn("Игорёк, запомни: код домофона тридцать восемь", [
         ToolCall("c1", "memory_save", {"fact": "Код домофона — 38"})])
@@ -421,7 +436,6 @@ report = {
     "phone_asked": phone.asked,
     "phone_said": live.said,
     "sung": live.sung,
-    "cried": live.cried,
     "searched": searched,
     "forecast": forecast,
 }
@@ -722,8 +736,20 @@ def test_animal_cries_at_once(contract):
     hiss, louder = _turn(contract, "cry"), _turn(contract, "cry_louder")
     assert hiss["model_calls"] == 0 and hiss["executed"] == ["chimera_perform"] and hiss["said"] == []
     assert louder["model_calls"] == 1 and louder["choice"] == ["слон"] and louder["said"] == []
-    assert contract["cried"][0] == "аллигатор: шипение" and contract["cried"][1].startswith("слон: ")
+    assert hiss["cried"] == ["аллигатор: шипение"] and louder["cried"][0].startswith("слон: ")
     assert _turn(contract, "about_animals")["said"] == ["Мордой."]
+    cat = _turn(contract, "cat")
+    assert cat["model_calls"] == 0 and cat["cried"][0].startswith("кошка: ")
+
+
+def test_animals_of_a_tale_cry_after_the_words(contract):
+    """Волк назван — за абзацем он воет, потом квакает лягушка. Шёпотом и на ночь сказка тихая. Слова — все и по порядку."""
+    tale = _turn(contract, "tale")
+    assert tale["cried"] == ["(воет волк)", "(квакает лягушка)"]
+    assert tale["said"] == ["Жил-был серый волк.", "Прискакала к нему лягушка.", "Заходи, чай стынет!"]
+    for name in ("tale_whispered", "tale_to_bed"):
+        quiet = _turn(contract, name)
+        assert quiet["cried"] == [] and quiet["said"][:3] == tale["said"], name
 
 
 def test_core_code_runs_only_tools_the_station_owns(contract):

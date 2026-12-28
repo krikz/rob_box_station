@@ -1,6 +1,6 @@
 {
   "package": "chimera-calls",
-  "version": "0.3.0",
+  "version": "0.5.0",
   "rate_hz": 16000,
   "channels": 1,
   "sample_width": 2,
@@ -13,8 +13,8 @@
         "чирик"
       ],
       "file": "bird_chirp.wav",
-      "sha256": "ef4283f9e8ab59f370baa985cff97995e302f9ab150279c0d4ccc6bfe369cf4c",
-      "frames": 19674,
+      "sha256": "af0438e4f91807a4d8c859c410898b05b196c4feaacd54a6b39871e4bb7847d1",
+      "frames": 19673,
       "duration_s": 1.23
     },
     {
@@ -24,9 +24,9 @@
         "свист"
       ],
       "file": "bird_whistle.wav",
-      "sha256": "62f761c95e8e6ad9af2f742d4de47524d833e48a9f6feb3331909c7028f4fdb3",
-      "frames": 8296,
-      "duration_s": 0.518
+      "sha256": "818fb8d954d319ae28196bc0c06cf7d7b6e60e78c997412d796360f35344162f",
+      "frames": 8324,
+      "duration_s": 0.52
     },
     {
       "creature": "птица",
@@ -35,9 +35,9 @@
         "трел"
       ],
       "file": "bird_trill.wav",
-      "sha256": "5ad8462f1188c449015c2700d3f43350e85dd308669850dbf4db98d25b72913b",
-      "frames": 15344,
-      "duration_s": 0.959
+      "sha256": "99dc0c661cd9d43591f1e1a9407585c70e31427311a7e8974be25e40bc324b77",
+      "frames": 12233,
+      "duration_s": 0.765
     },
     {
       "creature": "тюлень",
@@ -50,80 +50,91 @@
         "гавк"
       ],
       "file": "seal_bark.wav",
-      "sha256": "f328b89b624547b4cf4cba8d24409919b285b1bc2e3017f1fd545bad57474e36",
-      "frames": 23746,
-      "duration_s": 1.484
+      "sha256": "eb7174690292830f97f0f4c27b5cf3cb587780d2023bbaa45eda9a2533c7b9e4",
+      "frames": 16633,
+      "duration_s": 1.04
     },
     {
       "creature": "тюлень",
-      "call": "вой",
+      "call": "короткий лай",
       "words": [
-        "повой",
-        "завой",
-        "воет",
+        "полай",
+        "полая",
+        "лает",
+        "лаят",
+        "гавк"
+      ],
+      "file": "seal_bark_short.wav",
+      "sha256": "5c848d681131bab4bc9dc7289a70bb20a6ef12cdf298f208b111c06dd8886b28",
+      "frames": 9546,
+      "duration_s": 0.597
+    },
+    {
+      "creature": "тюлень",
+      "call": "рёв",
+      "words": [
+        "рев",
+        "рыч",
+        "рык",
+        "вое",
+        "вой",
         "выть"
       ],
-      "file": "seal_howl.wav",
-      "sha256": "dcbc8f2198035b9826d36a7dd312c617d00d34e8ae07296848334c5ac673d0cb",
-      "frames": 28268,
-      "duration_s": 1.767
-    },
-    {
-      "creature": "тюлень",
-      "call": "хрюк",
-      "words": [
-        "хрюк"
-      ],
-      "file": "seal_grunt.wav",
-      "sha256": "44cee3826a155e48cb4a5cfda4bad4ffb58a4a767141fc84fa20d10026c9e8f8",
-      "frames": 11860,
-      "duration_s": 0.741
+      "file": "seal_roar.wav",
+      "sha256": "2db86544099b838a822a0fd1e039ec76aaa288275b63cef7b7a6832fd5dcb776",
+      "frames": 30684,
+      "duration_s": 1.918
     },
     {
       "creature": "слон",
       "call": "труба",
       "words": [
-        "труб"
-      ],
-      "file": "elephant_trumpet.wav",
-      "sha256": "7522c22c95eb168c134102f10313ceb051c91b905e62108b4eb3d8ef890241ce",
-      "frames": 15032,
-      "duration_s": 0.94
-    },
-    {
-      "creature": "слон",
-      "call": "гудок",
-      "words": [
+        "труб",
         "гуд"
       ],
-      "file": "elephant_toot.wav",
-      "sha256": "daaace053ac7c60a260fe4343a43f1801714cbce35710fd9975ddca48aa6b2f6",
-      "frames": 17209,
-      "duration_s": 1.076
+      "file": "elephant_trumpet.wav",
+      "sha256": "c0ba204a4e9afd4e973ded53826af2836aa55d51e2a66a5aca0dcca97e2c01c6",
+      "frames": 19284,
+      "duration_s": 1.205
     },
     {
       "creature": "слон",
-      "call": "визг",
+      "call": "клич",
       "words": [
+        "труб",
         "визг",
         "визж"
       ],
-      "file": "elephant_squeal.wav",
-      "sha256": "a381c6080c971dba3a4dab123b9d754a53403b30b854858238a0b3c635310ba9",
-      "frames": 10210,
-      "duration_s": 0.638
+      "file": "elephant_call.wav",
+      "sha256": "080d717adae769895a9326c1bb3d45e46905e5662a44fe7cc77d6009d26d6298",
+      "frames": 21464,
+      "duration_s": 1.341
     },
     {
       "creature": "аллигатор",
       "call": "рык",
       "words": [
         "рыч",
-        "рык"
+        "рык",
+        "рев"
       ],
       "file": "alligator_growl.wav",
-      "sha256": "d80667a3510d32aaa96d21a48eeab5741c6a46bf08ea079704820763ce73658a",
-      "frames": 17116,
-      "duration_s": 1.07
+      "sha256": "14d7cb957f35afa3ae28ae53405ee85c8950469e3f970d5df4a91dbe21982005",
+      "frames": 14292,
+      "duration_s": 0.893
+    },
+    {
+      "creature": "аллигатор",
+      "call": "рёв",
+      "words": [
+        "рыч",
+        "рык",
+        "рев"
+      ],
+      "file": "alligator_roar.wav",
+      "sha256": "43b29446737c0612d5d46cb0fc889f68f4694495ad16dcf7433e19b40c48adae",
+      "frames": 16822,
+      "duration_s": 1.051
     },
     {
       "creature": "аллигатор",
@@ -132,20 +143,399 @@
         "шип"
       ],
       "file": "alligator_hiss.wav",
-      "sha256": "9b03ecb8b7a6fcf6eba288fae065031666b9388bc30e9d636452d03cfaa33146",
-      "frames": 28036,
+      "sha256": "2ed9d67b25c85e2eaea25cccb1800c1e94a3e8585bb5206bfb7e008e8d46000e",
+      "frames": 28026,
       "duration_s": 1.752
     },
     {
-      "creature": "аллигатор",
+      "creature": "волк",
+      "call": "вой",
+      "words": [
+        "воет",
+        "повой",
+        "завой",
+        "выть"
+      ],
+      "file": "wolf_howl.wav",
+      "sha256": "f0b7cc56f1fb860b27a5304082089613430a27bf79c96fab5d05838b2d04339e",
+      "frames": 22999,
+      "duration_s": 1.437
+    },
+    {
+      "creature": "волк",
+      "call": "высокий вой",
+      "words": [
+        "воет",
+        "повой",
+        "завой",
+        "выть"
+      ],
+      "file": "wolf_howl_high.wav",
+      "sha256": "ab24583eb970ad8760f5d169f23c82eebb5ef0750947774aba85a02d69d4210c",
+      "frames": 18138,
+      "duration_s": 1.134
+    },
+    {
+      "creature": "медведь",
       "call": "рёв",
       "words": [
+        "рыч",
+        "рык",
         "рев"
       ],
-      "file": "alligator_roar.wav",
-      "sha256": "777e75d1388ae634b7197d9153d315e7adaa1b27570874c787820bf343194782",
-      "frames": 22456,
+      "file": "bear_roar.wav",
+      "sha256": "a2deba3c7357500a00530a568feba23fbe8b8796490ab06feca7078ae54a6695",
+      "frames": 10067,
+      "duration_s": 0.629
+    },
+    {
+      "creature": "медведь",
+      "call": "рык",
+      "words": [
+        "рыч",
+        "рык",
+        "рев"
+      ],
+      "file": "bear_growl.wav",
+      "sha256": "6536abbd82ca7e3c063947d255e777eb1b00b2eacbb8d33d3f78bee3467c0db9",
+      "frames": 12198,
+      "duration_s": 0.762
+    },
+    {
+      "creature": "кошка",
+      "call": "мяу",
+      "words": [
+        "мяу",
+        "мурл"
+      ],
+      "file": "cat_meow.wav",
+      "sha256": "19267ae1b01e6b555b98003a97b69baadb67437f43c06659a4b1d7b479758545",
+      "frames": 11377,
+      "duration_s": 0.711
+    },
+    {
+      "creature": "кошка",
+      "call": "протяжное мяу",
+      "words": [
+        "мяу",
+        "мурл"
+      ],
+      "file": "cat_meow_long.wav",
+      "sha256": "27c7667289aaac07619d3f8a934d39b93fe67b3f7ebe04759a87431d314e3b8f",
+      "frames": 14416,
+      "duration_s": 0.901
+    },
+    {
+      "creature": "собака",
+      "call": "лай",
+      "words": [
+        "лает",
+        "лаят",
+        "полай",
+        "полая",
+        "гавк"
+      ],
+      "file": "dog_bark.wav",
+      "sha256": "a8a8f0d71a88352fcc91404c1eb4a34a6c34f4e723bf525454062619f87aab50",
+      "frames": 9390,
+      "duration_s": 0.587
+    },
+    {
+      "creature": "собака",
+      "call": "звонкий лай",
+      "words": [
+        "лает",
+        "лаят",
+        "полай",
+        "полая",
+        "гавк"
+      ],
+      "file": "dog_bark_loud.wav",
+      "sha256": "2e3762a41df0980c44230f5368426dfbbfb43fc0bf008aa8e2d8a83dd1ee300f",
+      "frames": 9101,
+      "duration_s": 0.569
+    },
+    {
+      "creature": "корова",
+      "call": "мычание",
+      "words": [
+        "мыч"
+      ],
+      "file": "cow_moo.wav",
+      "sha256": "71762e02b6e034adf01d6d54b34dcfd752acf68a5b2abb6734d3edaabec34e74",
+      "frames": 21348,
+      "duration_s": 1.334
+    },
+    {
+      "creature": "корова",
+      "call": "протяжное мычание",
+      "words": [
+        "мыч"
+      ],
+      "file": "cow_moo_long.wav",
+      "sha256": "fff03bb9f5de79fc9cb167e6601a3d9d206e3d013de8819c40a0a4685d0f73e4",
+      "frames": 23325,
+      "duration_s": 1.458
+    },
+    {
+      "creature": "свинья",
+      "call": "хрюканье",
+      "words": [
+        "хрюк"
+      ],
+      "file": "pig_oink.wav",
+      "sha256": "e4004ff6b5e7469b5124121e3404b4c7a0503e4844734fe2d07429d01e6c24cf",
+      "frames": 16290,
+      "duration_s": 1.018
+    },
+    {
+      "creature": "свинья",
+      "call": "короткий хрюк",
+      "words": [
+        "хрюк"
+      ],
+      "file": "pig_oink_short.wav",
+      "sha256": "942ce719326865c9f77c7edc425db6186a076e81825734c86f4d66f323166b51",
+      "frames": 9180,
+      "duration_s": 0.574
+    },
+    {
+      "creature": "лошадь",
+      "call": "ржание",
+      "words": [
+        "ржет",
+        "ржи",
+        "ржан"
+      ],
+      "file": "horse_neigh.wav",
+      "sha256": "b7c4bfde1333b5e0f1bebe31466e48d3127e6f5f3ce9cc35c809b036062803ff",
+      "frames": 16699,
+      "duration_s": 1.044
+    },
+    {
+      "creature": "лошадь",
+      "call": "долгое ржание",
+      "words": [
+        "ржет",
+        "ржи",
+        "ржан"
+      ],
+      "file": "horse_neigh_long.wav",
+      "sha256": "d0cf6ac729d9b8e1cc078c44cec45dd42240def63247aa304e5772ae60447f41",
+      "frames": 21442,
+      "duration_s": 1.34
+    },
+    {
+      "creature": "коза",
+      "call": "блеяние",
+      "words": [
+        "блее",
+        "блей",
+        "блея"
+      ],
+      "file": "goat_bleat.wav",
+      "sha256": "4dc9be64a94e177d1d8c6633a15f9fc2f74ea5b6543d5b7fbf27034a18e4638e",
+      "frames": 9742,
+      "duration_s": 0.609
+    },
+    {
+      "creature": "коза",
+      "call": "низкое блеяние",
+      "words": [
+        "блее",
+        "блей",
+        "блея"
+      ],
+      "file": "goat_bleat_low.wav",
+      "sha256": "7ccf0d124f7d52928e5a761624ff409667f25c675bdd3f3788d571d4f1238ab2",
+      "frames": 12035,
+      "duration_s": 0.752
+    },
+    {
+      "creature": "петух",
+      "call": "кукареку",
+      "words": [
+        "кукар"
+      ],
+      "file": "rooster_crow.wav",
+      "sha256": "04d53b0bd499628ce2224664eb5b951ad1b8f5f5d5a40170301e5ef7a7670255",
+      "frames": 17809,
+      "duration_s": 1.113
+    },
+    {
+      "creature": "петух",
+      "call": "хриплое кукареку",
+      "words": [
+        "кукар"
+      ],
+      "file": "rooster_crow_hoarse.wav",
+      "sha256": "1da1a94f1823c2d1e389d805b8254f9b90aed8c61a44f774d02d21aa5cc0f42f",
+      "frames": 14877,
+      "duration_s": 0.93
+    },
+    {
+      "creature": "утка",
+      "call": "кряканье",
+      "words": [
+        "кряк"
+      ],
+      "file": "duck_quack.wav",
+      "sha256": "1fd5598d78ce9fd4f198bb4d5845ff93b0ddd32655b54af861e3770d93d31f0a",
+      "frames": 11337,
+      "duration_s": 0.709
+    },
+    {
+      "creature": "утка",
+      "call": "громкое кряканье",
+      "words": [
+        "кряк"
+      ],
+      "file": "duck_quack_loud.wav",
+      "sha256": "57baa5db8dc59c97e21db8a72aad25c0d42e0078315e44522a19ba9900879f36",
+      "frames": 14845,
+      "duration_s": 0.928
+    },
+    {
+      "creature": "ворона",
+      "call": "карканье",
+      "words": [
+        "карк"
+      ],
+      "file": "crow_caw.wav",
+      "sha256": "b9b4f1a32473397066ca304927fa554af445a823075bc252ea59e438e2c4ec6b",
+      "frames": 15126,
+      "duration_s": 0.945
+    },
+    {
+      "creature": "ворона",
+      "call": "громкое карканье",
+      "words": [
+        "карк"
+      ],
+      "file": "crow_caw_loud.wav",
+      "sha256": "5bdf19923028350862ddc285b3997b870000157638910751012a0efb07539c59",
+      "frames": 15533,
+      "duration_s": 0.971
+    },
+    {
+      "creature": "сова",
+      "call": "уханье",
+      "words": [
+        "уха",
+        "угу"
+      ],
+      "file": "owl_hoot.wav",
+      "sha256": "85914d786e57ffc9a0a05988671160c9191a68663cf1b0b7e119409ad08fcff2",
+      "frames": 28817,
+      "duration_s": 1.801
+    },
+    {
+      "creature": "сова",
+      "call": "ночное уханье",
+      "words": [
+        "уха",
+        "угу"
+      ],
+      "file": "owl_hoot_night.wav",
+      "sha256": "89fe16d4fd1d05650b0f11ddd9f602207faa1cccec756e197211c4f647639ae8",
+      "frames": 25193,
+      "duration_s": 1.575
+    },
+    {
+      "creature": "лягушка",
+      "call": "кваканье",
+      "words": [
+        "квак"
+      ],
+      "file": "frog_croak.wav",
+      "sha256": "7c89718db95cf643c5fb9a28e87cb2f4a0cb55c33ec93931c13d5e2b82d2da25",
+      "frames": 9630,
+      "duration_s": 0.602
+    },
+    {
+      "creature": "лягушка",
+      "call": "громкое кваканье",
+      "words": [
+        "квак"
+      ],
+      "file": "frog_croak_loud.wav",
+      "sha256": "feab25d65e35128434f1f9de51e313d5f73122d3ecb50bc101b047890750dfae",
+      "frames": 10691,
+      "duration_s": 0.668
+    },
+    {
+      "creature": "мышь",
+      "call": "писк",
+      "words": [
+        "пищ",
+        "писк"
+      ],
+      "file": "mouse_squeak.wav",
+      "sha256": "dec4245fbdf4660f4435d7c633b2f66cbdeac357c0690db9aaec7390d168801e",
+      "frames": 14186,
+      "duration_s": 0.887
+    },
+    {
+      "creature": "мышь",
+      "call": "тонкий писк",
+      "words": [
+        "пищ",
+        "писк"
+      ],
+      "file": "mouse_squeak_thin.wav",
+      "sha256": "5f81c70c7af79886cda01b32d87ca98fb6a1a8435fcdecd1742b76214d1de135",
+      "frames": 22448,
       "duration_s": 1.403
+    },
+    {
+      "creature": "змея",
+      "call": "шипение",
+      "words": [
+        "шип"
+      ],
+      "file": "snake_hiss.wav",
+      "sha256": "b2bbec530508293c5b6a4cf279645329bb6273c118cfff0ea634ba1602803f9c",
+      "frames": 31176,
+      "duration_s": 1.948
+    },
+    {
+      "creature": "змея",
+      "call": "двойное шипение",
+      "words": [
+        "шип"
+      ],
+      "file": "snake_hiss_twice.wav",
+      "sha256": "45bfe275597d3b799e43e4190034b7efbd7ec50bccc57d11ab8a234672a082ad",
+      "frames": 28684,
+      "duration_s": 1.793
+    },
+    {
+      "creature": "комар",
+      "call": "писк",
+      "words": [
+        "звен",
+        "зуд",
+        "жужж",
+        "пищ"
+      ],
+      "file": "mosquito_buzz.wav",
+      "sha256": "bd816bb5448ea61e82e2f41deb6e3be435ae434d97fdf028b877db93874594df",
+      "frames": 31642,
+      "duration_s": 1.978
+    },
+    {
+      "creature": "комар",
+      "call": "долгий писк",
+      "words": [
+        "звен",
+        "зуд",
+        "жужж",
+        "пищ"
+      ],
+      "file": "mosquito_buzz_long.wav",
+      "sha256": "400919d3c97ee18fa6f099030daef301a02763802f547cf67087fa0ae17cb601",
+      "frames": 31457,
+      "duration_s": 1.966
     }
   ]
 }

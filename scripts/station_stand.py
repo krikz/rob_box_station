@@ -220,10 +220,12 @@ class Tools:
 
 class Ports:
     """Порты хода: мозги и тулы зовёт ядро (``V2Ports``), говорит колонка. Лица, колёс и выступлений с битом у неё
-    нет: сказка или стих звучат подряд, как обычная речь."""
+    нет: сказка или стих звучат подряд, как обычная речь, а за абзацем кричит зверь, которого он назвал."""
 
     def __init__(self, brains, speech: Speech) -> None:
         self._brains, self._speech, self.performed = brains, speech, []
+        #: За какими абзацами кто кричит и сам крик: ставит ``station_chimera.install_tales``.
+        self.beasts, self.cry = lambda perf: {}, lambda beast: None
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.__dict__["_brains"], name)
@@ -234,8 +236,11 @@ class Ports:
 
     def perform(self, turn_id: str, epoch: int, perf: Any, edit: bool) -> dict:
         voices = perf.voice_per_segment or ("",) * len(perf.segments)
-        for segment, voice in zip(perf.segments, voices):
+        beasts = self.beasts(perf)
+        for spot, (segment, voice) in enumerate(zip(perf.segments, voices)):
             self._speech.say(turn_id, epoch, segment, voice or None)
+            if spot in beasts:
+                self.cry(beasts[spot])
         self.performed.append((turn_id, len(perf.segments)))
         return {"status": "pending"}
 

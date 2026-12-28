@@ -6,6 +6,7 @@ import json
 import sys
 import types
 import wave
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -19,38 +20,38 @@ CRIES = sc.load_cries(ROOT)
 
 
 def test_every_cry_of_the_profile_is_in_the_kit():
-    """Файлы те, что записаны в профиле робота, и по три крика на зверя."""
+    """Файлы те, что записаны в профиле робота, и у каждого зверя крик не один."""
     rows = json.loads((ROOT / "assets" / "chimera" / "profile.json").read_text(encoding="utf-8"))["calls"]
-    assert len(CRIES) == len(rows) == 12
+    assert len(CRIES) == len(rows)
     for cry, row in zip(CRIES, rows):
         assert hashlib.sha256(cry.path.read_bytes()).hexdigest() == row["sha256"], cry.name
         with wave.open(str(cry.path)) as wav:
             assert (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) == (1, 2, 16000)
-    assert [sum(cry.creature == creature for cry in CRIES) for creature in dict.fromkeys(c.creature for c in CRIES)] \
-        == [3, 3, 3, 3]
+    assert min(Counter(cry.creature for cry in CRIES).values()) >= 2
     assert {path.name for path in (ROOT / "assets" / "chimera").glob("*.wav")} == {cry.path.name for cry in CRIES}
 
 
 @pytest.mark.parametrize("creature, text, name", [
     ("аллигатор", "пошипи крокодилом", "шипение"),
-    ("аллигатор", "ПОРЫЧИ, как аллигатор!", "рык"),
-    ("аллигатор", "как аллигатор ревёт", "рёв"),
-    ("слон", "затруби слоном", "труба"),
-    ("тюлень", "полай тюленем", "лай"),
+    ("тюлень", "поревИ тюленем", "рёв"),
     ("птица", "как птица чирикает", "щебет"),
+    ("птица", "ПОСВИСТИ птичкой!", "свист"),
 ])
 def test_words_choose_the_cry(creature, text, name):
     assert sc.pick(CRIES, creature, text, "").name == name
     assert sc.pick(CRIES, creature, text, name).name == name, "назвали тот же крик — он и звучит"
 
 
-def test_unnamed_cry_does_not_repeat():
+@pytest.mark.parametrize("creature, text", [("слон", "изобрази слона"), ("кошка", "помяукай"), ("волк", "повой волком")])
+def test_the_same_animal_does_not_cry_twice_alike(creature, text):
+    """Просили «помяукай» — подходят оба крика кошки, и звучат они по очереди."""
     last, heard = "", []
     for _ in range(40):
-        last = sc.pick(CRIES, "слон", "изобрази слона", last).name
+        last = sc.pick(CRIES, creature, text, last).name
         heard.append(last)
-    assert set(heard) == {"труба", "гудок", "визг"} and all(a != b for a, b in zip(heard, heard[1:]))
-    assert sc.pick(CRIES, "кот", "изобрази кота", "") is None
+    assert set(heard) == {cry.name for cry in CRIES if cry.creature == creature}
+    assert all(a != b for a, b in zip(heard, heard[1:]))
+    assert sc.pick(CRIES, "ёж", "изобрази ежа", "") is None
 
 
 def test_cry_sounds_like_the_ready_phrases_and_quieter_than_on_the_robot():
@@ -60,6 +61,7 @@ def test_cry_sounds_like_the_ready_phrases_and_quieter_than_on_the_robot():
         pcm = cry.pcm()
         assert len(pcm) / (2 * station_offline.RATE) == pytest.approx(seconds, abs=0.01), cry.name
         assert 0.35 < audioop.rms(pcm, 2) / audioop.rms(frames, 2) < 0.51, cry.name
+        assert audioop.rms(cry.pcm(sc.TALE_GAIN), 2) < audioop.rms(pcm, 2), cry.name
 
 
 def _stand(live=True):
@@ -73,14 +75,15 @@ def _stand(live=True):
 
 def test_tool_cries_and_says_which_cry_it_was():
     stand, lines = _stand()
-    done, answer = stand.tools._t_chimera_perform({"creature": "слон", "text": "затруби слоном"})
-    assert done and answer == {"status": "done", "call": "труба"}
-    assert [what for what, _size in stand.rbx_live.played] == ["слон: труба"] and lines == ["🐘 слон: труба"]
+    done, answer = stand.tools._t_chimera_perform({"creature": "аллигатор", "text": "пошипи крокодилом"})
+    assert done and answer == {"status": "done", "call": "шипение"}
+    assert [what for what, _size in stand.rbx_live.played] == ["аллигатор: шипение"]
+    assert lines == ["🐘 аллигатор: шипение"]
 
 
 def test_unknown_animal_and_no_speaker_are_refused():
     stand, _lines = _stand()
-    assert stand.tools._t_chimera_perform({"creature": "кот"}) == (
+    assert stand.tools._t_chimera_perform({"creature": "ёж"}) == (
         False, {"status": "rejected", "reason": "unknown_creature"})
     silent, _lines = _stand(live=False)
     assert silent.tools._t_chimera_perform({"creature": "слон"})[0] is False
