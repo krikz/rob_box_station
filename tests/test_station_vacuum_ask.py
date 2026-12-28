@@ -72,6 +72,7 @@ def test_a_room_is_a_place_even_before_it_is_on_the_plan(phrase, order):
 
 @pytest.mark.parametrize("phrase, near, do", [
     ("пропылесось", False, "start"), ("уберись", False, "start"), ("убери", False, "start"), ("помой", False, "start"),
+    ("убири", False, "start"),  # так «убери» слышит MiniMax
     ("пылесос, подъедь", False, "goto"), ("пылесос, поезжай", False, "goto"), ("подъезжай", True, "goto"),
     ("поезжай", False, None), ("включи", False, None), ("включи радио", False, None), ("убери звук", False, None),
     ("пылесос, стоп", False, None), ("", False, None)])

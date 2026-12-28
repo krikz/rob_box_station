@@ -143,6 +143,8 @@ nav a{color:var(--text);text-decoration:none;border:1px solid var(--line);border
   <h2 id="h-vac">Пылесос</h2>
   <p class="what" id="vac-name"></p><p class="sub" id="vac-line"></p>
   <div class="row" style="margin-top:12px;flex-wrap:wrap"><button class="main" data-vac="start">Убрать</button><button data-vac="pause">Стоп</button><button data-vac="home">На базу</button></div>
+  <p class="sub" id="vac-only" style="margin-top:14px">Убрать только здесь:</p>
+  <div class="chips" id="vac-chips"></div>
 </section>
 </div>
 
@@ -273,7 +275,12 @@ function show(state) {
     }));
   }
   $("vacuum").hidden = !state.vacuum;
-  if (state.vacuum) { $("vac-name").textContent = state.vacuum.name; $("vac-line").textContent = state.vacuum.line || ""; }
+  if (state.vacuum) {
+    $("vac-name").textContent = state.vacuum.name; $("vac-line").textContent = state.vacuum.line || "";
+    const places = state.vacuum.places || [];
+    $("vac-only").hidden = !places.length;
+    chips($("vac-chips"), places, name => press({what: "vacuum", do: "start", place: name}));
+  }
   $("more").replaceChildren(...state.links.map(([href, title]) => {
     const link = document.createElement("a");
     link.href = href; link.textContent = title;
