@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import collections
+import contextlib
 import json
 import logging
 import os
@@ -42,8 +43,8 @@ LATE_S = 600.0
 #: Столько загорается на лампе новая картинка: раньше снимать её рано.
 LIT_S = 1.0
 PEOPLE_MOST, NAME_MOST = 12, 24
-#: Так начинается письмо из дома: ответили на него — значит, вслух.
-HOME = "🏠 "
+#: Так начинается письмо из дома: ответили на него — значит, вслух. А так — от бригады, и ответ ей.
+HOME, CREW = "🏠 ", "✉ "
 HELLO = ("Я {name}, домашняя колонка. Пиши мне, как сказал бы вслух: «что играет?», «погаси лампу», «поставь таймер "
          "на десять минут».\n\nЧтобы я сказал это дома голосом: «передай маме, что буду в семь», «скажи всем: еду "
          "домой». Прозвучит — отмечу 👌. А когда дома скажут «{name}, передай {whom}…», я напишу сюда, и ответ на "
@@ -226,8 +227,12 @@ class Chat:
         if not words or words.startswith("/"):
             return self._say(chat, self._hello(who) if words else "Я понимаю только слова.")
         self._log(f"✈ {quoted(who['name'])}: {quoted(words)}")
-        answered = str((message.get("reply_to_message") or {}).get("text") or "").startswith(HOME)
-        aloud = words if answered else spoken(words)
+        replied = str((message.get("reply_to_message") or {}).get("text") or "")
+        author = replied.removeprefix(CREW).partition(":")[0] if replied.startswith(CREW) else ""
+        if author in CREW_TO:
+            self._mail.write(author, words, who["name"])
+            return self._nod(chat, message["message_id"])
+        aloud = words if replied.startswith(HOME) else spoken(words)
         night = not DAY[0] <= time.localtime(self._clock()).tm_hour < DAY[1]
         if not aloud:
             loud = bool(_LOUD.search(words))
@@ -285,8 +290,9 @@ class Chat:
             for letter in self._mail.letters_to(who["name"], who["sent"]) if who["chat"] else ():
                 late = self._clock() - letter["at"] > LATE_S
                 when = time.strftime("%d.%m %H:%M", time.localtime(letter["at"])) + " — " if late else ""
+                sign = f"{CREW}{letter['from']}: " if "told" in letter else HOME
                 try:
-                    self._send(who["chat"], HOME + when + letter["text"])
+                    self._send(who["chat"], sign + when + letter["text"])
                 except TelegramError as exc:
                     if exc.code not in (400, 403):
                         raise
@@ -294,11 +300,11 @@ class Chat:
                     self._note(who, chat=0)
                     break
                 self._note(who, sent=letter["id"])
+                self._mail.delivered(letter["id"])
         for number, (chat, message) in list(self._spoken.items()):
             if self._mail.told(number):
                 del self._spoken[number]
-                self._talk("setMessageReaction", chat_id=chat, message_id=message,
-                           reaction=[{"type": "emoji", "emoji": "👌"}])
+                self._nod(chat, message)
 
     # ---------------------------------------------------------------- мелочи
 
@@ -306,6 +312,12 @@ class Chat:
         call = self._call
         if call:
             call(method, **fields)
+
+    def _nod(self, chat: int, message: int) -> None:
+        """Отметить сообщение: дошло. Не отметилось — не беда."""
+        with contextlib.suppress(TelegramError):
+            self._talk("setMessageReaction", chat_id=chat, message_id=message,
+                       reaction=[{"type": "emoji", "emoji": "👌"}])
 
     def _send(self, chat: int, words: str) -> None:
         self._talk("sendMessage", chat_id=chat, text=words[:4000], disable_web_page_preview=True)

@@ -195,6 +195,20 @@ def test_words_from_home_come_to_the_chat_and_the_answer_is_said_aloud(home):
     assert len(home.telegram.reactions) == 1
 
 
+def test_the_crew_writes_here_and_is_answered(home):
+    """О самой колонке бригада пишет хозяину сюда, а не вслух детям: ответил на письмо — ответил ей."""
+    home.invite("Папа", 9)
+    home.mail.arrive("Гром", "Колонку обновить сегодня?", to="Папа")
+    assert home.carried() == [(9, "✉ Гром: Колонку обновить сегодня?")] and home.mail.box()["sent"][0]["told"]
+    assert home.writes(9, "давай вечером", reply="✉ Гром: Колонку обновить сегодня?") == [] and home.asked == []
+    (letter,) = home.mail.box()["letters"]
+    assert (letter["to"], letter["from"], letter["text"]) == ("Гром", "Папа", "давай вечером")
+    assert home.telegram.reactions == [(9, 102, "👌")] and home.aloud() == ""
+    home.telegram.setMessageReaction = lambda **_fields: (_ for _ in ()).throw(TelegramError(400, "REACTION_INVALID"))
+    assert home.writes(9, "и завтра", reply="✉ Гром: Колонку обновить сегодня?") == []  # не отметилось — и ладно
+    assert home.writes(9, "привет", reply="✉ Чужой: письмо") == ["ответ на «привет»"]
+
+
 def test_what_was_said_before_the_chat_waits_for_it(home):
     """28.12 дома восемь раз просили передать папе, а чата у него ещё не было."""
     home.chat.add("Папа")
