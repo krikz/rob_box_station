@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from station_tv_ask import Order, asked, place  # noqa: E402
+from station_tv_ask import CHANNEL, Order, asked, place  # noqa: E402
+from station_tv_channels import CHANNELS, named, shelf  # noqa: E402
 
 DEEDS = {
     "on": ["включи телевизор", "Включи, пожалуйста, телик!", "разбуди приставку"],
@@ -106,22 +107,55 @@ def test_of_two_wishes_it_takes_its_own(phrase, order):
     ("переключи на телевизоре на Россию", "Россия 1"), ("включи второй канал", "Россия 1"),
     ("включи НТВ", "НТВ"), ("переключи на НТВ, пожалуйста", "НТВ"), ("включи Матч ТВ", "Матч ТВ"),
     ("покажи на телевизоре культуру", "Россия Культура"), ("включи телеканал Культура", "Россия Культура"),
-    ("включи по телевизору первый", "Первый канал"), ("хочу посмотреть пятый канал", "Пятый канал")])
+    ("включи по телевизору первый", "Первый канал"), ("хочу посмотреть пятый канал", "Пятый канал"),
+    ("включи СТС", "СТС"), ("переключи на РЕН ТВ", "РЕН ТВ"), ("включи ТВ 3", "ТВ-3"), ("Включи ТВ-3.", "ТВ-3"),
+    ("включи ТВ Центр", "ТВ Центр"), ("включи муз-тв", "Муз-ТВ"), ("включи Россию 24", "Россия 24"),
+    ("включи на телевизоре Карусель", "Карусель"), ("включи канал Домашний", "Домашний"), ("включи ТНТ 4", "ТНТ 4"),
+    ("включи седьмой канал", "Россия 24"), ("включи 19 канал", "ТНТ"), ("включи на телевизоре пятницу", "Пятница"),
+    ("включи канал Солнце", "Солнце"), ("включи канал два на два", "2х2"), ("включи первый ТВ", "Первый канал")])
 def test_a_channel_is_told_by_its_name(phrase, channel):
     """Так их слышат и облака: «1 канал» — это Яндекс."""
     assert asked(phrase) == Order("channel", channel)
 
 
+def test_every_channel_of_the_app_has_its_number():
+    """Список снят с приложения: главные с ним сходятся, остальные узнаются по имени — и только со словом «канал»."""
+    others = shelf(Path(__file__).resolve().parents[1] / "assets" / "tv" / "channels.txt")
+    numbers = {channel.number for channel in others}
+    unknown = [channel.title for channel in CHANNELS if channel.number not in numbers]
+    assert len(others) == len(numbers) > 300 and unknown == ["Новелла ТВ"]  # она в приложении новее списка
+    assert asked("включи канал Дон 24", others=others) == Order("channel", "Дон 24")
+    assert asked("включи телеканал Живая природа", others=others) == Order("channel", "Живая природа")
+    assert asked("включи на телевизоре живую природу", others=others) == Order("show", "живую природу")
+    assert asked("включи канал Дон 24") is None and shelf(Path("нет такого")) == ()
+    assert named("НТС Иркутск", others) != named("НТС Республика Крым г.Севастополь", others)
+
+
 @pytest.mark.parametrize("phrase", [
     "включи первый", "включи третий выпуск", "включи культуру", "включи радио Культура", "включи матч", "первый канал",
-    "расскажи про первый канал", "кто ведёт новости на Первом канале", "включи канал про космос"])
+    "расскажи про первый канал", "кто ведёт новости на Первом канале", "включи канал про космос", "включи звезду",
+    "включи карусель", "найди на карте центр", "включи двадцатый выпуск"])
 def test_the_rest_is_not_a_channel(phrase):
     assert asked(phrase) is None
 
 
+@pytest.mark.parametrize("phrase, order", [
+    ("следующий канал", Order("next", CHANNEL)), ("переключи канал", Order("next", CHANNEL)),
+    ("включи, пожалуйста, другой телеканал", Order("next", CHANNEL)), ("предыдущий канал", Order("previous", CHANNEL)),
+    ("переключи канал обратно", Order("previous", CHANNEL)), ("верни предыдущий канал", Order("previous", CHANNEL)),
+    ("какой канал идёт?", Order("status")), ("что это за канал", Order("status")),
+    ("какой сейчас канал", Order("status")), ("на каком канале телевизор", Order("status")),
+    ("сделай канал погромче", Order("louder")),
+    ("верни НТВ", Order("channel", "НТВ")), ("включи канал", None), ("на каком канале футбол", None),
+    ("следующий канал на радио", None)])
+def test_channels_are_turned_over_without_the_tv(phrase, order):
+    """Каналы бывают только у телевизора, и листать их просят, не называя его."""
+    assert asked(phrase) == order
+
+
 def test_near_the_talk_a_channel_needs_no_tv():
     assert asked("переключи на россию", near=True) == Order("channel", "Россия 1")
-    assert asked("включи на телевизоре россию 24") == Order("show", "россию 24")  # такого номера мы не знаем
+    assert asked("включи на телевизоре москва слезам не верит") == Order("show", "москва слезам не верит")
 
 
 @pytest.mark.parametrize("phrase, app", [

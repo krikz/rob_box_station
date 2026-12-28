@@ -6,6 +6,7 @@ import re
 from typing import NamedTuple, Optional
 
 import station_tv_channels
+from station_tv_channels import CALLED
 from station_when import Phrase, spans
 
 
@@ -16,6 +17,8 @@ class Order(NamedTuple):
     what: str = ""
 
 
+#: «Следующий канал»: что листать — видео листает плеер, а каналы колонка сама.
+CHANNEL = "канал"
 _TV = re.compile(r"телевизор\w{0,2}|телек\w{0,2}|телик\w{0,2}|тв|твбокс\w{0,2}|приставк\w{1,2}")
 _TUBE = r"ют(?:у|ю|ью)б(?:е|а|у|ом|ик\w{0,2}|чик\w{0,2})?|youtube"
 #: Где искать видео: «Простоквашино на ютубе», «в ВК видео».
@@ -52,9 +55,9 @@ _SENSE = re.compile("|".join(f"(?P<{sense}>{words})" for sense, words in {
     "most": "максимум|полную",
     "least": "минимум",
     "put": "поставь(?:те)?|сними(?:те)?|сделай(?:те)?|нажми(?:те)?",
-    "thing": rf"видео|ролик\w*|фильм\w*|кино|мультик\w*|мультфильм\w*|сери[яию]|серий|передач\w+|канал\w*|экран\w*|"
-             rf"приложени\w+|{_TUBE}",
-    "what": "что|какой|какая|какое|чего",
+    "thing": rf"видео|ролик\w*|фильм\w*|кино|мультик\w*|мультфильм\w*|сери[яию]|серий|передач\w+|экран\w*|"
+             rf"(?:теле)?канал\w*|приложени\w+|{_TUBE}",
+    "what": "что|какой|какая|какое|каком|чего",
     "runs": r"идет|показыва\w+|играет|включен\w*|работает|крутят|смотрим|там|сети|связи",
     "check": "найди(?:те)?|поищи(?:те)?|отыщи|проверь(?:те)?",
 }.items()))
@@ -69,7 +72,8 @@ _RULES = [(set(needed.split()), set((needed + " " + beside).split()), order) for
     ("sound least", "put on", Order("volume", "10")),
     ("louder", "put sound thing", Order("louder")), ("quieter", "put sound thing", Order("quieter")),
     ("pause", "put thing on", Order("pause")), ("go", "thing", Order("play")),
-    ("next", "thing on put", Order("next")), ("previous", "thing on put", Order("previous")),
+    ("next back", "thing", Order("previous")), ("next", "thing on put", Order("next")),
+    ("previous", "thing on put back", Order("previous")),
     ("start", "thing on put begin", Order("wind", "0")),
     ("back", "thing", Order("back")), ("home", "thing back close", Order("home")), ("close", "thing", Order("home")),
     ("what runs", "thing", Order("status")), ("runs", "", Order("status")), ("check", "runs", Order("status")),
@@ -114,7 +118,7 @@ def _said(text: str) -> tuple:
     said = re.findall(r"\w+(?:-\w+)*", text)
     words = [word.lower().replace("ё", "е") for word in said]
     return said, words, [number for number, word in enumerate(words) if _TV.fullmatch(word) and not (
-        word == "тв" and number and station_tv_channels.named(words[number - 1]))]
+        station_tv_channels.spelled(words, number))]
 
 
 def names_tv(text: str) -> bool:
@@ -130,14 +134,14 @@ def place(wish: str) -> tuple:
     return found.lastgroup, " ".join(f"{wish[:found.start()]} {wish[found.end():]}".split())
 
 
-def asked(text: str, near: bool = False) -> Optional[Order]:
+def asked(text: str, near: bool = False, others: tuple = ()) -> Optional[Order]:
     """Фраза без имени колонки → просьба или ``None``: решит модель. ``near`` — только что говорили о телевизоре. О нём
-    же и «включи ютуб»: у самой колонки экрана нет."""
+    же и «включи ютуб»: у самой колонки экрана нет. ``others`` — :func:`station_tv_channels.shelf`."""
     text = _own(text)
     said, words, named = _said(text)
     gone = {*named, *(number - 1 for number in named if number and words[number - 1] in _AT)}
     rest = [(word, own) for number, (word, own) in enumerate(zip(words, said)) if number not in gone]
-    channel = station_tv_channels.asked([word for word, _own in rest], bool(named or near))
+    channel = station_tv_channels.asked([word for word, _own in rest], bool(named or near), others)
     if channel:
         return Order("channel", channel.title)
     tube = any(re.fullmatch(_TUBE, word) for word in words)
@@ -145,7 +149,7 @@ def asked(text: str, near: bool = False) -> Optional[Order]:
     if closed:
         return closed
     seen = not any(map(_HEARD.fullmatch, words)) and any(
-        _CARTOON.fullmatch(word) or _FILM.fullmatch(word) for word in words)
+        _CARTOON.fullmatch(word) or _FILM.fullmatch(word) or CALLED.fullmatch(word) for word in words)
     if not (named or near or tube or seen):
         return None
     return _wound(text) or _deed([word for word, _own in rest], bool(named)) or (
@@ -184,10 +188,12 @@ def _deed(words: list, named: bool) -> Optional[Order]:
     found = [_SENSE.fullmatch(word) for word in words if word not in _FILLERS]
     if not found or not all(found):
         return None
-    senses = {match.lastgroup for match in found}
-    if named and senses == {"what"}:  # «что сейчас по телевизору»
+    senses, channel = {match.lastgroup for match in found}, any(map(CALLED.fullmatch, words))
+    if named and senses == {"what"} or channel and senses == {"what", "thing"}:  # «что по телевизору», «что за канал»
         return Order("status")
     order = next((order for needed, allowed, order in _RULES if needed <= senses <= allowed), None)
+    if order and channel and order.do in ("next", "previous"):
+        return order._replace(what=CHANNEL)
     number = next((match.group() for match in found if match.lastgroup == "number"), "")
     return order._replace(what=number) if order and number else order
 
