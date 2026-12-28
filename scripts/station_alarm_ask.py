@@ -272,14 +272,17 @@ def asked(text: str, now: datetime, song: Callable[[str], str] = lambda named: "
 
 _ENOUGH = (r"стоп|хватит|выключи\w*|выключай\w*|отключи\w*|тихо|тише|замолчи|замолкни|молчи|заткнись|перестань|прекрати"
            r"|достаточно|отбой|отмена|отмени|убери|сбрось|останови\w*|отстань|не буди")
-_HEARD = ("все|ладно|понял|поняла|понятно|спасибо|слышу|встаю|встал|встала|проснулся|проснулась|ок|окей|хорошо|готово"
-          "|сделал|сделала|принято|иду|бегу")
-_LATER = "еще|отложи|отложить|позже|попозже|потом|поспать|посплю|чуть|чуток|чуточку|немного|немножко|через|не|рано"
-_PUT_OFF = "еще|отложи|отложить|позже|попозже|потом|поспать|посплю|рано"
+_HEARD = ("все|ладно|понял|поняла|понятно|спасибо|слышу|слышим|встаю|встаем|встал|встала|встали|проснулся|проснулась"
+          "|проснулись|ок|окей|хорошо|готово|сделал|сделала|принято|иду|бегу|доброе|утро")
+_AWAKE = "не сплю|не спим"
+_SLEEP = "поспать|посплю|поспим|полежать|полежу|полежим|подремать"
+_PUT_OFF = f"{_SLEEP}|еще|отложи|отложить|позже|попозже|потом|рано|спать|сплю|спим|не сейчас|подожди|погоди"
+_LATER = f"{_PUT_OFF}|чуть|чуток|чуточку|немного|немножко|через|хочу|не"
 #: Так просят только того, кто звонит: в чужом разговоре и по телевизору такого не скажут.
-_PLEAD = "дай|поспать|посплю|отложи|отложить|разбуди|разбудишь|буди|подними"
-#: На столько откладываем, если не сказали, на сколько.
-SNOOZE = 10 * MINUTE
+_PLEAD = f"{_SLEEP}|дай|отложи|отложить|разбуди|разбудишь|буди|подними"
+#: На столько откладываем, если не сказали, на сколько. «Разбуди в девять» — тоже отложить, а дольше стольких часов —
+#: уже новый будильник.
+SNOOZE, SNOOZE_MOST = 10 * MINUTE, 3 * HOUR
 
 
 def hushed(text: str, now: datetime) -> Optional[Order]:
@@ -296,12 +299,22 @@ def hushed(text: str, now: datetime) -> Optional[Order]:
 
 
 def _reply(phrase: Phrase, now: datetime) -> Optional[Order]:
-    about = rf"{_NOUN}|{_FILL}|{_REMIND}|{_WAKE}|звон\w+|я|уже|дай|тебя|ага|угу|можно"
-    count, span = len(phrase.words), next(spans(phrase.line), None)
-    rest = phrase.cut(span.start, span.end).line if span else phrase.line
-    if _only(rest, _LATER, about, "на") and (span or _has(rest, _PUT_OFF)):
-        after = span.seconds if span else SNOOZE
-        return Order("snooze", Moment(now + timedelta(seconds=after), after=after))
+    about = rf"{_NOUN}|{_FILL}|{_REMIND}|{_WAKE}|звон\w+|я|мы|уже|дай|тебя|ага|угу|можно|мам\w*|пап\w*"
+    count, (when, rest) = len(phrase.words), _until(phrase, now)
+    if _has(phrase.line, _AWAKE):
+        return Order("stop")
+    if _only(rest, _LATER, about, "на") and (when or _has(rest, _PUT_OFF)):
+        return Order("snooze", when or Moment(now + timedelta(seconds=SNOOZE), after=SNOOZE))
     if _has(phrase.line, _ENOUGH) and count < 7 or _has(phrase.line, _HEARD) and _only(phrase.line, _HEARD, about):
         return Order("stop")
     return None
+
+
+def _until(phrase: Phrase, now: datetime) -> tuple:
+    """До какого срока просят отложить — «ещё полчаса», «разбуди в полдевятого», — и что в просьбе осталось."""
+    span = next(spans(phrase.line), None)
+    if span:
+        return Moment(now + timedelta(seconds=span.seconds), after=span.seconds), phrase.cut(span.start, span.end).line
+    when, rest = moment(phrase, now) if _has(phrase.line, _WAKE) else (None, phrase)
+    near = when and not when.days and timedelta() < when.at - now <= timedelta(seconds=SNOOZE_MOST)
+    return (when, rest.line) if near else (None, phrase.line)
