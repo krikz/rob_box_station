@@ -98,6 +98,12 @@ def _drawn(picture: lux.Picture) -> tuple:
     return (picture.name, *picture.names), _named(picture.name, source=picture.source)
 
 
+def _dancer(picture: lux.Picture) -> tuple:
+    """Она же, но из тех, что пляшут под музыку (:meth:`Light._with_music`)."""
+    names, known = _drawn(picture)
+    return names, {**known, "dances": True}
+
+
 _WARM = {"line": "Лампа горит тёплым белым.", "source": lux.fill((255, 150, 60))}
 
 
@@ -105,7 +111,7 @@ def _painted(wish: dict, source: str, sheet: dict) -> dict:
     """Рисунок модели под именем, которое она ему дала; ``wish`` — чем просили, ``sheet`` — её лист: по нему рисунок
     потом поправят."""
     title = lux.title_in(source)
-    return {**_named(title or lux.titled(wish["asked"]), source=source), **wish, "sheet": sheet,
+    return {**_named(title or lux.titled(wish["asked"]), source=source), **wish, "sheet": sheet, "dances": True,
             **({} if title else {"line": f"На лампе то, что попросили нарисовать: {wish['asked']}."})}
 
 
@@ -183,8 +189,8 @@ class Light:
         self._clock, self._pause = clock, pause
         self._path, self._shelf, folder = base / "lamp.json", base / "lamp_pictures", base / "assets" / "lamp"
         self._figures = folder / "figures.txt"
-        self._pictures = [*lux.load_pictures(folder), *(lux.Picture(names[0], names[1:], source)
-                                                        for names, source in scene.shows(self._figures))]
+        self._pictures = lux.load_pictures(folder)
+        self._shows = [lux.Picture(names[0], names[1:], source) for names, source in scene.shows(self._figures)]
         self._kept = lux.load_pictures(self._shelf)
         self._book = self._read()
         self._lock, self._ticket, self._until, self._settled = threading.RLock(), 0, 0.0, 0.0
@@ -213,6 +219,8 @@ class Light:
             order = None
         if order == Order("follow", "0", True) and not (self.follower and self.follower.on):
             order = None  # «хватит рисовать» — не лампе: сама она и не рисует
+        if order == Order("dance", "0", True) and not (self._book.get("shown") or {}).get("dances"):
+            order = None  # «не танцуй» — тоже не ей
         self._talked(order)
         return order
 
@@ -306,7 +314,8 @@ class Light:
                     (_on_air(seen) or shown).get("name") or shown.get("line", "").strip(".")),
                 "off_in": power.get("offInSeconds", 0), "painting": self._drawing if self._painting else "",
                 "studio": f"{self._book['url']}/draw" if _has_studio(self._seen) else "",
-                "follow": bool(self.follower and self.follower.on), "pictures": self._offered()}
+                "follow": bool(self.follower and self.follower.on), "pictures": self._offered(),
+                "dance": not self._book.get("still") if self._alive() else None}
 
     def _glance(self) -> None:
         """Спросить лампу, как она. Адрес сменился — найдёт её первая же просьба, а не страница."""
@@ -436,24 +445,26 @@ class Light:
                     self._learn(lamp)
 
     def _tend(self) -> None:
-        """Присмотреть за живой картинкой. Лампу погасили или выбрали на ней другую — рисовать больше незачем. Колонку
-        перезапустили — рисовать дальше."""
+        """Присмотреть за живой картинкой и за той, что пляшет. Лампу погасили или выбрали на ней другую — рисовать
+        больше незачем. Колонку перезапустили — рисовать дальше."""
         with self._lock:
             shown = self._book.get("shown") or {}
-            wanted = "field" in shown and not self._book.get("dark") and not self._book.get("dawned")
+            dances = bool(shown.get("dances")) and not self._book.get("still")
+            wanted = (dances or "field" in shown) and not self._book.get("dark") and not self._book.get("dawned")
             if not self.known() or not (wanted or self.fields.on):
                 return
             lamp = Lamp(self._book["url"], self._transport, KNOWN_S)
             seen = lamp.status()
             self._meet(seen)
+            other = _on_air({**seen, "streaming": False})  # свою под чужими кадрами лампа называет, присланную — нет
             if not (seen.get("power") or {}).get("on", True):
                 self.fields.stop()
                 self._keep(dark=True)
-            elif self.fields.on and not seen.get("streaming"):
+            elif other if dances else self.fields.on and not seen.get("streaming"):
                 self.fields.stop()
-                self._keep(shown=_on_air(seen))
+                self._keep(shown=other)
             elif wanted and not self.fields.on and self._alive():
-                self._animate(lamp, shown["field"])
+                self._with_music(lamp, shown) if dances else self._animate(lamp, shown["field"])
 
     def _refresh(self, lamp: Lamp) -> None:
         """Вспомнить, что в лампе, если смотрели давно. Не вышло — хватит и того, что помним."""
@@ -471,11 +482,12 @@ class Light:
     def _all(self, loose: bool = False) -> Iterator[tuple]:
         """Все готовые: имена и сама картинка. Та, что просили запомнить, — раньше заводской с тем же именем.
         ``loose`` — речь точно о лампе, и «дым» — это картинка."""
-        yield from map(_drawn, self._kept)
+        yield from map(_dancer, self._kept)
         yield from self._living(loose)
         for preset, name in self._book.get("effects") or ():
             yield (name, *_ALSO.get(preset, ())), _named(name, preset=preset)
         yield from map(_drawn, self._pictures)
+        yield from map(_dancer, self._shows)
 
     def _ready(self, what: str, lamp: Optional[Lamp] = None, kept: bool = False) -> Optional[dict]:
         """Готовая картинка по имени в любой форме. С ``lamp`` речь точно о лампе: ищем и среди того, что в ней
@@ -487,14 +499,14 @@ class Light:
                         None)
 
         if kept:  # живую картинку модель не нарисует: «нарисуй фрактал» — это она
-            ready = found([*map(_drawn, self._kept), *self._living()], whole=True)
+            ready = found([*map(_dancer, self._kept), *self._living()], whole=True)
         else:
             ready = found(list(self._all(loose=lamp is not None)), whole=True)
         if ready or not lamp:
             return ready
         if kept:
-            return found(list(map(_drawn, self._kept)), whole=False)
-        return self._learn(lamp) and self._ready(what) or found(list(map(_drawn, self._kept)), whole=False)
+            return found(list(map(_dancer, self._kept)), whole=False)
+        return self._learn(lamp) and self._ready(what) or found(list(map(_dancer, self._kept)), whole=False)
 
     def _living(self, loose: bool = False) -> Iterator[tuple]:
         """Картинки, которые рисует сама колонка (:mod:`station_fields`)."""
@@ -509,8 +521,15 @@ class Light:
             self._animate(lamp, picture["field"])
             return picture, None
         lit = self._lit(lamp, picture, looks)
-        self.fields.stop()  # не раньше: между двумя картинками мелькнула бы та, что под ними
+        self._with_music(lamp, lit[0])  # не раньше: между двумя картинками мелькнула бы та, что под ними
         return lit
+
+    def _with_music(self, lamp: Lamp, picture: dict) -> None:
+        """Нарисованное пляшет под то, что играет колонка. Готовым узорам, часам и надписям это ни к чему."""
+        if picture.get("dances") and not self._book.get("still") and self._alive():
+            self.fields.dance(lamp.base_url, picture["source"])
+        else:
+            self.fields.stop()
 
     def _animate(self, lamp: Lamp, draws: str) -> None:
         """Живая картинка: рисует её колонка, лампа только показывает."""
@@ -609,9 +628,11 @@ class Light:
             if not dark and "field" in shown:
                 self._animate(lamp, shown["field"])
                 return
-            self.fields.stop()  # к своей картинке лампа вернётся сама
             if dark:
+                self.fields.stop()  # к своей картинке лампа вернётся сама
                 lamp.turn_off()
+            else:
+                self._with_music(lamp, shown)
 
     def _remember(self, shown: Optional[dict], dark: bool) -> None:
         self._settled = self._clock() + SETTLE_S
@@ -634,9 +655,11 @@ class Light:
     def _on(self, lamp: Lamp, seen: dict, _what: str) -> str:
         if not self._dark(lamp, seen):
             return "Лампа уже горит."
-        ours = "field" in (self._book.get("shown") or {})  # живой картинки лампа не помнит, остальные — сама
+        shown = self._book.get("shown") or {}
+        ours = "field" in shown  # живой картинки лампа не помнит, остальные — сама
         if "power" in seen and not ours and not self._book.get("dawned") and lamp.switch(True):
             self._keep(dark=False)
+            self._with_music(lamp, shown)
             return self._phrase("lamp_on")
         try:
             self._show(lamp, self._book.get("shown") or _WARM)
@@ -787,6 +810,15 @@ class Light:
             return "Чтобы придумывать картинки, нужен ключ DeepSeek."
         self._ticket += not self._painting  # свою, недорисованную, уже не показывать
         return self.follower.every(int(what) if what.isdigit() else None)
+
+    def _dance(self, lamp: Lamp, _seen: dict, what: str) -> str:
+        """Плясать ли нарисованному под музыку; «0» — нет."""
+        self._keep(still=what == "0")
+        shown = self._book.get("shown") or {}
+        if "field" not in shown and not self._on_loan():
+            self._with_music(lamp, {} if self._book.get("dark") else shown)
+        return "Хорошо, рисунки под музыку больше не пляшут." if what == "0" else (
+            "Хорошо: заиграет музыка — рисунок на лампе запляшет.")
 
     def _list(self, lamp: Lamp, _seen: dict, _what: str) -> str:
         self._learn(lamp)
@@ -1010,6 +1042,7 @@ _DEEDS = {
     "follow": "in how many minutes to think up and draw a new picture by itself, again and again, after what is "
               "playing or talked about right now («обновляй лампу раз в десять минут», «рисуй под радио»); 0 — stop "
               "that; empty — every 5",
+    "dance": "1 — a drawn picture dances while music plays, as it does unless told otherwise; 0 — it does not",
     "next": "", "cycle": "", "exhibit": "", "studio": "", "address": "", "list": "", "now": "", "climate": "",
     "save": "the name to remember the present picture by; empty — what it was asked for with",
 }

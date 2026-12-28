@@ -6,8 +6,9 @@
  *   fields АДРЕС                  просьбы — строками на stdin: «имя зерно»; конец stdin — попрощаться и выйти. Новогоднему
  *                                 отсчёту нужны ещё полночь (секунды от 1970 года) и год: «newyear 7 1798750800 2027»,
  *                                 песочным часам — когда кончится таймер и на сколько он: «hourglass 7 1798750800 300»
+ *                                 а танцу — картинка на Lux: «dance 7 /tmp/кот.lux»
  *   fields - ИМЯ ЗЕРНО СЕКУНД     те же кадры в stdout, по 1536 байт: проверки и предпросмотр. Светомузыке звук — на stdin,
- *                                 отсчёту — ещё сколько до полуночи и год: «fields - newyear 7 20 15 2027»
+ *                                 отсчёту — ещё сколько до полуночи и год: «fields - newyear 7 20 15 2027», танцу — файл
  *   fields -                      имена
  *
  * Звук для светомузыки — то, что играет динамик самой колонки: s16le, 16 кГц, моно, пакетами на 127.0.0.1:4049. Шлют его
@@ -1424,6 +1425,140 @@ static void hourglass_step(float t) {
     }
 }
 
+/* ------------------------------------------------------------------ картинка танцует */
+
+/* Рисует картинку движок самой лампы (lux.cpp), а пляшет она здесь: на каждую долю приседает и тянется, качается, раз
+ * влево, раз вправо, и время в ней бежит вместе с песней, а позади, где темно, — столбики. Ритма не слышно — речь,
+ * тишина, — и картинка просто идёт, как шла бы на лампе. */
+int lux_load(const char *source);
+void lux_draw(float time, float delta, float light[H][W][3]);
+
+enum { MEMORY = 8 * FPS, QUICK = 8, SLOW = 25 };        /* доля длится 0,3–1 с; судим по последним восьми секундам */
+static char picture_file[80];
+static float bursts_of[MEMORY], felt[BANDS], groove, period, phase, picture_time, own_tone;
+static float scene[H][W][3];
+static int awake;       /* столько кадров танцору ещё не спать: ритма не слышно — картинку лампа покажет и сама */
+
+/* Повторяются ли всплески через столько кадров: 1 — каждый раз. */
+static float again(int lag, float mean, float whole) {
+    float same = 0;
+    for (int i = lag; i < MEMORY; i++) same += (bursts_of[i] - mean) * (bursts_of[i - lag] - mean);
+    return same / whole * MEMORY / (float)(MEMORY - lag);
+}
+
+/* Слышен ли ритм, какой длины доля и где мы в ней. Ритм — это когда всплески повторяются и через долю, и через две:
+ * середина за минуту у музыки — 0,28–0,81, у речи — 0,13–0,17 (28.12, восемь станций и четыре записи речи). */
+static void feel_rhythm(void) {
+    static float same[2 * SLOW + 2];
+    float burst = 0, mean = 0, whole = 1e-6f, best = 0, liked = 0, most = -1;
+    int beat = 0, ago = 0;
+    for (int b = 0; b < BANDS; b++) {
+        burst += fmaxf(0, bands[b] - felt[b]) * (b < 4 ? 2 : 1);
+        felt[b] = bands[b];
+    }
+    memmove(bursts_of, bursts_of + 1, sizeof bursts_of - sizeof *bursts_of);
+    bursts_of[MEMORY - 1] = burst;
+    bursts_of[MEMORY - 2] += 0.5f * burst;      /* доля в 12,5 кадра видна и на 12-м, и на 13-м */
+    for (int i = 0; i < MEMORY; i++) mean += bursts_of[i] / MEMORY;
+    for (int i = 0; i < MEMORY; i++) whole += (bursts_of[i] - mean) * (bursts_of[i] - mean);
+    for (int lag = QUICK; lag <= 2 * SLOW + 1; lag++) same[lag] = again(lag, mean, whole);
+    for (int lag = QUICK; lag <= SLOW; lag++) {
+        float twice = fmaxf(same[2 * lag], fmaxf(same[2 * lag - 1], same[2 * lag + 1])), score = (same[lag] + twice) / 2;
+        float usual_one = log2f((float)lag / 13);       /* пляшут охотнее всего под две доли в секунду */
+        float like = score * expf(-0.7f * usual_one * usual_one);
+        if (fabsf((float)lag - period) < 1.5f) like *= 1.15f;   /* с доли на полдоли и обратно не прыгаем */
+        best = fmaxf(best, score);
+        if (like > liked) liked = like, beat = lag;
+    }
+    float wanted = quiet > 1 ? 0 : clamp((best - 0.21f) / 0.12f);
+    groove += 0.04f * (wanted - groove);
+    if (!beat) return;
+    float left = same[beat - (beat > QUICK)], right = same[beat + 1], bend = left - 2 * same[beat] + right;
+    float exact = (float)beat + (bend < -1e-6f ? fmaxf(-0.5f, fminf(0.5f, 0.5f * (left - right) / bend)) : 0);
+    period = fabsf(exact - period) < 2 ? period + 0.1f * (exact - period) : exact;
+    for (int back = 0; back < beat; back++) {   /* сколько кадров назад была последняя доля */
+        float sum = 0;
+        for (int k = 0; k < 6; k++) {
+            int at = MEMORY - 1 - back - (int)lroundf((float)k * period);
+            if (at >= 0) sum += bursts_of[at];
+        }
+        if (sum > most) most = sum, ago = back;
+    }
+    float off = (float)ago / period - (phase - floorf(phase));
+    phase += 1 / period + 0.08f * (off - floorf(off + 0.5f));
+}
+
+/* Какого цвета картинка: столбики за ней — другого, чтобы не сливались. */
+static float tone_of(float (*light)[W][3]) {
+    float x = 0, y = 0;
+    for (int i = 0; i < W * H; i++) {
+        const float *cell = light[i / W][i % W];
+        float most = fmaxf(cell[0], fmaxf(cell[1], cell[2])), least = fminf(cell[0], fminf(cell[1], cell[2]));
+        float wide = most - least, hue;
+        if (wide < 0.05f) continue;
+        hue = most == cell[0] ? (cell[1] - cell[2]) / wide : most == cell[1] ? 2 + (cell[2] - cell[0]) / wide
+                                                                            : 4 + (cell[0] - cell[1]) / wide;
+        x += wide * cosf(hue * (float)TURN / 6), y += wide * sinf(hue * (float)TURN / 6);
+    }
+    return atan2f(y, x) / (float)TURN;
+}
+
+static int take_picture(const char *path) {
+    static char source[1 << 16];
+    FILE *file = fopen(path, "rb");
+    size_t size = file ? fread(source, 1, sizeof source - 1, file) : 0;
+    if (file) fclose(file);
+    source[size] = 0;
+    return size > 0 && lux_load(source);
+}
+
+static void dance_start(void) {
+    music_start();
+    memset(bursts_of, 0, sizeof bursts_of);
+    memset(felt, 0, sizeof felt);
+    groove = period = phase = picture_time = 0;
+    awake = 0;
+    lux_draw(0, 0, scene);
+    own_tone = tone_of(scene);
+}
+
+static void dance_step(float t) {
+    static float lit[H][W], near_by[H][W];
+    attend();
+    feel_rhythm();
+    if (groove > 0.35f && t > 4) awake = 15 * FPS;      /* первые секунды лампе не до чужих кадров: ей дали картинку */
+    else awake -= awake > 0;
+    float energy = 0, part = phase - floorf(phase), hit = expf(-4 * part);      /* hit — доля началась только что */
+    for (int b = 0; b < BANDS / 2; b++) energy += bands[b] / (BANDS / 2);
+    float power = groove * (0.55f + 0.45f * clamp(2 * energy));
+    float pace = 1 + power * (1.6f * hit + 0.5f * energy - 0.55f), glow = 1 + power * (0.45f * hit - 0.22f);
+    float tall = 1 + power * (0.26f * sinf((float)PI * part) - 0.11f), sway = 2.3f * power * cosf((float)PI * phase);
+    picture_time += pace / FPS;
+    lux_draw(picture_time, pace / FPS, scene);
+    memset(canvas, 0, sizeof canvas);
+    for (int y = 0; y < H; y++) {
+        float up = (float)(H - 1 - y);
+        int row = H - 1 - (int)lroundf(up / tall), lean = (int)lroundf(sway * up / (H - 1));
+        for (int x = 0; x < W; x++) {
+            const float *cell = row >= 0 ? scene[row][around(x - lean, W)] : (float[]){0, 0, 0};
+            for (int c = 0; c < 3; c++) canvas[y][x][c] = cell[c] * glow;
+            lit[y][x] = clamp(fmaxf(cell[0], fmaxf(cell[1], cell[2])) / 0.12f);
+        }
+    }
+    for (int y = 0; y < H; y++)     /* вплотную к картинке столбиков нет: так видно, где она */
+        for (int x = 0; x < W; x++)
+            near_by[y][x] = fmaxf(fmaxf(lit[y][x], fmaxf(lit[y][around(x - 1, W)], lit[y][around(x + 1, W)])),
+                                  fmaxf(y ? lit[y - 1][x] : 0, y < H - 1 ? lit[y + 1][x] : 0));
+    for (int x = 0; x < W; x++) {
+        float high = bands[band_of(x)] * H;
+        for (int y = 0; y < H; y++) {
+            float up = (float)(H - 1 - y), full = clamp(high - up) * (1 - near_by[y][x]) * groove;
+            const float *color = paint(RAINBOW, own_tone + 0.45f + 0.015f * up);
+            for (int c = 0; c < 3; c++) canvas[y][x][c] += color[c] * full * (0.22f + 0.22f * hit);
+        }
+    }
+}
+
 /* ------------------------------------------------------------------ показ */
 
 static const struct { const char *name; void (*start)(void); void (*step)(float); } fields[] = {
@@ -1439,9 +1574,9 @@ static const struct { const char *name; void (*start)(void); void (*step)(float)
     {"hourglass", hourglass_start, hourglass_step},
     {"spectrum", music_start, spectrum_step},  {"waterfall", music_start, waterfall_step},
     {"scope", music_start, scope_step},        {"bursts", bursts_start, bursts_step},
-    {"liquid", liquid_start, liquid_step},
+    {"liquid", liquid_start, liquid_step},     {"dance", dance_start, dance_step},
 };
-enum { FIELDS = sizeof fields / sizeof *fields, HEARING = 5 };     /* столько последних танцуют под звук */
+enum { FIELDS = sizeof fields / sizeof *fields, HEARING = 6 };     /* столько последних танцуют под звук */
 
 static int shown = -1, melting;
 static long frames;
@@ -1450,6 +1585,7 @@ static float before[H][W][3], owed[H][W][3], calm = 1;
 static int choose(const char *name, unsigned seed) {
     for (int n = 0; n < FIELDS; n++)
         if (!strcmp(fields[n].name, name)) {
+            if (fields[n].step == dance_step && !take_picture(picture_file)) return 0;
             if (shown >= 0) memcpy(before, canvas, sizeof before), melting = FADE;
             shown = n;
             frames = 0;
@@ -1536,10 +1672,10 @@ static int perform(const char *host) {
     freeaddrinfo(found);
     static uint8_t light[FRAME];
     static int16_t sound[2048];
-    char line[80];
+    char line[120];
     size_t length = 0;
     double due = now(), moment = 0;
-    int ear = open_ear();
+    int ear = open_ear(), sent = 0;
     for (;;) {
         double idle = shown < 0 ? 1 : due - now();
         struct pollfd ask[2] = {{.fd = 0, .events = POLLIN}, {.fd = ear, .events = POLLIN}};
@@ -1561,6 +1697,7 @@ static int perform(const char *host) {
             unsigned seed = 1;
             moment = given = 0;
             sscanf(line, "%23s %u %lf %d", name, &seed, &moment, &given);
+            sscanf(line, "%*s %*u %79s", picture_file);
             printf(choose(name, seed) ? "+%s\n" : "?%s\n", name);
             fflush(stdout);
             continue;
@@ -1568,10 +1705,13 @@ static int perform(const char *host) {
         if (shown < 0 || now() < due) continue;
         left = moment - told_by(CLOCK_REALTIME);
         render(light);
-        for (int offset = 0; offset < FRAME; offset += PART) {
+        int asleep = fields[shown].step == dance_step && !awake;
+        if (asleep && sent) send_part(link, NULL, 0, 0, 1);
+        for (int offset = 0; offset < FRAME && !asleep; offset += PART) {
             int size = FRAME - offset < PART ? FRAME - offset : PART;
             send_part(link, light + offset, offset, size, offset + size == FRAME);
         }
+        sent = !asleep;
         due = fmax(due + 1.0 / FPS, now() - 0.2);       /* отстали — не догоняем рывком */
     }
     send_part(link, NULL, 0, 0, 1);
@@ -1593,7 +1733,8 @@ int main(int count, char **words) {
         for (int n = 0; n < FIELDS; n++) puts(fields[n].name);
         return 0;
     }
-    if ((count != 5 && count != 7) || !choose(words[2], (unsigned)atoi(words[3]))) return 2;
+    if (count == 6) snprintf(picture_file, sizeof picture_file, "%s", words[5]);
+    if (count < 5 || count > 7 || !choose(words[2], (unsigned)atoi(words[3]))) return 2;
     double ahead_of = count == 7 ? atof(words[5]) : 0;
     if (count == 7) given = atoi(words[6]);
 #ifdef FIELDS_ONLY_FILES

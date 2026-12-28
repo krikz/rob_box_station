@@ -2,6 +2,7 @@
 ``tools/fields/build.sh``."""
 import math
 import os
+import random
 import select
 import socket
 import subprocess
@@ -56,7 +57,7 @@ def _apart(one: bytes, other: bytes) -> float:
 
 def test_program_knows_the_same_names():
     told = subprocess.run([PROGRAM, "-"], capture_output=True, check=True, text=True, timeout=10).stdout.split()
-    assert sorted(told) == sorted(NAMES)
+    assert sorted(told) == sorted([*NAMES, sf.DANCE])
     assert subprocess.run([PROGRAM, "-", "nobody", "1", "1"], capture_output=True, timeout=10).returncode == 2
 
 
@@ -86,6 +87,111 @@ def test_lamp_dances_to_a_loud_song_and_to_a_soft_one(name, loud):
     assert sum(steps) / len(steps) > 1.0, "под музыку почти не движется"
     assert 0.004 < sum(after) / len(after) < 0.12, "в тишине — темно или слишком ярко"
     assert all(max(_lit(frame, half) for frame in dance) >= 12 for half in (0, 1))
+
+
+#: Столбик на полу, по одному с каждой стороны. Сам он не движется — всё движение от музыки.
+POST = '''effect "Столбик"
+
+clock {
+  enabled = 0
+}
+
+sprite post {
+  bitmap """
+  ###
+  ###
+  ###
+  ###
+  ###
+  ###
+  ###
+  ###
+  ###
+  ###
+  """
+}
+
+layer one {
+  use post
+  color rgb(255, 120, 0)
+  x = 6
+  y = 6
+}
+
+layer two {
+  use post
+  color rgb(255, 120, 0)
+  x = 22
+  y = 6
+}
+'''
+
+
+@pytest.fixture
+def post(tmp_path) -> Path:
+    (tmp_path / "post.lux").write_text(POST, encoding="utf-8")
+    return tmp_path / "post.lux"
+
+
+def _top(frame: bytes) -> float:
+    """Где верх столбика по кругу: середина оранжевого на верхних его строках."""
+    spots = [(max(0, frame[row * ROW + column * 3] - frame[row * ROW + column * 3 + 2]), column)
+             for row in range(5, 9) for column in range(16)]
+    return sum(light * column for light, column in spots) / max(1, sum(light for light, _ in spots))
+
+
+def test_picture_stands_still_without_music_and_dances_to_it(post):
+    """Раз в долю — в другую сторону: через две доли столбик там же, через одну — там, где его не было. Песня
+    кончилась — стоит, как стоял."""
+    frames = _frames("dance", 3, 34, bytes(4 * 2 * HZ) + _song(20, 1.0), about=(post,))
+    calm, dance, after = frames[3 * FPS], frames[14 * FPS:24 * FPS], frames[33 * FPS]
+    assert _apart(calm, frames[2 * FPS]) < 1 and _apart(calm, after) < 1
+    leans = [_top(frame) for frame in dance]
+    beat, half = FPS, round(FPS / 2)  # две доли — секунда
+    assert sum(abs(lean - 7) for lean in leans) / len(leans) > 0.6
+    assert sum(abs(leans[at] - leans[at + beat]) for at in range(100)) < 0.5 * sum(
+        abs(leans[at] - leans[at + half]) for at in range(100))
+    assert max(map(lux.load, frames)) <= lux.LOAD_MAX
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_picture_does_not_dance_to_talk(post, seed):
+    """Слоги громкие, но ритма в них нет: паузы и длина — какие придутся."""
+    luck, sound = random.Random(seed), array("h")
+    while len(sound) < 24 * HZ:
+        sound.extend(luck.randrange(-9000, 9000) for _ in range(int(HZ * luck.uniform(0.06, 0.35))))
+        sound.extend(bytes(int(HZ * luck.uniform(0.04, 0.5))))
+    leans = [_top(frame) for frame in _frames("dance", 3, 24, sound.tobytes(), about=(post,))[8 * FPS:]]
+    assert sum(abs(lean - 7) for lean in leans) / len(leans) < 0.3
+
+
+def test_what_is_not_a_picture_is_refused(tmp_path):
+    (tmp_path / "bad.lux").write_text("effect без программы", encoding="utf-8")
+    for path in (tmp_path / "bad.lux", tmp_path / "none.lux"):
+        assert subprocess.run([PROGRAM, "-", "dance", "1", "1", path], capture_output=True, timeout=10).returncode == 2
+
+
+def test_dancer_sends_nothing_until_it_hears_music(post):
+    lamp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    lamp.bind(("127.0.0.1", 4048))
+    singer, song = socket.socket(socket.AF_INET, socket.SOCK_DGRAM), _song(12, 1.0)
+    artist = subprocess.Popen([PROGRAM, "127.0.0.1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        artist.stdin.write(f"dance 1 {post}\n".encode())
+        artist.stdin.flush()
+        assert artist.stdout.readline() == b"+dance\n"
+        assert not select.select([lamp], [], [], 1.5)[0]
+        for at in range(0, len(song), 640):
+            singer.sendto(song[at:at + 640], ("127.0.0.1", 4049))
+            time.sleep(0.02)
+            if select.select([lamp], [], [], 0)[0]:
+                break
+        assert at > 2 * 2 * HZ and len(lamp.recv(2000)) == 1450
+    finally:
+        artist.stdin.close()
+        artist.wait(3)
+        singer.close()
+        lamp.close()
 
 
 def _halves(frame: bytes) -> tuple:

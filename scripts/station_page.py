@@ -23,7 +23,7 @@ LETTER_S, LETTER_CHARS = 90.0, 500
 GLANCE_S = 5.0
 #: Что странице можно попросить у проигрывателя, лампы, пылесоса и телевизора.
 PLAYER = ("pause", "resume", "next", "previous", "back", "ahead", "again", "sleep")
-LAMP = ("on", "off", "brightness", "effect", "draw", "follow")
+LAMP = ("on", "off", "brightness", "effect", "draw", "follow", "dance")
 VACUUM = {"start": "start", "pause": "stop", "home": "home"}
 TV = ("pause", "play", "next", "previous", "on", "off", "volume", "show", "channel")
 #: «Сказка Золушка» в поле «Включить» — то же, что «включи сказку Золушка» вслух.
