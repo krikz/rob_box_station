@@ -72,6 +72,18 @@ def test_alarm_on_workdays_rings_again_and_again(home):
     assert home.rings(86400) == ["Семь тридцать утра, просыпайся!"]  # вторник: каждый день другими словами
 
 
+def test_new_request_stops_the_bell(home):
+    """«Любая просьба к колонке» — это и другой звонок; строгому будильнику слова не указ."""
+    home.say("разбуди меня через час")
+    home.rings(3600)
+    assert home.alarms.ringing and home.say("поставь будильник на два часа дня").startswith("Будильник поставил")
+    assert not home.alarms.ringing
+    home.say("поставь строгий будильник через час")
+    home.rings(3600)
+    home.say("таймер на минуту")
+    assert home.alarms.ringing
+
+
 def test_reminder_says_what_for(home):
     assert home.say("напомни через час выключить духовку") == "Напомню через час: выключить духовку."
     assert home.say("завтра в девять напомни мне про врача") == "Напомню завтра в девять утра про врача."

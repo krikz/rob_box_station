@@ -149,7 +149,9 @@ class Alarms:
         return asked_now
 
     def do(self, order: Order) -> str:
-        """Выполнить и сказать, что вышло. Пусто — говорить нечего."""
+        """Выполнить и сказать, что вышло. Пусто — говорить нечего. Попросили о другом — звонок услышан."""
+        if order.do not in ("stop", "snooze"):
+            self.heard()
         self.told = getattr(self, f"_{order.do}")(order)
         self.log(f"⏰ {order.do}: {quoted(self.told)}")
         return self.told

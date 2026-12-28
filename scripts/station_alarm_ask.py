@@ -271,21 +271,35 @@ def asked(text: str, now: datetime, song: Callable[[str], str] = lambda named: "
 # ------------------------------------------------------------------ пока звонит
 
 _ENOUGH = (r"стоп|хватит|выключи\w*|выключай\w*|отключи\w*|тихо|тише|замолчи|замолкни|молчи|заткнись|перестань|прекрати"
-           r"|достаточно|отбой|отмена|отмени|убери|сбрось|останови\w*|отстань")
+           r"|достаточно|отбой|отмена|отмени|убери|сбрось|останови\w*|отстань|не буди")
 _HEARD = ("все|ладно|понял|поняла|понятно|спасибо|слышу|встаю|встал|встала|проснулся|проснулась|ок|окей|хорошо|готово"
           "|сделал|сделала|принято|иду|бегу")
-_LATER = "еще|отложи|отложить|позже|попозже|потом|поспать|посплю|чуть|чуток|чуточку|немного|немножко|через|не"
+_LATER = "еще|отложи|отложить|позже|попозже|потом|поспать|посплю|чуть|чуток|чуточку|немного|немножко|через|не|рано"
+_PUT_OFF = "еще|отложи|отложить|позже|попозже|потом|поспать|посплю|рано"
+#: Так просят только того, кто звонит: в чужом разговоре и по телевизору такого не скажут.
+_PLEAD = "дай|поспать|посплю|отложи|отложить|разбуди|разбудишь|буди|подними"
 #: На столько откладываем, если не сказали, на сколько.
 SNOOZE = 10 * MINUTE
 
 
 def hushed(text: str, now: datetime) -> Optional[Order]:
-    """Ответ звонку: «стоп», «спасибо, встаю», «ещё пять минут». Имени колонки в нём можно не говорить."""
+    """Ответ звонку: «стоп», «спасибо, встаю», «ещё пять минут». Имени колонки в нём можно не говорить.
+
+    А скажут — облако спросонья запишет на его месте другое слово: 28.12 «Тебе дай поспать ещё полчаса» осталось без
+    ответа, и будильник пришлось останавливать кнопкой. Просьбу отложить слушаем и без первого слова."""
     phrase = Phrase(text)
-    about, count = f"{_NOUN}|{_FILL}|{_REMIND}|звон\\w+|я|уже|дай|тебя|ага|угу", len(phrase.words)
-    span = next(spans(phrase.line), None)
+    order = _reply(phrase, now)
+    if order or len(phrase.words) < 3 or not _has(phrase.line, _PLEAD):
+        return order
+    order = _reply(Phrase(text, phrase.words[1:]), now)
+    return order if order and order.do == "snooze" else None
+
+
+def _reply(phrase: Phrase, now: datetime) -> Optional[Order]:
+    about = rf"{_NOUN}|{_FILL}|{_REMIND}|{_WAKE}|звон\w+|я|уже|дай|тебя|ага|угу|можно"
+    count, span = len(phrase.words), next(spans(phrase.line), None)
     rest = phrase.cut(span.start, span.end).line if span else phrase.line
-    if _only(rest, _LATER, about, "на") and (span or _has(rest, "еще|отложи|отложить|позже|попозже|потом|поспать")):
+    if _only(rest, _LATER, about, "на") and (span or _has(rest, _PUT_OFF)):
         after = span.seconds if span else SNOOZE
         return Order("snooze", Moment(now + timedelta(seconds=after), after=after))
     if _has(phrase.line, _ENOUGH) and count < 7 or _has(phrase.line, _HEARD) and _only(phrase.line, _HEARD, about):
