@@ -9,10 +9,13 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
+import http.client
 import json
 import os
 import re
+import secrets
 import socket
 import threading
 import time
@@ -88,7 +91,7 @@ _LETTERS = str.maketrans({one: other for one, other in zip("абвгдезийк
 #: После этого телевизор зазвучит.
 LOUD = ("show", "channel", "open", "play", "next", "previous", "on", "loud")
 #: Поиску видео это не мешает: просят громче, пока он идёт, — а не другого. Остальное его отменяет.
-_BESIDE = ("on", "louder", "quieter", "volume", "mute", "loud", "status")
+_BESIDE = ("on", "louder", "quieter", "volume", "mute", "loud", "status", "note")
 #: А после этого «другое» — уже не о найденном.
 _ANEW = ("show", "open", "home", "close", "off")
 _FRONT = "dumpsys window | grep mCurrentFocus"
@@ -104,6 +107,24 @@ DARK = "Только экран погашен — включи телевизо
 _DARK_ON = "Приставка работает, а экран погашен — включи телевизор пультом."
 #: После этих просьб смотрят на экран — погашен он, сказать, а не отвечать в тёмную комнату. Поиск говорит сам.
 _SHOWN = ("channel", "open", "play", "on")
+#: Надписи поверх экрана — приложение TvOverlay на приставке (поставлено 29.12 с «ок» Шифу): карточка в углу ложится
+#: поверх того, что идёт, — без паузы и без смены приложения. Слушает HTTP в домашней сети. Его служба после перезапуска
+#: приставки может не встать — поднимаем её сами и сразу гасим её часы и затемнение, иначе они висели бы на экране.
+#: Проверено на живой приставке 29.12: надпись и картинка поверх SmartTube на паузе, плеер не тронут, карточка ушла
+#: сама. Заголовок жирный, в две строки, длиннее — с многоточием; текст под ним переносится.
+OVERLAY_APP = "com.tabdeveloper.tvoverlay"
+OVERLAY_PORT = 5001
+_OVERLAY_START = f"am start-foreground-service -n {OVERLAY_APP}/.OverlayService"
+#: Рисовать поверх других приложений ему разрешают отдельно (``appops set … allow``): без этого надписи не видно.
+_OVERLAY_ALLOWED = f"appops get {OVERLAY_APP} SYSTEM_ALERT_WINDOW"
+_OVERLAY_QUIET = {"clockOverlayVisibility": 0, "overlayVisibility": 0}
+OVERLAY_SOURCE = "Игорёк"
+#: Сколько ждать, пока поднятая служба начнёт слушать (на приставке — секунда), и ответа на запрос; сколько карточка
+#: висит обычно и самое большее.
+OVERLAY_UP_S, OVERLAY_CALL_S, OVERLAY_S, OVERLAY_MOST_S = 5.0, 5.0, 15, 60
+#: Карточка — в пятую часть ширины экрана: в заголовок входит около 60 букв, текст длиннее 500 режем. Картинку
+#: приложение берёт в теле запроса, base64.
+OVERLAY_TITLE_CHARS, OVERLAY_CHARS, OVERLAY_PICTURE_MOST = 60, 500, 256 * 1024
 #: Кто отвечает: модель, серийный номер, версия Android.
 _WHO = "getprop ro.product.model; getprop ro.serialno; getprop ro.build.version.sdk"
 _TITLES = ", ".join(channel.title for channel in CHANNELS)
@@ -136,11 +157,12 @@ class Tv:
 
     def __init__(self, base: Path, log: Callable[[str], None], own_ip: Callable[[], str] = lambda: "", *, adb=Adb,
                  port: int = PORT, waits=WAITS, clock=time.monotonic, pause=time.sleep,
-                 tube=station_youtube.search) -> None:
+                 tube=station_youtube.search, overlay_port: int = OVERLAY_PORT) -> None:
         self.log = log
         #: Сказать человеку то, что выяснилось уже после ответа. Динамик подставляет свою очередь.
         self.tell: Callable[[str], object] = log
         self._own_ip, self._adb, self._port, self._waits = own_ip, adb, port, waits
+        self._overlay_port = overlay_port  # приложение надписей на приставке
         self._clock, self._rest, self._tube = clock, pause, tube
         #: Что ещё нашлось на YouTube — на «другое» сразу после поиска — и что включили по ссылке: сам плеер, как
         #: оно зовётся, не говорит.
@@ -470,6 +492,70 @@ class Tv:
                 self._looking = False
                 self._eye.notify_all()
 
+    # ---------------------------------------------------------------- надписи поверх экрана
+
+    def overlay(self, title: str, message: str = "", seconds: int = OVERLAY_S, picture: bytes = b"") -> str:
+        """Карточка в углу экрана на ``seconds`` секунд поверх того, что идёт: без паузы и без смены приложения;
+        ``picture`` — PNG или JPEG под текстом. Итог — для квитанций DuckSidian (``target: tv``): ``shown`` — экран
+        горит, приставка не спит, приложение надпись приняло; ``dark`` — показать некому: приставка спит или не
+        отвечает, экран погашен пультом (будить не будем: надпись — не повод включать телевизор); ``missing`` — нет
+        приставки, приложения TvOverlay или его права рисовать поверх; ``failed`` — не вышло. Что написано, в журнал не
+        попадает: это бывает личным. Ждёт приставку — звать не из цикла событий."""
+        title, message = title.strip(), _cut(message.strip(), OVERLAY_CHARS)
+        seconds = max(1, min(OVERLAY_MOST_S, int(seconds)))
+        if not (title or message or picture) or len(picture) > OVERLAY_PICTURE_MOST:
+            said = "failed"
+        elif not self.known():
+            said = "missing"
+        else:
+            try:
+                said = self._overlaid(title, message, seconds, picture)
+            except AdbError as exc:
+                said = "dark" if exc.kind == "offline" else "failed"
+            except OSError:
+                said = "failed"
+        self.log(f"📺 надпись на {seconds} с: {said}")
+        return said
+
+    def _overlaid(self, title: str, message: str, seconds: int, picture: bytes) -> str:
+        with self._box() as box:
+            if not self._awake(box) or _dark(box):
+                return "dark"
+            host = self._book["host"]
+            lacking = "" if _answers(host, self._overlay_port) else self._raised(box, host)
+        if lacking:
+            return lacking
+        card = {"id": f"igorek-{secrets.token_hex(4)}", "title": title, "message": message, "source": OVERLAY_SOURCE,
+                "corner": "top_end", "duration": seconds}
+        if picture:
+            card["image"] = base64.b64encode(picture).decode("ascii")
+        return "shown" if _overlay_call(host, self._overlay_port, "/notify", card).get("success") is True else "failed"
+
+    def _raised(self, box: Adb, host: str) -> str:
+        """Служба надписей не слушает — поднять её и погасить её часы. Пусто — слушает; ``missing`` — нечего поднимать
+        или ей не дали рисовать поверх; ``failed`` — не поднялась."""
+        if OVERLAY_APP not in _packages(box) or not re.search(r"(?:SYSTEM_ALERT_WINDOW|Default mode): allow",
+                                                               box.shell(_OVERLAY_ALLOWED)):
+            return "missing"
+        if "Error" in box.shell(_OVERLAY_START) or not self._waited(
+                OVERLAY_UP_S, lambda: True, lambda: _answers(host, self._overlay_port)):
+            self.log("📺 надписи: служба не поднялась")
+            return "failed"
+        _overlay_call(host, self._overlay_port, "/set/overlay", _OVERLAY_QUIET)
+        self.log("📺 надписи: служба поднята")
+        return ""
+
+    def _note(self, what: str) -> str:
+        """«Напиши на телевизоре, что ужин готов». Короткое — жирным заголовком, длинное — текстом под ним."""
+        what = what.strip()
+        if not what:
+            return "Что написать на телевизоре?"
+        short = len(what) <= OVERLAY_TITLE_CHARS
+        return {"shown": "Написал на телевизоре.",
+                "dark": "Не написал: телевизор не горит. Включи его и попроси снова.",
+                "missing": "Писать на телевизоре мне нечем: на приставке нет приложения TvOverlay.",
+                }.get(self.overlay(what if short else "", "" if short else what), "Написать на телевизоре не вышло.")
+
     # ---------------------------------------------------------------- пульт: слова → ответ
 
     def _on(self, _what: str) -> str:
@@ -791,6 +877,25 @@ class Tv:
         return None
 
 
+def _overlay_call(host: str, port: int, path: str, body: dict) -> dict:
+    """Запрос приложению надписей: одно соединение в домашней сети, мимо прокси. Не ответило или ответило не объектом
+    JSON — пусто."""
+    link = http.client.HTTPConnection(host, port, timeout=OVERLAY_CALL_S)
+    try:
+        link.request("POST", path, json.dumps(body, ensure_ascii=False).encode("utf-8"),
+                     {"Content-Type": "application/json", "Connection": "close"})
+        told = json.loads(link.getresponse().read(65536) or b"{}")
+    except (OSError, ValueError, http.client.HTTPException):
+        return {}
+    finally:
+        link.close()
+    return told if isinstance(told, dict) else {}
+
+
+def _cut(text: str, most: int) -> str:
+    return text if len(text) <= most else f"{text[:most - 1].rstrip()}…"
+
+
 def _answers(host: str, port: int) -> bool:
     """Слушает ли там кто-нибудь: вход по ключу стоит трети секунды работы процессора, а это — ничего."""
     try:
@@ -889,7 +994,7 @@ def app_of(name: str, packages: set) -> str:
 
 TV_TOOL = "tv"
 _DEEDS = ("show", "channel", "open", "close", "pause", "play", "next", "previous", "wind", "louder", "quieter",
-          "volume", "mute", "loud", "on", "off", "home", "back", "status")
+          "volume", "mute", "loud", "on", "off", "home", "back", "status", "note")
 TV_FACTS = f"- The TV at this home is yours to control: the `{TV_TOOL}` tool; never say you cannot.\n"
 
 
@@ -908,12 +1013,16 @@ def tool_row() -> tuple:
         "turn to the one beside it. `open` opens an app named in `what`, `close` closes it, with its small window too. "
         "`wind` takes seconds in `what`: «+300» — forward, «-60» — back, «0» — from the beginning. "
         "`volume` takes percent in `what`. `loud` brings the sound back after `mute`. `on` wakes the box, `off` puts "
-        "it to sleep. The speaker's own music, radio and stories are not the TV: use this only when the TV is meant.")
+        "it to sleep. `note` writes the words in `what` in a corner of the screen for 15 seconds over whatever is on, "
+        "without pausing it: when asked to write words, a message or a reminder on the TV («напиши на телевизоре, что "
+        "ужин готов» → «Ужин готов!»), never to find a video. The speaker's own music, radio and stories are not the "
+        "TV: use this only when the TV is meant.")
     return TV_TOOL, text, {"type": "object", "required": ["do"], "properties": {
         "do": {"type": "string", "enum": list(_DEEDS)},
         "what": {"type": "string", "description": "For `show` — what to search for, for `channel` — the channel, for "
                  "`open` and `close` — the app, for `volume` — percent, for `wind` — seconds, for `next` and "
-                 f"`previous` — «{CHANNEL}» if a TV channel is meant. Otherwise omit."}},
+                 f"`previous` — «{CHANNEL}» if a TV channel is meant, for `note` — the words to write. Otherwise "
+                 "omit."}},
     }, "action.local", "say"
 
 

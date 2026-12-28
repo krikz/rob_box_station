@@ -206,6 +206,14 @@ def test_the_rest_is_for_the_model_or_for_others(phrase):
     assert asked(phrase) is None
 
 
+@pytest.mark.parametrize("phrase", [
+    "покажи на телевизоре надпись ужин готов", "покажи на экране телевизора сообщение пора спать",
+    "напиши на телевизоре, что ужин готов", "выведи на телевизор напоминание выпить таблетку"])
+def test_words_to_write_are_for_the_model(phrase):
+    """29.12: на телевизоре можно писать (тул модели, ``note``) — искать такие слова на YouTube незачем."""
+    assert asked(phrase) is None
+
+
 @pytest.mark.parametrize("phrase, do", [
     ("пауза", "pause"), ("поставь фильм на паузу", "pause"), ("громче", "louder"), ("ещё потише", "quieter"),
     ("продолжай", "play"), ("дальше", "next"), ("выключи его", "off"), ("домой", "home")])
