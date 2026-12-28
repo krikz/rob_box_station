@@ -147,6 +147,22 @@ def test_people_want_to_draw_by_hand(phrase, near):
     assert asked(phrase, near) == Order("studio", guess=True)
 
 
+@pytest.mark.parametrize("near", [False, True])
+@pytest.mark.parametrize("phrase", [
+    "какой адрес у лампы", "какой адрес у лампы по сети", "Адрес у лампы", "скажи айпи лампы", "какой у лампы IP?",
+    "дай ссылку на лампу", "подскажи адрес лампы в сети", "какой адрес у страницы лампы"])
+def test_the_address_of_the_lamp(phrase, near):
+    """28.12 спросили трижды подряд и услышали, что на лампе светомузыка."""
+    assert asked(phrase, near) == Order("address")
+
+
+@pytest.mark.parametrize("phrase", ["какой у тебя адрес", "какой адрес у пылесоса", "какой адрес", "дай лампу",
+                                    "напомни про лампу", "адрес магазина с лампами рядом"])
+def test_other_addresses_are_not_of_the_lamp(phrase):
+    order = asked(phrase, near=True)
+    assert order is None or order.do != "address"
+
+
 @pytest.mark.parametrize("phrase", [
     "Покажи наши рисунки", "покажи мои рисунки на лампе", "покажи на лампе детские рисунки", "включи рисунки детей",
     "Покажи, что мы нарисовали", "покажи на лампе, что дети нарисовали", "показывай наши рисунки по очереди",

@@ -52,7 +52,7 @@ _PICTURES, _ITSELF = ("draw", "effect", "next"), ("on", "off")
 _CHOSEN = (*_PICTURES, "color", "text", "put", "exhibit", "cycle")
 _STAYS = "Сам картинки больше не меняю."
 #: На это лампа отвечает словами, а таймер сна у неё свой: в назначенный час исполнять тут нечего.
-_TOLD = ("now", "list", "climate", "studio", "sleep")
+_TOLD = ("now", "list", "climate", "studio", "address", "sleep")
 
 #: Как ещё называют эффекты, которые лежат в самой лампе.
 _ALSO = {"noise-fire": ("камин", "костёр", "пламя"), "fire-particles": ("искры", "светлячки"), "rain": ("ливень",),
@@ -762,6 +762,12 @@ class Light:
         """«Хочу порисовать на лампе»: где это делают."""
         return random.choice(_STUDIO) if _has_studio(seen) else "Чтобы рисовать руками, лампе нужна новая прошивка."
 
+    def _address(self, lamp: Lamp, seen: dict, _what: str) -> str:
+        """«Какой адрес у лампы?» — его набирают на телефоне, поэтому числами: имя ``mylamp.local`` знает не каждый."""
+        numbers = ", ".join(lamp.base_url.rpartition("/")[2].partition(":")[0].split("."))
+        page = " А проще — с моей страницы: под лампой там кнопка «Рисовать самим»." if _has_studio(seen) else ""
+        return f"Адрес лампы — четыре числа через точку: {numbers}.{page}"
+
     def _exhibit(self, lamp: Lamp, seen: dict, _what: str) -> str:
         """«Покажи наши рисунки»: всё, что нарисовали руками, по очереди."""
         self._learn(lamp)
@@ -1004,7 +1010,7 @@ _DEEDS = {
     "follow": "in how many minutes to think up and draw a new picture by itself, again and again, after what is "
               "playing or talked about right now («обновляй лампу раз в десять минут», «рисуй под радио»); 0 — stop "
               "that; empty — every 5",
-    "next": "", "cycle": "", "exhibit": "", "studio": "", "list": "", "now": "", "climate": "",
+    "next": "", "cycle": "", "exhibit": "", "studio": "", "address": "", "list": "", "now": "", "climate": "",
     "save": "the name to remember the present picture by; empty — what it was asked for with",
 }
 #: Чего нет в описании тула: как лампе попасть в домашнюю сеть. Имя и пароль её собственной сети — из её README.
@@ -1027,9 +1033,9 @@ def tool_row(light: Light) -> tuple:
         "or pattern; «Песочные часы» shows how much is left of the timer set with `alarm`. "
         "`next` — the next ready picture, `cycle` — all of them in turn, `exhibit` — in turn those that "
         "people of this home drew by hand on the lamp's own page («покажи, что дети нарисовали»), `studio` — tell how "
-        "to draw by hand there («хочу порисовать»), `list` — which there are, `now` — "
-        "what is on the lamp, `save` — remember the present picture, to show it by its name later, `climate` — "
-        "temperature and humidity in the room by its sensor.")
+        "to draw by hand there («хочу порисовать»), `address` — its address in the home network, to open its page "
+        "from a phone, `list` — which there are, `now` — what is on the lamp, `save` — remember the present "
+        "picture, to show it by its name later, `climate` — temperature and humidity in the room by its sensor.")
     what = "; ".join(f"`{do}` — {meaning}" for do, meaning in _DEEDS.items() if meaning)
     return LAMP_TOOL, text, {"type": "object", "required": ["do"], "properties": {
         "do": {"type": "string", "enum": list(_DEEDS)},
