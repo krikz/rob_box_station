@@ -1057,14 +1057,13 @@ def device_facts(offered=()) -> str:
     page = f"http://{net['ip']}:{port}/" if net["ip"] else "нет (нет сети)"
     if REPORT_TOOL in offered:
         report = ("- Complaints and bug reports for your developers: you CAN file them yourself with the "
-                  "`report_issue` tool (a GitHub issue with your log). Use it when the person asks to complain, "
-                  "report a bug or pass something to the developers — never say you cannot. Never use it on your "
-                  "own initiative.\n")
+                  "`report_issue` tool (a public GitHub issue with your log). Use it when the person asks to complain "
+                  "or report a bug — never say you cannot. Never use it on your own initiative.\n")
     else:
-        report = ("- Complaints and bug reports for your developers: your code (not you) files a GitHub issue with "
-                  "your log when the person says «Игорёк, пожалуйся, что …», «Игорёк, заведи баг, …» or «Игорёк, "
-                  "передай разработчикам, что …». You have no tool for it: if asked, tell the person these exact "
-                  "words, and never say that you filed, saved or passed a complaint yourself.\n")
+        report = ("- Complaints and bug reports for your developers: your code (not you) files a public GitHub issue "
+                  "with your log when the person says «Игорёк, пожалуйся, что …» or «Игорёк, заведи баг, …». You have "
+                  "no tool for it: if asked, tell the person these exact words, and never say that you filed, saved or "
+                  "passed a complaint yourself.\n")
     if PHONE_TOOL in offered:
         phone = ("- Phone calls go through the person's phone by Bluetooth: use the `phone_call` tool (dial / answer "
                  "/ hangup). Never say «звоню» or «набираю» without calling it — 09.11 you said «Звоню Киру» and "
@@ -1273,14 +1272,14 @@ def install_station_tools(stand) -> None:
 REPORT_TOOL = "report_issue"
 REPORT_TOOL_DESCRIPTION = (
     "File a complaint or bug report about this speaker as a GitHub issue for its developers; the speaker's version, "
-    "settings and recent log are attached automatically. Call it ONLY when the person explicitly asks to complain, "
-    "report a bug or pass something to the developers («пожалуйся», «заведи баг», «передай разработчикам»). "
+    "settings and recent log are attached automatically. Call it ONLY when the person explicitly asks to complain "
+    "or report a bug («пожалуйся», «заведи баг»): anybody can read it, so never what people here tell each other. "
     "After the result, say its `say` field (or tell the issue number) in your own words, briefly.")
 #: С этих слов начинают просьбу пожаловаться: без них тула у модели нет. 27.12 она собралась пожаловаться сама — на свой
 #: же прошлый ответ, когда её спросили о калориях, — а жалоба с журналом уходит в открытый GitHub.
 REPORT_WORDS = tuple(
-    "пожалуйся пожалуйтесь пожалова пожалуюсь жалоб жалу баг ошибк поломк слома разработ создател сообщи передай "
-    "передать гитхаб github ишью issue тикет почин исправ".split())
+    "пожалуйся пожалуйтесь пожалова пожалуюсь жалоб жалу баг ошибк поломк слома разработ создател "
+    "гитхаб github ишью issue тикет почин исправ".split())
 REPORT_TOOL_PARAMETERS = {
     "type": "object",
     "properties": {
@@ -2716,8 +2715,8 @@ class LiveOut:
             song = isinstance(key, station_song.Render)
             if self._mic and self._mic.over:
                 # «Игорёк на связи», «скажи „стоп“» говорит она сама
-                self._mic.over.deaf = (without_wake(line) is not None or station_hearing.names_a_word(line)
-                                       or line == self._deaf_to)
+                own_name = without_wake(line) is not None or station_name.learnt(line.split())  # и «Игорьян»
+                self._mic.over.deaf = own_name or station_hearing.names_a_word(line) or line == self._deaf_to
             self._show("think" if song else "speak")  # песня до первого звука ещё считается
             started: list = []
 

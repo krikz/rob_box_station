@@ -1344,6 +1344,38 @@ TALE = ("Жил на краю деревни мальчик Ваня. Кажду
         "пальцем. Ваня спрашивал у соседей, кто это ходит.")
 
 
+@pytest.mark.parametrize("line, deaf", [
+    ("Игорёк на связи.", True), ("Игорьян, уточню: передать мне некому.", True), ("Полдень.", False)])
+def test_its_own_name_in_its_own_words_is_not_a_call(monkeypatch, line, deaf):
+    """28.12 колонка обратилась к человеку «Игорьян», услышала в этом себя, замолчала и начала фразу сначала."""
+    heard: list = []
+
+    class _Voice:
+        proc, hushed, cut = None, False, False
+
+        async def say(self, said, mic, on_sound, voice):
+            heard.append(mic.over.deaf)
+            return 0.5
+
+        def stop(self) -> None:
+            pass
+
+    monkeypatch.setattr(sh, "log", lambda text: None)
+    stand = types.SimpleNamespace(ports=types.SimpleNamespace(stage=lambda *_: None),
+                                  speech=types.SimpleNamespace(say=lambda *_: None))
+
+    async def tell() -> None:
+        live = sh.LiveOut(stand, _Voice(), types.SimpleNamespace(over=types.SimpleNamespace(deaf=False)))
+        monkeypatch.setattr(live.offline, "key_for", lambda _line: "")
+        monkeypatch.setattr(live.offline, "pcm", lambda key: None)
+        live._queue.put_nowait((line, None, ""))
+        await live.drain()
+        live.close()
+
+    asyncio.run(tell())
+    assert heard == [deaf]
+
+
 @pytest.mark.parametrize("mistaken", [True, False])
 def test_tale_goes_on_from_where_it_was_cut(monkeypatch, mistaken):
     """27.12 колонка дважды услышала в своей страшной сказке своё имя и замолчала. Договаривает с той же фразы — и на
