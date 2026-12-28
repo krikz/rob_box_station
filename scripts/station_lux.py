@@ -237,13 +237,19 @@ _EYES = "ow"
 _WHITE, _LIGHT = (225, 225, 235), 330
 
 
+#: Чьи рисунки не отражают: у флага сменились бы полосы, а «5» перестала бы быть пятёркой.
+UPRIGHT = ("flag_", "digit_")
+
+
 class Drawing(NamedTuple):
     """Рисунок точками: цвета букв A, B, … и ряды. ``.`` — пусто, ``o`` — глаз, ``w`` — белок в нём, ``x`` — прорезь:
-    рот, окно. ``step`` — ряды второго кадра: шаг, взмах крыльев, оборот колёс; бывает он не у всех."""
+    рот, окно. ``step`` — ряды второго кадра: шаг, взмах крыльев, оборот колёс; бывает он не у всех. ``upright`` — не
+    отражать (:data:`UPRIGHT`), куда бы ни смотрел герой."""
 
     colours: list
     rows: list
     step: list = []
+    upright: bool = False
 
     @property
     def alive(self) -> bool:
@@ -270,9 +276,10 @@ class Figure(NamedTuple):
 
 def _figure(line: str) -> Figure:
     slug, names, *drawings = line.rstrip("\n").split("|")
+    upright = slug.startswith(UPRIGHT)
     return Figure(slug, names.split(","), [
         Drawing([tuple(bytes.fromhex(colour)) for colour in colours.split()], *(
-            frame.split("/") for frame in rows.split("~")))
+            frame.split("/") for frame in rows.split("~")), upright=upright)
         for colours, rows in zip(drawings[::2], drawings[1::2])])
 
 

@@ -304,6 +304,25 @@ def test_flag_is_not_mirrored():
     assert "sprite flag " in _played(who="флаг США", look="right")
 
 
+@pytest.mark.parametrize("sheet, digit", [
+    ({"who": "пятёрка", "look": "right"}, "hero"), ({"who": "пятёрка", "does": "dance"}, "hero"),
+    ({"who": "пятёрка", "wears": "crown", "look": "right"}, "hero"), ({"who": "пятёрка", "count": 2}, "hero"),
+    ({"who": "щенок", "look": "right", "does": "jump", "second": "пятёрка"}, "second")])
+def test_a_five_is_a_five_whichever_way_it_looks(sheet, digit):
+    """Лампа отражает тех, кто смотрит вправо, а отражённая пятёрка — уже не пятёрка."""
+    program = _played(**sheet)
+    assert f"sprite {digit} palette" in program and f"sprite {digit}_right" not in program
+    assert ("sprite hero_right" in program) == (digit == "second")  # щенок по-прежнему смотрит вправо
+
+
+def test_digits_are_found_by_what_people_call_them():
+    for said, slug in (("пятёрку", "digit_five"), ("5", "digit_five"), ("цифру семь", "digit_seven"),
+                       ("оценку четыре", "digit_four")):
+        assert lux.figure_called(BOOK, said).slug == slug
+    assert [one.slug for one in lux.figures_in(BOOK, "щенка с пятёркой")] == ["dog", "digit_five"]
+    assert [one.slug for one in lux.figures_in(BOOK, "пять котов")] == ["cat"]  # «пять» здесь — сколько
+
+
 def test_jump_with_a_flip_brings_its_own_ramp():
     program = _played(who="сноубордист", does="flip", look="right", place="beach")
     assert "use ramp" in program and "prop_palm" not in program and "rotation = 2 * pi" in program
