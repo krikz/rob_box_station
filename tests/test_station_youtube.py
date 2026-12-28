@@ -3,6 +3,8 @@
 import io
 import json
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -52,6 +54,35 @@ def test_too_short_ones_are_the_last(net, wish, order):
     """Заставка на полминуты — не мультик, а трейлер — не фильм."""
     net.cards = [_card("a", "Заставка", "0:31"), _card("b", "Серия", "12:27"), _card("c", "Целиком", "1:36:46")]
     assert [video.key for video in search(wish)] == list(order)
+
+
+@pytest.mark.parametrize("wish, order", [
+    ("колобка", "bca"), ("мультик про колобка", "bca"), ("сказку Колобок и Жихарка", "cab"),
+    ("фильм Колобок 2", "abc")])
+def test_what_was_named_goes_first(net, wish, order):
+    """28.12: на «колобка» первым стоял ролик канала с таким именем, а мультик — за ним."""
+    net.cards = [_card("a", "ПРЕДСКАЗАНИЕ СБЫВАЕТСЯ❗", "45:52"), _card("b", "Колобок | русский мультфильм", "41:21"),
+                 _card("c", "Сказка «Колобок и Жихарка» 💥 Super Toons", "41:38")]
+    assert [video.key for video in search(wish)] == list(order)
+
+
+def test_a_stuck_answer_is_not_waited_for(net, monkeypatch):
+    """28.12: одно соединение молчало восемь секунд, а два соседних ответили за 0,2 с."""
+    net.cards, stuck, fetch = [_card("a", "Кот Басик", "12:27")], threading.Event(), net.fetch
+    monkeypatch.setattr(station_youtube, "HEDGE_S", 0.2)
+
+    def slow(*args, **more):
+        if not net.asked:
+            answer = fetch(*args, **more)
+            stuck.wait(20)
+            return answer
+        return fetch(*args, **more)
+
+    monkeypatch.setattr(station_youtube, "fetch", slow)
+    begun = time.monotonic()
+    assert [video.key for video in search("котики")] == ["a"] and time.monotonic() - begun < 10
+    stuck.set()
+    assert len(net.asked) == 2
 
 
 @pytest.mark.parametrize("broken", [b"<html>", b"", b"[1, 2"])
