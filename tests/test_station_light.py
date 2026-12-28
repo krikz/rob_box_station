@@ -13,6 +13,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+import station_fields  # noqa: E402
 import station_light  # noqa: E402
 import station_lux as lux  # noqa: E402
 from station_lamp import DARK  # noqa: E402
@@ -47,10 +48,12 @@ class _Lamp:
         self.lists, self.brightness, self.zone, self.weather, self.broken = [], 32, "UTC0", {}, False
         self.faults = {}  # кусок программы → на что лампа пожалуется
         self.power = None  # выключатель: {"on": …, "offInSeconds": …}; прошивка постарше его не знает
+        self.streaming = False  # картинку рисует кто-то в сети
         self.source, self._past = None, [(0.0, {})]
         self.shows(preset="noise-fire")
 
     def shows(self, source=None, preset=None, playlist=None) -> None:
+        self.streaming = False  # картинку выбрали здесь: чужие кадры ей больше не нужны
         self.source, name = source, dict(self.effects).get(preset)
         self._past.append((self.clock(), {
             "activePresetId": preset, "activePresetName": name, "activePlaylistId": playlist}))
@@ -63,7 +66,8 @@ class _Lamp:
 
     def _status(self) -> dict:
         known = [seen for since, seen in self._past if since <= self.clock() - 1 or since == self._past[1][0]]
-        about = {"hardwareType": "cylinder", "activeEffect": "live", "version": "1.4", **known[-1], **self.weather}
+        about = {"hardwareType": "cylinder", "activeEffect": "live", "version": "1.4", "streaming": self.streaming,
+                 **known[-1], **self.weather}
         return {**about, "power": dict(self.power)} if self.power else about
 
     def _frame(self) -> bytes:
@@ -1244,3 +1248,142 @@ def test_it_knows_what_can_be_put_off(home, deed, whole, can):
     home.say("включи лампу")
     searches = home.searches
     assert home.light.can(deed, whole) is can and home.searches == searches
+
+
+# ------------------------------------------------------------------ живые картинки
+
+
+class _Artist:
+    """Программа ``fields``: рисует, пока открыт её ввод. Лампа её кадры берёт, если на ней не выбрали другую."""
+
+    def __init__(self, home: "_Home", deaf: bool = False) -> None:
+        self.home, self.deaf, self.words, self.asked, self.steps = home, deaf, [], [], []
+        self.working, self.stdin = False, self
+
+    def __call__(self, words, **_pipes):
+        self.words, self.working = words, True
+        return self
+
+    def write(self, line: bytes) -> None:
+        self.asked.append(line.decode().split()[0])
+        self.home.lamp.streaming = not self.deaf
+
+    def flush(self) -> None:
+        pass
+
+    def close(self) -> None:
+        self.steps.append(self.home.lamp.now["activePresetId"])  # что горит, когда она уходит
+        self.home.lamp.streaming = self.working = False
+
+    def poll(self):
+        return None if self.working else 0
+
+    def wait(self, _seconds) -> int:
+        return 0
+
+
+@pytest.fixture
+def living(home, monkeypatch):
+    """Дом, где программа есть, а лампа берёт кадры из сети и умеет выключаться."""
+    monkeypatch.setattr(station_fields.Fields, "ready", lambda _self: True)
+    monkeypatch.setattr(station_fields.os, "access", lambda *_: True)
+    monkeypatch.setattr(station_fields, "threading", SimpleNamespace(Thread=lambda **_: SimpleNamespace(
+        start=lambda: None), Event=threading.Event))
+    home.artist = _Artist(home)
+    home.lamp.power, home.lamp.weather = {"on": True, "offInSeconds": 0}, {"version": "v0.4.0"}
+
+    def restarted(**other) -> Light:
+        light = _Home.restarted(home, **other)
+        light.fields = station_fields.Fields(home.base, home.log.append, start=home.artist, clock=home.clock,
+                                             pause=home.clock.go)
+        return light
+
+    home.start_anew = restarted
+    restarted()
+    home.do("now")  # познакомились: прошивку колонка узнаёт с первой просьбой
+    return home
+
+
+def _look_after(home) -> None:
+    """Один круг присмотра."""
+    rounds = iter([True, False])
+    home.light.watch(lambda: next(rounds))
+
+
+def test_living_picture_is_drawn_by_the_speaker(living):
+    said = "На лампе — Аттрактор Лоренца."
+    assert living.say("покажи на лампе аттрактор Лоренца") == (("effect", "аттрактор Лоренца"), said)
+    assert living.artist.words[-1] == "10.1.1.50" and living.artist.asked == ["lorenz"]
+    assert living.do("now") == "На лампе — Аттрактор Лоренца."
+    assert living.say("включи на лампе фрактал")[1] == "На лампе фракталы: сменяются раз в минуту."
+    assert living.artist.asked == ["lorenz", "mandelbrot"] and living.artist.steps == []  # программа та же
+
+
+def test_other_picture_comes_before_the_artist_leaves(living):
+    """Уйди она раньше, между двумя картинками мелькнула бы та, что под ними."""
+    living.do("effect", "живые кораллы")
+    assert living.do("effect", "дождь") == "На лампе — Дождь." and living.artist.steps == ["rain"]
+    assert not living.lamp.streaming and living.do("now") == "На лампе — Дождь."
+
+
+def test_living_picture_comes_back_after_off_and_after_a_restart(living):
+    living.do("effect", "светлячки")
+    assert living.do("off") in PHRASES["lamp_off"] and not living.lamp.streaming
+    living.clock.go(60)
+    assert living.do("on") in PHRASES["lamp_on"] and living.lamp.power["on"]
+    assert living.artist.asked == ["fireflies"] * 2
+
+    living.lamp.streaming = False  # колонку обновили: программа ушла вместе с ней
+    living.start_anew()
+    _look_after(living)
+    assert living.artist.asked == ["fireflies"] * 3 and living.lamp.streaming
+
+
+def test_picture_chosen_on_the_lamp_sends_the_artist_away(living):
+    living.do("effect", "живые картинки")
+    living.clock.go(100)
+    living.lamp.shows(preset="rain")
+    living.clock.go(100)
+    _look_after(living)
+    assert len(living.artist.steps) == 1 and living.do("now") == "На лампе — Дождь."
+    _look_after(living)
+    assert living.artist.asked == ["mandelbrot"]  # и сама обратно не приходит
+
+
+def test_nobody_draws_for_a_dark_lamp(living):
+    """Таймер погасил лампу без колонки."""
+    living.do("effect", "живые картинки")
+    living.lamp.power["on"] = False
+    _look_after(living)
+    assert living.artist.steps and not living.artist.working
+    living.clock.go(100)
+    living.do("on")
+    assert living.artist.working
+
+
+@pytest.mark.parametrize("phrase, order", [
+    ("включи медитацию", None), ("включи песок", None), ("включи на лампе медитацию", "живые картинки"),
+    ("покажи на лампе дым", "цветной дым"), ("включи аттрактор", "странные аттракторы"),
+    ("нарисуй на лампе фрактал Мандельброта", "множество мандельброта")])
+def test_loose_words_are_about_the_lamp_only_when_it_is_named(living, phrase, order):
+    asked, said = living.say(phrase)
+    assert (asked is None) == (order is None) and (order is None or order in said.lower()), said
+
+
+@pytest.mark.parametrize("version", ["v0.3.0", None])
+def test_old_lamp_is_not_promised_what_it_cannot_show(living, version):
+    living.lamp.weather = {"version": version}
+    living.do("now")
+    assert "Аттрактор Лоренца" not in living.light.names()
+    assert living.say("включи аттрактор Лоренца")[0] is None
+
+
+def test_lamp_that_does_not_take_frames_is_not_a_success(living):
+    living.artist.deaf = True
+    assert living.do("effect", "круги на воде") == "Лампа не послушалась. Попробуй ещё раз."
+    assert not living.artist.working and living.do("now") == "На лампе — Огонь."
+
+
+def test_sunrise_sends_the_artist_away(living):
+    living.do("effect", "туманность")
+    assert living.do("dawn", "600") == "Светает." and not living.artist.working

@@ -1,0 +1,147 @@
+"""Живые картинки лампы: странные аттракторы, фракталы, жидкость, «Жизнь» — всё, что вырастает из прошлого кадра и
+на Lux не записывается.
+
+Считает их программа ``assets/fields/fields`` (исходник — ``tools/fields``): колонке это стоит нескольких процентов
+одного ядра. Кадры она шлёт лампе сама, по домашней сети, а лампа — с прошивки v0.4.0 — показывает. Здесь — как картинки
+зовут и кто рисует сейчас.
+"""
+from __future__ import annotations
+
+import itertools
+import os
+import random
+import re
+import subprocess
+import threading
+import time
+from pathlib import Path
+from typing import Callable, NamedTuple, Optional
+from urllib.parse import urlsplit
+
+PROGRAM = "assets/fields/fields"
+#: С какой прошивки лампа берёт кадры из сети.
+_SINCE = (0, 4)
+#: Столько секунд в подборке горит каждая.
+TURN_S = 60.0
+#: Лампа, на которой выбрали другую картинку, не слушает того, кто рисует, пока он не помолчит столько секунд.
+HUSH_S = 3.0
+
+
+class Field(NamedTuple):
+    """Живая картинка: что рисовать программе (несколько имён — по очереди), как её зовут и как ещё. ``loose`` — слова
+    не только о ней: понимаем их, когда назвали лампу, а «включи медитацию» — просьба к проигрывателю."""
+
+    draws: str
+    name: str
+    also: tuple = ()
+    loose: tuple = ()
+
+    @property
+    def line(self) -> str:
+        """Что сказать, когда загорится."""
+        if " " in self.draws:
+            return f"На лампе {self.name.lower()}: сменяются раз в минуту."
+        return f"На лампе — {self.name}."
+
+
+_ATTRACTORS = "lorenz thomas aizawa rossler halvorsen dadras"
+_ALL = ("mandelbrot coral lorenz spirals smoke julia nebula aizawa flock sand thomas pond life halvorsen fireflies "
+        "rossler dadras")
+FIELDS = (
+    Field(_ALL, "Живые картинки", ("живая картинка", "математические картинки"), (
+        "математика", "что-нибудь живое", "что-нибудь математическое", "что-нибудь завораживающее",
+        "что-нибудь необычное", "медитация", "гипноз")),
+    Field(_ATTRACTORS, "Странные аттракторы", ("странный аттрактор", "аттрактор"), ("хаос", "теория хаоса")),
+    Field("mandelbrot julia", "Фракталы", ("фрактал", "бесконечный фрактал")),
+    Field("lorenz", "Аттрактор Лоренца", ("Лоренц", "бабочка Лоренца", "эффект бабочки")),
+    Field("rossler", "Аттрактор Рёсслера", ("Рёсслер", "аттрактор Рослера")),
+    Field("thomas", "Аттрактор Томаса"),
+    Field("aizawa", "Аттрактор Айзавы", ("Айзава", "аттрактор Айзава")),
+    Field("halvorsen", "Аттрактор Халворсена", ("Халворсен",)),
+    Field("dadras", "Аттрактор Дадраса", ("Дадрас",)),
+    Field("mandelbrot", "Множество Мандельброта", ("Мандельброт", "фрактал Мандельброта")),
+    Field("julia", "Множество Жюлиа", ("Жюлиа", "фрактал Жюлиа", "множество Джулиа", "множество Жулиа")),
+    Field("coral", "Живые кораллы", ("узоры Тьюринга", "реакция с диффузией"), ("кораллы", "лабиринт")),
+    Field("spirals", "Спиральные волны", ("реакция Белоусова Жаботинского",), ("спирали",)),
+    Field("pond", "Круги на воде", ("капли на воде", "дождь на воде"), ("пруд", "лужа")),
+    Field("smoke", "Цветной дым", ("краски в воде", "чернила в воде"), ("дым", "жидкость", "вихри")),
+    Field("life", "Игра Жизнь", ("игра в жизнь",), ("жизнь", "клеточный автомат")),
+    Field("fireflies", "Светлячки", ("рой светлячков",)),
+    Field("flock", "Стая птиц", (), ("стая", "птицы")),
+    Field("sand", "Фигуры Хладни", ("Хладни", "поющий песок"), ("песок",)),
+    Field("nebula", "Туманность", ("космическая туманность",)),
+)
+
+
+def takes_frames(version: object) -> bool:
+    """Покажет ли лампа с такой прошивкой чужие кадры. Пробная сборка без номера — свежая."""
+    found = re.match(r"v?(\d+)\.(\d+)", str(version or ""))
+    return bool(version) and (found is None or (int(found[1]), int(found[2])) >= _SINCE)
+
+
+class Fields:
+    """Кто рисует на лампе. Программа одна: новая картинка сменяет прежнюю плавно, а кончился её ввод — она прощается с
+    лампой, и та возвращается к своей."""
+
+    def __init__(self, base: Path, log: Callable[[str], None], *, start=subprocess.Popen, clock=time.monotonic,
+                 pause=time.sleep) -> None:
+        self._program, self._log, self._start = base / PROGRAM, log, start
+        self._clock, self._pause = clock, pause
+        self._work: Optional[subprocess.Popen] = None
+        self._host, self._quiet_at, self._over = "", -HUSH_S, threading.Event()
+
+    def ready(self) -> bool:
+        """Есть ли чем рисовать: выпуск постарше программы не привёз, а на Windows ей не запуститься."""
+        return os.name != "nt" and self._program.exists()
+
+    @property
+    def on(self) -> bool:
+        return self._work is not None and self._work.poll() is None
+
+    def show(self, url: str, draws: str) -> None:
+        """Рисовать на лампе по этому адресу. Имён несколько — по очереди."""
+        host = urlsplit(url).hostname or ""
+        if not self.on or host != self._host:
+            self.stop()
+            self._pause(max(0.0, HUSH_S - (self._clock() - self._quiet_at)))
+            if not os.access(self._program, os.X_OK):
+                self._program.chmod(0o755)  # обновление кладёт файлы без права запуска
+            self._work = self._start([str(self._program), host], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL)
+            self._host = host
+        self._over.set()
+        self._over = over = threading.Event()
+        names = draws.split()
+        self._draw(names[0])
+        if len(names) > 1:
+            threading.Thread(target=self._take_turns, args=(names, over), daemon=True).start()
+
+    def _draw(self, name: str) -> bool:
+        """Попросить программу. Зерно — случай: и цвета, и узор каждый раз другие."""
+        work = self._work
+        try:
+            work.stdin.write(f"{name} {random.randrange(1, 10 ** 6)}\n".encode())
+            work.stdin.flush()
+        except (AttributeError, OSError, ValueError) as exc:  # остановили или упала сама
+            self._log(f"💡 живая картинка: {type(exc).__name__}: {exc}")
+            return False
+        return True
+
+    def _take_turns(self, names: list, over: threading.Event) -> None:
+        for name in itertools.islice(itertools.cycle(names), 1, None):
+            if over.wait(TURN_S) or not self._draw(name):
+                return
+
+    def stop(self) -> None:
+        """Больше не рисовать."""
+        self._over.set()
+        work, self._work = self._work, None
+        if work is None:
+            return
+        self._quiet_at = self._clock()
+        try:
+            work.stdin.close()  # прощается с лампой и уходит
+            work.wait(2)
+        except (OSError, subprocess.TimeoutExpired):
+            work.kill()
+            work.wait(2)

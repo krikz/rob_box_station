@@ -1,0 +1,52 @@
+# Картинки лампы, которым мало формулы. Программа лежит в комплекте готовой (assets/fields): обновлятор кладёт файлы тега
+# как есть, собрать её на колонке нечем. Здесь проверяется, что лежит ровно то, что собирается из исходника, и что каждая
+# картинка движется, видна с обеих сторон лампы и не перегружает её диоды.
+name: fields
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/fields.yml"
+      - "assets/fields/**"
+      - "scripts/station_fields.py"
+      - "tests/test_fields_program.py"
+      - "tools/fields/**"
+  push:
+    branches: [main]
+    paths:
+      - "assets/fields/**"
+      - "tools/fields/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fields-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fields:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Сборка для колонки и для этой машины
+        run: bash tools/fields/build.sh
+
+      - name: В комплекте — эта же программа
+        run: |
+          sha256sum tools/fields/out/fields.aarch64 assets/fields/fields
+          cmp tools/fields/out/fields.aarch64 assets/fields/fields
+
+      - name: Картинки настоящей программой
+        env:
+          FIELDS_RUN: ${{ github.workspace }}/tools/fields/out/fields.x86_64
+        run: |
+          python -m pip install --quiet "pytest>=8,<10"
+          python -m pytest tests/test_fields_program.py -q -rs
