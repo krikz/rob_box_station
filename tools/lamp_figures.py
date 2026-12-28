@@ -12,6 +12,10 @@ https://unicode.org/Public/emoji/16.0/emoji-test.txt; лицензия обои�
     python tools/lamp_figures.py fluent-emoji-flat serenity/Base/res/emoji cldr/common emoji-test.txt \\
         assets/lamp/figures.txt
 
+Поправили только ``lamp_drawn.txt`` — ничего этого не нужно, свои рисунки встают в готовый набор:
+
+    python tools/lamp_figures.py --own assets/lamp/figures.txt
+
 Строка набора: ``dragon|дракон,огнедышащий|0a8c1e ffd200|..AA../.AoBA.|0a8c1e|...`` — имя для модели, имена для
 человека, цвета A, B, … и ряды точек самого мелкого рисунка (после ``~`` — его второго кадра), потом то же для тех, что
 крупнее. ``.`` — пусто, ``o`` — глаз: он тёмный и умеет закрываться, ``x`` — прорезь: рот, окно. Нужны numpy, Pillow и
@@ -267,6 +271,24 @@ def figures(pack: Path, emoji: Path, cldr: Path, emoji_test: Path) -> list:
     return lines
 
 
+def redrawn(lines: list) -> list:
+    """Тот же набор, а нарисованное от руки — заново. Эмодзи узнаём по первому имени: оно в :data:`NAMES`."""
+    ours, places = own_figures(OWN), {line.split("|", 2)[1].split(",")[0]: place for place, line in enumerate(lines)}
+    whole, lost = list(lines), []
+    for figure in ours:
+        for mark in [] if figure.names else figure.marks:
+            place = places.get(NAMES.get(mark.replace("\ufe0f", ""), "").split(", ")[0])
+            if place is None:
+                lost.append(mark)
+                continue
+            slug, names = whole[place].split("|", 2)[:2]
+            whole[place] = line_of(slug, names.split(","), figure.dots)
+    if lost:
+        print(f"имени нет в NAMES, рисунок прежний: {' '.join(lost)}")
+    named = {figure.marks[0]: line_of(figure.marks[0], figure.names, figure.dots) for figure in ours if figure.names}
+    return [*named.values(), *(line for line in whole if line.partition("|")[0] not in named)]
+
+
 def line_of(slug: str, names: list, made: list) -> str:
     """Строка набора."""
     parts = [slug, ",".join(names)]
@@ -280,10 +302,15 @@ def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--own", type=Path, metavar="figures.txt", help="заново только нарисованное от руки")
     for name in ("pack", "emoji", "cldr", "emoji_test", "out"):
-        ap.add_argument(name, type=Path)
+        ap.add_argument(name, type=Path, nargs="?")
     args = ap.parse_args()
-    lines = figures(args.pack, args.emoji, args.cldr, args.emoji_test)
+    if not (args.own or args.out):
+        ap.error("нужны все пять путей или --own")
+    args.out = args.own or args.out
+    lines = redrawn(args.out.read_text(encoding="utf-8").splitlines()) if args.own else figures(
+        args.pack, args.emoji, args.cldr, args.emoji_test)
     slugs = Counter(line.partition("|")[0] for line in lines)
     if len(slugs) != len(lines):
         raise SystemExit(f"одинаковые имена: {[slug for slug, times in slugs.items() if times > 1]}")

@@ -243,6 +243,54 @@ def test_as_many_as_asked(count):
     assert int(hero[1]) == count and float(hero[2]) * count == pytest.approx(stage.ROUND, abs=0.1)
 
 
+def _depths(program: str) -> dict:
+    """Кто выше: рисунок → z его слоя."""
+    return {name: float(layers[0]["z"]) for name in re.findall(r"^\s*use (\w+)$", program, re.M)
+            if (layers := _layers_of(program, name)) and "z" in layers[0]}
+
+
+def test_round_dance_goes_round_the_tree():
+    """28.12: «хоровод вокруг ёлки» — три девочки стояли на ёлке."""
+    program = _played(who="девочка", does="circle", place="snow", look="right")
+    girl, boy = (_layers_of(program, name)[0] for name in ("hero_right", "hero1_right"))
+    assert girl["x"] == "k * 16 + 0 + t * 2.2" and boy["x"] == "k * 16 + 8 + t * 2.2"  # по кругу и через одного
+    assert "k = 0; k < 32; k = k + 16" in program and program == _played(
+        who="мальчик", does="circle", second="новогодняя ёлка", place="snow", look="right")
+    tree = _boxes(program)["second"]
+    assert tree[1] < float(girl["y"].split()[0]) - 3 and _depths(program)["second"] < 0  # видна поверх голов
+    assert tree[0] + tree[2] / 2 == stage.WIDE / 2
+
+
+def test_round_dance_of_anybody_round_anything():
+    program = _played(who="заяц", does="circle", second="морковь", place="field")
+    assert _layers_of(program, "hero")[0]["x"] == "k * 8 + 0 - t * 2.2" and "hero1" not in program
+    wide = {"paints": {"R": "ff2000"}, "rows": ["RRRRRRRRRRR"] * 11}
+    with pytest.raises(scene.SheetError, match="не шире 8 точек"):
+        _played(who="монстрик", does="circle", art=wide)
+
+
+def test_there_is_one_new_year_tree():
+    """У новогодней ёлки стоят, а сама она и та, вокруг которой водят хоровод, второй не просят."""
+    beside = _played(who="Дед Мороз", second="подарок", where="ahead", place="holiday")
+    assert len(_layers_of(beside, "prop_christmas_tree_14")) == 1 and _depths(beside)["prop_christmas_tree_14"] < 0
+    for sheet in ({"who": "новогодняя ёлка"}, {"who": "кошка", "second": "новогодняя ёлка"},
+                  {"who": "заяц", "does": "circle"}):
+        assert "prop_christmas_tree" not in _played(place="holiday", **sheet)
+
+
+def test_tower_is_not_lost_among_the_houses():
+    """28.12: «бой курантов» — башня в семь точек среди горящих окон."""
+    alone = _boxes(_played(who="куранты", place="city", light="night"))["hero"]
+    assert alone[3] >= 14 and "sprite prop" not in _played(who="куранты", place="city")
+
+
+def test_hero_wears_what_was_asked_for():
+    bare, dressed = (_played(who="кошка", place="holiday", **more) for more in ({}, {"wears": "santa"}))
+    assert "rgb(255, 20, 0)" in dressed[dressed.index("sprite hero") - 900:] and dressed != bare
+    assert _played(who="кошка", place="holiday", wears="сапоги") == bare  # такого надеть не умеем
+    assert "sprite hero" in _played(who="робот", art=ROBOT, wears="crown", does="dance")
+
+
 def test_words_stand_on_black():
     short, long = _played(who="сердце", text="мама"), _played(place="garden", text="С восьмым марта, бабушка!")
     assert 'text words "МАМА"' in short and "x = k + 0\n  y = 11" in short

@@ -280,6 +280,15 @@ def _floor(stage: Stage, speed: float, right: bool, _light: str) -> int:
     return 14
 
 
+def _holiday(stage: Stage, speed: float, right: bool, light: str) -> int:
+    """Комната, а между сценками — новогодняя ёлка: её видно и за спиной героя, и поверх двоих."""
+    ground = _floor(stage, speed, right, light)
+    tree = stage.prop("christmas_tree", 14)
+    lights = lux.stepping(tree.drawing, 1.5)
+    stage.twice(stage.cast(tree), f"{WIDE - tree.width / 2:g}", "y = 0", "alpha = 0.85", "z = -8", lights)
+    return ground
+
+
 def _disco(stage: Stage, _speed: float, _right: bool, _light: str) -> int:
     stage.field("hsv(floor(x / 4) * 77 + floor(t * 3) * 50, 1, 0.85)", "step(14, y)")
     beam = "step(abs(fmod(x + (y - 4) * sin(t * 1.3) * 0.7 + 32, 8) - 4), 0.8)"
@@ -304,7 +313,8 @@ def _lava(stage: Stage, speed: float, right: bool, _light: str) -> int:
 PLACES: dict[str, Callable] = {
     "field": _field, "forest": _forest, "garden": _garden, "mountains": _mountains, "slope": _slope, "snow": _snow,
     "ice": _ice, "desert": _desert, "beach": _beach, "sea": _sea, "underwater": _underwater, "clouds": _clouds,
-    "space": _space, "city": _city, "road": _road, "rails": _rails, "floor": _floor, "disco": _disco,
+    "space": _space, "city": _city, "road": _road, "rails": _rails, "floor": _floor, "holiday": _holiday,
+    "disco": _disco,
     "castle": _castle, "lava": _lava,
 }
 #: Где не стоят, а парят: герой — посередине высоты.
