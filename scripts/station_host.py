@@ -77,6 +77,7 @@ import station_apart  # noqa: E402  (чужой разговор остаётс�
 import station_bell  # noqa: E402  (как они звонят)
 import station_chimera  # noqa: E402  (крики зверей)
 import station_door  # noqa: E402  (порт отладки — не для соседей по вайфаю)
+import station_duck  # noqa: E402  (сводки из DuckSidian: голосом и в личный чат)
 import station_ear  # noqa: E402  (своё ухо: имя и «стоп» без облака)
 import station_follow  # noqa: E402  (лампа под то, что играет)
 import station_frame  # noqa: E402  (настенная рамка Игортрет)
@@ -1717,6 +1718,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     stand.rbx_mail = station_mail.Mail(BASE, log)
     name = "игорёк" if "игорёк" in WAKE_WORDS else WAKE_WORDS[0]
     stand.rbx_chat = station_telegram.Chat(BASE, log, stand.rbx_mail, name=name.capitalize())
+    stand.rbx_duck = station_duck.Duck(BASE, log)
     stand.rbx_vacuum = vacuum
     station_vacuum.install_tool(stand, vacuum)
     stand.rbx_tv = tv
@@ -2009,6 +2011,16 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         live.answer(rest, known)
         await live.drain()
         return True
+    duck = getattr(live, "duck", None)
+    if duck and duck.asks(rest):  # «сколько мы потратили в прошлом месяце»: ответ — когда там его разрешат
+        live.earcon()
+        if live._ring:  # noqa: SLF001
+            live._ring.set("think")  # noqa: SLF001
+        said = await asyncio.to_thread(duck.question, rest, writer)
+        if said:  # не понял — пусть отвечает модель
+            live.answer(rest, said)
+            await live.drain()
+            return True
     command = station_update.update_command(rest)
     if command:  # обновление: «проверь» — только рассказать, «обновись» — поставить
         live.earcon()
@@ -2533,7 +2545,13 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             ask=lambda text, aloud, who: asyncio.run_coroutine_threadsafe(
                 live.page.say(text, aloud, who), loop).result(station_page.LETTER_S + 5),
             bare=without_wake, frame=live.page.shot, sound=opus.sound, message=opus.message,
-            words=lambda sound: voice.hear(audioop.ratecv(sound, 2, 1, station_opus.OPEN_RATE, RATE, None)[0]).text))
+            words=lambda sound: voice.hear(audioop.ratecv(sound, 2, 1, station_opus.OPEN_RATE, RATE, None)[0]).text,
+            secret=lambda who, talk, words: stand.rbx_duck.private(who, talk, words)))
+    duck = getattr(stand, "rbx_duck", None)
+    if duck:
+        duck.start(lambda line, until, asked: asyncio.run_coroutine_threadsafe(
+            live.deliver(line, until, asked, lambda: bool(hfp and hfp.in_call)), loop).result(),
+            chat.card if chat else lambda _chat, _words: False)
     asyncio.ensure_future(deaf_watchdog(mic, live, lambda: bool(hfp and hfp.in_call)))
     asyncio.ensure_future(log_keeper(setup.LOG_PATH))  # лог в /tmp (ОЗУ) не растёт без предела
     asyncio.ensure_future(mail_carrier(live, lambda: bool(hfp and hfp.in_call),
@@ -2687,10 +2705,11 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
 
 
 class _PartyClip:
-    """Звук праздника в общей очереди. Отмена касается только его, а не чужой реплики рядом."""
+    """Звук праздника или личная сводка в общей очереди. Отмена касается только его, а не чужой реплики рядом.
+    ``began`` — зазвучал, ``whole`` — прозвучал целиком."""
 
     def __init__(self, key, over) -> None:
-        self.key, self.over = key, over
+        self.key, self.over, self.began, self.whole = key, over, False, False
         self.done = asyncio.get_running_loop().create_future()
 
     def finish(self, unused: bool = False) -> None:
@@ -2738,6 +2757,7 @@ class LiveOut:
         self.alarms = getattr(stand, "rbx_alarms", None)
         self.light = getattr(stand, "rbx_light", None)
         self.frame = getattr(stand, "rbx_frame", None)
+        self.duck = getattr(stand, "rbx_duck", None)
         self.vacuum, self.mail = getattr(stand, "rbx_vacuum", None), getattr(stand, "rbx_mail", None)
         self.memory, self.tv = getattr(stand, "rbx_memory", None), getattr(stand, "rbx_tv", None)
         self.routines, self.spent = getattr(stand, "rbx_routines", None), getattr(voice, "spent", None)
@@ -2834,6 +2854,8 @@ class LiveOut:
             def mark(started=started) -> None:
                 started.append(time.time())
                 self._since = started[0]
+                if clip:
+                    clip.began = True
                 self._show("speak")
 
             try:
@@ -2860,6 +2882,7 @@ class LiveOut:
                     await self._fallback_sound("sing_fail" if song else "tts_fail")
             finally:
                 if clip:
+                    clip.whole = bool(started) and not getattr(self._voice, "cut", False)
                     clip.finish()
                 self._now = None
                 if started and not getattr(self._voice, "cut", False) and len(line) > station_unsaid.LONG:
@@ -3001,6 +3024,18 @@ class LiveOut:
                 self._voice.stop()
             for clip in clips:
                 clip.finish(unused=clip is not current)
+
+    async def deliver(self, line: str, until: float, asked: bool, calling=lambda: False) -> str:
+        """Личная сводка из DuckSidian: прозвучала целиком — ``spoken``, не началась до ``until`` (или сейчас нельзя) —
+        ``busy``, оборвали — ``failed``. Ночью — только ответ на вопрос отсюда (``asked``). «Продолжай» её не повторит и
+        модель о ней не узнает: человек разрешил сказать её один раз."""
+        night = not NIGHT[1] <= time.localtime().tm_hour < NIGHT[0]
+        if calling() or night and not asked:
+            return "busy"
+        clip = _PartyClip(None, lambda: not clip.began and time.monotonic() > until)
+        self._queue.put_nowait((line, self.voice(), clip))
+        await clip.done
+        return "spoken" if clip.whole else "failed" if clip.began else "busy"
 
     def recording(self, pcm: bytes, words: str) -> None:
         """Чей-то голос, и что он говорит: назовёт колонку — это не её зовут. Просили шёпотом — тише и он."""

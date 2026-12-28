@@ -178,6 +178,58 @@ def test_every_connection_asks_through_it(monkeypatch):
     assert [what[0] for what in socket.getaddrinfo._known] == ["127.0.0.1"]
 
 
+def _tailscale(monkeypatch, answers: dict):
+    """MagicDNS на этой машине: имя → адрес, нет имени — NXDOMAIN. Отдаёт, о чём его спросили."""
+    door = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    door.bind(("127.0.0.1", 0))
+    monkeypatch.setattr(net, "TAILNET_DNS", door.getsockname())
+    asked: list = []
+
+    def serve() -> None:
+        while True:
+            try:
+                ask, whom = door.recvfrom(512)
+            except OSError:  # закрыли
+                return
+            labels, at = [], 12
+            while ask[at]:
+                labels.append(ask[at + 1:at + 1 + ask[at]].decode())
+                at += ask[at] + 1
+            asked.append(".".join(labels))
+            address = answers.get(asked[-1])
+            head = ask[:2] + (b"\x81\x80" if address else b"\x81\x83") + b"\0\1" + bytes([0, bool(address)]) + b"\0" * 4
+            record = b"\xc0\x0c\0\1\0\1\0\0\1\x2c\0\4" + bytes(map(int, address.split("."))) if address else b""
+            door.sendto(head + ask[12:at + 5] + record, whom)
+
+    threading.Thread(target=serve, daemon=True).start()
+    return door, asked
+
+
+def test_a_tailnet_name_is_asked_of_tailscale(monkeypatch):
+    """28.12: туннель на колонке есть, а имени DuckSidian её резолвер не знал — и связи не было."""
+    door, asked = _tailscale(monkeypatch, {"duck.tail1.ts.net": "100.99.1.2"})
+
+    def unknown(host, *_what):
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+    ask = net.with_tailnet(unknown)
+    try:
+        assert ask("duck.tail1.ts.net", 443, 0, socket.SOCK_STREAM)[0][4] == ("100.99.1.2", 443)
+        assert ask(b"duck.tail1.ts.net", "https", 0, socket.SOCK_STREAM)[0][4] == ("100.99.1.2", 443)
+        for name in ("nobody.tail1.ts.net", "api.example.com"):
+            with pytest.raises(socket.gaierror):
+                ask(name, 443)
+        assert asked == ["duck.tail1.ts.net"] * 2 + ["nobody.tail1.ts.net"]
+    finally:
+        door.close()
+
+
+def test_without_tailscale_the_name_is_unknown_as_before(monkeypatch):
+    door, _ = _tailscale(monkeypatch, {})
+    door.close()  # никто не отвечает
+    assert net.tailnet_address("duck.tail1.ts.net", 0.05) == ""
+
+
 def test_internet_is_there_when_any_cloud_picks_up():
     """Роутер отвечает на имена и без интернета, из памяти: верим только соединению."""
     with socket.create_server(("127.0.0.1", 0)) as cloud:

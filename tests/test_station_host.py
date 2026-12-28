@@ -2135,8 +2135,9 @@ def test_letter_is_answered_with_letters(monkeypatch, aloud):
     assert notes == ([] if aloud else late)
 
 
-def test_late_news_goes_where_it_was_asked_from():
-    """Рисунок просили из чата — «готово» туда же и снимком; со страницы — на страницу."""
+def test_late_news_goes_where_it_was_asked_from(monkeypatch):
+    """Рисунок просили из чата — «готово» туда же и снимком; со страницы — на страницу. Ночью вслух — тоже туда."""
+    monkeypatch.setattr(sh, "NIGHT", (24, 0))
     told = []
     live = types.SimpleNamespace(_aloud=True, speak=lambda line: told.append(("вслух", line)), _called=0.0,
                                  page=types.SimpleNamespace(note=lambda line: told.append(("страница", line)),
@@ -2219,3 +2220,70 @@ def test_microphone_is_put_out_silently_from_the_page():
     assert mic.user_muted and sh.STATION_STATE["mic_muted"] and not said
     buttons.on_key(sh.KEY_MUTE)
     assert not mic.user_muted and not sh.STATION_STATE["mic_muted"] and said == ["mic_on"]
+
+
+@pytest.mark.parametrize("how, done", [("целиком", "spoken"), ("оборвали", "failed"), ("не дождались", "busy"),
+                                       ("ночью сама", "busy"), ("ночью спросили", "spoken"), ("звонок", "busy")])
+def test_a_private_summary_tells_how_it_ended(monkeypatch, how, done):
+    """Сводка из DuckSidian: квитанция — о том, что на самом деле прозвучало."""
+    class Voice:
+        proc, hushed, cut = None, False, False
+
+        def __init__(self) -> None:
+            self.said, self.gate = [], asyncio.Event()
+
+        async def say(self, line, mic=None, on_sound=None, voice=None):
+            on_sound()
+            self.said.append(line)
+            if how == "оборвали":
+                await self.gate.wait()
+            return 0.0
+
+        async def play_pcm(self, pcm, mic=None, on_sound=None):
+            on_sound()
+            await self.gate.wait()
+
+        def stop(self):
+            self.cut = True
+            self.gate.set()
+
+    async def check():
+        talk = types.SimpleNamespace(snapshot=types.SimpleNamespace(voice=types.SimpleNamespace(applied="")))
+        stand = types.SimpleNamespace(ports=types.SimpleNamespace(stage=lambda *_: None), session=talk,
+                                      speech=types.SimpleNamespace(say=lambda *_: None))
+        voice = Voice()
+        live = sh.LiveOut(stand, voice, None)
+        try:
+            if how == "не дождались":
+                live.sound(b"1", "длинная песня")
+                await asyncio.sleep(0)
+            until = time.monotonic() + (-1 if how == "не дождались" else 5)  # часы Windows шагают по 15 мс
+            flight = asyncio.ensure_future(live.deliver("Потрачено 12 345 рублей.", until, how == "ночью спросили",
+                                                        lambda: how == "звонок"))
+            await asyncio.sleep(0.01)
+            if how == "оборвали":
+                live.stop()
+            voice.gate.set()
+            result = await asyncio.wait_for(flight, 2)
+            await live.played()
+            return result, voice.said, live.unsaid.fresh()
+        finally:
+            live.close()
+
+    monkeypatch.setattr(sh, "NIGHT", (0, 0) if how.startswith("ночью") else (24, 0))
+    result, said, remembered = asyncio.run(check())
+    assert result == done and not remembered  # «продолжай» личную сводку не повторит
+    assert said == (["Потрачено 12 345 рублей."] if done != "busy" else [])
+
+
+@pytest.mark.parametrize("answer, handled", [("Подтверди в DuckSidian, и я отвечу.", True), (None, False)])
+def test_a_question_about_money_goes_to_ducksidian_first(answer, handled):
+    asked = []
+    live = _Live()
+    live.writer = "Папа"
+    live.duck = types.SimpleNamespace(asks=lambda rest: "потратили" in rest,
+                                      question=lambda rest, who: asked.append((rest, who)) or answer)
+    phone = types.SimpleNamespace(handle=_no_phone)
+    done = asyncio.run(sh.code_command("Игорёк, сколько мы потратили в прошлом месяце", live, None, None, phone, None))
+    assert bool(done) is handled and asked == [("сколько мы потратили в прошлом месяце", "Папа")]
+    assert live.said == ([answer] if answer else [])

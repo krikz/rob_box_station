@@ -88,6 +88,8 @@ class Station(NamedTuple):
     sound: Callable[[bytes], bytes] = lambda message: b""  # голосовое → звук
     message: Callable[[bytes], bytes] = lambda sound: b""  # звук → голосовое
     words: Callable[[bytes], str] = lambda sound: ""  # что в звуке сказано
+    #: Кто, его чат и слова → ответ на то, чего не должны видеть ни журнал, ни модель (код DuckSidian); не то — None.
+    secret: Callable[[str, int, str], Optional[str]] = lambda who, chat, words: None
 
 
 class TelegramError(Exception):
@@ -266,6 +268,12 @@ class Chat:
                 return self._say(chat, words)
         elif not words or words.startswith("/"):
             return self._say(chat, self._hello(who) if words else "Я понимаю только слова и голосовые.")
+        private = None if sound else self.station.secret(who["name"], chat, words)
+        if private is not None:
+            with contextlib.suppress(TelegramError):
+                self._talk("deleteMessage", chat_id=chat, message_id=message["message_id"])
+            self._log(f"✈ {quoted(who['name'])}: личная команда")
+            return self._say(chat, private)
         self._log(f"✈ {quoted(who['name'])}{' голосом' * bool(sound)}: {quoted(words)}")
         replied = message.get("reply_to_message") or {}
         replied = str(replied.get("text") or replied.get("caption") or "")
@@ -313,6 +321,18 @@ class Chat:
         except Exception as exc:  # noqa: BLE001 — разговор мог и повиснуть, а чат жить должен
             self._log(f"✈ не ответила: {type(exc).__name__}: {exc}")
             return "Думаю слишком долго. Спроси ещё раз."
+
+    def card(self, chat: int, words: str) -> bool:
+        """Личная карточка: взял ли её Telegram. Переслать и сохранить её нельзя."""
+        if self._call is None:
+            return False
+        try:
+            self._talk("sendMessage", chat_id=chat, text=words[:4000], protect_content=True,
+                       disable_web_page_preview=True)
+        except TelegramError as exc:
+            self._log(f"✈ карточка не дошла: {exc.code}")
+            return False
+        return True
 
     def later(self, who: str, line: str, lamp: bool) -> None:
         """Выяснилось позже ответа: «Получилось: кот на крыше». Отнесёт :meth:`carry`: здесь ждать сети нельзя."""

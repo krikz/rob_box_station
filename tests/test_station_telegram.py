@@ -70,6 +70,10 @@ class _Telegram:
         self.photos.append(photo)
         return self.sendMessage(chat_id, caption)
 
+    def deleteMessage(self, chat_id: int, message_id: int) -> bool:  # noqa: N802
+        self.erased = [*getattr(self, "erased", []), (chat_id, message_id)]
+        return True
+
     def setMessageReaction(self, chat_id: int, message_id: int, reaction: list) -> bool:  # noqa: N802
         self.reactions.append((chat_id, message_id, reaction[0]["emoji"]))
         return True
@@ -561,3 +565,30 @@ def test_loudly_is_not_a_name(home):
     assert home.writes(9, "Громко включи радио") == ["ответ на «Громко включи радио»"]
     assert home.writes(9, "Гром") == ["ответ на «Гром»"]  # позвали и ничего не сказали
     assert home.mail.box()["letters"] == []
+
+
+def test_a_secret_command_is_erased_and_told_to_nobody(tmp_path):
+    """«Свяжи с DuckSidian … код»: код живёт три минуты, но и их хватит, если он останется в чате или в журнале."""
+    home = _Home(tmp_path)
+    assert home.chat.join(TOKEN) == ""
+    home.invite("Папа", 7)
+    asked = []
+    home.chat.station = home.chat.station._replace(
+        secret=lambda who, chat, words: asked.append((who, chat, words)) or "Связал." if "код" in words else None)
+    assert home.writes(7, "Свяжи с DuckSidian код123") == ["Связал."]
+    assert asked == [("Папа", 7, "Свяжи с DuckSidian код123")] and home.asked == []
+    assert home.telegram.erased == [(7, 100 + home.telegram.number)]
+    assert "код123" not in "\n".join(map(str, home.lines))
+    assert home.writes(7, "погаси лампу") == ["ответ на «погаси лампу»"]
+
+
+def test_a_personal_card_cannot_be_forwarded(tmp_path):
+    home = _Home(tmp_path)
+    assert home.chat.join(TOKEN) == ""
+    home.invite("Папа", 7)
+    sent = []
+    home.telegram.sendMessage = lambda **fields: sent.append(fields)
+    assert home.chat.card(7, "Траты\n12 345 рублей")
+    assert sent[0]["protect_content"] is True and sent[0]["chat_id"] == 7
+    home.telegram.down = TelegramError(403, "Forbidden: bot was blocked by the user")
+    assert not home.chat.card(7, "Траты")
