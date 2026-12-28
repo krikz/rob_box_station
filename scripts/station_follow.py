@@ -203,6 +203,6 @@ class Follow:
 
 
 def open_follow(light, around: Around, log: Callable[[str], None]) -> Optional[Follow]:
-    """``None`` — придумывать картинки некому: нет ключа ``DEEPSEEK_API_KEY``."""
+    """``None`` — придумывать картинки некому: нет ключа ни MiniMax, ни DeepSeek."""
     think = station_deepseek.asker(RULES, timeout=20, temperature=1.0, max_tokens=100)
     return Follow(light, around, think, log) if think else None

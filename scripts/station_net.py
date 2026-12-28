@@ -109,6 +109,7 @@ def steady_brains() -> list:
 
     Звать до сборки стенда. Ответ — список: при сборке в него ляжет соединение основной модели, для :class:`Ready`."""
     import openai.resources.chat.completions  # noqa: PLC0415, F401  (иначе эти 0,4 с импорта — в первом вопросе)
+    import station_deepseek  # noqa: PLC0415
     from openai import _constants  # noqa: PLC0415
     from rob_box_harness.core import assembly  # noqa: PLC0415
 
@@ -117,7 +118,7 @@ def steady_brains() -> list:
     lines, build = [], assembly.build_provider
 
     def noticed(name):
-        provider = build(name)
+        provider = station_deepseek.brain(name) or build(name)
         client = getattr(getattr(provider, "_inner", provider), "_client", None)
         if client is not None and not lines:
             lines.append((client._client, str(client.base_url)))  # noqa: SLF001

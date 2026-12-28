@@ -391,8 +391,9 @@ from rob_box_llm.providers.deepseek import DeepSeekProvider
 from rob_box_llm.providers.minimax_tts import MiniMaxTTSProvider
 
 owners = stand.session.snapshot.owners
-chain = assembly.AgentSpec(name="p", provider_chain=("deepseek", "minimax"))
-assembly.build_provider("deepseek")  # настоящую цепочку подменила заглушка, а соединение замечают при её сборке
+chain = assembly.AgentSpec(name="p", provider_chain=tuple(sh.llm_chain()))
+# настоящую цепочку подменила заглушка, а соединение замечают при её сборке
+brains = [assembly.build_provider(name).name for name in chain.provider_chain]
 once = DeepSeekProvider(api_key="x", timeout=1)  # вопрос вне разговора: station_deepseek
 asyncio.run(once.aclose())
 offered = sorted(sh.offered_tools(owners))
@@ -417,7 +418,8 @@ report = {
         "session.snapshot.voice.applied": hasattr(stand.session.snapshot.voice, "applied"),
         "wake": list(stand.wake) == list(sh.WAKE_WORDS),
         "соединение модели открывается заранее": [url.rstrip("/") for _client, url in stand.rbx_lines]
-        == ["https://api.deepseek.com"],
+        == ["https://api.minimax.io/v1"],
+        "у каждого мозга своё имя": brains == ["deepseek-minimax", "deepseek", "minimax"],
         "и живёт долго": AsyncOpenAI(api_key="x")._client._transport._pool._keepalive_expiry == sh.station_net.KEEP_S,
         "спросил один раз — соединение закрыто": once._client.is_closed(),
         "голоса на странице зовутся как вслух": {
