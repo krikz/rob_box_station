@@ -1,0 +1,60 @@
+"""Страница «Телеграм»: подключить бота и пригласить в чат с колонкой тех, кто живёт дома."""
+
+from __future__ import annotations
+
+import html
+
+from station_telegram import Chat
+
+_PRESS = "Нажми любую кнопку на колонке и повтори: так видно, что ты рядом с ней."
+_HOW = """<h2>Как завести бота</h2><ol>
+<li>Открой в Telegram <a href="https://t.me/BotFather" target="_blank" rel="noopener">@BotFather</a> и напиши ему
+<b>/newbot</b>.</li>
+<li>Придумай имя — «Игорёк дома» — и адрес, который кончается на <b>bot</b>.</li>
+<li>Он пришлёт токен: длинную строку с двоеточием. Скопируй её сюда и никому больше не показывай.</li></ol>"""
+
+
+class TelegramPage:
+    def __init__(self, chat: Chat) -> None:
+        self._chat, self._note = chat, ""
+
+    def press(self, form: dict, allowed: bool) -> None:
+        """Кнопка на странице. ``allowed`` — только что нажали кнопку и на самой колонке."""
+        chat, name, token = self._chat, form.get("name", ""), "".join(form.get("token", "").split())
+        deed = {"join": lambda: chat.join(token, form.get("via", "")), "leave": chat.leave,
+                "add": lambda: chat.add(name), "drop": lambda: chat.drop(name)}.get(form.get("do", ""))
+        self._note = "" if deed is None else deed() or "" if allowed else _PRESS
+
+    def waits(self) -> bool:
+        return False
+
+    def body(self) -> str:
+        note = f'<p class="note">{html.escape(self._note)}</p>' if self._note else ""
+        return f"""<h1>Телеграм</h1><p><a href="/">← на главную</a></p>{note}{self._middle()}"""
+
+    def _middle(self) -> str:
+        chat = self._chat
+        if not chat.bot:
+            return f"""<p>У колонки может быть свой чат: «Игорёк, передай маме, что я поел» придёт ей туда, а её ответ
+прозвучит дома. И просить колонку можно оттуда же — откуда угодно.</p>{_HOW}
+<form method="post"><label>Токен бота<input name="token" type="password" autocomplete="off" maxlength="80"
+placeholder="123456789:AA…"></label>
+<label>Проход <small>если из дома Telegram закрыт: адрес и порт своей машины, с которой он виден</small>
+<input name="via" autocomplete="off" maxlength="80" placeholder="пусто — напрямую" value="{html.escape(chat.via)}">
+</label><button name="do" value="join">Подключить</button> <small>сначала нажми любую кнопку на колонке, потом
+эту</small></form>"""
+        lost = f"""<p class="note">Telegram сейчас не отвечает ({html.escape(chat.trouble)}): письма подождут на
+колонке.</p>""" if chat.trouble else ""
+        return f"""<p>Бот: <b>@{html.escape(chat.bot)}</b></p>{lost}
+<h2>Кто живёт дома</h2><p><small>Каждому — своя ссылка. Человек открывает её у себя, нажимает «Старт», и чат готов:
+чужих бот не слушает.</small></p>{"".join(map(_person, chat.people))}
+<form method="post"><label>Кого ещё<input name="name" maxlength="24" autocomplete="off" placeholder="Мама"></label>
+<button name="do" value="add">Добавить</button></form>
+<form method="post"><button name="do" value="leave">Забыть этого бота</button></form>"""
+
+
+def _person(one: dict) -> str:
+    name, link = html.escape(one["name"]), html.escape(one["link"])
+    state = "чат открыт" if one["open"] else f'пригласить: <a href="{link}" target="_blank" rel="noopener">{link}</a>'
+    return f"""<form method="post"><b>{name}</b> <small>{state}</small> <input type="hidden" name="name" value="{name}">
+<button name="do" value="drop">Убрать</button></form>"""

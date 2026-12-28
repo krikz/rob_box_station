@@ -97,6 +97,8 @@ import station_song  # noqa: E402  (пение CHIMERA — тоже без се�
 import station_spent  # noqa: E402  (сколько ушло на Яндекс)
 import station_stand  # noqa: E402  (разговор на ядре: память, тулы, речь)
 import station_stt  # noqa: E402  (STT: MiniMax → Яндекс, хедж)
+import station_telegram  # noqa: E402  (чат с колонкой для тех, кто не дома)
+import station_telegram_page  # noqa: E402  (страница, на которой его заводят)
 import station_tts  # noqa: E402  (голос: MiniMax, а молчит — Яндекс)
 import station_unsaid  # noqa: E402  (прервали на полуслове — досказать)
 import station_tv  # noqa: E402  (телевизор с приставкой на Android)
@@ -1690,6 +1692,8 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     if light:
         station_light.install_tool(stand, light)
     stand.rbx_mail = station_mail.Mail(BASE, log)
+    name = "игорёк" if "игорёк" in WAKE_WORDS else WAKE_WORDS[0]
+    stand.rbx_chat = station_telegram.Chat(BASE, log, stand.rbx_mail, name=name.capitalize())
     stand.rbx_vacuum = vacuum
     station_vacuum.install_tool(stand, vacuum)
     stand.rbx_tv = tv
@@ -2467,6 +2471,9 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         volume=lambda percent: ring.level(set_volume(volume_at(percent))), mute=buttons.mute,
         wifi=lambda: wifi_now()["ssid"], version=version, path=BASE / "assets" / "page" / "index.html")
     await start_setup(stand, mic, ring, buttons, live.page)
+    if getattr(stand, "rbx_chat", None):
+        stand.rbx_chat.start(lambda text: asyncio.run_coroutine_threadsafe(live.page.say(text, False), loop).result(
+            station_page.LETTER_S + 5))
     asyncio.ensure_future(deaf_watchdog(mic, live, lambda: bool(hfp and hfp.in_call)))
     asyncio.ensure_future(log_keeper(setup.LOG_PATH))  # лог в /tmp (ОЗУ) не растёт без предела
     asyncio.ensure_future(mail_carrier(live, lambda: bool(hfp and hfp.in_call),
@@ -3360,6 +3367,7 @@ async def start_setup(stand, mic: Mic, ring: Ring, buttons: "Buttons", page=None
         loop.call_soon_threadsafe(loop.call_later, 2 * setup.AGAIN_S, restart_self, mic, why)
 
     loop, vacuum, tv = asyncio.get_running_loop(), getattr(stand, "rbx_vacuum", None), getattr(stand, "rbx_tv", None)
+    chat = getattr(stand, "rbx_chat", None)
 
     # страница первой и Improv под тайм-аутом: 09.11 BlueZ не ответил на регистрацию Improv (после перезапусков
     # bluealsa для звонков), ``await improv.start()`` повис — и вместе с ним страница, приветствие и весь слух колонки
@@ -3374,6 +3382,7 @@ async def start_setup(stand, mic: Mic, ring: Ring, buttons: "Buttons", page=None
                                        vacuum, log, lambda: joined("подключён пылесос")),
                                    tv=tv and station_tv_page.TvPage(tv, log, lambda: joined("подключён телевизор")),
                                    mail=getattr(stand, "rbx_mail", None),
+                                   telegram=chat and station_telegram_page.TelegramPage(chat),
                                    voices=station_stand.voices()).start()
     except OSError as exc:
         log(f"⚙ страница настроек не поднялась: {exc}")

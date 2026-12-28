@@ -1,0 +1,317 @@
+"""Чат с колонкой в Telegram: «Игорёк, передай маме, что я поел» приходит ей туда, а её ответ колонка скажет дома.
+
+Бота заводит хозяин: @BotFather даёт ему токен, токен вписывают на странице «Телеграм». Там же — кто живёт дома: у
+каждого своя ссылка на чат, и пока её не открыли, бот с человеком не говорит. Чужим он отвечает отказом.
+
+Пишут ему, как сказали бы вслух: «что играет?», «погаси лампу», — ответ придёт текстом. Чтобы прозвучало дома: «передай
+маме, что буду в семь», «скажи всем: еду домой» — или ответить на то, что пришло из дома.
+
+Из дома Telegram бывает не виден. Тогда нужен проход — машина, с которой он виден: её адрес и порт вписывают рядом с
+токеном. Шифрует и проверяет собеседника всё равно сама колонка, проход видит только шифр. Токен, имена и чаты лежат в
+``telegram.json`` (0600)."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import secrets
+import threading
+import time
+from pathlib import Path
+from typing import Callable
+
+import station_net
+from station_mail import CREW_TO, DAY, LETTERS_MOST, Mail, asked, whom_of
+from station_words import quoted
+
+HOST = "api.telegram.org"
+#: Столько Telegram держит вопрос «что нового», пока ответить нечего; после сбоя спрашиваем снова через столько.
+HOLD_S, AGAIN_S = 50, 15.0
+#: Столько ждём соединения. Закрытый Telegram молчит, а человек на странице ждёт: без срока — больше двух минут.
+CONNECT_S = 8.0
+#: Как часто смотреть, нет ли писем из дома и не прозвучало ли письмо домой.
+CARRY_S = 3.0
+#: Письмо старше — с часом, в который его сказали.
+LATE_S = 600.0
+PEOPLE_MOST, NAME_MOST = 12, 24
+#: Так начинается письмо из дома: ответили на него — значит, вслух.
+HOME = "🏠 "
+HELLO = ("Я {name}, домашняя колонка. Пиши мне, как сказал бы вслух: «что играет?», «погаси лампу», «поставь таймер "
+         "на десять минут».\n\nЧтобы я сказал это дома голосом: «передай маме, что буду в семь», «скажи всем: еду "
+         "домой». Прозвучит — отмечу 👌. А когда дома скажут «{name}, передай {whom}…», я напишу сюда, и ответ на "
+         "такое письмо тоже прочту вслух.")
+STRANGER = "Я домашняя колонка и говорю только со своими. Ссылка на чат — на моей странице, «Телеграм»."
+#: «Передай Маше, что ужин в духовке», «скажи всем: еду домой». «Скажи громче» и «скажи мне, что…» — самой колонке.
+_ALOUD = re.compile(
+    r"(?:(?:а|и|ну|пожалуйста),? )*(?:(?:передай|сообщи)(?:те)?(?:,? пожалуйста)?,? (?!пожалуйста)(?P<whom>\w+)"
+    r"|скажи(?:те)?(?:,? пожалуйста)?,? "
+    r"(?P<too>всем|домашним|дома|вслух|детям|маме|папе|жене|мужу|бабушке|дедушке|ребятам"
+    r"|(?!(?:мне|нам|ещ[её]|честно|точно|пожалуйста)\b)\w+(?=,? (?:что|чтобы) )))"
+    r"[,:]? (?:(?:то,? )?что )?(?P<text>.*\w.*)", re.IGNORECASE | re.DOTALL)
+_EVERYBODY = ("всем", "домашним", "дома", "вслух")
+#: «Передай привет маме»: первым названо не кому, а что.
+_GIFTS = ("привет", "приветы", "спасибо", "поздравления", "поцелуй")
+
+
+class TelegramError(Exception):
+    """Telegram отказал (``code`` — его ответ: 401 — токен не тот) или не ответил (0)."""
+
+    def __init__(self, code: int, what: str) -> None:
+        super().__init__(what)
+        self.code = code
+
+
+def line(token: str, via: str = "") -> Callable[..., object]:
+    """Разговор с Telegram по одному соединению: метод и его поля → ответ. Адрес запроса — с токеном, поэтому в журнал
+    не попадает ни он, ни текст сбоя."""
+    import httpx  # noqa: PLC0415  (на ПК, где идут тесты, его нет)
+
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # сама она пишет адреса целиком
+    client = station_net.steady("Client", httpx.Timeout(HOLD_S + 15.0, connect=CONNECT_S))
+
+    def call(method: str, **fields) -> object:
+        try:
+            told = client.post(f"https://{via or HOST}/bot{token}/{method}", json=fields, headers={"Host": HOST},
+                               extensions={"sni_hostname": HOST}).json()
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
+            raise TelegramError(0, type(exc).__name__) from None
+        if not told.get("ok"):
+            raise TelegramError(int(told.get("error_code", 0)), str(told.get("description", ""))[:120])
+        return told["result"]
+
+    return call
+
+
+class Chat:
+    """Бот колонки и чаты своих. ``ask`` — отдать фразу разговору, как написанную на странице, и дождаться ответа:
+    её даёт :meth:`start`."""
+
+    def __init__(self, base: Path, log: Callable[[str], None], mail: Mail, *, name: str = "Игорёк", dial=line,
+                 pause=time.sleep, clock=time.time) -> None:
+        self._path, self._log, self._mail, self._name = base / "telegram.json", log, mail, name
+        self._dial, self._pause, self._clock = dial, pause, clock
+        self._lock, self._joined = threading.RLock(), threading.Event()
+        self.ask: Callable[[str], str] = lambda text: ""
+        self.trouble = ""  # чем кончился последний разговор с Telegram; пусто — всё хорошо
+        self._spoken: dict = {}  # письмо домой → чат и сообщение, из которых оно вышло
+        #: ``people`` — {name, code, chat, sent}: код приглашения, чат (0 — ещё не открыт) и последнее письмо в нём.
+        self._book = {"token": "", "via": "", "bot": "", "offset": 0, "people": []}
+        try:
+            self._book.update(json.loads(self._path.read_text(encoding="utf-8")))
+        except (OSError, ValueError, TypeError):
+            pass
+        self._call = dial(self._book["token"], self._book["via"]) if self._book["token"] else None
+        if self._call:
+            self._joined.set()
+        self._share()
+
+    # ---------------------------------------------------------------- страница
+
+    @property
+    def bot(self) -> str:
+        """Имя бота, без «@»; не подключён — пусто."""
+        return self._book["bot"]
+
+    @property
+    def via(self) -> str:
+        """Проход до Telegram — адрес и порт; пусто — напрямую."""
+        return self._book["via"]
+
+    @property
+    def people(self) -> list:
+        """Кто живёт дома: имя, ссылка-приглашение и открыт ли у него чат."""
+        return [{"name": one["name"], "open": bool(one["chat"]), "link": f"https://t.me/{self.bot}?start={one['code']}"}
+                for one in self._book["people"]]
+
+    def join(self, token: str, via: str = "") -> str:
+        """Подключить бота по токену. Что не вышло — словами, вышло — пусто."""
+        via = re.sub(r"^https?://|/.*$", "", via.strip())  # вписать могут и адрес целиком
+        self._keep(via=via)
+        call = self._dial(token, via)
+        try:
+            bot = call("getMe")["username"]
+        except TelegramError as exc:
+            self._log(f"✈ бот не подключился: {exc.code} {exc}")
+            return "Такого бота нет: проверь токен." if exc.code in (401, 404) else (
+                "Telegram не отвечает. Попробуй ещё раз, а если он закрыт из дома — впиши проход.")
+        self._keep(token=token, bot=bot, offset=0)
+        self._call = call
+        self._joined.set()
+        self._log("✈ бот подключён")
+        return ""
+
+    def leave(self) -> None:
+        """Забыть бота. Кто живёт дома — остаётся, а чаты с новым ботом заведут новые."""
+        self._joined.clear()
+        with self._lock:
+            self._call = None
+            self._keep(token="", bot="", people=[{**one, "chat": 0} for one in self._book["people"]])
+
+    def add(self, name: str) -> str:
+        """Записать своего. Что не так — словами."""
+        name = name.strip()[:NAME_MOST]
+        name = name[:1].upper() + name[1:]
+        if not re.fullmatch(r"[\w-]+", name) or name in CREW_TO:
+            return "Впиши одно слово — как его зовут дома: «Папа», «Юля»."
+        with self._lock:
+            people = self._book["people"]
+            if any(one["name"] == name for one in people):
+                return f"{name} здесь уже есть."
+            if len(people) >= PEOPLE_MOST:
+                return "Больше не поместится."
+            self._keep(people=[*people, {"name": name, "code": secrets.token_urlsafe(8), "chat": 0, "sent": 0}])
+        return ""
+
+    def drop(self, name: str) -> None:
+        with self._lock:
+            self._keep(people=[one for one in self._book["people"] if one["name"] != name])
+
+    # ---------------------------------------------------------------- из Telegram
+
+    def start(self, ask: Callable[[str], str]) -> None:
+        self.ask = ask
+        for work in (self._listen, self._carry):
+            threading.Thread(target=work, daemon=True).start()
+
+    def _listen(self) -> None:
+        while self._joined.wait():
+            if not self.hear():
+                self._pause(AGAIN_S)
+
+    def hear(self) -> bool:
+        """Дождаться сообщений и ответить на них. ``False`` — Telegram не отвечает."""
+        call = self._call
+        if call is None:
+            return True
+        try:
+            for update in call("getUpdates", offset=self._book["offset"], timeout=HOLD_S, allowed_updates=["message"]):
+                self._keep(offset=update["update_id"] + 1)  # раньше ответа: сломает он нас — второй раз не придёт
+                message = update.get("message") or {}
+                if (message.get("chat") or {}).get("type") == "private":
+                    self._take(message)
+        except TelegramError as exc:
+            if str(exc) != self.trouble:  # раз на беду, а не раз в четверть минуты
+                self._log(f"✈ Telegram: {exc.code} {exc}")
+            self.trouble = str(exc) or "ошибка"
+            return False
+        self.trouble = ""
+        return True
+
+    def _take(self, message: dict) -> None:
+        chat, words = message["chat"]["id"], " ".join(str(message.get("text") or "").split())
+        who = next((one for one in self._book["people"] if one["chat"] == chat), None)
+        if who is None:
+            return self._meet(chat, words)
+        if not words or words.startswith("/"):
+            return self._say(chat, self._hello(who) if words else "Я понимаю только слова.")
+        self._log(f"✈ {quoted(who['name'])}: {quoted(words)}")
+        answered = str((message.get("reply_to_message") or {}).get("text") or "").startswith(HOME)
+        aloud = words if answered else spoken(words)
+        if not aloud:
+            return self._say(chat, self._asked(words))
+        if len(aloud) > LETTERS_MOST:
+            return self._say(chat, f"Вслух длинное не слушают: уложись в {LETTERS_MOST} букв.")
+        self._spoken[self._mail.arrive(who["name"], aloud, urgent=True)["id"]] = (chat, message["message_id"])
+        if not DAY[0] <= time.localtime(self._clock()).tm_hour < DAY[1]:
+            self._say(chat, f"Скажу в {DAY[0]} утра: сейчас дома, может быть, спят.")
+
+    def _asked(self, words: str) -> str:
+        try:
+            return self.ask(words) or "Готово."
+        except Exception as exc:  # noqa: BLE001 — разговор мог и повиснуть, а чат жить должен
+            self._log(f"✈ не ответила: {type(exc).__name__}: {exc}")
+            return "Думаю слишком долго. Спроси ещё раз."
+
+    def _meet(self, chat: int, words: str) -> None:
+        """Пришёл кто-то новый: по ссылке со страницы — свой, иначе — чужой. Второй раз ссылка не сработает."""
+        code = words.partition(" ")[2] if words.startswith("/start") else ""
+        who = next((one for one in self._book["people"] if code and secrets.compare_digest(
+            one["code"].encode(), code.encode())), None)
+        if not who:
+            return self._say(chat, STRANGER)
+        self._note(who, chat=chat, code=secrets.token_urlsafe(8))
+        self._log(f"✈ чат открыт: {quoted(who['name'])}")
+        self._say(chat, self._hello(who))
+
+    def _hello(self, who: dict) -> str:
+        return HELLO.format(name=self._name, whom=whom_of(who["name"]))
+
+    # ---------------------------------------------------------------- из дома
+
+    def _carry(self) -> None:
+        while self._joined.wait():
+            try:
+                self.carry()
+            except TelegramError:
+                self._pause(AGAIN_S)
+            self._pause(CARRY_S)
+
+    def carry(self) -> None:
+        """Отнести письма из дома и отметить те, что дома прозвучали. Чат закрыт — письма ждут, пока его откроют."""
+        for who in self._book["people"]:
+            for letter in self._mail.letters_to(who["name"], who["sent"]) if who["chat"] else ():
+                late = self._clock() - letter["at"] > LATE_S
+                when = time.strftime("%d.%m %H:%M", time.localtime(letter["at"])) + " — " if late else ""
+                try:
+                    self._send(who["chat"], HOME + when + letter["text"])
+                except TelegramError as exc:
+                    if exc.code not in (400, 403):
+                        raise
+                    self._log(f"✈ чат закрыт: {quoted(who['name'])}")
+                    self._note(who, chat=0)
+                    break
+                self._note(who, sent=letter["id"])
+        for number, (chat, message) in list(self._spoken.items()):
+            if self._mail.told(number):
+                del self._spoken[number]
+                self._talk("setMessageReaction", chat_id=chat, message_id=message,
+                           reaction=[{"type": "emoji", "emoji": "👌"}])
+
+    # ---------------------------------------------------------------- мелочи
+
+    def _talk(self, method: str, **fields) -> None:
+        call = self._call
+        if call:
+            call(method, **fields)
+
+    def _send(self, chat: int, words: str) -> None:
+        self._talk("sendMessage", chat_id=chat, text=words[:4000], disable_web_page_preview=True)
+
+    def _say(self, chat: int, words: str) -> None:
+        """Ответить. Не дошло — человек спросит ещё раз."""
+        try:
+            self._send(chat, words)
+        except TelegramError as exc:
+            self._log(f"✈ ответ не дошёл: {exc.code} {exc}")
+
+    def _note(self, who: dict, **news) -> None:
+        with self._lock:
+            self._keep(people=[{**one, **news} if one["name"] == who["name"] else one for one in self._book["people"]])
+
+    def _share(self) -> None:
+        """Почта узнаёт, кто у нас свои: «передай маме» — это им."""
+        people = self._book["people"]
+        self._mail.family = tuple(one["name"] for one in people)
+        self._mail.reached = lambda name: name in CREW_TO or any(one["chat"] for one in people if one["name"] == name)
+
+    def _keep(self, **news) -> None:
+        """Токен и чаты — личное: файл только хозяину."""
+        with self._lock:
+            self._book.update(news)
+            fresh = self._path.with_suffix(".new")
+            fresh.unlink(missing_ok=True)
+            with os.fdopen(os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as file:
+                json.dump(self._book, file, ensure_ascii=False)
+            os.replace(fresh, self._path)
+            self._share()
+
+
+def spoken(words: str) -> str:
+    """Что из написанного сказать дома вслух; пусто — это к самой колонке: просьба или письмо бригаде."""
+    said = _ALOUD.fullmatch(words)
+    if not said or asked(words):
+        return ""
+    whom, what = said["whom"] or said["too"], said["text"]
+    return f"{whom} {what}" if whom.lower() in _GIFTS else what if whom.lower() in _EVERYBODY else f"{whom} — {what}"
