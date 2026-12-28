@@ -55,10 +55,16 @@ TUBES = ("org.smarttube.stable", "org.smarttube.beta", "com.liskovsoft.smarttube
 _VIDEO = "com.vk.vkvideo"
 #: Раз во сколько секунд смотреть, не включили ли приставку, и сколько ждать, пока её adbd перезапустится.
 WATCH_S, REST_S = 30.0, 3.0
-#: Кто она после включения и отладочный ли у неё Android: только такой даёт adbd право на то, что ниже.
-_BOOT = "getprop ro.debuggable; cat /proc/sys/kernel/random/boot_id"
-#: Wi-Fi пусть не экономит, а процессор не спит и с погашенным экраном. Держится до выключения из розетки.
-_AWAKE = "cmd wifi force-hi-perf-mode enabled; echo igorek > /sys/power/wake_lock"
+#: Она не ответила — столько помним, что просили показать, и раз во столько смотрим, не вернулась ли.
+WISH_S, WISH_LOOK_S = 600.0, 5.0
+#: Помним это: «потише» и «пауза» к тому времени уже не нужны.
+_LASTING = ("show", "channel", "open")
+#: Загрузилась ли, отладочный ли у неё Android — только такой даёт adbd право на то, что ниже, — и какое это включение.
+_BOOT = "getprop sys.boot_completed; getprop ro.debuggable; cat /proc/sys/kernel/random/boot_id"
+#: Wi-Fi пусть не экономит и сам не ищет точку получше (так умеет чип Broadcom, остальные промолчат), а процессор не
+#: спит и с погашенным экраном. Держится до выключения из розетки.
+_AWAKE = ("cmd wifi force-hi-perf-mode enabled; echo igorek > /sys/power/wake_lock; "
+          "wpa_cli -i wlan0 -p /data/vendor/wifi/wpa/sockets driver 'wl roam_off 1' >/dev/null 2>&1")
 _SEARCH = "https://vk.com/video?q="
 #: Где на экране середина плеера и кнопка «на весь экран» — долями ширины и высоты: она видна секунды, а разметку экран
 #: отдаёт дольше.
@@ -106,6 +112,13 @@ class Playing(NamedTuple):
     at: float = 0.0
 
 
+class Wish(NamedTuple):
+    """Просьба, которая ждёт приставку, и до какой поры."""
+
+    order: Order
+    till: float
+
+
 class Tv:
     """Одна приставка. Адрес и ключ, по которому она впускает, — в ``tv.json``: ни перезапуск колонки, ни обновление их
     не теряют."""
@@ -127,6 +140,10 @@ class Tv:
         self._sought, self._lost = -SEEK_AGAIN_S, False
         #: Была ли на связи полминуты назад и с какого её включения она уже не засыпает (:meth:`rouse`).
         self._there, self._roused = False, ""
+        #: Чего ждут от приставки, пока её нет, что из этого исполняем сейчас и когда она не ответила на просьбу.
+        self._wish: Optional[Wish] = None
+        self._trying: Optional[Wish] = None
+        self._missed, self._nudge = -WISH_S, threading.Event()
         #: Что на телевизоре, для страницы: последний взгляд, до какой поры смотреть и с какой — снова пробовать.
         #: Взгляды считаем: после нажатия нужен тот, что начат позже него.
         self._glimpse: dict = {}
@@ -155,22 +172,42 @@ class Tv:
 
     def do(self, order: Order) -> str:
         """Выполнить и сказать, что вышло. Ждёт приставку — звать не из цикла событий."""
+        if order.do not in _BESIDE:
+            self._wish = self._trying = None
+        return self._obey(order)
+
+    def _obey(self, order: Order) -> str:
         self._turn += order.do not in _BESIDE
         if order.do in _ANEW:
             self._more = []
         try:
             said = getattr(self, f"_{order.do}")(order.what) if self.known() else _JOIN
         except Exception as exc:  # noqa: BLE001 — человек ждёт ответа, чем бы приставка ни удивила
-            said = self._excuse(order.do, exc)
+            said = self._excuse(order, exc)
         self.log(f"📺 {order.do}: {quoted(said)}")
         return said
 
-    def _excuse(self, deed: str, exc: Exception) -> str:
+    def _excuse(self, order: Order, exc: Exception) -> str:
         """Почему не вышло — словами; в журнал — как есть."""
-        self.log(f"📺 {deed}: {type(exc).__name__}: {exc}")
-        return {"offline": "Приставка не отвечает: спит или выключена. Разбуди её пультом и повтори.",
-                "stranger": "Приставка меня больше не впускает. Подключи её заново на моей странице, раздел "
-                            "«Телевизор»."}.get(getattr(exc, "kind", ""), "Телевизор не послушался. Попробуй ещё раз.")
+        self.log(f"📺 {order.do}: {type(exc).__name__}: {exc}")
+        kind = getattr(exc, "kind", "")
+        if kind == "offline":
+            return self._gone(order)
+        return ("Приставка меня больше не впускает. Подключи её заново на моей странице, раздел «Телевизор»."
+                if kind == "stranger" else "Телевизор не послушался. Попробуй ещё раз.")
+
+    def _gone(self, order: Order) -> str:
+        """Приставки нет. Что показать — помним и включим, когда вернётся: 28.12 одно и то же просили четыре раза. Нет
+        её и в другой раз — пульт не поможет."""
+        now = self._clock()
+        again, self._missed = now < self._missed + WISH_S, now
+        if order.do in _LASTING:
+            tried = self._trying if self._trying and self._trying.order == order else Wish(order, now + WISH_S)
+            self._wish = tried if now < tried.till else None
+            self._nudge.set()
+        cure = "Выдерни её из розетки и включи снова" if again else "Разбуди её пультом"
+        then = "" if not self._wish else ", а дальше я сам" if again else ", и я сразу включу"
+        return f"Приставка {'всё ещё не отвечает' if again else 'не отвечает: спит или выключена'}. {cure}{then}."
 
     def answer(self, order: Order) -> str:
         """То же для тула модели: приставка задумалась — итог колонка скажет, когда он будет."""
@@ -240,16 +277,21 @@ class Tv:
         if self._lost:
             self._lost = False
             self.log("📺 приставка снова отвечает")
+        self._missed = -WISH_S
         try:
             yield box
         finally:
             box.__exit__(None, None, None)
 
     def watch(self) -> None:
-        """Свой поток: приставку включили — чтобы больше не засыпала."""
+        """Свой поток: приставку включили — чтобы больше не засыпала и чтобы исполнить, о чём просили без неё."""
         while True:
             self.tend()
-            self._rest(WATCH_S)
+            self._nudge.clear()
+            if self._wish:
+                self._rest(WISH_LOOK_S)
+            else:
+                self._nudge.wait(WATCH_S)
 
     def tend(self) -> None:
         """В простое у приставки засыпает Wi-Fi, и просьбы до неё не доходят: 28.12, включённая, она за три часа была
@@ -257,22 +299,36 @@ class Tv:
         before, self._there = self._there, self.known() and _answers(self._book["host"], self._port)
         if self._there and not (before and self._roused):
             try:
-                self.rouse()
+                self._there = self.rouse()
             except AdbError as exc:
                 self._there = exc.kind != "offline"  # пропала посреди разговора — через полминуты ещё раз
                 self._roused = exc.kind if self._there else ""  # не впускает — и не стучимся, пока не включат снова
                 self.log(f"📺 экономия Wi-Fi: {exc.kind}: {exc}")
+        self._fulfil()
 
-    def rouse(self) -> None:
-        """Снять экономию, если с этого включения ещё не снимали."""
+    def _fulfil(self) -> None:
+        """Приставка вернулась — включить то, о чём просили без неё. Опять пропала — ждём дальше, но не вечно."""
+        wish = self._wish
+        if wish and self._clock() >= wish.till:
+            self._wish = None
+        elif wish and self._there:
+            self._wish, self._trying = None, wish
+            said = self._obey(wish.order)
+            if not self._wish:
+                self.tell(f"Приставка вернулась. {said}")
+
+    def rouse(self) -> bool:
+        """Снять экономию, если с этого включения ещё не снимали. Ещё загружается — ``False``."""
         with self._box() as box:
-            free, _, boot = (line.strip() for line in box.shell(_BOOT).strip().partition("\n"))
+            ready, free, boot = (line.strip() for line in (box.shell(_BOOT).split("\n") + [""] * 3)[:3])
+            if ready != "1":
+                return False
             if boot == self._roused:
-                return
+                return True
             if free != "1":
                 self._roused = boot
                 self.log("📺 экономию Wi-Fi приставка снять не даёт: в простое может не отвечать")
-                return
+                return True
             with contextlib.suppress(AdbError):  # adbd перезапускается, и разговор обрывается
                 box.raw("root:")
         self._rest(REST_S)
@@ -282,6 +338,7 @@ class Tv:
                 box.raw("unroot:")
         self._roused = boot
         self.log(f"📺 экономия Wi-Fi: {trouble[-100:]}" if trouble else "📺 Wi-Fi приставки больше не засыпает")
+        return True
 
     def _mine(self, box: Adb) -> bool:
         """Та ли это приставка. Чужая впустит тоже, если отладка у неё без спроса."""
@@ -562,15 +619,15 @@ class Tv:
     def _show(self, what: str) -> str:
         """Найти видео и включить. Это от пяти секунд до минуты, поэтому — в своём потоке, а человеку отвечаем сразу.
         Назвали одно место, «включи ютуб», — открыть его."""
-        where, what = place(what)
+        whole, (where, what) = Order("show", what), place(what)
         if where and not what:
             return self._open(where)
         if not what:
             return "Что показать? Скажи, например: «включи на телевизоре мультик про кота»."
-        threading.Thread(target=self._seek, args=(what, where, self._turn), daemon=True).start()
+        threading.Thread(target=self._seek, args=(whole, what, where, self._turn), daemon=True).start()
         return f"Ищу на телевизоре: {what}."
 
-    def _seek(self, what: str, where: str, turn: int) -> None:
+    def _seek(self, whole: Order, what: str, where: str, turn: int) -> None:
         """Включилось — молчим: видно и так. Попросили другое — бросаем на полпути."""
         def wanted() -> bool:
             return turn == self._turn
@@ -584,9 +641,9 @@ class Tv:
                 if line == _NO_VIDEO and tube:
                     line = "YouTube сейчас не отвечает. Попробуй чуть позже."
         except Exception as exc:  # noqa: BLE001 — обещали поискать: молча пропасть нельзя
-            line = self._excuse("поиск", exc)
+            line = self._excuse(whole, exc) if wanted() else str(exc)
         self.log(f"📺 поиск {quoted(what)}: {quoted(line) if line else 'играет'}")
-        if line and turn == self._turn:
+        if line and turn == self._turn and not (self._trying and self._wish):  # ждём её дальше: об этом уже сказано
             self.tell(line)
 
     def _tubed(self, box: Adb, tube: str, what: str, wanted: Callable[[], bool]) -> bool:

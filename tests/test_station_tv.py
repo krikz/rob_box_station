@@ -67,10 +67,24 @@ class _Home:
     def shown(self, text: str) -> list:
         """Попросить показать и дождаться, чем кончится: команды приставке."""
         self.say(text)
+        return self.sought()
+
+    def sought(self) -> list:
         for thread in threading.enumerate():
             if thread.name.endswith("(_seek)"):
                 thread.join(10)
         return self.box.done
+
+    def lose(self) -> None:
+        """Приставка пропала из сети."""
+        self.tv._book["host"], self.tv._waits = "127.0.0.9", (0.3,)  # noqa: SLF001
+
+    def tended(self, back: bool = False) -> list:
+        """Прошло полминуты: колонка посмотрела, на связи ли приставка. ``back`` — она вернулась."""
+        if back:
+            self.tv._book["host"], self.tv._waits = "127.0.0.1", (5.0,)  # noqa: SLF001
+        self.tv.tend()
+        return self.sought()
 
 
 @pytest.fixture
@@ -431,9 +445,8 @@ def test_silence_and_a_changed_mind_are_told_apart(home):
     home.box.trusts.clear()
     assert "больше не впускает" in home.say("телевизор потише")
     home.box.close()
-    assert home.say("телевизор потише") == "Приставка не отвечает: спит или выключена. Разбуди её пультом и повтори."
-    home.shown("включи на телевизоре котики")
-    assert home.told == ["Приставка не отвечает: спит или выключена. Разбуди её пультом и повтори."]
+    assert home.say("телевизор потише") == "Приставка не отвечает: спит или выключена. Разбуди её пультом."
+    assert home.say("телевизор потише") == "Приставка всё ещё не отвечает. Выдерни её из розетки и включи снова."
 
 
 def test_the_journal_is_told_once_that_it_is_gone(home, monkeypatch):
@@ -494,9 +507,8 @@ def test_one_that_does_not_let_in_is_not_knocked_at_all_the_time(home):
     assert home.lines == ["📺 экономия Wi-Fi: stranger: ключ не знает"]
 
 
-def test_a_break_in_the_middle_is_tried_again(home, monkeypatch):
+def test_a_break_in_the_middle_is_tried_again(home):
     shell = home.box._shell  # noqa: SLF001
-    monkeypatch.setattr(home.tv, "_waits", (0.3,))
 
     def gone(command: str) -> str:
         raise OSError("пропала")
@@ -506,6 +518,52 @@ def test_a_break_in_the_middle_is_tried_again(home, monkeypatch):
     home.box._shell = shell  # noqa: SLF001
     home.tv.tend()
     assert home.box.done == ROUSED and home.lines[-1] == "📺 Wi-Fi приставки больше не засыпает"
+
+
+def test_what_was_asked_without_it_is_shown_when_it_is_back(home):
+    """28.12 приставка пропала из сети, и одно и то же просили четыре раза."""
+    home.box.packages.append("org.smarttube.stable")
+    home.tubes = CATS
+    home.lose()
+    assert home.shown("включи на телевизоре котики") == [] and home.told == [
+        "Приставка не отвечает: спит или выключена. Разбуди её пультом, и я сразу включу."]
+    assert home.tended() == []
+    home.box.ready = ""  # включили, но она ещё загружается
+    assert home.tended(back=True) == []
+    home.box.ready = "1"
+    assert "watch?v=cat-1" in home.tended()[-1]
+    assert home.told[1:] == ["Приставка вернулась. Ищу на телевизоре: котики."]
+    assert len(home.tended()) == len(ROUSED) + 1  # один раз
+
+
+def test_the_last_wish_is_kept_and_not_for_ever(home):
+    home.lose()
+    home.say("включи на телевизоре первый канал")
+    assert home.say("включи НТВ") == (
+        "Приставка всё ещё не отвечает. Выдерни её из розетки и включи снова, а дальше я сам.")
+    assert home.say("телевизор потише").endswith("а дальше я сам.")  # это не про другое: просьба ждёт
+    home.now += station_tv.WISH_S + 1
+    assert home.tended(back=True) == ROUSED and home.told == []
+
+
+def test_a_changed_mind_lets_the_wish_go(home):
+    home.lose()
+    home.shown("включи на телевизоре котики")
+    home.say("выключи телевизор")
+    assert home.tended(back=True) == ROUSED and len(home.told) == 1
+
+
+def test_one_that_is_lost_again_is_waited_for_in_silence(home, monkeypatch):
+    home.box.packages.append("limehd.ru.ctv")
+    home.lose()
+    home.say("включи НТВ")
+    monkeypatch.setattr(station_tv, "_answers", lambda *_: True)  # ухо открыто, а разговора нет
+    home.tv._roused = "boot-1"  # noqa: SLF001
+    home.tv._there = True  # noqa: SLF001
+    for _ in range(2):
+        home.now += 60
+        assert home.tended() == [] and home.told == []
+    assert "lhd://" in home.tended(back=True)[-1] and home.told == ["Приставка вернулась. Включаю: НТВ."]
 
 
 def test_the_speaker_does_not_take_itself_for_a_tv(tmp_path, monkeypatch):
