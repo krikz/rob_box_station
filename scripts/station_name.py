@@ -30,9 +30,14 @@ ENDS_LIKE_NAME = re.compile(r"(?:е[кг]|ок|ик)$")
 _UKRAINIAN = str.maketrans("іїєґ", "ииег")
 
 
+def learnt(wake_words: Iterable[str]) -> bool:
+    """Знает ли своё ухо это имя: выучило оно одного «Игорька»."""
+    return any(_plain(word).startswith("игор") for word in wake_words)
+
+
 def in_sound(heard: dict, wake_words: Iterable[str]) -> float:
-    """Насколько слышно имя. Модель выучила одного «Игорька»: колонку зовут иначе — её слух не считается."""
-    return heard.get(NAME, 0.0) if any(_plain(word).startswith("игор") for word in wake_words) else 0.0
+    """Насколько слышно имя. Колонку зовут иначе, чем выучило ухо, — оно не считается."""
+    return heard.get(NAME, 0.0) if learnt(wake_words) else 0.0
 
 
 def loudest(heard: dict) -> str:

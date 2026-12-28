@@ -73,6 +73,7 @@ for pkg in ("rob_box_core", "rob_box_dialog", "rob_box_dialog_host", "rob_box_ha
     sys.path.insert(0, str(CORE / "src" / pkg))
 
 import station_alarm  # noqa: E402  (таймеры, будильники и напоминания)
+import station_apart  # noqa: E402  (чужой разговор остаётся дома)
 import station_bell  # noqa: E402  (как они звонят)
 import station_chimera  # noqa: E402  (крики зверей)
 import station_door  # noqa: E402  (порт отладки — не для соседей по вайфаю)
@@ -1703,9 +1704,19 @@ async def take_turn(stand, text: str, ended: float = 0.0, seconds: float = 0.0) 
     return await stand.hear(station_routine.bare(text), ended - seconds, ended)
 
 
-async def name_alone(stand, mic: Mic, vad: Vad, ring: "Ring", now: float, aside: float) -> None:
+async def say_again(stand, voice: Voice, before: list) -> None:
+    """«Который час… Игорёк!»: просьба прозвучала до имени и осталась дома. Имя услышано — распознать её и отдать ядру
+    как сказанную раньше: дальше решает оно."""
+    for said, heard in zip(before, await asyncio.gather(
+            *(asyncio.to_thread(voice.hear, said.pcm, True) for said in before))):
+        if heard.text:
+            log(f"🎤 {said.seconds:.1f} с до имени → STT {heard.provider}: «{heard.text}»")
+            await take_turn(stand, heard.text, said.ended, said.seconds)
+
+
+async def name_alone(stand, mic: Mic, vad: Vad, ring: "Ring", now: float, aside: float) -> bool:
     """Сказали одно имя. Просьба или уже прозвучала — «который час… Игорёк!», или сейчас прозвучит — «Игорёк… который
-    час?».
+    час?». Ответ — прозвучала ли.
 
     Первую ядро возьмёт само: ход пойдёт над тем, что сказали без имени. Этим оно отбирало вторую (26.12): «Игорёк…
     включи подкаст» — модель отвечала на обрывок чужого разговора, а просьба, сказанная, пока она думала, пропала.
@@ -1719,6 +1730,7 @@ async def name_alone(stand, mic: Mic, vad: Vad, ring: "Ring", now: float, aside:
             await asyncio.sleep(0.1)
             before = not vad.talking(mic.waiting())
     stand.backlog.note_addressed(now - BEFORE_NAME_S if before else now)
+    return before
 
 
 async def one_turn(voice: Voice, args: argparse.Namespace) -> None:
@@ -2448,7 +2460,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             dawn=lambda seconds: light and light.do(station_light.Order("dawn", str(seconds))),
             sing=singer and singer.wake, deed=lambda text: on_time(text, live))
         asyncio.ensure_future(bell.run())
-    aside = float("-inf")  # когда рядом последний раз говорили не колонке
+    aside, apart = float("-inf"), station_apart.Apart(log)  # когда рядом последний раз говорили не колонке — и что
     voice_heard: "asyncio.Future | None" = None  # фраза, которую ждём от микрофона
     try:
         while True:
@@ -2468,12 +2480,16 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             if own_click(t1 - seconds, seconds):
                 log(f"🔔 в микрофоне свой щелчок ({seconds:.1f} с) — не фраза, в облако не идёт")
                 continue
-            live.begin(t1)
             name, loud = station_name.in_sound(own, WAKE_WORDS), station_name.loud(pcm, mic.levels.peak)
-            early = named or name >= NAME_EARLY
+            early, ringing = named or name >= NAME_EARLY, bool(alarms and alarms.ringing)
+            ours = ahead or early or ringing or buttons.armed() or buttons.doubted
+            if not ours and apart.keeps(own, WAKE_WORDS, station_apart.Said(t1, seconds, pcm)):
+                aside = t1
+                continue
+            live.begin(t1)
             if early and ring.state in ("off", "listen"):
                 ring.set("think")  # своя модель слышит имя: показать сразу, а не через 2–3 с облака
-            ringing, asked, trouble = bool(alarms and alarms.ringing), time.time(), ""
+            asked, trouble = time.time(), ""
             if guard.lost:  # облака не дождаться: 27.12 его ждал каждый шум, 15–20 с, и колонка «висла»
                 trouble = await asyncio.to_thread(net_trouble) if early or buttons.armed() else "no_internet"
             heard = station_stt.Heard(error=trouble) if trouble else await (
@@ -2527,7 +2543,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 continue
             log(f"🧠 окно до хода: записей {len(stand.engine.log.window())}, токенов {stand.engine.log.tokens()}")
             if station_name.alone(text, WAKE_WORDS):
-                await name_alone(stand, mic, vad, ring, t1, aside)
+                if await name_alone(stand, mic, vad, ring, t1, aside):
+                    await say_again(stand, voice, apart.recall(t1 - BEFORE_NAME_S))
             remember_heard(text)  # реплика человека — тулу звонка для сверки номера
             stand.rbx_asked, volume = False, STATION_STATE["volume"]
             try:
