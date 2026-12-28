@@ -153,8 +153,8 @@ def _drawn(art: dict) -> lux.Drawing:
     unknown = sorted(set("".join(rows)) - set(letters) - set(".o "))
     if unknown:
         raise SheetError(f"В art нет краски для букв: {', '.join(unknown)}.")
-    return lux.Drawing(colours, ["".join("." if dot == " " else letters.get(dot, dot) for dot in row).ljust(width, ".")
-                                 for row in rows])
+    return lux.bright_eyed(lux.Drawing(colours, [
+        "".join("." if dot == " " else letters.get(dot, dot) for dot in row).ljust(width, ".") for row in rows]))
 
 
 def shows(book: Path) -> list:
