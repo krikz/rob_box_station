@@ -1,6 +1,7 @@
 """Страница «Пылесос»: войти в Xiaomi по ссылке или вписать ключ — и он подключён. Облако и пылесос здесь понарошку."""
 
 import asyncio
+import os
 import sys
 import threading
 import time
@@ -11,6 +12,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_setup as ss  # noqa: E402
+import station_vacuum_page  # noqa: E402
 from station_miio import Device, find  # noqa: E402
 from station_vacuum import Vacuum  # noqa: E402
 from station_vacuum_page import VacuumPage  # noqa: E402
@@ -73,7 +75,7 @@ def site(tmp_path, monkeypatch):
     monkeypatch.setattr(_Account, "plans", [map_file(HOME, names={2: "Коридор"})])
     monkeypatch.setattr(ss, "wpa", lambda *_args: asyncio.sleep(0, ""))
     page = VacuumPage(vacuum, lines.append, lambda: joined.append(vacuum.known()), account=_Account,
-                      pause=lambda _seconds: None)
+                      pause=lambda _seconds: None, kept=tmp_path / "map.raw")
     server = ss.SettingsServer(tmp_path / "s.json", tmp_path / ".env", ss.Auth(), lambda *a: None, lines.append,
                                vacuum=page)
     server.robot, server.lines, server.joined, server.known = robot, lines, joined, vacuum
@@ -298,6 +300,27 @@ def test_a_new_plan_needs_the_button_and_no_second_sign_in(home, monkeypatch):
     _open(home, do="plan")
     assert "План на месте." in _over(home) and sorted(home.known.places.floor.rooms()) == [1, 3]
     assert home.robot.done == ["chart"]
+
+
+def test_a_strange_plan_waits_for_the_update(home, monkeypatch, tmp_path):
+    """Карта незнакомого вида: колонка её хранит и после обновления разбирает сама — входить второй раз не нужно."""
+    kept, known, plan = tmp_path / "map.raw", station_vacuum_page.read, map_file(HOME)
+    home.known.places.forget()
+    monkeypatch.setattr(_Account, "plans", [plan])
+    monkeypatch.setattr(station_vacuum_page, "read", lambda _raw: (_ for _ in ()).throw(ValueError("карта вида 12")))
+    home.auth.grant()
+    _open(home, do="plan")
+    assert "карту я сохранил" in _over(home) and kept.read_bytes() == plan
+    assert os.name == "nt" or kept.stat().st_mode & 0o777 == 0o600
+
+    def restarted() -> None:
+        VacuumPage(home.known, home.lines.append, kept=kept)
+
+    restarted()
+    assert kept.exists() and not home.known.places.floor  # обновление о другом
+    monkeypatch.setattr(station_vacuum_page, "read", known)
+    restarted()
+    assert sorted(home.known.places.floor.rooms()) == [1, 2] and not kept.exists()
 
 
 def test_a_plan_after_the_restart_needs_a_sign_in(home, monkeypatch):
