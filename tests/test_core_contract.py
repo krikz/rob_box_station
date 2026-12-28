@@ -865,6 +865,7 @@ def test_who_writes_from_the_chat_and_what_languages_it_speaks(contract):
     советует смотреть в ``tts_context``, а его у модели не было."""
     asked, aloud = (_turn(contract, name)["asked"] for name in ("from_chat", "aloud_from_chat"))
     assert '"name":"Папа"' in asked and "nobody at home hears it" in asked and "said aloud at home" in aloud
+    assert "somebody else's" in asked and "somebody else's" in aloud  # «зови меня Игорьян» просил не он
     assert '"languages":"any"' in asked and _turn(contract, "from_chat")["said"] == ["你好吗?"]
     after = _turn(contract, "voice_after_chat")["asked"]
     assert '"writes"' not in after and '"name":null' in after and '"languages":"any"' in after

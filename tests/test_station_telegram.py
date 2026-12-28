@@ -532,3 +532,32 @@ def test_no_chat_no_page(tmp_path):
 def test_a_broken_book_is_an_empty_one(tmp_path):
     (tmp_path / "telegram.json").write_text(json.dumps(["чужое"]), encoding="utf-8")
     assert _Home(tmp_path).chat.people == []
+
+
+# ------------------------------------------------------------------ смайлики и бригада
+
+
+def test_a_smile_in_reply_is_said_as_a_word(home):
+    """28.12 папа отвечал на письма из дома — сердечко в ответе должно прозвучать, а не промолчать."""
+    home.invite("Папа", 9)
+    assert home.writes(9, "❤️😘", reply=HOME + "я поел") == []
+    assert home.writes(9, "Молодец! 👍", reply=HOME + "я убрал посуду") == []
+    assert home.aloud() == "Папа передаёт: сердечко и поцелуй. Папа передаёт: Молодец!"
+
+
+@pytest.mark.parametrize("words, to, text, whom", [
+    ("Гром на НГ пусть будет салют", "Гром", "на НГ пусть будет салют", "Грому"),  # 28.12: ушло модели, а не бригаде
+    ("Кульман, перемотка работает", "Кульман", "перемотка работает", "Кульману"),
+    ("Клод, спасибо!", "Бригада", "спасибо!", "бригаде")])
+def test_the_crew_is_called_by_name(home, words, to, text, whom):
+    home.invite("Папа", 9)
+    assert home.writes(9, words) == [f"Передал {whom}."]
+    (letter,) = home.mail.box()["letters"]
+    assert (letter["to"], letter["from"], letter["text"]) == (to, "Папа", text) and home.asked == []
+
+
+def test_loudly_is_not_a_name(home):
+    home.invite("Папа", 9)
+    assert home.writes(9, "Громко включи радио") == ["ответ на «Громко включи радио»"]
+    assert home.writes(9, "Гром") == ["ответ на «Гром»"]  # позвали и ничего не сказали
+    assert home.mail.box()["letters"] == []
