@@ -161,6 +161,15 @@ def test_later_a_word_is_not_enough(home):
     assert home.say("отмени") == "модель" and home.say("отмени таймер") == "Отменил: таймер на десять минут."
 
 
+def test_deeds_are_called_deeds(maid):
+    maid.say("через час пропылесось")
+    told = "Дело сегодня в час ноль пять дня: пропылесось."
+    for words in ("какие дела запланированы?", "что там по расписанию?", "что у нас запланировано на сегодня"):
+        assert maid.say(words) == told
+    assert maid.say("как дела") == maid.say("что за дела") == maid.say("какие у тебя планы") == "модель"
+    assert maid.say("отмени все запланированные дела") == "Отменил: дело сегодня в час ноль пять дня: пропылесось."
+
+
 def test_a_deed_missed_while_off_is_told(maid):
     maid.say("через час пропылесось")
     maid.wait(3 * 3600)

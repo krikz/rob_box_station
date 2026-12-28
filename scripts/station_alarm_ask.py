@@ -163,6 +163,8 @@ def _trimmed(words: list) -> list:
 _NOT = re.compile(r"(?<!\S)не (?:надо |нужно )?(?:меня |нас |мне |нам )?"
                   r"(?:буди(?:те)?|будить|напоминай(?:те)?|напоминать)")
 _ALL = "все|всех|вообще"
+#: Само по себе — не о делах по часам: «как дела», «что за дела». Рядом с «запланировано» — о них.
+_DEEDS = r"дел(?:о|а|у|ам|ами|ах)?|задач\w*|план\w*"
 #: Какой из будильников: «по будням», «на завтра», «в субботу».
 _SOME_DAY = (r"по|на|в|во|сегодня|завтра|послезавтра|кажд\w+|ежедневн\w+|день|дни|дням|будн\w+|рабоч\w+|выходн\w+"
              r"|понедельник\w*|вторник\w*|сред[ауы]\w?|четверг\w*|пятниц\w+|суббот\w+|воскресень\w+")
@@ -182,7 +184,8 @@ def _cancel(phrase: Phrase, now: datetime) -> Optional[Order]:
         phrase = phrase.cut(*stop.span())
     every = bool(_has(phrase.line, _ALL)) or len(kinds) > 1
     kind = kinds[0] if len(kinds) == 1 else ""
-    words = [word for word in phrase.words if not re.fullmatch(f"{_OFF}|{_NOUN}|{_ALL}|{_FILL}", word.said)]
+    plain = f"{_OFF}|{_NOUN}|{_ALL}|{_FILL}" + rf"|{_DEEDS}" * (kind == "deed")
+    words = [word for word in phrase.words if not re.fullmatch(plain, word.said)]
     rest = Phrase(phrase.text, words)
     if not words:
         return Order("cancel", kind=kind, every=every)
@@ -219,9 +222,10 @@ _ASK_REST = (r"ли|или|во|на|в|о|об|с|у|про|до|за|ты|те
 def _list(phrase: Phrase) -> Optional[Order]:
     """«сколько осталось», «какие будильники стоят», «во сколько ты меня разбудишь», «о чём ты мне напомнишь»."""
     line = phrase.line
-    if not _has(line, _ASK) or not _only(line, _ASK, _ASK_REST, _NOUN, _FILL):
-        return None
     kinds = _kinds(line)
+    beside = (_DEEDS, "по") if "deed" in kinds else ()
+    if not _has(line, _ASK) or not _only(line, _ASK, _ASK_REST, _NOUN, _FILL, *beside):
+        return None
     if not kinds:
         said = _has(line, "разбудишь|напомнишь|напомнить|осталось")
         kinds = [{"р": "alarm", "н": "reminder", "о": "timer"}[said[0][0]]] if said else []
