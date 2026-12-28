@@ -808,6 +808,14 @@ def test_volume_question_is_answered_by_code(monkeypatch):
     assert done and live.said == ["Громкость 87 из ста."]
 
 
+def test_what_was_spent_is_told_by_code():
+    """Модель этого не знает: спросили бы её — ответила бы числом с потолка."""
+    live = _Live()
+    live.spent = types.SimpleNamespace(told=lambda: "Сегодня на Яндекс ушло 3 рубля.")
+    done = asyncio.run(sh.code_command("Игорёк, сколько ты потратил?", live, None, None, None, None))
+    assert done and live.said == ["Сегодня на Яндекс ушло 3 рубля."]
+
+
 ON = sh.station_light.Order("on")
 
 

@@ -93,6 +93,7 @@ import station_page  # noqa: E402  (страница колонки: пульт 
 import station_player  # noqa: E402  (подкасты, радио, книги и сказки)
 import station_routine  # noqa: E402  (сценарии: «спокойной ночи» — и всё погасло)
 import station_song  # noqa: E402  (пение CHIMERA — тоже без сети)
+import station_spent  # noqa: E402  (сколько ушло на Яндекс)
 import station_stand  # noqa: E402  (разговор на ядре: память, тулы, речь)
 import station_stt  # noqa: E402  (STT: MiniMax → Яндекс, хедж)
 import station_tts  # noqa: E402  (голос: MiniMax, а молчит — Яндекс)
@@ -649,8 +650,9 @@ class Voice:
 
         self.tts = MiniMaxTTSProvider(
             client=station_net.steady("AsyncClient", MiniMaxTTSProvider.DEFAULT_TIMEOUT))
-        self.spare, self.voices = station_tts.Yandex.maybe_from_env(), station_tts.Voices(log)
-        self.stt = station_stt.SttChain.from_env()
+        self.spent = station_spent.Spent(BASE, log)
+        self.spare, self.voices = station_tts.Yandex.maybe_from_env(self.spent.said), station_tts.Voices(log)
+        self.stt = station_stt.SttChain.from_env(spent=self.spent.heard)
         if not self.stt.providers:
             raise SystemExit("нет ключа STT (MINIMAX_API_KEY или YANDEX_API_KEY)")
         log(f"STT: {' → '.join(self.stt.names())}, хедж {self.stt.hedge_s:.1f} с"
@@ -1930,9 +1932,11 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         said = await reply_of(live, light.do, wish)
         live.did(rest, station_light.LAMP_TOOL, {"do": wish.do, "what": wish.what}, said)
         return True
-    if volume_question(rest):
+    known = f"Громкость {volume_percent(STATION_STATE['volume'])} из ста." if volume_question(rest) else (
+        live.spent.told() if getattr(live, "spent", None) and station_spent.asked(rest) else "")
+    if known:  # «какая у тебя громкость», «сколько ты потратил»: числа знает код, модель их выдумала бы
         live.earcon()
-        live.answer(rest, f"Громкость {volume_percent(STATION_STATE['volume'])} из ста.")
+        live.answer(rest, known)
         await live.drain()
         return True
     command = station_update.update_command(rest)
@@ -2619,6 +2623,7 @@ class LiveOut:
         self.light = getattr(stand, "rbx_light", None)
         self.vacuum, self.mail = getattr(stand, "rbx_vacuum", None), getattr(stand, "rbx_mail", None)
         self.memory, self.routines = getattr(stand, "rbx_memory", None), getattr(stand, "rbx_routines", None)
+        self.spent = getattr(voice, "spent", None)
         self.player = getattr(stand, "rbx_player", None)
         loop = asyncio.get_running_loop()
         for device in filter(None, (self.light, self.vacuum)):  # «рисунок готов» — позже ответа и из своего потока

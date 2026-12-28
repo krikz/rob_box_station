@@ -107,9 +107,10 @@ class _Client:
 
 def test_yandex_is_asked_for_plain_sound(monkeypatch):
     monkeypatch.setenv("RBX_SPEED", "0.8")  # «говори медленнее» — и запасной голос тоже
-    client = _Client(200)
-    yandex = tts.Yandex("KEY", "DIR", "filipp", client)
+    client, paid = _Client(200), []
+    yandex = tts.Yandex("KEY", "DIR", "filipp", client, paid.append)
     assert _speech(types.SimpleNamespace(name="Y", stream=lambda: yandex.stream("Да."))) == [b"ab", b"cd"]
+    assert paid == ["Да."]
     (method, url, form, headers), = client.asked
     assert (method, url, headers) == ("POST", tts.URL, {"Authorization": "Api-Key KEY"})
     assert form == {"text": "Да.", "lang": "ru-RU", "voice": "filipp", "format": "lpcm", "sampleRateHertz": "16000",
