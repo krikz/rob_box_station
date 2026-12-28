@@ -28,6 +28,7 @@ from station_words import quoted, words_of
 #: Кому пишут: имя без окончания → оно целиком и «кому».
 CREW = {"кульман": ("Кульман", "Кульману"), "гром": ("Гром", "Грому"), "лоцман": ("Лоцман", "Лоцману"),
         "камертон": ("Камертон", "Камертону"), "стапел": ("Стапель", "Стапелю"),
+        "селезен": ("Селезень", "Селезню"), "селезн": ("Селезень", "Селезню"),
         "бригад": ("Бригада", "бригаде"), "клод": ("Бригада", "бригаде"), "вектор": ("Бригада", "бригаде"),
         "разработчик": ("Бригада", "бригаде")}
 #: Родные — с маленькой буквы: «передал папе», но «передал Юле».
@@ -409,8 +410,8 @@ def _aloud(rows: list) -> str:
 
 #: Что о письмах знает модель: слова — для человека, делает код.
 MAIL_FACTS = (
-    "- Letters to your developers («бригада»: Кульман, Гром, Лоцман, Камертон, Стапель) and to people of this home who "
-    "have a Telegram chat with you: your code (not you) takes them when the person says «Игорёк, передай Кульману, что "
-    "…», «передай маме, что …» or «ответь ему, что …», and reads theirs on «есть письма?». Never say yourself that you "
-    "passed something on. Asked to pass something to anybody else, say that on your page «Телеграм» the owner can add "
-    "them.\n")
+    "- Letters to your developers («бригада»: Кульман, Гром, Лоцман, Камертон, Стапель, Селезень) and to people of this "
+    "home who have a Telegram chat with you: your code (not you) takes them when the person says «Игорёк, передай "
+    "Кульману, что …», «передай маме, что …» or «ответь ему, что …», and reads theirs on «есть письма?». Never say "
+    "yourself that you passed something on. Asked to pass something to anybody else, say that on your page «Телеграм» "
+    "the owner can add them.\n")

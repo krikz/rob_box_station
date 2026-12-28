@@ -99,7 +99,7 @@ def test_no_room_for_the_core(tmp_path, monkeypatch):
 
 
 def test_core_is_smaller_on_the_disk_than_in_its_files(tmp_path, monkeypatch):
-    """28.12: свободно 10,1 МБ, файлов в ядре — 8,1, и требовалось 10,2, а легло оно в 5,0: диск сжимает сам."""
+    """Диск сжимает сам: 28.12 каталог ядра в 8,1 МБ занял на нём 5,0."""
     files = {"core/SOURCE": b"ref v0.7.8\n", f"core/{su.CORE_HEART.as_posix()}": b"# turn\n" * 2**20}
     raw = _tarball(files, prefix="rbx")
     _disk(monkeypatch, tmp_path, 7 * 2**20)
