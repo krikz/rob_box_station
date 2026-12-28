@@ -62,8 +62,9 @@ class _Room:
         self.glanced = 0
         self.mail = types.SimpleNamespace(shown=lambda: [{"id": 4, "from": "Гром"}],
                                           seen=lambda letter, text: f"Передал: {text}." if text else "")
+        self.routines = _Device(None, rows=lambda: [{"words": "я ушёл", "deeds": ["погаси свет"]}])
         self.live = types.SimpleNamespace(player=self.player, light=self.light, vacuum=self.vacuum, alarms=_Alarms(),
-                                          mail=self.mail, doing="off",
+                                          mail=self.mail, routines=self.routines, doing="off",
                                           from_page=lambda: self.did.append("со страницы"))
         self.letters = station_page.Letters()
         self.page = station_page.Page(
@@ -98,6 +99,7 @@ def test_everything_that_goes_on(room):
     assert seen["alarms"] == {"ringing": False, "rows": [("t1", "Таймер, ещё 8 минут")]}
     assert seen["vacuum"] == {"name": "Пылесос", "line": "На базе.", "places": ["Кухня"]}
     assert seen["mail"] == [{"id": 4, "from": "Гром"}]
+    assert seen["routines"] == [{"words": "я ушёл", "deeds": ["погаси свет"]}]
     room.page.state()
     assert room.glanced == 1  # страница спрашивает чаще, чем стоит будить пылесос
     json.dumps(seen)
@@ -107,11 +109,13 @@ def test_house_without_devices(room):
     room.vacuum.known = lambda: False
     assert room.page.state()["vacuum"] is None
     room.live.player = room.live.light = room.live.vacuum = room.live.alarms = room.live.mail = None
+    room.live.routines = None
     seen = room.page.state()
     assert seen["player"] == {} and not seen["lamp"] and not seen["alarms"] and room.page.frame() == b""
-    assert seen["mail"] == []
-    with pytest.raises(ValueError):
-        room.do(what="mail", letter=4)
+    assert seen["mail"] == [] and seen["routines"] is None
+    for wish in ({"what": "mail", "letter": 4}, {"what": "routine", "forget": "я ушёл"}):
+        with pytest.raises(ValueError):
+            room.do(**wish)
 
 
 def test_what_turned_out_later_is_told_on_the_page(room):
@@ -139,6 +143,16 @@ def test_volume_microphone_and_alarms(room):
     assert [one for one in room.did if one != "со страницы"] == [100, True, False]
     assert room.do(what="alarm", say="таймер на 10 минут") == "Поставил: таймер на 10 минут."
     assert room.do(what="alarm", drop="t1") == "Отменил: t1."
+
+
+def test_routine_is_done_by_its_words_and_forgotten_by_a_button(room, monkeypatch):
+    """Исполнить и назначить — теми же словами, что и вслух: решает разговор."""
+    async def ask(text: str, aloud: bool) -> str:
+        return f"{text}: {aloud}"
+
+    monkeypatch.setattr(room.letters, "ask", ask)
+    assert room.do(what="routine", say="я ушёл") == "я ушёл: False" and not room.routines.orders
+    assert room.do(what="routine", forget="я ушёл") == "Хорошо." and room.routines.orders == [("forget", "я ушёл")]
 
 
 def test_one_room_is_cleaned(room):
