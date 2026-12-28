@@ -2229,8 +2229,9 @@ async def on_time(text: str, live: "LiveOut") -> None:
     log(f"⏰ сделано: {quoted(said)}")
 
 
-async def mail_carrier(live: "LiveOut", in_call, every: float = 5.0) -> None:
-    """Письма от бригады — вслух, когда колонка только ждёт: не говорит, не думает, не звонит и не слушает."""
+async def mail_carrier(live: "LiveOut", in_call, every: float = 5.0, expect=lambda: None) -> None:
+    """Письма от бригады — вслух, когда колонка только ждёт: не говорит, не думает, не звонит и не слушает. ``expect``
+    — слушать ответ без имени: письмо его ждёт."""
     while live.mail:
         await asyncio.sleep(every)
         ringing = live.alarms and live.alarms.ringing
@@ -2239,6 +2240,9 @@ async def mail_carrier(live: "LiveOut", in_call, every: float = 5.0) -> None:
         if line:
             live.tone("ok")
             live.speak(line)
+            await live.drain()
+            if live.mail.listen(ANSWER_S):
+                expect()
 
 
 async def start_hfp(live: "LiveOut", mic: Mic, ring: "Ring"):
@@ -2463,7 +2467,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     await start_setup(stand, mic, ring, buttons, live.page)
     asyncio.ensure_future(deaf_watchdog(mic, live, lambda: bool(hfp and hfp.in_call)))
     asyncio.ensure_future(log_keeper(setup.LOG_PATH))  # лог в /tmp (ОЗУ) не растёт без предела
-    asyncio.ensure_future(mail_carrier(live, lambda: bool(hfp and hfp.in_call)))
+    asyncio.ensure_future(mail_carrier(live, lambda: bool(hfp and hfp.in_call),
+                                       expect=lambda: mic.flush() or expect_answer(buttons, ring)))
     if os.environ.get("RBX_NET_GUARD", "1") != "0":  # у пробы рядом с рабочей колонкой сторож не нужен
         await setup.bring_networks_back(log)
         threading.Thread(target=guard.run, daemon=True).start()

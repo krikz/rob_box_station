@@ -10,7 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_setup as ss  # noqa: E402
-from station_mail import LETTERS_MOST, MOST, NEAR_S, REPLY_S, Mail, Order, asked  # noqa: E402
+from station_mail import LETTERS_MOST, MOST, NEAR_S, REPLY_S, TIMES, Mail, Order, asked  # noqa: E402
 
 
 @pytest.mark.parametrize("phrase, to, text", [
@@ -150,6 +150,69 @@ def test_papa_writes_home_and_is_answered(home):
     assert home.mail.box()["letters"][0]["to"] == "Папа"
 
 
+ASKS = "Кульман передаёт: Проверь приставку. Что ответить Кульману? Говори сразу, звать меня не нужно."
+
+
+def test_a_letter_that_waits_for_an_answer_is_said_again(home):
+    """28.12 хозяин просил звать сына, пока не услышит: повторяем раз в десять минут, но не без конца и не ночью."""
+    home.mail.arrive("Кульман", "Проверь приставку", again=10)
+    assert home.due() == ASKS and home.due() == ""  # срочное: звали не того, кто рядом
+    home.now += 600
+    assert home.due(busy=True) == home.due(hour=22) == ""
+    said = [home.due()]
+    assert said == [ASKS.replace("передаёт", "передаёт ещё раз")]
+    for _ in range(10):
+        home.now += 600
+        said.append(home.due())
+    assert sum(map(bool, said)) == TIMES - 1 and home.mail.box()["sent"][0]["times"] == TIMES
+
+
+@pytest.mark.parametrize("phrase", ["я не знаю, где пульт", "сейчас сделаю", "какую приставку?", "да", "потом"])
+def test_while_it_listens_whatever_is_said_is_the_answer(home, phrase):
+    home.mail.arrive("Кульман", "Проверь приставку", again=10)
+    home.due()
+    assert home.mail.listen(12)
+    assert home.say(phrase) == f"Передал Кульману: {phrase}"
+    assert home.mail.box()["letters"][-1]["text"] == phrase and home.mail.box()["sent"][0]["answered"] == 10_000
+    home.now += 600
+    assert home.due() == "" and not home.mail.listen(12) and home.say(phrase) == ""
+
+
+@pytest.mark.parametrize("phrase, answer", [
+    ("я всё сделал", True), ("Приставка не работает", True), ("ладно", True), ("не получается", True),
+    ("я её перезагрузила, интернет есть", True), ("сейчас иду", True), ("какая сейчас погода", False), ("да", False),
+    ("хочу сказку", False), ("как её перезагрузить, я не могу понять", False), ("громче", False), ("", False)])
+def test_later_the_answer_is_known_by_its_words(home, phrase, answer):
+    home.mail.arrive("Кульман", "Проверь приставку", again=10)
+    assert home.say(phrase) == ""  # письма ещё не слышали
+    home.due()
+    home.now += 60
+    assert home.say(phrase) == (f"Передал Кульману: {phrase}" if answer else "")
+
+
+@pytest.mark.parametrize("phrase", ["включи свет", "ну ладно, расскажи сказку", "стоп", "который час", "сделай потише"])
+def test_a_wish_to_the_speaker_is_not_an_answer(home, phrase):
+    home.mail.arrive("Кульман", "Проверь приставку", again=10)
+    home.due()
+    home.mail.listen(12)
+    assert home.say(phrase) == "" and not home.mail.box()["sent"][0]["answered"]
+
+
+def test_an_ordinary_letter_waits_for_nothing(home):
+    home.say("который час")
+    home.mail.arrive("Кульман", "Приставка готова")
+    assert home.due() == "Кульман передаёт: Приставка готова."
+    assert not home.mail.listen(12) and home.say("ладно") == home.say("я всё сделал") == ""
+
+
+def test_seen_on_the_page_it_is_not_said_again(home):
+    home.mail.arrive("Кульман", "Проверь приставку", again=10)
+    home.due()
+    home.mail.seen(1)
+    home.now += 600
+    assert home.due() == "" and home.again().due(12, False, False) == ""
+
+
 def test_letters_are_read_and_read_again(home):
     assert home.say("есть письма?") == "Писем нет."
     home.mail.arrive("Кульман", "Первое")
@@ -226,6 +289,8 @@ def test_the_crew_takes_letters_and_leaves_its_own(site):
     assert (status, row["told"], row["from"]) == ("200", 0, "Кульман")
     assert site.home.say("есть письма?") == "Кульман передаёт: Иду чинить."
     assert _ask(site, "GET", "/mail", peer="127.0.0.1")[1]["sent"][0]["told"]
+    letter = json.dumps({"from": "Кульман", "text": "Ну как?", "again": 10}).encode()
+    assert _ask(site, "POST", "/mail", letter)[1]["again"] == 10
 
 
 @pytest.mark.parametrize("peer", ["192.168.1.20", "10.1.1.9", "8.8.8.8", "", "не адрес", "100.128.0.1"])
@@ -239,7 +304,8 @@ def test_nobody_else_reads_the_letters(site, peer):
 
 @pytest.mark.parametrize("method, target, body", [
     ("GET", "/mail?after=x", b""), ("POST", "/mail", b"{"), ("POST", "/mail", b"[]"), ("POST", "/mail", b"{}"),
-    ("POST", "/mail", '{"from": "Чужой", "text": "x"}'.encode())])
+    ("POST", "/mail", '{"from": "Чужой", "text": "x"}'.encode()),
+    ("POST", "/mail", '{"from": "Кульман", "text": "x", "again": 90}'.encode())])
 def test_a_bad_letter_is_refused(site, method, target, body):
     assert _ask(site, method, target, body)[0] == "400"
 

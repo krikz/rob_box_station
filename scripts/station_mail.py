@@ -6,7 +6,8 @@
 :class:`station_setup.SettingsServer`), наружу не уходит ничего.
 
 Вслух чужое письмо звучит, только когда есть кому: днём, если с колонкой недавно говорили и она не занята. Иначе
-ждёт — и лежит карточкой на странице колонки."""
+ждёт — и лежит карточкой на странице колонки. Письмо «до ответа» колонка повторяет и, прочитав, слушает: ответить
+можно сразу, без её имени."""
 
 from __future__ import annotations
 
@@ -31,6 +32,8 @@ CREW = {"кульман": ("Кульман", "Кульману"), "гром": ("
 MOST, LETTERS_MOST = 100, 600
 #: Человек рядом, если говорил с колонкой не раньше стольких секунд назад. «Ответь ему» — о письме не старше часа.
 NEAR_S, REPLY_S = 600.0, 3600.0
+#: Письмо «до ответа»: через сколько минут повторять самое большее и сколько раз его сказать.
+AGAIN_MOST_MIN, TIMES = 30, 6
 #: С которого часа и до которого говорить вслух: в девять вечера дети уже засыпают.
 DAY = (8, 21)
 _ENDINGS = ("", "у", "а", "ом", "е", "ь", "ю", "я", "ем", "ы", "ой", "ам")
@@ -49,6 +52,25 @@ _SAID = re.compile(r"ответил\w*|переда(?:л\w*|ет|ют)|сказ�
 _BESIDE = set("есть ли нет не у меня мне нам для от из что чего кто нибудь какие какое там тут новые новое новых "
               "нового последнее последние еще раз прочитай прочти почитай читай повтори покажи пришло пришли "
               "приходило приходили было были мои наши все вслух пожалуйста а и ну ка же".split())
+
+
+#: Письмо ждёт ответа, колонка слушает — и всё, что скажут, это он. Кроме просьбы к ней самой.
+_FOR_ME = re.compile(
+    r"\W*(?:(?:а|и|ну|так|ладно|хорошо|пожалуйста)\W+)*(?:(?:включи|выключи|поставь|сделай|расскажи|покажи|найди|спой"
+    r"|сыграй|нарисуй|запусти|останови|пропылесось|убери|перемотай|продолжи|разбуди|напомни|отмени|открой|закрой"
+    r"|пожалуйся|обновись|зажги|погаси|переключи|прочитай|повтори|помолчи|замолчи)(?:те)?\b|(?:по)?(?:тише|громче)\b"
+    r"|(?:стоп|хватит|пауза)\b|который час|сколько (?:время|времени)|какая погода|есть .*(?:письм|сообщени))",
+    re.IGNORECASE)
+#: Позвали по имени позже — ответ узнаём по словам: «я всё сделал», «приставка не работает», «не могу» или одно «ладно».
+_DONE = re.compile(
+    r"понял[аи]?|понятно|с?делал[аи]?|сделано|сделаю|сделаем|готово|провер(?:ил[аи]?|ю)|(?:в|вы|пере)ключил[аи]?"
+    r"|выдернул[аи]?|перезагрузил[аи]?|вставил[аи]?|наш(?:ел|л[аи])|(?:за)?работает|заработал[аои]?"
+    r"|получ(?:илось|ается)|могу")
+_FINE = frozenset("ладно хорошо ок окей сейчас потом позже иду бегу спасибо договорились уже все ну а и я мы его ее "
+                  "это через минуту минутку немного".split())
+#: А так начинают спрашивать саму колонку.
+_ASKS = re.compile(r"\W*(?:(?:а|и|ну)\W+)*(?:что|кто|где|как\w*|когда|почему|зачем|сколько|куда|откуда|который|можно|ты"
+                   r"|умеешь|можешь|знаешь|есть)\b", re.IGNORECASE)
 
 
 class Order(NamedTuple):
@@ -105,9 +127,11 @@ class Mail:
 
     def __init__(self, base: Path, log: Callable[[str], None], *, clock=time.time) -> None:
         self._log, self._clock, self._lock = log, clock, threading.Lock()
-        self._path, self._spoke = base / "mail.json", 0.0
+        self._path, self._spoke, self._listens = base / "mail.json", 0.0, 0.0
         self._out: list = []  # из дома: {id, at, to, text}
-        self._in: list = []  # в дом: {id, at, from, text, told, urgent}
+        #: В дом: {id, at, from, text, told, urgent}, а «до ответа» — ещё {again, times, answered}: через сколько минут
+        #: повторять, сколько раз сказали и когда ответили.
+        self._in: list = []
         try:
             book = json.loads(self._path.read_text(encoding="utf-8"))
             self._out, self._in = list(book["out"]), list(book["in"])
@@ -120,7 +144,30 @@ class Mail:
         """Обратились к колонке: значит, рядом кто-то есть. Письмо ли это — :func:`asked`."""
         self._spoke = self._clock()
         last = next((row for row in reversed(self._in) if row["told"] and self._clock() - row["told"] < REPLY_S), None)
-        return asked(text, last["from"] if last else "")
+        return asked(text, last["from"] if last else "") or self._answered(text)
+
+    def _answered(self, text: str) -> Optional[Order]:
+        """Ответ на письмо, которое его ждёт: «сейчас сделаю», «я не знаю, где пульт»."""
+        row = self._waiting()
+        if not row or _FOR_ME.match(text):
+            return None
+        words, now = words_of(text), self._clock() < self._listens
+        self._listens = 0.0
+        later = not _ASKS.match(text) and (any(map(_DONE.fullmatch, words)) or bool(words) and {*words} <= _FINE)
+        return Order("send", row["from"], text.strip()) if now or later else None
+
+    def _waiting(self) -> Optional[dict]:
+        """Последнее сказанное письмо «до ответа», на которое ещё не ответили."""
+        return next((row for row in reversed(self._in) if self._asks(row)), None)
+
+    def _asks(self, row: dict) -> bool:
+        return bool(row.get("again") and row["told"]) and not row["answered"] and self._clock() - row["told"] < REPLY_S
+
+    def listen(self, seconds: float) -> bool:
+        """Письмо сказано. Ждёт ответа — столько секунд всё, что скажут, это он; не ждёт — ``False``."""
+        with self._lock:
+            self._listens = self._clock() + seconds if self._waiting() else 0.0
+        return bool(self._listens)
 
     def do(self, order: Order) -> str:
         if order.do == "read":
@@ -132,6 +179,9 @@ class Mail:
 
     def _write(self, to: str, text: str) -> str:
         with self._lock:
+            for row in self._in:
+                if row["from"] == to and row.get("again") and row["told"] and not row["answered"]:
+                    row["answered"] = int(self._clock())
             self._add(self._out, {"to": to, "text": text[:LETTERS_MOST]})
         self._log(f"✉ письмо {CREW_TO[to]}: {quoted(text)}")
         return f"Передал {CREW_TO[to]}: {text}"
@@ -153,7 +203,8 @@ class Mail:
             if playing:
                 self._spoke = 0.0
             here = self._clock() - self._spoke < NEAR_S
-            fresh = [row for row in self._in if not row["told"] and (row["urgent"] or here)]
+            fresh = [row for row in self._in if not row["told"] and (row["urgent"] or here) or self._asks(row)
+                     and row["times"] < TIMES and self._clock() - row["told"] >= 60 * row["again"]]
             if busy or not fresh or not DAY[0] <= hour < DAY[1]:
                 return ""
             self._mark(fresh)
@@ -175,19 +226,25 @@ class Mail:
             row = next((row for row in self._in if row["id"] == number), None)
             if not row:
                 raise ValueError("такого письма нет")
-            if not row["told"]:
+            if row.get("again"):
+                row["answered"] = int(self._clock())  # прочли сами — повторять незачем
+            if not row["told"] or row.get("again"):
                 self._mark([row])
         return self._write(row["from"], answer) if answer else ""
 
     # ---------------------------------------------------------------- бригаде
 
-    def arrive(self, sender: str, text: str, urgent: bool = False) -> dict:
-        """Письмо в дом. Пустое или длинное — ``ValueError``: вслух длинное не слушают."""
+    def arrive(self, sender: str, text: str, urgent: bool = False, again: int = 0) -> dict:
+        """Письмо в дом. Пустое или длинное — ``ValueError``: вслух длинное не слушают. ``again`` — повторять раз в
+        столько минут, пока не ответят; такое всегда срочное."""
         name, text = _member(sender), " ".join(text.split())
         if not name or not text or len(text) > LETTERS_MOST:
             raise ValueError(f"нужны from — кто из бригады — и text, до {LETTERS_MOST} букв")
+        if not 0 <= again <= AGAIN_MOST_MIN:
+            raise ValueError(f"again — раз в сколько минут повторять, до {AGAIN_MOST_MIN}")
+        waits = {"again": again, "times": 0, "answered": 0} if again else {}
         with self._lock:
-            row = self._add(self._in, {"from": name, "text": text, "told": 0, "urgent": bool(urgent)})
+            row = self._add(self._in, {"from": name, "text": text, "told": 0, "urgent": bool(urgent or again), **waits})
         self._log(f"✉ письмо от {name}: {len(text)} букв")
         return row
 
@@ -208,6 +265,8 @@ class Mail:
     def _mark(self, rows: list) -> None:
         for row in rows:
             row["told"] = int(self._clock())
+            if "times" in row:
+                row["times"] += 1
         self._keep()
 
     def _keep(self) -> None:
@@ -223,8 +282,11 @@ CREW_TO = dict(CREW.values())
 
 
 def _aloud(rows: list) -> str:
-    """Письма вслух: «Кульман передаёт: …»."""
-    return " ".join(f"{row['from']} передаёт: {row['text']}{'' if row['text'][-1] in '.!?…' else '.'}" for row in rows)
+    """Письма вслух: «Кульман передаёт: …», а в конце — что можно ответить."""
+    said = [f"{row['from']} передаёт{' ещё раз' * (row.get('times', 0) > 1)}: {row['text']}"
+            f"{'' if row['text'][-1] in '.!?…' else '.'}" for row in rows]
+    asks = next((CREW_TO[row["from"]] for row in reversed(rows) if row.get("again") and not row["answered"]), "")
+    return " ".join(said + [f"Что ответить {asks}? Говори сразу, звать меня не нужно."] * bool(asks))
 
 
 #: Что о письмах знает модель: слова — для человека, делает код.
