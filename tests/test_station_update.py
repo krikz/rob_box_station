@@ -92,9 +92,32 @@ def test_no_room_for_the_core(tmp_path, monkeypatch):
     (tmp_path / "prev").mkdir()
     (tmp_path / "prev/station_host.py").write_text("older", encoding="utf-8")
     _disk(monkeypatch, tmp_path, su.SPARE + 2000)
-    assert up.install("v0.2.4") == "Не хватает места для обновления: ядру нужно 9 мегабайт."
+    monkeypatch.setattr(su, "PACKED", 1000)  # ядро в этом тесте — две строки
+    assert up.install("v0.2.4") == "Не хватает места для обновления: ядру нужно 7 мегабайт."
     assert (tmp_path / "station_host.py").read_text(encoding="utf-8") == "old"
     assert (tmp_path / "prev/station_host.py").exists()  # на первом старте его ждёт сторож отката
+
+
+def test_core_is_smaller_on_the_disk_than_in_its_files(tmp_path, monkeypatch):
+    """28.12: свободно 10,1 МБ, файлов в ядре — 8,1, и требовалось 10,2, а легло оно в 5,0: диск сжимает сам."""
+    files = {"core/SOURCE": b"ref v0.7.8\n", f"core/{su.CORE_HEART.as_posix()}": b"# turn\n" * 2**20}
+    raw = _tarball(files, prefix="rbx")
+    _disk(monkeypatch, tmp_path, 7 * 2**20)
+    su._extract_core(raw, tmp_path / "core.next", "v0.7.8")
+    assert (tmp_path / "core.next" / su.CORE_HEART).is_file()
+    _disk(monkeypatch, tmp_path / "other", 5 * 2**20)
+    with pytest.raises(su.NoRoom):
+        su._extract_core(raw, tmp_path / "other/core.next", "v0.7.8")
+
+
+def test_previous_core_goes_when_the_new_version_has_settled(tmp_path):
+    (tmp_path / "core.prev/src").mkdir(parents=True)
+    (tmp_path / "core").mkdir()
+    told = []
+    updater = su.Updater(tmp_path, lambda: "", told.append)
+    updater.settle()
+    updater.settle()  # второй раз убирать нечего
+    assert [path.name for path in tmp_path.iterdir()] == ["core"] and len(told) == 1
 
 
 def test_release_carries_only_what_the_station_needs():

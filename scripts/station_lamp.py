@@ -43,6 +43,8 @@ DARK = 'effect "off"\n\nclock {\n  enabled = 0\n}'
 ZONE_DEFAULT = "UTC0"
 #: include/AppConfig.h, kHostName: имя лампы в домашней сети. Прошивки до 25.12.2026 его не знают.
 NAME = "mylamp.local"
+#: include/boards/CylinderC3.h, kProductName: чем лампа себя называет.
+PRODUCT = "mylamp"
 #: Куда задают вопросы по имени (mDNS), сколько раз и сколько секунд ждут ответа каждый раз.
 MDNS = ("224.0.0.251", 5353)
 NAME_TRIES, NAME_WAIT_S = 3, 0.5
@@ -98,8 +100,9 @@ def lan_transport(method: str, url: str, body: Optional[bytes], headers: dict, t
 
 
 def is_lamp(status: dict) -> bool:
-    """Так о себе отвечает только mylamp."""
-    return "hardwareType" in status and "activeEffect" in status
+    """Так о себе отвечает только mylamp. На её движке работают и другие (настенная рамка): те называют свой
+    ``product``, а лампа с прошивкой постарше — никакого."""
+    return "hardwareType" in status and "activeEffect" in status and (status.get("product") or PRODUCT) == PRODUCT
 
 
 def _introduced(heard: bytes) -> bool:

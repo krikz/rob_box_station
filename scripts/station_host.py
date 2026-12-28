@@ -2470,7 +2470,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     updater = station_update.Updater(BASE, lambda: os.environ.get("GITHUB_TOKEN", ""), log)
     reporter = stand.rbx_reporter
     kws = station_kws.KwsCollector(KWS_DIR, log, peak=mic.levels.peak)
-    asyncio.get_running_loop().call_later(30, station_update.OK_MARK.touch)  # «здоров» — сторож отката не нужен
+    loop.call_later(30, station_update.OK_MARK.touch)  # «здоров» — сторож отката не нужен
+    loop.call_later(station_update.SETTLED_S, lambda: loop.run_in_executor(None, updater.settle))
     version = updater.current()
     log(f"версия колонки: {version}")
     try:
