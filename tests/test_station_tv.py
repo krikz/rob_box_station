@@ -451,6 +451,63 @@ def test_the_journal_is_told_once_that_it_is_gone(home, monkeypatch):
     assert home.lines[2] == "📺 приставка снова отвечает"
 
 
+ROUSED = ["root:", station_tv._AWAKE, "unroot:"]  # noqa: SLF001
+
+
+def test_its_wifi_does_not_fall_asleep_any_more(home):
+    """28.12: приставка включена, сигнал хороший, а за три часа колонка видела её две минуты."""
+    for _ in range(3):  # на связи и уже не спит — больше не беспокоим
+        home.tv.tend()
+    assert home.box.done == ROUSED and not home.box.root
+    assert home.lines == ["📺 Wi-Fi приставки больше не засыпает"]
+    home.box.boot = "boot-2"  # выдернули из розетки и включили
+    home.tv._there = False  # noqa: SLF001
+    home.tv.tend()
+    assert home.box.done == ROUSED * 2
+    home.tv._there = False  # noqa: SLF001
+    home.tv.tend()  # сеть моргнула, а приставка та же
+    assert home.box.done == ROUSED * 2
+
+
+def test_a_tv_that_does_not_allow_it_is_left_alone(home):
+    home.box.free = "0"
+    home.tv.tend()
+    home.tv.tend()
+    assert home.box.done == [] and len(home.lines) == 1 and "может не отвечать" in home.lines[0]
+
+
+def test_a_silent_one_is_not_looked_after(home):
+    home.box.close()
+    home.tv.tend()
+    assert home.lines == []
+
+
+def test_an_unknown_one_is_not_looked_after(stranger):
+    stranger.tv.tend()
+    assert stranger.lines == [] and stranger.box.done == []
+
+
+def test_one_that_does_not_let_in_is_not_knocked_at_all_the_time(home):
+    home.box.trusts.clear()
+    for _ in range(3):
+        home.tv.tend()
+    assert home.lines == ["📺 экономия Wi-Fi: stranger: ключ не знает"]
+
+
+def test_a_break_in_the_middle_is_tried_again(home, monkeypatch):
+    shell = home.box._shell  # noqa: SLF001
+    monkeypatch.setattr(home.tv, "_waits", (0.3,))
+
+    def gone(command: str) -> str:
+        raise OSError("пропала")
+
+    home.box._shell = gone  # noqa: SLF001
+    home.tv.tend()
+    home.box._shell = shell  # noqa: SLF001
+    home.tv.tend()
+    assert home.box.done == ROUSED and home.lines[-1] == "📺 Wi-Fi приставки больше не засыпает"
+
+
 def test_the_speaker_does_not_take_itself_for_a_tv(tmp_path, monkeypatch):
     """28.12: приставка была выключена, и колонка нашла в сети саму себя: отладка открыта и на ней."""
     asked = []

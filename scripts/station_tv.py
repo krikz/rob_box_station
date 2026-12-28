@@ -53,6 +53,12 @@ GLANCE_S, GLANCED_S, SILENT_S = 5.0, 15.0, 30.0
 TUBES = ("org.smarttube.stable", "org.smarttube.beta", "com.liskovsoft.smarttubetv.beta",
          "com.teamsmart.videomanager.tv", "com.google.android.youtube.tv", "com.google.android.youtube")
 _VIDEO = "com.vk.vkvideo"
+#: Раз во сколько секунд смотреть, не включили ли приставку, и сколько ждать, пока её adbd перезапустится.
+WATCH_S, REST_S = 30.0, 3.0
+#: Кто она после включения и отладочный ли у неё Android: только такой даёт adbd право на то, что ниже.
+_BOOT = "getprop ro.debuggable; cat /proc/sys/kernel/random/boot_id"
+#: Wi-Fi пусть не экономит, а процессор не спит и с погашенным экраном. Держится до выключения из розетки.
+_AWAKE = "cmd wifi force-hi-perf-mode enabled; echo igorek > /sys/power/wake_lock"
 _SEARCH = "https://vk.com/video?q="
 #: Где на экране середина плеера и кнопка «на весь экран» — долями ширины и высоты: она видна секунды, а разметку экран
 #: отдаёт дольше.
@@ -119,6 +125,8 @@ class Tv:
         self._hand, self._until, self._turn = ThreadPoolExecutor(1), 0.0, 0
         #: Когда искали её по всей сети и пропала ли она: о пропавшей журналу хватит одной строки.
         self._sought, self._lost = -SEEK_AGAIN_S, False
+        #: Была ли на связи полминуты назад и с какого её включения она уже не засыпает (:meth:`rouse`).
+        self._there, self._roused = False, ""
         #: Что на телевизоре, для страницы: последний взгляд, до какой поры смотреть и с какой — снова пробовать.
         #: Взгляды считаем: после нажатия нужен тот, что начат позже него.
         self._glimpse: dict = {}
@@ -236,6 +244,44 @@ class Tv:
             yield box
         finally:
             box.__exit__(None, None, None)
+
+    def watch(self) -> None:
+        """Свой поток: приставку включили — чтобы больше не засыпала."""
+        while True:
+            self.tend()
+            self._rest(WATCH_S)
+
+    def tend(self) -> None:
+        """В простое у приставки засыпает Wi-Fi, и просьбы до неё не доходят: 28.12, включённая, она за три часа была
+        видна две минуты. Появилась в сети — снять экономию; на связи постоянно — не беспокоить."""
+        before, self._there = self._there, self.known() and _answers(self._book["host"], self._port)
+        if self._there and not (before and self._roused):
+            try:
+                self.rouse()
+            except AdbError as exc:
+                self._there = exc.kind != "offline"  # пропала посреди разговора — через полминуты ещё раз
+                self._roused = exc.kind if self._there else ""  # не впускает — и не стучимся, пока не включат снова
+                self.log(f"📺 экономия Wi-Fi: {exc.kind}: {exc}")
+
+    def rouse(self) -> None:
+        """Снять экономию, если с этого включения ещё не снимали."""
+        with self._box() as box:
+            free, _, boot = (line.strip() for line in box.shell(_BOOT).strip().partition("\n"))
+            if boot == self._roused:
+                return
+            if free != "1":
+                self._roused = boot
+                self.log("📺 экономию Wi-Fi приставка снять не даёт: в простое может не отвечать")
+                return
+            with contextlib.suppress(AdbError):  # adbd перезапускается, и разговор обрывается
+                box.raw("root:")
+        self._rest(REST_S)
+        with self._box() as box:
+            trouble = box.shell(_AWAKE).strip()
+            with contextlib.suppress(AdbError):
+                box.raw("unroot:")
+        self._roused = boot
+        self.log(f"📺 экономия Wi-Fi: {trouble[-100:]}" if trouble else "📺 Wi-Fi приставки больше не засыпает")
 
     def _mine(self, box: Adb) -> bool:
         """Та ли это приставка. Чужая впустит тоже, если отладка у неё без спроса."""
@@ -601,6 +647,15 @@ class Tv:
                 return seen
             self._rest(LOOK_S)
         return None
+
+
+def _answers(host: str, port: int) -> bool:
+    """Слушает ли там кто-нибудь: вход по ключу стоит трети секунды работы процессора, а это — ничего."""
+    try:
+        with socket.create_connection((host, port), 2.0):
+            return True
+    except OSError:
+        return False
 
 
 def _who(box: Adb) -> dict:
