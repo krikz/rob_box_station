@@ -82,6 +82,7 @@ import station_follow  # noqa: E402  (лампа под то, что играе�
 import station_hearing  # noqa: E402  (обработка микрофонов: эхо, шум, направление; заводские слова)
 import station_kws  # noqa: E402  (записи обращений — учить свою модель)
 import station_light  # noqa: E402  (лампа mylamp в домашней сети)
+import station_media_ask  # noqa: E402  (просьба к проигрывателю)
 import station_name  # noqa: E402  (звали ли колонку: имя в тексте и в звуке)
 import station_net  # noqa: E402  (соединения с облаками — заранее и надолго)
 import station_netwatch  # noqa: E402  (интернет пропал — починить связь самой)
@@ -98,6 +99,8 @@ import station_stand  # noqa: E402  (разговор на ядре: памят�
 import station_stt  # noqa: E402  (STT: MiniMax → Яндекс, хедж)
 import station_tts  # noqa: E402  (голос: MiniMax, а молчит — Яндекс)
 import station_unsaid  # noqa: E402  (прервали на полуслове — досказать)
+import station_tv  # noqa: E402  (телевизор с приставкой на Android)
+import station_tv_page  # noqa: E402  (страница, на которой её подключают)
 import station_vacuum  # noqa: E402  (робот-пылесос в домашней сети)
 import station_vacuum_page  # noqa: E402  (страница, на которой его подключают)
 import station_whisper  # noqa: E402  (шёпот)
@@ -1076,12 +1079,13 @@ def device_facts(offered=()) -> str:
     lamp = station_light.LAMP_FACTS if station_light.LAMP_TOOL in offered else ""
     sweeps = station_vacuum.VACUUM_TOOL in offered
     vacuum = station_vacuum.VACUUM_FACTS if sweeps else station_vacuum.NO_VACUUM_FACTS
+    shows = station_tv.TV_TOOL in offered
     alarms = station_alarm.ALARM_FACTS if station_alarm.ALARM_TOOL in offered else ""
     listening = station_player.PLAYER_FACTS if station_player.PLAY_TOOL in offered else ""
     known = station_memory.MEMORY_FACTS if station_memory.FORGET_TOOL in offered else ""
     known += station_routine.ROUTINE_FACTS if station_routine.ROUTINE_TOOL in offered else ""
     not_here = NO_SONGS if listening else NOT_HERE
-    ours = " and ".join(["the lamp"] * bool(lamp) + ["the vacuum cleaner"] * sweeps)
+    ours = " and ".join(["the lamp"] * bool(lamp) + ["the vacuum cleaner"] * sweeps + ["the TV"] * shows)
     not_here = not_here.replace(OTHER_DEVICES, f"home devices other than {ours}") if ours else not_here
     not_here = not_here.replace(ALARMS, "") if alarms else not_here
     hears = station_name.in_sound({station_name.NAME: 1.0}, WAKE_WORDS) and station_hearing.fronts(BASE)
@@ -1095,7 +1099,7 @@ def device_facts(offered=()) -> str:
             "сказку шёпотом» (this answer only).\n"
             + (HUSH_FACT if hears else BUTTON_FACT) + known + report + station_mail.MAIL_FACTS + phone + not_here
             + alarms + lamp + vacuum
-            + listening + singing + JOKE_RULES)
+            + station_tv.TV_FACTS * shows + listening + singing + JOKE_RULES)
 
 
 #: Слова человека — это то, что расслышало облако. Робот знает, насколько оно уверено, и ядро об ошибках слуха больше
@@ -1616,11 +1620,13 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     singer, cries = station_song.open_singer(BASE, log), station_chimera.load_cries(BASE)
     light = station_light.open_light(BASE, log, lambda: wifi_now()["ip"])
     vacuum = station_vacuum.Vacuum(BASE, log, lambda: wifi_now()["ip"])
+    tv = station_tv.Tv(BASE, log, lambda: wifi_now()["ip"])
     player = station_player.open_player(BASE, log, aplay_cmd(station_player.RATE), station_pages)
     rows = [station_alarm.tool_row(), station_memory.tool_row(), station_routine.tool_row(),
             *(station_song.tool_table(singer.songs, singer.library) if singer else ())]
     rows += [station_light.tool_row(light)] if light else []
     rows += [station_vacuum.tool_row()] if vacuum.known() else []  # не подключён — и предлагать его модели незачем
+    rows += [station_tv.tool_row()] if tv.known() else []
     rows += [station_player.tool_row()] if player else []
     for name, *tool in rows:
         if register_tool(name, *tool):
@@ -1646,9 +1652,9 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     drop_face()
     # что из тулов хоста модель реально увидит: по этому факты устройства и говорят «вызови тул» или «скажи слова»
     offered = offered_tools(owners)
-    own = sorted({REPORT_TOOL, PHONE_TOOL, station_alarm.ALARM_TOOL, station_light.LAMP_TOOL, station_memory.FORGET_TOOL,
-                  station_player.PLAY_TOOL, station_chimera.CRY_TOOL, station_vacuum.VACUUM_TOOL,
-                  station_routine.ROUTINE_TOOL, *station_song.TOOLS} & offered)
+    own = sorted({REPORT_TOOL, PHONE_TOOL, station_alarm.ALARM_TOOL, station_light.LAMP_TOOL,
+                  station_memory.FORGET_TOOL, station_player.PLAY_TOOL, station_chimera.CRY_TOOL, station_tv.TV_TOOL,
+                  station_vacuum.VACUUM_TOOL, station_routine.ROUTINE_TOOL, *station_song.TOOLS} & offered)
     log(f"🧰 тулы хоста у модели: {', '.join(own) if own else 'нет — жалобу и звонок делает код по словам'}")
     providers, lines = llm_chain(), station_net.steady_brains()
     memory = Path(args.db or f"{args.workdir}/memory.db").expanduser().resolve()
@@ -1685,12 +1691,14 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     stand.rbx_mail = station_mail.Mail(BASE, log)
     stand.rbx_vacuum = vacuum
     station_vacuum.install_tool(stand, vacuum)
+    stand.rbx_tv = tv
+    station_tv.install_tool(stand, tv)
     stand.rbx_player = player
     if player:
         station_player.install_tool(stand, player)
     stand.rbx_routines = station_routine.Routines(BASE, log)
     station_routine.install_tool(stand, stand.rbx_routines, lambda words: without_wake(words) or words)
-    devices = [device for device in (light, vacuum, player, stand.rbx_routines) if device]
+    devices = [device for device in (light, vacuum, tv, player, stand.rbx_routines) if device]
     stand.rbx_alarms = station_alarm.Alarms(
         BASE, log, lamp=light.known if light else lambda: False, singer=singer,
         can=lambda deed, whole: any(device.can(deed, whole) for device in devices))
@@ -1894,6 +1902,8 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
     wish = light.asked(rest) if light else None  # лампа слышит всё: заговорили о другом — «выключи» уже не о ней
     vacuum, player = getattr(live, "vacuum", None), getattr(live, "player", None)
     sweep = vacuum.asked(rest, aside=bool(player and player.playing)) if vacuum else None  # пылесос — тоже всё
+    tv = getattr(live, "tv", None)
+    telly = tv.asked(rest, aside=bool(player and player.playing)) if tv else None  # и телевизор
     memory = getattr(live, "memory", None)
     records = memory.asked(rest) if memory else ""  # и память: «да» — её, пока о ней и спросили
     if (sweep or records) and bell and bell.do == "undo":
@@ -1918,6 +1928,12 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         said = await reply_of(live, vacuum.do, sweep)
         live.did(rest, station_vacuum.VACUUM_TOOL, station_vacuum.deed(sweep), said,
                  "" if vacuum.known() else "not_joined")
+        return True
+    if telly:  # «включи на телевизоре мультики», «телевизор, пауза», а следом просто «громче»
+        if telly.do in station_tv.LOUD and player and player.playing:  # вдвоём они друг друга перекричат
+            await asyncio.to_thread(player.do, station_media_ask.Order("pause"))
+        said = await reply_of(live, tv.do, telly, busy="tv_wakes")
+        live.did(rest, station_tv.TV_TOOL, telly._asdict(), said, "" if tv.known() else "not_joined")
         return True
     if goes_on(live, rest, bool(wish)):  # «продолжай» — сказку, на которой прервали, а не вчерашний подкаст
         live.earcon()
@@ -2622,11 +2638,11 @@ class LiveOut:
         self.alarms = getattr(stand, "rbx_alarms", None)
         self.light = getattr(stand, "rbx_light", None)
         self.vacuum, self.mail = getattr(stand, "rbx_vacuum", None), getattr(stand, "rbx_mail", None)
-        self.memory, self.routines = getattr(stand, "rbx_memory", None), getattr(stand, "rbx_routines", None)
-        self.spent = getattr(voice, "spent", None)
+        self.memory, self.tv = getattr(stand, "rbx_memory", None), getattr(stand, "rbx_tv", None)
+        self.routines, self.spent = getattr(stand, "rbx_routines", None), getattr(voice, "spent", None)
         self.player = getattr(stand, "rbx_player", None)
         loop = asyncio.get_running_loop()
-        for device in filter(None, (self.light, self.vacuum)):  # «рисунок готов» — позже ответа и из своего потока
+        for device in filter(None, (self.light, self.vacuum, self.tv)):  # «рисунок готов» — позже и из своего потока
             device.tell = lambda line: loop.call_soon_threadsafe(self.later, line)
         #: (текст, голос, офлайн-ключ | Render песни | готовый звук)
         self._queue: asyncio.Queue = asyncio.Queue()
@@ -3332,12 +3348,12 @@ async def start_setup(stand, mic: Mic, ring: Ring, buttons: "Buttons", page=None
     def wifi_tried(outcome: str) -> None:
         wifi_done(outcome, ring, mic, buttons._live)  # noqa: SLF001
 
-    def vacuum_joined() -> None:
-        """Словами кода он слушается уже сейчас, а тул о нём модель получит после перезапуска. Итог на странице прежде
-        успеют увидеть."""
-        loop.call_soon_threadsafe(loop.call_later, 2 * setup.AGAIN_S, restart_self, mic, "подключён пылесос")
+    def joined(why: str) -> None:
+        """Словами кода новое устройство слушается уже сейчас, а тул о нём модель получит после перезапуска. Итог на
+        странице прежде успеют увидеть."""
+        loop.call_soon_threadsafe(loop.call_later, 2 * setup.AGAIN_S, restart_self, mic, why)
 
-    loop, vacuum = asyncio.get_running_loop(), getattr(stand, "rbx_vacuum", None)
+    loop, vacuum, tv = asyncio.get_running_loop(), getattr(stand, "rbx_vacuum", None), getattr(stand, "rbx_tv", None)
 
     # страница первой и Improv под тайм-аутом: 09.11 BlueZ не ответил на регистрацию Improv (после перезапусков
     # bluealsa для звонков), ``await improv.start()`` повис — и вместе с ним страница, приветствие и весь слух колонки
@@ -3348,7 +3364,9 @@ async def start_setup(stand, mic: Mic, ring: Ring, buttons: "Buttons", page=None
                                        1.0, restart_self, mic, "промпт"),
                                    on_wifi=wifi_tried,
                                    page=page, memory=getattr(stand, "rbx_memory", None),
-                                   vacuum=vacuum and station_vacuum_page.VacuumPage(vacuum, log, vacuum_joined),
+                                   vacuum=vacuum and station_vacuum_page.VacuumPage(
+                                       vacuum, log, lambda: joined("подключён пылесос")),
+                                   tv=tv and station_tv_page.TvPage(tv, log, lambda: joined("подключён телевизор")),
                                    mail=getattr(stand, "rbx_mail", None),
                                    voices=station_stand.voices()).start()
     except OSError as exc:

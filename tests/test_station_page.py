@@ -59,12 +59,13 @@ class _Room:
         self.light = _Device({"on": True}, frame=lambda: b"\x01" * 1536)
         self.vacuum = _Device({"name": ""}, known=lambda: True, glance=self._glance,
                               places=types.SimpleNamespace(rows=[types.SimpleNamespace(name="Кухня")]))
+        self.tv = _Device({}, known=lambda: True, glance=lambda: {"on": True}, settle=lambda: self.did.append("видно"))
         self.glanced = 0
         self.mail = types.SimpleNamespace(shown=lambda: [{"id": 4, "from": "Гром"}],
                                           seen=lambda letter, text: f"Передал: {text}." if text else "")
         self.routines = _Device(None, rows=lambda: [{"words": "я ушёл", "deeds": ["погаси свет"]}])
         self.live = types.SimpleNamespace(player=self.player, light=self.light, vacuum=self.vacuum, alarms=_Alarms(),
-                                          mail=self.mail, routines=self.routines, doing="off",
+                                          mail=self.mail, routines=self.routines, tv=self.tv, doing="off",
                                           spent=types.SimpleNamespace(line=lambda: "На Яндекс ушло: сегодня 3 ₽"),
                                           from_page=lambda: self.did.append("со страницы"))
         self.letters = station_page.Letters()
@@ -99,7 +100,7 @@ def test_everything_that_goes_on(room):
     assert seen["player"]["title"] == "Конь" and seen["lamp"] == {"on": True}
     assert seen["alarms"] == {"ringing": False, "rows": [("t1", "Таймер, ещё 8 минут")]}
     assert seen["vacuum"] == {"name": "Пылесос", "line": "На базе.", "places": ["Кухня"]}
-    assert seen["mail"] == [{"id": 4, "from": "Гром"}]
+    assert seen["mail"] == [{"id": 4, "from": "Гром"}] and seen["tv"] == {"on": True}
     assert seen["routines"] == [{"words": "я ушёл", "deeds": ["погаси свет"]}] and "3 ₽" in seen["spent"]
     room.page.state()
     assert room.glanced == 1  # страница спрашивает чаще, чем стоит будить пылесос
@@ -107,13 +108,13 @@ def test_everything_that_goes_on(room):
 
 
 def test_house_without_devices(room):
-    room.vacuum.known = lambda: False
-    assert room.page.state()["vacuum"] is None
-    room.live.player = room.live.light = room.live.vacuum = room.live.alarms = room.live.mail = None
+    room.vacuum.known = room.tv.known = lambda: False
+    assert room.page.state()["vacuum"] is room.page.state()["tv"] is None
+    room.live.player = room.live.light = room.live.vacuum = room.live.alarms = room.live.mail = room.live.tv = None
     room.live.routines = room.live.spent = None
     seen = room.page.state()
     assert seen["player"] == {} and not seen["lamp"] and not seen["alarms"] and room.page.frame() == b""
-    assert seen["mail"] == [] and seen["routines"] is None
+    assert seen["mail"] == [] and seen["routines"] is seen["tv"] is None
     for wish in ({"what": "mail", "letter": 4}, {"what": "routine", "forget": "я ушёл"}):
         with pytest.raises(ValueError):
             room.do(**wish)
@@ -161,6 +162,16 @@ def test_one_room_is_cleaned(room):
     assert room.vacuum.sure and room.vacuum.orders == [("start", "Кухня", False)]
 
 
+@pytest.mark.parametrize("wish, order, hushed", [
+    ({"do": "show", "text": "мультики"}, ("show", "мультики"), ["pause"]),
+    ({"do": "volume", "text": "35"}, ("volume", "35"), []), ({"do": "pause"}, ("pause", ""), [])])
+def test_the_tv_obeys_and_the_radio_makes_way(room, wish, order, hushed):
+    """Телевизор сейчас зазвучит — своё радио колонка ставит на паузу. Отвечаем, когда нажатое уже видно."""
+    room.player.playing = True
+    assert room.do(what="tv", **wish) == "Хорошо." and room.tv.orders == [order]
+    assert [done[0] for done in room.player.orders] == hushed and room.did == ["со страницы", "видно"]
+
+
 def test_a_letter_is_read_and_answered_on_the_page(room):
     assert room.do(what="mail", letter=4) == ""
     assert room.do(what="mail", letter="4", text=" и \n так ") == "Передал: и так."
@@ -174,11 +185,11 @@ def test_clean_means_clean(room):
 
 @pytest.mark.parametrize("wish", [
     {}, {"what": "wifi"}, {"what": "player", "do": "start"}, {"what": "lamp", "do": "dawn"},
-    {"what": "vacuum", "do": "go"}, {"what": "__class__"}])
+    {"what": "vacuum", "do": "go"}, {"what": "tv", "do": "forget"}, {"what": "__class__"}])
 def test_other_buttons_do_not_exist(room, wish):
     with pytest.raises(ValueError):
         room.do(**wish)
-    assert not room.player.orders and not room.light.orders and not room.vacuum.orders
+    assert not room.player.orders and not room.light.orders and not room.vacuum.orders and not room.tv.orders
 
 
 @pytest.mark.parametrize("typed, asked", [
@@ -305,4 +316,6 @@ def test_script_finds_everything_it_looks_for():
 def test_buttons_of_the_page_are_known_here():
     assert set(re.findall(r'data-do="(\w+)"', HTML)) <= set(station_page.PLAYER)
     assert set(re.findall(r'data-vac="(\w+)"', HTML)) == set(station_page.VACUUM)
+    for asked in (r'data-tv="(\w+)"', r'what: "tv", do: "(\w+)"'):
+        assert set(re.findall(asked, HTML)) <= set(station_page.TV)
     assert set(re.findall(r'what: "lamp", do: "(\w+)"', HTML)) <= set(station_page.LAMP)

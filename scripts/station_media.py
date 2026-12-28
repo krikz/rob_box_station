@@ -106,10 +106,11 @@ def _opener():
 
 
 def fetch(url: str, start: int = 0, timeout: float = WAIT_S, patience: float = PATIENCE_S,
-          headers: Optional[dict] = None):
-    """Ответ сервера, с байта ``start``. Не ответил — повторить; не вышло — :class:`Offline`."""
+          headers: Optional[dict] = None, data: Optional[bytes] = None):
+    """Ответ сервера, с байта ``start``; ``data`` — тело, тогда это POST. Не ответил — повторить; не вышло —
+    :class:`Offline`."""
     about = {"User-Agent": AGENT, **({"Range": f"bytes={start}-"} if start else {}), **(headers or {})}
-    request = urllib.request.Request(urllib.parse.quote(url, safe="%/:=&?~#+!$,;'@()*[]"), headers=about)
+    request = urllib.request.Request(urllib.parse.quote(url, safe="%/:=&?~#+!$,;'@()*[]"), data, about)
     began = time.monotonic()
     for attempt in itertools.count(1):
         try:

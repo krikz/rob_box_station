@@ -14,16 +14,18 @@ from typing import Callable, NamedTuple, Optional
 import station_light
 import station_media_ask
 import station_routine
+import station_tv
 import station_vacuum_ask
 
 #: Столько страница ждёт ответа на письмо и столько знаков в нём самое большее.
 LETTER_S, LETTER_CHARS = 90.0, 500
 #: Как часто спрашивать у устройств, что с ними, пока страница открыта.
 GLANCE_S = 5.0
-#: Что странице можно попросить у проигрывателя, лампы и пылесоса.
+#: Что странице можно попросить у проигрывателя, лампы, пылесоса и телевизора.
 PLAYER = ("pause", "resume", "next", "previous", "back", "ahead", "again", "sleep")
 LAMP = ("on", "off", "brightness", "effect", "draw", "follow")
 VACUUM = {"start": "start", "pause": "stop", "home": "home"}
+TV = ("pause", "play", "next", "previous", "on", "off", "volume", "show", "channel")
 #: «Сказка Золушка» в поле «Включить» — то же, что «включи сказку Золушка» вслух.
 _THINGS = {"сказка": "сказку", "книга": "книгу", "аудиокнига": "аудиокнигу", "передача": "передачу",
            "станция": "станцию", "музыка": "музыку"}
@@ -92,6 +94,7 @@ class Page:
                 "alarms": live.alarms and {"ringing": bool(live.alarms.ringing), "rows": live.alarms.rows()},
                 "routines": live.routines.rows() if live.routines else None,
                 "vacuum": self._sweeper(), "mail": live.mail.shown() if live.mail else [],
+                "tv": live.tv.glance() if live.tv and live.tv.known() else None,
                 "spent": live.spent.line() if live.spent else ""}
 
     def _sweeper(self) -> Optional[dict]:
@@ -113,7 +116,7 @@ class Page:
         """Выполнить нажатое и сказать, что вышло. Непонятное — ``ValueError``."""
         deeds = {"volume": self._to_volume, "mic": self._to_mic, "player": self._to_player, "play": self._to_play,
                  "lamp": self._to_lamp, "alarm": self._to_alarm, "routine": self._to_routine,
-                 "vacuum": self._to_vacuum, "mail": self._to_mail}
+                 "vacuum": self._to_vacuum, "tv": self._to_tv, "mail": self._to_mail}
         deed = deeds.get(str(wish.get("what")))
         if deed is None:
             raise ValueError("страница просит то, чего колонка не умеет")
@@ -188,6 +191,17 @@ class Page:
         if not self._live.mail:
             raise ValueError("писем у колонки нет")
         return self._live.mail.seen(int(wish["letter"]), " ".join(str(wish.get("text", "")).split())[:LETTER_CHARS])
+
+    async def _to_tv(self, wish: dict) -> str:
+        """Телевизор сейчас зазвучит — своё радио на паузу, как и по просьбе вслух."""
+        tv, do, player = self._live.tv, str(wish.get("do")), self._live.player
+        if not tv or do not in TV:
+            raise ValueError("такой кнопки у телевизора нет")
+        if do in station_tv.LOUD and player and player.playing:
+            await asyncio.to_thread(player.do, station_media_ask.Order("pause"))
+        said = await asyncio.to_thread(tv.do, station_tv.Order(do, str(wish.get("text", ""))[:LETTER_CHARS]))
+        await asyncio.to_thread(tv.settle)
+        return said
 
 
 def addressed(text: str, wake_words) -> str:

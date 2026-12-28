@@ -324,7 +324,7 @@ def test_a_strange_plan_waits_for_the_update(home, monkeypatch, tmp_path):
 
 
 def test_a_plan_after_the_restart_needs_a_sign_in(home, monkeypatch):
-    home.vacuum._entered = None  # noqa: SLF001 — колонку перезапустили
+    home.devices["/vacuum"][1]._entered = None  # noqa: SLF001 — колонку перезапустили
     monkeypatch.setattr(_Account, "plans", [XiaomiError("карты в облаке нет")])
     home.auth.grant()
     assert "открыть вход в Xiaomi" in _open(home, do="plan")
