@@ -1340,6 +1340,57 @@ def test_bell_sounds_through_the_same_queue_as_speech(monkeypatch):
     assert played == [sh.station_offline.tone("ok"), b"\1\2", "стоп"]
 
 
+@pytest.mark.parametrize("first", ["праздник", "чужая речь"])
+def test_cancel_in_the_party_queue_keeps_other_requests(first):
+    async def check():
+        active = asyncio.Event()
+        regular = asyncio.Event()
+        ended = asyncio.Event()
+        quiet = asyncio.Event()
+        heard = []
+
+        class Voice:
+            proc, hushed = None, False
+
+            async def play_pcm(self, pcm, mic=None, on_sound=None):
+                heard.append(pcm)
+                on_sound()
+                if pcm == b"1":
+                    active.set()
+                    await ended.wait()
+                if pcm == b"3":
+                    regular.set()
+                    await ended.wait()
+
+            def stop(self):
+                heard.append("стоп")
+                ended.set()
+
+        stand = types.SimpleNamespace(ports=types.SimpleNamespace(stage=lambda *_: None),
+                                      speech=types.SimpleNamespace(say=lambda *_: None))
+        live = sh.LiveOut(stand, Voice(), None)
+        try:
+            if first == "чужая речь":
+                live.sound(b"3", "чужая реплика")
+                await regular.wait()
+            flight = asyncio.create_task(live.play_party(quiet.is_set, ("первый", b"1"), ("второй", b"2")))
+            if first == "праздник":
+                await active.wait()
+            else:
+                await asyncio.sleep(0)
+            live.sound(b"4", "дальше")
+            quiet.set()
+            await asyncio.wait_for(flight, 1)
+            quiet.clear()  # то, что отменили, не оживает, когда до него дойдёт очередь
+            ended.set()
+            await live.played()
+        finally:
+            live.close()
+        assert heard == ([b"1", "стоп", b"4"] if first == "праздник" else [b"3", b"4"])
+
+    asyncio.run(asyncio.wait_for(check(), 3))
+
+
 def test_speaker_tells_a_request_to_be_quiet_from_its_name(monkeypatch):
     """Праздник кончается от «стоп» и от кнопки, а не от имени, которое послышалось; отсчёт имя и вовсе не прервёт. Идёт
     он и в паузах между криками: кнопка тогда — тоже «стоп», а письма бригады ждут."""

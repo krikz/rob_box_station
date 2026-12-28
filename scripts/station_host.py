@@ -2660,6 +2660,21 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         stand.close()
 
 
+class _PartyClip:
+    """Звук праздника в общей очереди. Отмена касается только его, а не чужой реплики рядом."""
+
+    def __init__(self, key, over) -> None:
+        self.key, self.over = key, over
+        self.done = asyncio.get_running_loop().create_future()
+
+    def finish(self, unused: bool = False) -> None:
+        if self.done.done():
+            return
+        if unused and isinstance(self.key, station_song.Render):
+            self.key.stop()
+        self.done.set_result(None)
+
+
 class LiveOut:
     """Выходы хода — в динамик сразу, а не после хода.
 
@@ -2769,6 +2784,14 @@ class LiveOut:
     async def _play(self) -> None:
         while True:
             line, voice_id, key = self._now = await self._queue.get()
+            clip = key if isinstance(key, _PartyClip) else None
+            if clip:
+                if clip.done.done() or clip.over():
+                    clip.finish(unused=True)
+                    self._now = None
+                    self._queue.task_done()
+                    continue
+                key = clip.key
             self._since = 0.0
             if self.player:
                 self.player.hold()  # передача подождёт, пока колонка говорит
@@ -2776,7 +2799,8 @@ class LiveOut:
             if self._mic and self._mic.over:
                 # «Игорёк на связи», «скажи „стоп“» говорит она сама
                 own_name = without_wake(line) is not None or station_name.learnt(line.split())  # и «Игорьян»
-                self._mic.over.deaf = own_name or station_hearing.names_a_word(line) or line == self._deaf_to
+                self._mic.over.deaf = (own_name or station_hearing.names_a_word(line) or line == self._deaf_to
+                                       or bool(clip and isinstance(key, bytes)))
             self._show("think" if song else "speak")  # песня до первого звука ещё считается
             started: list = []
 
@@ -2805,9 +2829,11 @@ class LiveOut:
                             f"голос {voice_id or '—'}: «{line}»")
             except Exception as exc:  # noqa: BLE001
                 log(f"реплика не прозвучала ({type(exc).__name__}): «{line}»")
-                if not started:  # синтез упал до звука — молчать нельзя: офлайн-фраза или тон ошибки
+                if not started and not (clip and (clip.done.done() or clip.over())):  # отмену не озвучиваем ошибкой
                     await self._fallback_sound("sing_fail" if song else "tts_fail")
             finally:
+                if clip:
+                    clip.finish()
                 self._now = None
                 if started and not getattr(self._voice, "cut", False) and len(line) > station_unsaid.LONG:
                     self.unsaid.forget()
@@ -2932,6 +2958,23 @@ class LiveOut:
         self._deaf_to = what if whole else self._deaf_to
         self._queue.put_nowait((what, None, pcm))
 
+    async def play_party(self, over, *sounds) -> None:
+        """Поставить рядом цифры и поздравление. Ждать только свои звуки; уступить даже пока звучит один из них."""
+        clips = []
+        try:
+            for line, key in sounds:
+                clip = _PartyClip(key, over)
+                clips.append(clip)
+                self._queue.put_nowait((line, self.voice() if key is None else None, clip))
+            while not over() and (left := [clip.done for clip in clips if not clip.done.done()]):
+                await asyncio.wait(left, timeout=0.25)
+        finally:
+            current = self._now and self._now[2]
+            if isinstance(current, _PartyClip) and current in clips and not current.done.done():
+                self._voice.stop()
+            for clip in clips:
+                clip.finish(unused=clip is not current)
+
     def recording(self, pcm: bytes, words: str) -> None:
         """Чей-то голос, и что он говорит: назовёт колонку — это не её зовут. Просили шёпотом — тише и он."""
         self.sound(self._voice.softly(pcm), words)
@@ -2981,11 +3024,15 @@ class LiveOut:
         Что не дали досказать, помним: :meth:`go_on`. ``asked`` — просили замолчать, а не просто назвали по имени."""
         self.hushes += asked
         self._queue_held()
-        left = [self._now] if self._now else []
+        left = [self._now] if self._now and not isinstance(self._now[2], _PartyClip) else []
         while not self._queue.empty():
-            left.append(self._queue.get_nowait())
-            if isinstance(left[-1][2], station_song.Render):
-                left[-1][2].stop()
+            item = self._queue.get_nowait()
+            if isinstance(item[2], _PartyClip):
+                item[2].finish(unused=True)  # «продолжай» — не повторять уже отменённый крик
+            else:
+                left.append(item)
+                if isinstance(item[2], station_song.Render):
+                    item[2].stop()
             self._queue.task_done()
         if left:
             self.unsaid.keep(left, time.time() - self._since if self._since else 0.0, self._voice.hushed)

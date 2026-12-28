@@ -65,7 +65,8 @@ _ABOUT = re.compile(r"\b(?:нов\w+ год|новогодн)")
 _NIGHT = re.compile(r"\b(?:(?:на|в|под|наступит|придет|настанет) (?:этот |самый )?новый год\b|новогодн\w+ ноч"
                     r"|в полночь|в двенадцать|тридцать первого|31\b)")
 _HUSH = re.compile(
-    r"\bне (?:кричи|ори|шуми|радуйся|поздравляй)|\bне (?:надо|нужно) (?:\w+ )?(?:кричать|орать|шуметь|поздравлять)"
+    r"\bне (?:кричи|ори|шуми|радуйся|поздравляй|поздравь)|\bне (?:надо|нужно) (?:\w+ )?"
+    r"(?:кричать|орать|шуметь|поздравлять)"
     r"|\bбез крик|\b(?:по|про)?молчи|\bтолько (?:ламп|салют)|\b(?:отмени|убери|выключи) (?:\w+ )?поздравлени")
 _CONGRATULATE, _ALL = r"поздрав(?:ь|ляй)", r"(?:нас|всех|семью|громко|погромче|вслух)"
 _CRY = re.compile(rf"\b(?:по)?(?:кричи|ори|шуми|радуйся)\b|\b{_CONGRATULATE}(?:те)? (?:\w+ ){{0,3}}?{_ALL}\b"
@@ -164,7 +165,11 @@ class Party:
         lines = [*_NUMBERS, _CHEER, *joy, _SALUTE, _LAST]
         await self._prepare(lines, midnight - LAMP_S)
         await self._until(midnight - LAMP_S)
-        lamp = await asyncio.to_thread(self._light)
+        lamp = False
+        try:
+            lamp = await asyncio.to_thread(self._light)
+        except Exception as exc:  # noqa: BLE001 — лампа отдельно: полночь и без неё наступит
+            self._log(f"🎆 без лампы: {type(exc).__name__}")
         await self._prepare(lines, midnight - COUNT - 2)  # подняли за минуту до полуночи — сколько успеем
         await self._until(midnight - COUNT - 1)
         if self._mode() == LOUD and not self._quiet() and not self._calling():
@@ -180,6 +185,8 @@ class Party:
             return
         for _ in range(TRIES):
             for line in lines:
+                if self._mode() != LOUD or self._quiet():
+                    return
                 left = deadline - self._clock()
                 if left > 0 and line not in self._voiced:
                     await self._put_by(line, min(SYNTH_S, left))
@@ -211,13 +218,16 @@ class Party:
             player.pause()
         live.stop()  # что бы ни говорили — дальше отсчёт
         self._hushes, live.partying = live.hushes, True
-        self._loud(True)
         try:
+            self._loud(True)
             await self._count(midnight)
-            await self._rejoice(midnight + JOY_S, joy)
+            if not self._over():
+                await self._rejoice(midnight + JOY_S, joy)
         finally:
-            self._loud(False)
-            live.partying = False
+            try:
+                self._loud(False)
+            finally:
+                live.partying = False
         self._log("🎆 просили тише" if self._over() else "🎆 с Новым годом!")
         if interrupted and not self._over():
             await asyncio.to_thread(player.do, station_media_ask.Order("resume"))
@@ -228,61 +238,71 @@ class Party:
         passed = max(0, math.ceil(self._clock() - midnight + COUNT))
         numbers, cheer = _NUMBERS[passed:], self._voiced.get(_CHEER, b"")
         if any(number in self._voiced for number in numbers):
-            await self._until(midnight - COUNT + passed - LAG_S)
-            count = timeline([self._voiced.get(number) for number in numbers])
-            self._live.sound(count + cheer, " ".join([*numbers, _CHEER]), whole=True)
-            if not cheer:
-                self._live.speak(_CHEER)
-            await self._live.drain()
+            await self._wait_for_cue(midnight - COUNT + passed - LAG_S)
+            if not self._over():
+                count = timeline([self._voiced.get(number) for number in numbers])
+                clips = [(" ".join([*numbers, _CHEER]), count + cheer)]
+                await self._live.play_party(self._over, *(clips if cheer else [*clips, (_CHEER, None)]))
         else:
-            await self._until(midnight - LAG_S)
+            await self._wait_for_cue(midnight - LAG_S)
             await self._cry(_CHEER)
 
     async def _rejoice(self, until: float, joy: list) -> None:
         """Кричать, переводя дух, а в середине — спеть хором."""
         for place, line in enumerate(joy):
-            await self._breathe()
-            if self._over() or self._clock() > until:
+            gap = random.uniform(*BREATH_S)
+            if place > len(joy) // 2:  # песня уже была (или не вышла): распределить остаток пяти минут
+                gap = max(gap, (until - self._clock()) / (len(joy) - place + 1) - self._length(line))
+            await self._breathe(min(until, self._clock() + gap))
+            if self._over() or self._clock() >= until - self._length(_LAST):
                 break
             await self._cry(line)
             if place == len(joy) // 2 and not self._over():
                 await self._sing()
-        if not self._over():
-            await self._breathe()
-            await self._cry(_LAST)
+        if not self._over() and self._clock() < until:
+            await self._breathe(until - self._length(_LAST))
+            if self._clock() < until:
+                await self._cry(_LAST)
+
+    def _length(self, line: str) -> float:
+        return len(self._voiced.get(line, b"")) / (2 * RATE) or 3.0
 
     async def _cry(self, line: str) -> None:
-        """Крик целиком: своё имя колонка слышит и в нём («Я ждал его целый год» — 0,86 из 1), а позвать её можно в
-        паузе."""
-        if line in self._voiced:
-            self._live.sound(self._voiced[line], line, whole=True)
-        else:
-            self._live.speak(line)
-        await self._live.drain()
+        if not self._over():
+            await self._live.play_party(self._over, (line, self._voiced.get(line)))
 
     async def _sing(self) -> None:
-        """Новогодняя песня хором. Петь нечем — и без неё весело."""
+        """Синтез уже заказан — не значит, что его всё ещё хотят слушать."""
         singer = self._live.singer
         key = singer.pick(_SONG) if singer else ""
-        if not key:
+        if not key or self._over():
             return
         try:
-            self._live.hold(*await asyncio.to_thread(singer.sing, key, (), "", True))
+            title, render = await asyncio.to_thread(singer.sing, key, (), "", True)
+            if self._over():
+                render.stop()
+            else:
+                await self._live.play_party(self._over, (title, render))
         except (OSError, ValueError) as exc:
             self._log(f"🎆 без песни: {exc}")
-        await self._live.drain()
 
-    async def _breathe(self) -> None:
-        """Перевести дух. Заговорили с колонкой — дать договорить и ответить, но не дольше: в праздник шумно."""
-        await self._pause(random.uniform(*BREATH_S))
+    async def _breathe(self, cue: float) -> None:
+        """Пауза не откладывает отмену. Обычному разговору даём закончиться."""
+        await self._wait_for_cue(cue)
         patience = self._clock() + PATIENCE_S
-        while self._talking() and self._clock() < patience:
-            await self._pause(0.5)
+        while self._talking() and not self._over() and self._clock() < patience:
+            await self._pause(0.25)
 
     def _over(self) -> bool:
-        """Попросили замолчать, позвонили или включили своё."""
+        """Просят тишины или включили своё — пусть оно ещё только ждёт динамика. А хвост того, что сняли с паузой мы
+        сами, — не просьба."""
         player = self._live.player
-        return self._live.hushes != self._hushes or self._calling() or bool(player and player.sounding)
+        return (self._live.hushes != self._hushes or self._mode() != LOUD or self._quiet() or self._calling()
+                or bool(player and player.playing))
+
+    async def _wait_for_cue(self, moment: float) -> None:
+        while not self._over() and (left := moment - self._clock()) > 0:
+            await self._pause(min(0.25, left))
 
     async def _until(self, moment: float) -> None:
         """Дождаться по часам, а не одним долгим сном: часы могли и подвести."""
