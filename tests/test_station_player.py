@@ -44,7 +44,7 @@ class _Catalogue:
     def known_podcasts(self, folder, words, topic=False):
         return [] if words == "вязание" else [SHOW, OTHER]
 
-    def podcasts(self, words, topic=False):
+    def podcasts(self, words, topic=False, judge=None):
         return []
 
     def radios(self, folder, words):

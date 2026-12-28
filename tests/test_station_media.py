@@ -1,5 +1,6 @@
 """Каталоги: что выбирает колонка из найденного и как читает ленты. Ответы серверов — настоящие, укороченные."""
 import email.message
+import gzip
 import io
 import json
 import socket
@@ -69,6 +70,61 @@ ABOUT_AI = _found(("Искусственный интеллект: вред ил
 def test_subject_takes_a_show_that_still_comes_out(served):
     served[media.SEARCH] = ABOUT_AI
     assert [show.title for show in media.podcasts("искусственный интеллект", topic=True, today=TODAY)][0] == "СИНТЕТИК"
+
+
+def _squeezed(text: str, most: int = 10 ** 6) -> io.BytesIO:
+    """Сжатый ответ; ``most`` — сколько байт дойдёт."""
+    answer = _answer(gzip.compress(text.encode("utf-8"))[:most])
+    answer.headers = {"Content-Encoding": "gzip"}
+    return answer
+
+
+@pytest.mark.parametrize("answers, titles", [
+    ([_squeezed(ABOUT_AI)], 3), ([_squeezed(ABOUT_AI, 90), _squeezed(ABOUT_AI)], 3), ([_answer(ABOUT_AI)], 3),
+    ([_squeezed(ABOUT_AI, 90), _squeezed(ABOUT_AI, 90)], None)])
+def test_a_long_answer_is_asked_for_squeezed_and_once_more(monkeypatch, answers, titles):
+    """28.12: список подкастов в 50 КБ до колонки не доходил два раза из шести, а сжатый — это 6 КБ."""
+    asked, left = [], iter(answers)
+    monkeypatch.setattr(media, "fetch", lambda url, **given: asked.append(given["headers"]) or next(left))
+    if titles is None:
+        with pytest.raises(media.Offline):
+            media.podcasts("ии")
+    else:
+        assert len(media.podcasts("ии")) == titles
+    assert asked == [{"Accept-Encoding": "gzip"}] * len(answers)
+
+
+def test_a_squeezed_feed_is_read_too(monkeypatch):
+    monkeypatch.setattr(media, "fetch", lambda url, **given: _squeezed(FEED.format(kind="")))
+    assert [item.key for item in media.items(media.Show("podcast", "Передача", "https://feed"))] == ["b", "a"]
+    monkeypatch.setattr(media, "fetch", lambda url, **given: _squeezed(FEED.format(kind=""), 90))
+    with pytest.raises(media.Offline):
+        list(media.items(media.Show("podcast", "Передача", "https://feed")))
+
+
+STITCH = "ePATTERN - Блог о вышивке крестом и рукоделии."
+HANDICRAFT = _found((STITCH, 14, "2021-02-01", "Хобби"), ("True Crime на диване", 145, "2026-12-23", "Тру-крайм"),
+                    ("Женская Эволюция", 137, "2026-09-07", "Предпринимательство"))
+
+
+@pytest.mark.parametrize("answer, titles", [
+    ('{"fits": [2]}', [STITCH]), ('{"fits": []}', []),
+    ('```json\n{"fits": [2, "1", 2, 9, 0]}\n```', [STITCH, "True Crime на диване"]),
+    *((broken, ["True Crime на диване", STITCH, "Женская Эволюция"])
+      for broken in ("не знаю", "{}", '{"fits": "третья"}', None))])
+def test_what_is_on_the_subject_is_told_by_the_model(served, answer, titles):
+    """28.12 на «рукоделие» колонка включила тру-крайм: он ещё выходит, а блог о вышивке — нет."""
+    served[media.SEARCH], asked = HANDICRAFT, []
+    found = media.podcasts("рукоделие", topic=True, today=TODAY, judge=lambda text: asked.append(text) or answer)
+    assert [show.title for show in found] == titles
+    assert asked[0].splitlines()[::2] == [
+        "Тема: рукоделие", "1. «True Crime на диване», Автор; Тру-крайм; выпусков 145, последний 2026-12",
+        "3. «Женская Эволюция», Автор; Предпринимательство; выпусков 137, последний 2026-09"]
+
+
+def test_the_model_is_not_asked_about_a_name(served):
+    served[media.SEARCH] = HANDICRAFT
+    assert media.podcasts("женская эволюция", judge=lambda _text: 1 / 0)[0].title == "Женская Эволюция"
 
 
 def test_named_show_is_taken_even_if_it_is_over(served):

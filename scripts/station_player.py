@@ -70,10 +70,12 @@ class Player:
     quiet: Callable[[], bool] = staticmethod(lambda: True)
     tell: Callable[[str], object] = staticmethod(lambda said: None)
 
-    def __init__(self, base: Path, log: Callable[[str], None], command: list, finder=None, *, catalogue=media,
-                 stream=Stream, online=station_net.online, clock=time.monotonic, nap=time.sleep) -> None:
-        """``command`` — чем играть звук: s16le моно 48 кГц; ``finder`` — кто ищет станции, которых нет в комплекте."""
-        self.log, self._command, self._finder = log, command, finder
+    def __init__(self, base: Path, log: Callable[[str], None], command: list, finder=None, judge=None, *,
+                 catalogue=media, stream=Stream, online=station_net.online, clock=time.monotonic,
+                 nap=time.sleep) -> None:
+        """``command`` — чем играть звук: s16le моно 48 кГц; ``finder`` — кто ищет станции, которых нет в комплекте;
+        ``judge`` — кто решает, о том ли подкаст, что просили (``station_media.ABOUT``)."""
+        self.log, self._command, self._finder, self._judge = log, command, finder, judge
         self._folder, self._catalogue, self._stream = base / "assets" / "player", catalogue, stream
         self._online = online
         self._program, self._path = str(base / PROGRAM), base / "player.json"
@@ -220,7 +222,7 @@ class Player:
         if kind == TALE:
             return look.tales(self._folder, what)
         if kind == PODCAST:
-            found = look.known_podcasts(self._folder, what, topic) or look.podcasts(what, topic)
+            found = look.known_podcasts(self._folder, what, topic) or look.podcasts(what, topic, judge=self._judge)
         elif kind == RADIO:
             found = look.radios(self._folder, what) or (self._finder(what) if self._finder and what else [])
         else:
@@ -617,8 +619,9 @@ def open_player(base: Path, log: Callable[[str], None], command: list,
     if not os.access(program, os.X_OK):
         program.chmod(0o755)  # обновление кладёт файлы без права запуска
     think = station_deepseek.asker(station_radio.ASK, timeout=15, temperature=0, max_tokens=200)
+    judge = station_deepseek.asker(media.ABOUT, timeout=8, temperature=0, max_tokens=120)
     return Player(base, log, command, station_radio.Finder(
-        base / "radio_found.json", log, think, search, lambda link: Stream(str(program), link, 0, True, log)))
+        base / "radio_found.json", log, think, search, lambda link: Stream(str(program), link, 0, True, log)), judge)
 
 
 # ------------------------------------------------------------------ тул модели
