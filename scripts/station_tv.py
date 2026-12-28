@@ -91,7 +91,6 @@ LOUD = ("show", "channel", "open", "play", "next", "previous", "on", "loud")
 _BESIDE = ("on", "louder", "quieter", "volume", "mute", "loud", "status")
 #: А после этого «другое» — уже не о найденном.
 _ANEW = ("show", "open", "home", "close", "off")
-#: Чьё окно на экране.
 _FRONT = "dumpsys window | grep mCurrentFocus"
 #: Кто сейчас маленьким окном поверх остального: «картинка в картинке».
 _PINNED = "dumpsys activity activities | grep mode=pinned"
@@ -136,6 +135,7 @@ class Tv:
         #: Что ещё нашлось на YouTube — на «другое» сразу после поиска — и что включили по ссылке: сам плеер, как
         #: оно зовётся, не говорит.
         self._more, self._more_till, self._linked = [], 0.0, None
+        self._picked = False  # что показать, выбрала модель — пусть выберет и «другое»
         self._tuned = ""  # какой канал включали последним: сама приставка, какой на экране, не говорит
         self._path, self._book = base / "tv.json", {}
         self._others = shelf(base / "assets" / "tv" / "channels.txt")
@@ -157,7 +157,8 @@ class Tv:
         try:
             book = json.loads(self._path.read_text(encoding="utf-8"))
             self._book = book if isinstance(book, dict) and len(book.get("key") or ()) == 2 else {}
-        except (OSError, ValueError):
+            self._linked = Video(*self._book["video"]) if self._book.get("video") else None
+        except (OSError, ValueError, TypeError):
             pass
 
     # ---------------------------------------------------------------- просьба
@@ -167,6 +168,8 @@ class Tv:
         order = asked(text, not aside and self._clock() < self._until, self._others)
         if order and not self.known() and not names_tv(text):
             return None  # «включи НТВ», «включи песню с ютуба» в доме без приставки
+        if order == Order("next") and self._picked and self._more and self._clock() < self._more_till:
+            order = None
         self._until = self._clock() + NEAR_S if order and self.known() else 0.0
         return order
 
@@ -179,6 +182,8 @@ class Tv:
         """Выполнить и сказать, что вышло. Ждёт приставку — звать не из цикла событий."""
         if order.do not in _BESIDE:
             self._wish = self._trying = None
+        if order.do in _ANEW:
+            self._picked = False
         return self._obey(order)
 
     def _obey(self, order: Order) -> str:
@@ -217,12 +222,19 @@ class Tv:
     def answer(self, order: Order) -> str:
         """То же для тула модели: приставка задумалась — итог колонка скажет, когда он будет."""
         self._until = self._clock() + NEAR_S
-        job = self._hand.submit(self.do, order)
+        job = self._hand.submit(self._chosen, order)
         try:
             return job.result(PATIENCE_S)
         except TimeoutError:
             job.add_done_callback(lambda done: self.tell(done.result()))
             return "Сейчас, телевизор просыпается."
+
+    def _chosen(self, order: Order) -> str:
+        """Что показать, решила модель: тогда и «другое» — ей, другое название (:meth:`asked`)."""
+        said = self.do(order)
+        if order.do in _ANEW:
+            self._picked = True
+        return said
 
     # ---------------------------------------------------------------- кто она
 
@@ -457,9 +469,8 @@ class Tv:
     def _now(self, box: Adb) -> Playing:
         """Что на экране. Телеканал плеером не представляется, и приставка отвечает о видео, которое бросили в другом
         приложении: поэтому сперва — чьё окно на экране."""
-        front = box.shell(_FRONT)
-        app = next((app for app in APPS if f" {app}/" in front), "")
-        return Playing(PLAYS, title=self._tuned, app=app) if app else _playing(box)
+        front = _front(box)
+        return Playing(PLAYS, title=self._tuned, app=front) if front in APPS else _playing(box)
 
     def _press(self, do: str, said: str) -> str:
         """Кнопка плеера: она действует на то, что играет, в каком бы приложении это ни было. А каналы переключаем
@@ -484,6 +495,13 @@ class Tv:
         return self._press("pause", "Поставил на паузу.")
 
     def _play(self, _what: str) -> str:
+        """Видео, которое включала колонка, уже не на экране — открыть его снова: приложение помнит, где бросили."""
+        with self._box() as box:
+            self._wake(box)
+            front, now = _front(box), _playing(box)
+            left = not now.state or front in APPS or self._ours(now) and now.app != front
+            if self._linked and left and self._link(box, _tube_of(_packages(box)), self._linked):
+                return f"Продолжаю: {_spoken(self._linked.title)}."
         return self._press("play", "Продолжаю.")
 
     def _next(self, what: str) -> str:
@@ -707,7 +725,9 @@ class Tv:
     def _link(self, box: Adb, tube: str, video: Video, place: int = 0) -> bool:
         """Включить видео, с секунды ``place``."""
         self._unpin(box)
-        self._linked = video
+        if video != self._linked:
+            self._linked = video
+            self._keep({**self._book, "video": list(video)})
         link = video.link + (f"&t={place}" if place else "")
         return "Error" not in box.shell(f"am start -a android.intent.action.VIEW -d '{link}' -p {tube}")
 
@@ -763,6 +783,12 @@ def _who(box: Adb) -> dict:
 
 def _packages(box: Adb) -> set:
     return set(re.findall(r"package:(\S+)", box.shell("pm list packages")))
+
+
+def _front(box: Adb) -> str:
+    """Чьё окно на экране."""
+    found = re.search(r" (\S+)/", box.shell(_FRONT))
+    return found.group(1) if found else ""
 
 
 def _tube_of(packages: set) -> str:
@@ -837,8 +863,11 @@ def tool_row() -> tuple:
         "The TV at this home, an Android box. Call it whenever the person wants something on the TV, however they put "
         "it («хочу мультики на большом экране», «на телеке что-то громко», «что там показывают»), and say nothing "
         "yourself: the speaker does it and answers. `show` finds a video on YouTube and plays it: put a short search "
-        "query in `what`; asked for «something good», choose what to search for yourself. `next` right after `show` "
-        "plays another one it has found. `channel` turns on a live TV channel "
+        "query in `what`. Asked for a kind and not for a title («какую-нибудь киношку для десятилетнего», «фильм про "
+        "любовь», «что-нибудь весёлое»), choose one well-known film or cartoon yourself, right for those who watch, "
+        "and search for its title: «фильм Приключения Электроника», never «фильм для детей»; asked for another one "
+        "then, `show` another title. `next` right after `show` plays another video found by the same words. `play` "
+        "goes on with what was paused or left, the last film too. `channel` turns on a live TV channel "
         f"named in `what`: {_TITLES} or any other by its full name; `next` and `previous` with «{CHANNEL}» in `what` "
         "turn to the one beside it. `open` opens an app named in `what`, `close` closes it, with its small window too. "
         "`wind` takes seconds in `what`: «+300» — forward, «-60» — back, «0» — from the beginning. "

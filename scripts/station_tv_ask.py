@@ -38,7 +38,7 @@ _SENSE = re.compile("|".join(f"(?P<{sense}>{words})" for sense, words in {
     "on": "включи(?:те|ть)?|включай|разбуди(?:те)?|вруби(?:те)?",
     "off": "выключи(?:те|ть|сь)?|выключай|отключи(?:те)?|выруби(?:те)?|вырубай|погаси(?:те)?|усыпи",
     "pause": "пауз[ауеы]|приостанови(?:те)?|останови(?:те)?|стоп|стой|замри|хватит",
-    "go": "продолжи(?:те|ть)?|продолжай(?:те)?|продолжено|играй|запускай",
+    "go": "продолжи(?:те|ть)?|продолжа(?:й|йте|ем)|продолжено|играй|запускай",
     "next": r"следующ\w+|дальше|другой|другое|другую|переключи(?:те)?",
     "previous": r"предыдущ\w+|прошл\w+",
     "back": "назад|обратно|вернись|верни(?:те)?",
@@ -55,8 +55,8 @@ _SENSE = re.compile("|".join(f"(?P<{sense}>{words})" for sense, words in {
     "most": "максимум|полную",
     "least": "минимум",
     "put": "поставь(?:те)?|сними(?:те)?|сделай(?:те)?|нажми(?:те)?",
-    "thing": rf"видео|ролик\w*|фильм\w*|кино|мультик\w*|мультфильм\w*|сери[яию]|серий|передач\w+|экран\w*|"
-             rf"(?:теле)?канал\w*|приложени\w+|{_TUBE}",
+    "film": r"видео|ролик\w*|фильм\w*|кино(?:шк\w+)?|мульт\w*|сери[яию]|серий|сериал\w*|передач\w+|просмотр\w?",
+    "thing": rf"экран\w*|(?:теле)?канал\w*|приложени\w+|{_TUBE}",
     "what": "что|какой|какая|какое|каком|чего",
     "runs": r"идет|показыва\w+|играет|включен\w*|работает|крутят|смотрим|там|сети|связи",
     "check": "найди(?:те)?|поищи(?:те)?|отыщи|проверь(?:те)?",
@@ -91,12 +91,16 @@ _MINE = frozenset("мне нам нас там тут пожалуйста".spli
 #: Это смотрят, а экран в доме один: «поставь фильм на паузу», «включи мультик про кота». Одно «включи видео» — мало:
 #: какое, спросит модель. А рядом с тем, что слушают, — не телевизору: «музыку из фильма», «включи на лампе мультик».
 _CARTOON = re.compile(r"мульт(?:ик\w{0,2}|фильм\w{0,2}|яшк\w{1,2}|ы)?")
-_FILM = re.compile(r"фильм\w{0,2}|кино\w{0,3}|сериал\w{0,2}|видео\w{0,5}|ролик\w{0,2}|клип\w{0,2}")
+_FILM = re.compile(r"фильм\w{0,2}|кино\w{0,3}|сериал\w{0,2}|видео\w{0,5}|ролик\w{0,2}|клип\w{0,2}|просмотр\w?")
 _HEARD = re.compile(r"ламп\w+|светильник\w*|пес[не]\w+|музык\w+|мелоди\w+|радио|подкаст\w*|сказк\w+|аудио\w*|"
                     r"книг\w+|колонк\w+|пылесос\w*")
-#: «Что-нибудь» — это не то, что искать: выберет модель.
-_ANY = frozenset("что-нибудь что-то чего-нибудь что нибудь какое-нибудь какой-нибудь какую-нибудь интересное хорошее "
-                 "веселое".split())
+#: Описали, а не назвали: «смешной фильм», «фильм про любовь», «мультик для малышей», «какой-нибудь боевик». Название
+#: выберет модель: YouTube на такие слова отвечает чем попало.
+_MOVIE = r"(?:фильм\w{0,2}|кино\w{0,3}|сериал\w{0,2})"
+_DESCRIBED = re.compile(rf"(?:\S+ ){{0,3}}{_MOVIE}|{_MOVIE} (?:про|о|об|для|с|со) .+|мульт\S* для .+|"
+                        r"(?:.+ )?(?:\w+-)?(?:нибудь|любо[йе]|любую)(?: .+)?")
+#: «Что-нибудь» — это не то, что искать: выберет тоже она.
+_ANY = frozenset("что то что-то интересное хорошее веселое".split())
 
 
 def _own(text: str) -> str:
@@ -176,7 +180,7 @@ def _wound(text: str) -> Optional[Order]:
     words = (phrase.cut(span.start, span.end) if span else phrase).line.split()
     verb = next((word for word in words if _WIND.fullmatch(word)), "")
     ways = {word for word in words if word != verb and word not in _FILLERS | _AT and not _TV.fullmatch(word) and not (
-        (sense := _SENSE.fullmatch(word)) and sense.lastgroup == "thing")}
+        (sense := _SENSE.fullmatch(word)) and sense.lastgroup in ("film", "thing"))}
     if not ways <= {"вперед", "назад"} or not (verb or span and ways):
         return None
     back = "назад" in ways or verb.startswith("от") and not ways
@@ -189,6 +193,10 @@ def _deed(words: list, named: bool) -> Optional[Order]:
     if not found or not all(found):
         return None
     senses, channel = {match.lastgroup for match in found}, any(map(CALLED.fullmatch, words))
+    if senses == {"back", "film"}:  # «верни фильм», «вернись к мультику»
+        return Order("play")
+    if "film" in senses:
+        senses = senses - {"film"} | {"thing"}
     if named and senses == {"what"} or channel and senses == {"what", "thing"}:  # «что по телевизору», «что за канал»
         return Order("status")
     order = next((order for needed, allowed, order in _RULES if needed <= senses <= allowed), None)
@@ -209,7 +217,8 @@ def _wish(rest: list) -> Optional[Order]:
         wish = wish[1:]
     while wish and wish[-1][0] in _MINE:
         wish = wish[:-1]
-    if all(word in _ANY | _FILLERS for word, _own in wish):
+    if all(word in _ANY | _FILLERS for word, _own in wish) or _DESCRIBED.fullmatch(
+            " ".join(word for word, _own in wish)):
         return None
     opens = any(rest[at][0] in ("открой", "откройте", "открыть") for at in verbs) or _APP.fullmatch(
         " ".join(word for word, _own in wish))
