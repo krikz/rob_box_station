@@ -20,6 +20,7 @@ import station_deepseek
 import station_fields
 import station_lux as lux
 import station_scene as scene
+from station_artist import Artist, artist_here
 from station_lamp import BRIGHTNESS_MAX, DARK, SLEEP_MAX_MIN, Lamp, LampError, find_lamp, is_lamp, lan_transport
 from station_lamp_ask import Order, amends, asked, complains, drawn_here, redraws
 from station_offline import PHRASES
@@ -42,8 +43,8 @@ SETTLE_S = 2.0
 TRIES = 3
 #: Лампа не ответила, когда рисунок уже готов: показать его ещё раз через столько секунд.
 SHOW_AGAIN_S = (2.0, 5.0)
-#: Сколько неудачных листов и поправок помнить о картинке.
-_TRIED_MOST = 4
+#: Сколько неудачных листов и поправок помнить о картинке и скольких нарисованных дома героев назвать режиссёру.
+_TRIED_MOST, _OWN_MOST = 4, 40
 #: Столько секунд картинку ещё можно поправить: «добавь луну», «пусть прыгает выше».
 FRESH_S = 600.0
 #: Столько секунд гостит картинка к случаю (:meth:`Light.moment`).
@@ -65,6 +66,10 @@ _ALSO = {"noise-fire": ("камин", "костёр", "пламя"), "fire-parti
 _DONE = "Готово: {}.", "Нарисовано: {}.", "Получилось: {}."
 #: Перерисовать узор или прибор художник берётся подумав. И подсказка тому, кто просит перерисовать уже не в первый раз.
 _LONG = "Подумаю подольше, с полминуты.", "Дай с полминуты, подумаю."
+#: Героя нет в наборе — его рисует художник. Пока рисует, на лампе карандаш.
+_NEW = "Такого я ещё не рисовал. Дай полминуты.", "Это новый герой, рисую с нуля. С полминуты."
+_ANEW = "Рисую его заново, с полминуты.", "Дай с полминуты, перерисую его."
+_PENCIL = {"who": "карандаш", "does": "shake", "gives": "sparks"}
 _HINT = " Если опять не то, скажи, что поправить."
 #: Рассвет к будильнику: картинка из комплекта и её ход — сама по себе она светает и темнеет по кругу.
 _SUNRISE, _PACE = "Рассвет", "(0.5 - 0.5 * cos(t * 2 * pi / 120))"
@@ -179,18 +184,18 @@ class Light:
 
     def __init__(self, base: Path, log: Callable[[str], None], own_ip: Callable[[], str],
                  model: Optional[Callable[[str], str]] = None, painter: Optional[Callable[[str], str]] = None,
-                 thinker: Optional[Callable[[str], str]] = None, *,
+                 thinker: Optional[Callable[[str], str]] = None, artist: Optional[Artist] = None, *,
                  transport=lan_transport, find=find_lamp, clock=time.monotonic, pause=time.sleep) -> None:
         self.log = log
         #: Сказать человеку то, что выяснилось уже после ответа. Динамик подставляет свою очередь.
         self.tell: Callable[[str], object] = log
         #: Режиссёр придумывает сценку, художник пишет программу для того, чего в сценках нет, а думающий художник
-        #: берётся за неё, когда первая не понравилась.
-        self._director, self._painter, self._thinker = model, painter, thinker
+        #: берётся за неё, когда первая не понравилась. Героев, которых нет в наборе, рисует :mod:`station_artist`.
+        self._director, self._painter, self._thinker, self._artist = model, painter, thinker, artist
         self._own_ip, self._transport, self._find = own_ip, transport, find
         self._clock, self._pause = clock, pause
         self._path, self._shelf, folder = base / "lamp.json", base / "lamp_pictures", base / "assets" / "lamp"
-        self._figures = folder / "figures.txt"
+        self._figures, self._letters = folder / "figures.txt", folder / "art.txt"
         self._pictures = lux.load_pictures(folder)
         self._shows = [lux.Picture(names[0], names[1:], source) for names, source in scene.shows(self._figures)]
         self._kept = lux.load_pictures(self._shelf)
@@ -198,6 +203,7 @@ class Light:
         self._lock, self._ticket, self._until, self._settled = threading.RLock(), 0, 0.0, 0.0
         self._since, self._pictured, self._heard = -FRESH_S, False, ""
         self._painting, self._drawing = 0, ""  # номер просьбы, по которой сейчас рисуют, и что
+        self._pencil = 0  # и та, по которой на лампе карандаш
         #: Что лампа и её яркость ответили странице, когда, и спрашиваем ли сейчас.
         self._seen, self._bright, self._glanced, self._glancing = {}, 0, -GLANCE_S, False
         self._learnt = -_LEARNT_S
@@ -994,11 +1000,16 @@ class Light:
             spare = self._spare(job.what)
             if self._stale(job):
                 return ""
-            return self._show(job.lamp, spare) if spare else "Нарисовать это не получилось. Попроси другими словами."
+            if spare:
+                return self._show(job.lamp, spare)
+            if self._pencil == job.ticket:
+                self._light(job.lamp, self._lit_before(), looks=0)
+            return "Нарисовать это не получилось. Попроси другими словами."
 
     def _spare(self, what: str) -> Optional[dict]:
-        """Что показать без модели: готовая картинка или фигурка с таким именем."""
-        figure = None if (ready := self._ready(what)) else lux.figure_called(self._figures, what)
+        """Что показать без модели: готовая картинка, фигурка с таким именем или герой, которого уже рисовали."""
+        figure = None if (ready := self._ready(what)) else lux.figure_called(self._figures, what) or (
+            self._artist and self._artist.known(what))
         return _named(figure.names[0].capitalize(), source=lux.figure_show(figure)) if figure else ready
 
     def _stale(self, job: _Job) -> bool:
@@ -1007,24 +1018,52 @@ class Light:
 
     def _stage(self, job: _Job) -> bool:
         """Сценка: модель придумывает лист, ставит её код."""
-        if job.again and self._thinker and len(job.wish["tried"]) % 2 == 0:  # второй раз не то: пусть рисует другой
+        if job.again and self._thinker and len(job.wish["tried"]) % 2 == 0 and not (
+                self._artist and job.wish["tried"][-1].get("draw")):  # второй раз не то: пусть рисует другой
             return self._program(job, {"name": job.wish["asked"], "lux": True})
-        order = question = scene.again_for(job.before) if job.again else scene.order_for(job.what, job.before)
+        own, artist = self._artist.names()[-_OWN_MOST:] if self._artist else (), self._artist
+        order = question = scene.again_for(job.before) if job.again else scene.order_for(job.what, job.before, own)
         for _ in range(TRIES):
             answer = self._director(question)
             try:
                 sheet = (scene.fresh if job.again else scene.kept)(scene.read(answer), job.before)
                 if sheet.get("lux") and self._painter:
                     return self._program(job, sheet)
-                source = scene.compose(sheet, self._figures)
+                source = scene.compose(sheet, self._figures, self._cast(job, sheet, artist))
                 trouble = self._try_on(job, _painted(job.wish, source, sheet))
+            except scene.Stranger as exc:  # художника нет, или он не смог: пусть модель рисует сама, буквами
+                artist, trouble = None, f"{exc} {self._letters.read_text(encoding='utf-8')}\n"
             except scene.SheetError as exc:
                 trouble = str(exc)
             if not trouble:
                 return True
-            self.log(f"💡 переделываю сценку: {trouble}")
+            self.log(f"💡 переделываю сценку: {trouble[:200]}")
             question = f"{order}\n\nТвой прошлый лист:\n{answer}\n\n{trouble} Исправь и верни лист целиком."
         return False
+
+    def _cast(self, job: _Job, sheet: dict, artist: Optional[Artist]) -> dict:
+        """Герои, которых нет в наборе: кого-то здесь уже рисовали, остальных нарисует ``artist``. Картинка не
+        понравилась или просят поправить самого героя — и его рисуют заново. Колонка по своей воле новых не заводит."""
+        looks = scene.strangers(sheet, self._figures) if self._artist else {}
+        before = scene.strangers((job.before or {}).get("sheet") or {}, self._figures) if looks else {}
+        anew = {name for name, look in looks.items() if name in before and (job.again or before[name] != look)}
+        cast = {name: self._artist.known(name) for name in looks if name not in anew}
+        wanted = {name: look for name, look in looks.items() if not cast.get(name)}
+        if not wanted or artist is None or job.quiet:
+            return cast
+        if untold := [name for name, look in wanted.items() if not look]:
+            raise scene.SheetError(f"Фигурки «{untold[0]}» нет. Опиши её в draw.")
+        self._sketch(job, random.choice(_ANEW if anew else _NEW))
+        with ThreadPoolExecutor(len(wanted)) as hands:
+            return {**cast, **dict(zip(wanted, hands.map(artist.draw, wanted, wanted.values())))}
+
+    def _sketch(self, job: _Job, line: str) -> None:
+        """Пока художник рисует: сказать, сколько ждать, и зажечь карандаш."""
+        self.tell(line)
+        with self._lock, contextlib.suppress(LampError):
+            if not self._stale(job):
+                self._light(job.lamp, {"source": scene.compose(_PENCIL, self._figures)}, looks=0)
+                self._pencil = job.ticket
 
     def _program(self, job: _Job, sheet: dict) -> bool:
         """Узор, прибор, игра: программу на языке лампы модель пишет сама, за пару секунд. Просят перерисовать — сначала
@@ -1131,8 +1170,8 @@ def tool_row(light: Light) -> tuple:
         "of the lamp or of the light in the room, however they put it («сделай уютно», «мне темно», «порадуй ребёнка "
         "лампой», «напиши на ней, как меня зовут»), and say nothing yourself: the speaker does it and answers. It acts "
         "at once; the only timer it has is `sleep`, to go out later. `draw` shows a ready picture by its name ("
-        + ", ".join(light.names()) + ") and draws anything else anew in a few seconds: any creature, thing, scene "
-        "or pattern; «Песочные часы» shows how much is left of the timer set with `alarm`. "
+        + ", ".join(light.names()) + ") and draws anything else anew: any creature, person, thing, scene or "
+        "pattern; «Песочные часы» shows how much is left of the timer set with `alarm`. "
         "`next` — the next ready picture, `cycle` — all of them in turn, `exhibit` — in turn those that "
         "people of this home drew by hand on the lamp's own page («покажи, что дети нарисовали»), `studio` — tell how "
         "to draw by hand there («хочу порисовать»), `address` — its address in the home network, to open its page "
@@ -1168,4 +1207,4 @@ def open_light(base: Path, log: Callable[[str], None], own_ip: Callable[[], str]
     director, painter = (station_deepseek.asker(rules, timeout=60, temperature=0.7, max_tokens=limit)
                          for rules, limit in ((play, 1500), (language, 4000)))
     thinker = station_deepseek.asker(language, timeout=150, max_tokens=20000, thinking=True)
-    return Light(base, log, own_ip, director, painter, thinker)
+    return Light(base, log, own_ip, director, painter, thinker, artist_here(base, log))

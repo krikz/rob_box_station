@@ -18,6 +18,8 @@ KIT = ROOT / "assets" / "lamp"
 BOOK = KIT / "figures.txt"
 DIRECTOR = (KIT / "director.txt").read_text(encoding="utf-8")
 ROBOT = {"paints": {"R": "ff2000", "W": "#a8aab8"}, "rows": [".RRR.", "RoRoR", "RRRRR", ".W.W."]}
+#: Утюг, каким его рисует художник (``station_artist``): в наборе такого нет.
+IRON = lux.figure_of("hero|утюг|0050ff a5a5a5|.BBB./BAAAB/AAAAA|0050ff a5a5a5|..BBBB./.BA..BB/BAAAAAB/AAAAAAA")
 
 #: Что умеет язык лампы: docs/LUX.md прошивки mylamp.
 WORDS = set("t x y nx ny pi k sin cos abs min max clamp mix smoothstep floor fract sqrt pow fmod step tri noise dist "
@@ -525,6 +527,44 @@ def test_name_is_safe_for_the_program():
     assert scene.compose({"name": 'Кот "Барсик"\n}', "who": "кошка"}, BOOK).startswith("effect \"Кот  Барсик  }\"\n")
 
 
+# ------------------------------------------------------------------ герои, которых нет в наборе
+
+
+@pytest.mark.parametrize("does", scene.DOES)
+def test_hero_from_the_artist_does_everything_the_others_do(does):
+    drawn = {"утюг": IRON}
+    for sheet in ({"who": "утюг"}, {"who": "утюг", "second": "футболка", "place": "floor"},
+                  {"who": "кошка", "second": "утюг"}, {"who": "утюг", "then": ["робот", "утюг"]},
+                  {"who": "утюг", "wears": "crown", "count": 3}):
+        _checked(scene.compose({"name": "Утюг", "does": does, **sheet}, BOOK, drawn))
+    with pytest.raises(scene.Stranger, match="«утюг» нет"):
+        scene.compose({"who": "утюг", "does": does}, BOOK)
+
+
+@pytest.mark.parametrize("sheet, lost", [
+    ({"who": "утюг", "draw": {"утюг": "steam iron"}}, {"утюг": "steam iron"}),
+    ({"who": "Соник", "draw": {"ёжик Соник": "blue hedgehog"}}, {"Соник": "blue hedgehog"}),
+    ({"who": "кошка", "second": "пылесос", "draw": {"Пылесос": "vacuum"}}, {"пылесос": "vacuum"}),
+    ({"who": "утюг", "second": "сорочка", "draw": {"сорочка": "shirt", "утюг": "iron"}},
+     {"утюг": "iron", "сорочка": "shirt"}),
+    ({"who": "икринка", "then": ["головастик", "лягушка"], "draw": {"икринка": "frog egg", "головастик": "tadpole"}},
+     {"икринка": "frog egg", "головастик": "tadpole"}),
+    ({"who": "утюг"}, {"утюг": ""}), ({"who": "утюг", "draw": "steam iron"}, {"утюг": ""}),
+    ({"who": "утюг", "art": ROBOT, "draw": {"утюг": "steam iron"}}, {}),  # нарисовала сама
+    ({"who": "кошка", "draw": {"кошка": "cat"}}, {}), ({"show": "explosion"}, {}), ({"place": "sea"}, {})])
+def test_who_is_a_stranger(sheet, lost):
+    assert scene.strangers(sheet, BOOK) == lost
+
+
+def test_nickname_in_the_book_is_not_the_hero_himself():
+    """Супергерой в синем откликается и на «Бэтмена», но описали Бэтмена художнику — значит, нужен он сам."""
+    assert scene.strangers({"who": "Бэтмен"}, BOOK) == {}
+    sheet = {"who": "Бэтмен", "draw": {"Бэтмен": "Batman, black cowl"}}
+    assert scene.strangers(sheet, BOOK) == {"Бэтмен": "Batman, black cowl"}
+    own = scene.compose({"name": "Бэтмен", **sheet}, BOOK, {"Бэтмен": IRON})
+    assert own != scene.compose({"name": "Бэтмен", **sheet}, BOOK), "а не нарисовал — сойдёт и супергерой"
+
+
 # ------------------------------------------------------------------ поправка к прошлой картинке
 
 
@@ -544,6 +584,18 @@ def test_own_drawing_is_not_sent_back_but_stays():
     assert "art" not in scene.kept({"who": "кошка"}, before)
     fixed = {"who": "Робот", "art": {"rows": []}}
     assert scene.kept(fixed, before) == fixed and scene.kept({"who": "кошка"}, None) == {"who": "кошка"}
+    handed = {"who": "Робот", "draw": {"Робот": "robot"}}
+    assert scene.kept(handed, before) == handed, "отдала художнику — своего рисунка не нужно"
+
+
+def test_model_knows_who_was_drawn_here_and_by_whom():
+    order = scene.order_for("утюг", None, ["ёжик Соник", "маяк"])
+    assert "есть: ёжик Соник, маяк." in order and order.endswith("Нарисуй: утюг.")
+    sheet = {"name": "Утюг", "who": "утюг", "draw": {"утюг": "steam iron"}}
+    assert "нарисовал художник" in scene.order_for("добавь луну", {"asked": "утюг", "sheet": sheet})
+    again = scene.again_for({"asked": "утюг", "sheet": sheet})
+    assert "нарисует заново" in again and "steam iron" in again
+    assert scene.fresh(sheet, {"asked": "утюг", "sheet": sheet}) == sheet, "лист тот же, а герой будет новый"
 
 
 # ------------------------------------------------------------------ «ерунда получилась, перерисуй»
@@ -603,5 +655,17 @@ def test_examples_can_be_played():
     told = DIRECTOR[DIRECTOR.index("ПРИМЕРЫ\n"):].splitlines()
     examples = [json.loads(line) for line in told if line.startswith("{")]
     assert len(examples) >= 7
+    looks = {}
     for sheet in examples:
-        _checked(scene.compose(sheet, BOOK))
+        lost = scene.strangers(sheet, BOOK)
+        looks.update(lost)
+        _checked(scene.compose(sheet, BOOK, dict.fromkeys(lost, IRON)))
+    assert len(looks) >= 3 and all(re.fullmatch(r"[ -~]{20,160}", look) for look in looks.values()), looks
+
+
+def test_model_draws_with_letters_when_there_is_no_artist():
+    told = (KIT / "art.txt").read_text(encoding="utf-8")
+    sheet = json.loads(told[told.index('{"name"'):])
+    assert "art" in sheet and scene.strangers(sheet, BOOK) == {}
+    _checked(scene.compose(sheet, BOOK))
+    assert '"art"' not in DIRECTOR, "о своём рисунке — только когда он понадобился"

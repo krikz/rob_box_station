@@ -1,0 +1,371 @@
+"""Рисунок → фигурка лампы: точки в четырёх размерах, как у готовых (``tools/lamp_pixels.py``).
+
+Клетка берёт не средний цвет — выходит грязь, — а тот, которого в ней больше всего. Редким краскам — фора: глаз и клюв
+меньше клетки, а без них рисунка не узнать. Сетку двигаем, пока края рисунка не лягут на её линии.
+
+На рисунок у колонки уходит две секунды, поэтому :mod:`station_artist` запускает модуль отдельной программой: на входе
+рисунки JPEG в base64, списком JSON, на выходе — их строки в наборе фигурок."""
+
+from __future__ import annotations
+
+import base64
+import json
+import math
+import sys
+import zlib
+from collections import Counter
+from itertools import compress
+from operator import ne
+from typing import NamedTuple, Optional
+
+from station_jpeg import JpegError, Raster, quarter
+
+#: Во сколько точек рисунок, в высоту и в ширину: крошка в сценку, двое рядом, один на своём месте, один во всю лампу.
+SIZES = ((6, 7), (9, 10), (11, 12), (14, 14))
+#: Фон: чёрный не ярче первого, у бесцветного насыщенность меньше второго, у цветного оттенок отличается не больше чем
+#: на столько градусов.
+_BLACK, _PLAIN, _HUE = 40, 25, 15
+#: Кусок меньше этой доли самого большого — блик или пылинка, а не часть рисунка.
+_CRUMB = 0.04
+#: Красок в рисунке не больше, насколько они должны различаться на глаз (квадрат расстояния в Lab) и какую долю его
+#: занимать.
+_PAINTS, _APART, _SCARCE = 10, 150, 0.0008
+#: Какая доля клетки занята рисунком, чтобы она загорелась, и насколько сильнее голосуют редкие краски.
+_FULL, _RARE = 0.45, 0.3
+#: Во сколько раз клетку можно растянуть, чтобы сетка легла ровнее.
+_STRETCH = (1.0, 1.03, 1.06, 1.09)
+#: Темнее — чёрное: контур или глаз. У диодов нет гаммы, цвет на них бледнее, а белее ``_BRIGHT`` — только жарче.
+_DARK, _GAMMA, _VIVID, _STEP, _BRIGHT = 70, 1.8, 1.25, 15, 480
+#: Чёрное по краю держит силуэт, чёрный почти целиком рисунок светится, а темнее ``_FAINT`` диод не виден.
+_NAVY, _INK, _MOSTLY, _FAINT = (16, 24, 66), (75, 105, 195), 0.6, (30, 24, 30)
+#: В скольких точках глаз, не больше, и в какой доле рисунка сверху глаза бывают.
+_EYE, _FACE = 4, 0.62
+#: Картинка для зрячей модели: точка в столько точек, поле рисунка, просвет между ними и его цвет.
+_CELL, _FIELD, _GAP, _GREY = 16, 16, 32, 60
+#: Краска точки, которая не рисунок.
+FAR = 255
+
+
+class Painted(NamedTuple):
+    """Рисунок без фона: краска каждой точки по рядам (``FAR`` — фон) и сами краски."""
+
+    rows: list
+    paints: list
+
+
+# ------------------------------------------------------------------ краски
+
+
+def _tone(colour: tuple) -> tuple:
+    """Оттенок по кругу в градусах, насыщенность в сотых и яркость."""
+    light, least = max(colour), min(colour)
+    spread, (red, green, blue) = light - least, colour
+    if not spread:
+        return 0, 0, light
+    turn = ((green - blue) / spread if light == red else (blue - red) / spread + 2 if light == green
+            else (red - green) / spread + 4)
+    return round(60 * turn) % 360, 100 * spread // light, light
+
+
+def _ground(edge: list) -> tuple:
+    """Фон — то, чего на краю картинки больше: середина, а не среднее, — рисунок края тоже касается."""
+    common = Counter(edge).most_common(1)[0][0][0]
+    hues, *others = zip(*(((hue - common + 180) % 360, rich, light) for hue, rich, light in edge))
+    hue, rich, light = (sorted(row)[len(edge) // 2] for row in (hues, *others))
+    return (hue + common - 180) % 360, rich, light
+
+
+def _alike(tone: tuple, back: tuple) -> bool:
+    """Фон ли это. Цветной узнаём по оттенку: на складках и в тени он темнее, на свету бледнее."""
+    (hue, rich, light), (ground, colourful, bright) = tone, back
+    if bright < _DARK:
+        return light < _BLACK
+    if colourful < _PLAIN:
+        return abs(light - bright) < _BLACK and rich < _PLAIN
+    return min((hue - ground) % 360, (ground - hue) % 360) <= _HUE and 2 * rich > colourful and 3 * light > bright
+
+
+def _lab(colour: tuple) -> tuple:
+    """Краска экрана → CIE Lab: в нём расстояние похоже на то, как краски различает глаз."""
+    red, green, blue = (part / 3294.6 if part <= 10 else ((part / 255 + 0.055) / 1.055) ** 2.4 for part in colour)
+    curve = [value ** (1 / 3) if value > 0.008856 else 7.787 * value + 16 / 116 for value in (
+        (0.4124 * red + 0.3576 * green + 0.1805 * blue) / 0.9505, 0.2126 * red + 0.7152 * green + 0.0722 * blue,
+        (0.0193 * red + 0.1192 * green + 0.9505 * blue) / 1.089)]
+    return 116 * curve[1] - 16, 500 * (curve[0] - curve[1]), 200 * (curve[1] - curve[2])
+
+
+def _apart(one: tuple, other: tuple) -> float:
+    return sum((first - second) ** 2 for first, second in zip(one, other))
+
+
+def _leds(paint: tuple) -> tuple:
+    """Краска экрана → краска светодиода."""
+    grey = sum(paint) / 3
+    lit = [255 * (min(255, max(0, grey + (part - grey) * _VIVID)) / 255) ** _GAMMA for part in paint]
+    share = min(1, _BRIGHT / max(1, sum(lit)))
+    lit = [_STEP * round(part * share / _STEP) for part in lit]
+    return tuple(lit) if max(lit) >= 3 * _STEP else tuple(map(max, lit, _FAINT))
+
+
+# ------------------------------------------------------------------ рисунок и фон
+
+
+def _grown(start: list, inside: bytearray, row: int) -> list:
+    """Всё, что срослось с ``start`` внутри ``inside``; оттуда оно уходит. По краям ``inside`` — нули."""
+    found = [place for place in start if inside[place]]
+    for place in found:
+        inside[place] = 0
+    for place in found:  # список растёт, пока идём по нему
+        for near in (place - 1, place + 1, place - row, place + row):
+            if inside[near]:
+                inside[near] = 0
+                found.append(near)
+    return found
+
+
+def _subject(like: list, wide: int, high: int, everywhere: bool) -> bytearray:
+    """Где рисунок: единица — он, ноль — фон и рамка в точку вокруг. ``like`` — похожа ли точка на фон; ``everywhere`` —
+    такого цвета в рисунке нет, фон и в просветах: между ногами, в петле шланга. Иначе он только снаружи: чёрный глаз —
+    это рисунок. Пылинки — не рисунок."""
+    row = wide + 2
+    mask, back = bytearray(row * (high + 2)), bytearray(row * (high + 2))
+    for top in range(high):
+        start = row * (top + 1) + 1
+        mask[start:start + wide] = b"\1" * wide
+        back[start:start + wide] = bytes(like[wide * top:wide * (top + 1)])
+    edge = [*range(row, 2 * row), *range(row * high, row * (high + 1)), *range(row + 1, row * (high + 1), row),
+            *range(row + wide, row * (high + 1), row)]
+    for place in [place for place, here in enumerate(back) if here] if everywhere else _grown(edge, back, row):
+        mask[place] = 0
+    parts, left = [], bytearray(mask)
+    while (place := left.find(1)) >= 0:
+        parts.append(_grown([place], left, row))
+    most = max(map(len, parts), default=0)
+    for place in (place for part in parts if len(part) < _CRUMB * most for place in part):
+        mask[place] = 0
+    return mask
+
+
+def _inner(mask: bytearray, row: int) -> bytes:
+    """Рисунок без точек на краю: они смешаны с фоном, и краску по ним не судим."""
+    whole = int.from_bytes(mask, "big")
+    return (whole & whole >> 8 & whole << 8 & whole >> 8 * row & whole << 8 * row).to_bytes(len(mask), "big")
+
+
+def painted(picture: Raster) -> Optional[Painted]:
+    """Рисунок без фона и в нескольких красках: тени и блики на лампе — только шум. Рисунка нет — ``None``."""
+    wide, high, dots = picture
+    row = wide + 2
+    keys = [red >> 4 << 8 | green >> 4 << 4 | blue >> 4 for red, green, blue in zip(dots[::3], dots[1::3], dots[2::3])]
+    colours = {key: ((key >> 8) * 16 + 8, (key >> 4 & 15) * 16 + 8, (key & 15) * 16 + 8) for key in set(keys)}
+    tones = {key: _tone(colour) for key, colour in colours.items()}
+    back = _ground([tones[key] for key in keys[:wide] + keys[-wide:] + keys[::wide] + keys[wide - 1::wide]])
+    ground = {key: _alike(tone, back) for key, tone in tones.items()}
+    mask = _subject([ground[key] for key in keys], wide, high, everywhere=back[2] >= _DARK and back[1] >= _PLAIN)
+    inner = _inner(mask, row)
+    lines = [slice(row * (top + 1) + 1, row * (top + 1) + 1 + wide) for top in range(high)]
+    seen = Counter(compress(keys, b"".join(inner[line] for line in lines)))
+    if not seen:
+        return None
+    looks, chosen = {key: _lab(colour) for key, colour in colours.items()}, []
+    for key, count in seen.most_common():
+        if len(chosen) == _PAINTS or chosen and count < _SCARCE * seen.total():
+            break
+        if all(_apart(looks[key], other) > _APART for other in chosen):
+            chosen.append(looks[key])
+    nearest = {key: min(range(len(chosen)), key=lambda number: _apart(looks[key], chosen[number])) for key in colours}
+    paints = []
+    for number in range(len(chosen)):
+        own = {key: count for key, count in seen.items() if nearest[key] == number}
+        paints.append(tuple(sum(colours[key][part] * count for key, count in own.items()) / sum(own.values())
+                            for part in range(3)))
+    return Painted([bytes(nearest[key] if here else FAR for key, here in zip(keys[wide * top:], mask[line]))
+                    for top, line in enumerate(lines)], paints)
+
+
+# ------------------------------------------------------------------ сетка
+
+
+def _borders(lines: list) -> list:
+    """Сколько раз краска меняется между соседними линиями — по местам: там и просится линия сетки."""
+    solid = [bytes(paint == FAR for paint in line) for line in lines]
+    found = [0, *(sum(map(ne, lines[place - 1], lines[place])) + sum(map(ne, solid[place - 1], solid[place]))
+                  for place in range(1, len(lines))), 0]
+    return [2 * here + found[max(0, place - 1)] + found[min(len(found) - 1, place + 1)]
+            for place, here in enumerate(found)]
+
+
+def _ends(lines: list) -> tuple:
+    """Первая линия, где есть рисунок, и сколько их до последней."""
+    filled = [place for place, line in enumerate(lines) if line.count(FAR) < len(line)]
+    return filled[0], filled[-1] + 1 - filled[0]
+
+
+class _Side(NamedTuple):
+    """Одна сторона рисунка: где меняется краска, где он начинается и сколько точек занимает."""
+
+    borders: list
+    first: int
+    size: int
+
+    def laid(self, cell: float) -> tuple:
+        """Сетка, на линии которой ложится больше всего краёв рисунка: сколько легло, начало и сколько клеток."""
+        count, last = max(1, math.ceil(self.size / cell - 0.05)), len(self.borders) - 1
+        spare = count * cell - self.size
+        starts = [self.first - spare * step / 6 for step in range(7)]
+        return max((sum(self.borders[min(last, max(0, round(start + cell * place)))] for place in range(count + 1)),
+                    start, count) for start in starts)
+
+
+def _cells(rows: list, down: _Side, across: _Side, size: tuple) -> list:
+    """Доли красок в клетках сетки не больше ``size`` (рядов, столбцов): ряды, в них — словари «краска → доля»."""
+    grids = []
+    for stretch in _STRETCH:
+        cell = max(down.size / size[0], across.size / size[1]) * stretch
+        one, other = down.laid(cell), across.laid(cell)
+        grids.append((one[0] + other[0], cell, one[1:], other[1:]))
+    _, cell, (top, high), (left, wide) = max(grids)
+
+    def span(start: float, place: int) -> slice:
+        return slice(max(0, round(start + cell * place)), max(0, round(start + cell * (place + 1))))
+
+    found = []
+    for row in range(high):
+        lines = rows[span(top, row)]
+        pieces = [b"".join(line[span(left, column)] for line in lines) for column in range(wide)]
+        found.append([{paint: piece.count(paint) / len(piece) for paint in set(piece) - {FAR}} for piece in pieces])
+    return found
+
+
+# ------------------------------------------------------------------ точки
+
+
+def _voted(cells: list, paints: list, area: list) -> dict:
+    """Клетка → краска, за которую в ней больше голосов. Близкие краски голосуют вместе, редкие — громче."""
+    looks = [_lab(paint) for paint in paints]
+    akin = [[math.exp(-_apart(one, other) / 288) for other in looks] for one in looks]
+    loud = [(1 / (share + 0.03)) ** _RARE for share in area]
+    found = {}
+    for row, line in enumerate(cells):
+        for column, shares in enumerate(line):
+            if sum(shares.values()) >= _FULL:
+                votes = {paint: sum(share * loud[other] * akin[other][paint] for other, share in shares.items())
+                         for paint in shares if shares[paint] > 0.05}
+                found[row, column] = max(votes, key=votes.get, default=max(shares, key=shares.get))
+    return found
+
+
+def _near(place: tuple) -> list:
+    row, column = place
+    return [(row + 1, column), (row - 1, column), (row, column + 1), (row, column - 1)]
+
+
+def _spot(start: list, inside: set) -> set:
+    """Клетки ``inside``, сросшиеся с ``start``."""
+    found, edge = set(start), list(start)
+    while edge:
+        fresh = {place for place in _near(edge.pop()) if place in inside} - found
+        found |= fresh
+        edge += fresh
+    return found
+
+
+def _signs(holes: set, top: int, high: int) -> dict:
+    """Чёрное внутри рисунка: маленькое и сверху — глаз ``o``, он умеет моргать, остальное — прорезь ``x``."""
+    found, left = {}, set(holes)
+    while left:
+        spot = _spot([min(left)], left)
+        left -= spot
+        eye = len(spot) <= _EYE and sum(row - top for row, _ in spot) / len(spot) < _FACE * high
+        found.update(dict.fromkeys(spot, "o" if eye else "x"))
+    return found
+
+
+def _drawing(dots: dict, paints: list) -> str:
+    """Клетки с красками → «краски букв A, B, …|ряды точек». Чёрное на лампе не горит: по краю оно тёмно-синее."""
+    black = {number for number, paint in enumerate(paints) if max(paint) < _DARK}
+    lit = {number: _INK if number in black else _leds(paint) for number, paint in enumerate(paints)}
+    dark = {place for place, paint in dots.items() if paint in black}
+    if len(dark) > _MOSTLY * len(dots):
+        dark = set()
+    contour = _spot([place for place in dark if any(near not in dots for near in _near(place))], dark)
+    top, left = (min(place[axis] for place in dots) for axis in (0, 1))
+    bottom, right = (max(place[axis] for place in dots) for axis in (0, 1))
+    signs, colours = _signs(dark - contour, top, bottom + 1 - top), []
+    for place, paint in dots.items():
+        if place not in signs:
+            colour = _NAVY if place in contour else lit[paint]
+            if colour not in colours:
+                colours.append(colour)
+            signs[place] = chr(65 + colours.index(colour))
+    rows = ("".join(signs.get((row, column), ".") for column in range(left, right + 1))
+            for row in range(top, bottom + 1))
+    return " ".join(bytes(colour).hex() for colour in colours) + "|" + "/".join(rows)
+
+
+def figure(picture: Raster) -> str:
+    """Рисунки всех размеров, как в строке набора фигурок после имён: ``0a8c1e ffd200|..AA../.AoBA.|0a8c1e|…``. На
+    картинке пусто — пусто и тут."""
+    drawn = painted(picture)
+    if drawn is None:
+        return ""
+    turned = [bytes(column) for column in zip(*drawn.rows)]
+    down, across = _Side(_borders(drawn.rows), *_ends(drawn.rows)), _Side(_borders(turned), *_ends(turned))
+    whole = b"".join(drawn.rows)
+    area = [whole.count(number) / (len(whole) - whole.count(FAR)) for number in range(len(drawn.paints))]
+    sizes = (_voted(_cells(drawn.rows, down, across, size), drawn.paints, area) for size in SIZES)
+    return "|".join(_drawing(dots, drawn.paints) for dots in sizes if dots)
+
+
+# ------------------------------------------------------------------ показать зрячей модели
+
+
+def _png(wide: int, dots: bytes) -> bytes:
+    """Точки R, G, B подряд → файл PNG."""
+    high = len(dots) // (3 * wide)
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return len(data).to_bytes(4, "big") + kind + data + zlib.crc32(kind + data).to_bytes(4, "big")
+
+    lines = b"".join(b"\0" + dots[3 * wide * row:3 * wide * (row + 1)] for row in range(high))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", wide.to_bytes(4, "big") + high.to_bytes(4, "big") + b"\x08\2\0\0\0")
+            + chunk(b"IDAT", zlib.compress(lines)) + chunk(b"IEND", b""))
+
+
+def _screen(colour: str) -> bytes:
+    """Краска светодиода → краска экрана: глазу модель видит так же, как человек лампу."""
+    return bytes(round(255 * (part / 255) ** (1 / _GAMMA)) for part in bytes.fromhex(colour))
+
+
+def sheet(figures: list) -> bytes:
+    """Самые крупные рисунки в ряд, крупными квадратными точками. Не вышел — на его месте чёрное поле."""
+    grey = bytes([_GREY] * 3)
+    wide = len(figures) * (_FIELD * _CELL + _GAP) + _GAP
+    lines = [bytearray(grey * _GAP) for _ in range(_FIELD)]
+    for one in figures:
+        colours, rows = one.split("|")[-2:] if one else ("", "")
+        paints = [_screen(colour) for colour in colours.split()]
+        rows = rows.split("/")
+        top, left = (_FIELD - len(rows)) // 2, (_FIELD - len(rows[0])) // 2
+        for place, line in enumerate(lines):
+            row = rows[place - top] if 0 <= place - top < len(rows) else ""
+            dots = ("." * left + row).ljust(_FIELD, ".")
+            line += b"".join((paints[ord(dot) - 65] if dot.isupper() else bytes(3)) * _CELL for dot in dots)
+            line += grey * _GAP
+    edge = grey * wide * _GAP
+    return _png(wide, edge + b"".join(bytes(line) * _CELL for line in lines) + edge)
+
+
+def main() -> None:
+    figures = []
+    for coded in json.load(sys.stdin):
+        try:
+            figures.append(figure(quarter(base64.b64decode(coded))))
+        except JpegError as exc:
+            print(f"рисунок не прочитать: {exc}", file=sys.stderr)
+            figures.append("")
+    json.dump(figures, sys.stdout)
+
+
+if __name__ == "__main__":
+    main()
