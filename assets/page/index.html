@@ -70,6 +70,7 @@ li span{flex:1;min-width:0;overflow-wrap:anywhere}
 li button{min-height:36px;padding:4px 12px}
 .empty{color:var(--dim);margin:0 0 10px}
 .ring{border-color:var(--bad)}
+#a-stop{position:sticky;top:max(8px,env(safe-area-inset-top));z-index:4;width:100%;min-height:58px;margin:0 0 12px;font-size:19px;background:var(--bad);border-color:var(--bad);color:#fff;box-shadow:0 4px 18px #0007}
 nav{display:flex;flex-wrap:wrap;gap:8px;padding-top:4px}
 nav a{color:var(--text);text-decoration:none;border:1px solid var(--line);border-radius:14px;padding:10px 16px}
 #toast{position:fixed;left:50%;bottom:calc(18px + env(safe-area-inset-bottom));transform:translate(-50%,24px);background:#0d0a08;color:#fff;border:1px solid var(--line);border-radius:14px;padding:11px 18px;max-width:min(92vw,520px);opacity:0;pointer-events:none;transition:.2s;z-index:5}
@@ -87,6 +88,7 @@ nav a{color:var(--text);text-decoration:none;border:1px solid var(--line);border
   <div class="side"><div id="clock"></div><div id="net"></div></div>
 </header>
 
+<button class="main" id="a-stop" hidden>Звонит! Стоп</button>
 <div class="cards">
 <section id="mail" hidden aria-labelledby="h-mail">
   <h2 id="h-mail">Вам письмо</h2>
@@ -133,7 +135,6 @@ nav a{color:var(--text);text-decoration:none;border:1px solid var(--line);border
 
 <section id="bells" aria-labelledby="h-bells">
   <h2 id="h-bells">Таймеры и будильники</h2>
-  <button class="main" id="a-stop" hidden style="width:100%;margin-bottom:12px">Звонит! Стоп</button>
   <ul id="a-list"></ul><p class="empty" id="a-none">Ничего не стоит.</p>
   <form class="row" id="set"><input type="text" id="a-say" placeholder="Разбуди в семь тридцать" autocomplete="off" aria-label="Что поставить"><button>Поставить</button></form>
   <div class="chips" id="a-chips"></div>
