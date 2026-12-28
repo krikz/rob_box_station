@@ -1259,14 +1259,16 @@ class _Artist:
 
     def __init__(self, home: "_Home", deaf: bool = False) -> None:
         self.home, self.deaf, self.words, self.asked, self.steps = home, deaf, [], [], []
-        self.working, self.stdin = False, self
+        self.working, self.stdin, self.until = False, self, []
 
     def __call__(self, words, **_pipes):
         self.words, self.working = words, True
         return self
 
     def write(self, line: bytes) -> None:
-        self.asked.append(line.decode().split()[0])
+        name, _seed, *until = line.decode().split()
+        self.asked.append(name)
+        self.until = [float(number) for number in until]
         self.home.lamp.streaming = not self.deaf
 
     def flush(self) -> None:
@@ -1373,6 +1375,97 @@ def test_countdown_is_told_as_of_now(living, monkeypatch):
     assert living.do("now") == "До Нового года два дня одиннадцать часов. Отсчёт — на лампе."
     now[0] += 30 * 86400
     assert "Новогодний отсчёт" not in _seen(living)["pictures"]
+
+
+def _today(clock: _Clock) -> float:
+    """Время колонки — секундами от 1970 года, как их считает ``time.time``."""
+    return 1798000000.0 + clock.now
+
+
+class _Timer:
+    """Таймер колонки: идёт, а потом звонит, пока его не остановят."""
+
+    def __init__(self, clock: _Clock, span: int, rings: int = 5) -> None:
+        self.clock, self.span, self.rings, self.due = clock, span, rings, _today(clock) + span
+
+    def __call__(self):
+        return (self.due, self.span) if _today(self.clock) < self.due + self.rings else None
+
+
+@pytest.fixture
+def timed(living, monkeypatch):
+    """Таймер на пять минут поставлен. ``later`` — тот, кто ждёт, когда он кончится."""
+    living.later = []
+    monkeypatch.setattr(station_light, "threading", SimpleNamespace(RLock=threading.RLock, Thread=(
+        lambda target, args=(), daemon=False: SimpleNamespace(start=lambda: living.later.append((target, args))))))
+    monkeypatch.setattr(station_light.time, "time", lambda: _today(living.clock))
+    living.timer = living.light.fields.timer = _Timer(living.clock, 300)
+    return living
+
+
+def _wait_for_the_timer(home) -> None:
+    (target, args), = (one for one in home.later if one[0].__name__ == "_give_back")
+    home.later = []
+    target(*args)
+
+
+def test_lamp_is_lent_to_the_timer_and_comes_back(timed):
+    """Песочные часы — гость: отзвонил таймер, и на лампе снова то, что было."""
+    timed.do("effect", "дождь")
+    assert timed.say("покажи таймер на лампе")[1] == "На лампе песочные часы: пять минут."
+    assert timed.artist.asked == ["hourglass"] and timed.artist.until == [timed.timer.due, 300]
+    timed.clock.go(100)
+    assert timed.do("now") == "На лампе песочные часы: четыре минуты." and timed.light.paint("зима", False) == "busy"
+    assert timed.light.about()["name"] == "Песочные часы"
+    timed.clock.go(201)
+    assert timed.do("now") == "На лампе колокольчик: таймер звонит."
+    _wait_for_the_timer(timed)
+    assert not timed.artist.working and timed.do("now") == "На лампе — Дождь."
+    assert _today(timed.clock) < timed.timer.due + 12
+
+
+def test_living_picture_and_the_dark_come_back_after_the_timer(timed):
+    timed.do("effect", "живые кораллы")
+    timed.light.show_timer()
+    target, args = timed.later.pop()
+    target(*args)  # своим потоком: колонка уже ответила
+    assert timed.artist.asked == ["coral", "hourglass"]
+    _wait_for_the_timer(timed)
+    assert timed.artist.asked == ["coral", "hourglass", "coral"] and timed.artist.working
+
+    timed.do("off")
+    timed.light.fields.timer = _Timer(timed.clock, 60)
+    timed.do("effect", "песочные часы")
+    assert timed.lamp.power["on"]
+    _wait_for_the_timer(timed)
+    assert not timed.lamp.power["on"] and timed.do("now") == "Лампа не горит."
+
+
+def test_another_picture_is_not_taken_away_by_the_timer(timed):
+    timed.do("effect", "песочные часы")
+    timed.do("effect", "огонь")
+    began = timed.clock.now
+    _wait_for_the_timer(timed)
+    assert timed.do("now") == "На лампе — Огонь." and timed.clock.now - began < 5
+
+
+def test_sand_starts_anew_when_the_timer_is_put_off(timed):
+    timed.do("effect", "песочные часы")
+
+    def pause(seconds: float) -> None:
+        timed.clock.go(seconds)
+        if _today(timed.clock) > timed.timer.due + 2 and timed.light.fields.timer is timed.timer:
+            timed.light.fields.timer = _Timer(timed.clock, 60)  # «ещё минуту»
+
+    timed.light._pause = pause  # noqa: SLF001
+    _wait_for_the_timer(timed)
+    assert timed.artist.asked == ["hourglass"] * 2 and timed.artist.until[1] == 60 and not timed.artist.working
+
+
+def test_hourglass_without_a_timer_is_a_picture(living):
+    assert living.say("включи песочные часы")[1] == (
+        "На лампе песочные часы. Поставь таймер — покажут, сколько ему осталось.")
+    assert living.artist.until == [] and living.do("now").startswith("На лампе песочные часы.")
 
 
 @pytest.mark.parametrize("ask", [_look_after, lambda home: home.light.about()])

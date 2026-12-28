@@ -1689,6 +1689,8 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     stand.rbx_alarms = station_alarm.Alarms(
         BASE, log, lamp=light.known if light else lambda: False, singer=singer,
         can=lambda deed, whole: any(device.can(deed, whole) for device in devices))
+    if light:  # песочные часы: лампа знает о таймере, а таймер — как себя показать
+        light.fields.timer, stand.rbx_alarms.show = stand.rbx_alarms.timer, light.show_timer
     station_alarm.install_tool(stand, stand.rbx_alarms)
     log(f"ядро готово за {time.time() - t0:.1f} с (вейк: {', '.join(WAKE_WORDS)})")
     return stand

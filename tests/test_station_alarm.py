@@ -85,6 +85,23 @@ def test_reminder_says_what_for(home):
         "Напоминание завтра в девять утра про врача. Напоминание по средам в семь вечера: вынести мусор.")
 
 
+def test_timer_is_seen_on_the_lamp(home):
+    """Лампа спрашивает, какой таймер ближе и сколько ему осталось, а кончился — звонит ли он ещё."""
+    seen = []
+    home.alarms.show = lambda: seen.append(home.alarms.timer())
+    assert home.alarms.timer() is None
+    assert home.say("песочные часы на пять минут") == "Таймер на пять минут поставил. Песочные часы — на лампе."
+    assert seen == [(home.now + 300, 300)]
+    home.say("таймер на две минуты")
+    assert home.alarms.timer() == (home.now + 120, 120) and len(seen) == 1
+    home.rings(120)
+    assert home.alarms.timer() == (home.now, 120)  # звонит
+    home.say("ещё минуту")
+    assert home.alarms.timer() == (home.now + 60, 120)
+    home.lamp = False
+    assert "лампы в сети я ещё не видел" in home.say("песочные часы на минуту") and len(seen) == 1
+
+
 # ------------------------------------------------------------------ дела по часам
 
 
