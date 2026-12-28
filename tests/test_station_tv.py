@@ -472,7 +472,7 @@ def test_its_wifi_does_not_fall_asleep_any_more(home):
     for _ in range(3):  # на связи и уже не спит — больше не беспокоим
         home.tv.tend()
     assert home.box.done == ROUSED and not home.box.root
-    assert home.lines == ["📺 Wi-Fi приставки больше не засыпает"]
+    assert home.lines == ["📺 Wi-Fi приставки настроен: не заснёт"]
     home.box.boot = "boot-2"  # выдернули из розетки и включили
     home.tv._there = False  # noqa: SLF001
     home.tv.tend()
@@ -480,6 +480,20 @@ def test_its_wifi_does_not_fall_asleep_any_more(home):
     home.tv._there = False  # noqa: SLF001
     home.tv.tend()  # сеть моргнула, а приставка та же
     assert home.box.done == ROUSED * 2
+    home.now += station_tv.SEEK_AGAIN_S  # пропала надолго: Android мог перезапустить Wi-Fi
+    home.tv._there = False  # noqa: SLF001
+    home.tv.tend()
+    assert home.box.done == ROUSED * 3
+
+
+def test_a_search_is_not_broken_off(home):
+    """Права администратора — это перезапуск adbd: идущий разговор он оборвёт."""
+    home.tv._busy.add(1)  # noqa: SLF001
+    home.tv.tend()
+    assert home.box.done == []
+    home.tv._busy.clear()  # noqa: SLF001
+    home.tv.tend()
+    assert home.box.done == ROUSED
 
 
 def test_a_tv_that_does_not_allow_it_is_left_alone(home):
@@ -504,7 +518,7 @@ def test_one_that_does_not_let_in_is_not_knocked_at_all_the_time(home):
     home.box.trusts.clear()
     for _ in range(3):
         home.tv.tend()
-    assert home.lines == ["📺 экономия Wi-Fi: stranger: ключ не знает"]
+    assert home.lines == ["📺 Wi-Fi приставки: stranger: ключ не знает"]
 
 
 def test_a_break_in_the_middle_is_tried_again(home):
@@ -517,7 +531,7 @@ def test_a_break_in_the_middle_is_tried_again(home):
     home.tv.tend()
     home.box._shell = shell  # noqa: SLF001
     home.tv.tend()
-    assert home.box.done == ROUSED and home.lines[-1] == "📺 Wi-Fi приставки больше не засыпает"
+    assert home.box.done == ROUSED and home.lines[-1] == "📺 Wi-Fi приставки настроен: не заснёт"
 
 
 def test_what_was_asked_without_it_is_shown_when_it_is_back(home):
@@ -533,6 +547,7 @@ def test_what_was_asked_without_it_is_shown_when_it_is_back(home):
     home.box.ready = "1"
     assert "watch?v=cat-1" in home.tended()[-1]
     assert home.told[1:] == ["Приставка вернулась. Ищу на телевизоре: котики."]
+    assert home.tv.asked("ещё громче")  # и дальше речь о телевизоре
     assert len(home.tended()) == len(ROUSED) + 1  # один раз
 
 

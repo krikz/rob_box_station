@@ -138,8 +138,9 @@ class Tv:
         self._hand, self._until, self._turn = ThreadPoolExecutor(1), 0.0, 0
         #: Когда искали её по всей сети и пропала ли она: о пропавшей журналу хватит одной строки.
         self._sought, self._lost = -SEEK_AGAIN_S, False
-        #: Была ли на связи полминуты назад и с какого её включения она уже не засыпает (:meth:`rouse`).
-        self._there, self._roused = False, ""
+        #: Была ли на связи полминуты назад, с какого включения она уже не засыпает (:meth:`rouse`), когда это сделали и
+        #: какие поиски идут: посреди поиска не трогаем.
+        self._there, self._roused, self._eased, self._busy = False, "", -SEEK_AGAIN_S, set()
         #: Чего ждут от приставки, пока её нет, что из этого исполняем сейчас и когда она не ответила на просьбу.
         self._wish: Optional[Wish] = None
         self._trying: Optional[Wish] = None
@@ -294,16 +295,16 @@ class Tv:
                 self._nudge.wait(WATCH_S)
 
     def tend(self) -> None:
-        """В простое у приставки засыпает Wi-Fi, и просьбы до неё не доходят: 28.12, включённая, она за три часа была
-        видна две минуты. Появилась в сети — снять экономию; на связи постоянно — не беспокоить."""
+        """Включённая приставка пропадает из сети: Wi-Fi экономит, чип ищет точку получше, процессор спит. 28.12 она за
+        три часа была видна две минуты. Появилась — настроить; на связи постоянно — не беспокоить."""
         before, self._there = self._there, self.known() and _answers(self._book["host"], self._port)
-        if self._there and not (before and self._roused):
+        if self._there and not (before and self._roused) and not self._busy:
             try:
                 self._there = self.rouse()
             except AdbError as exc:
                 self._there = exc.kind != "offline"  # пропала посреди разговора — через полминуты ещё раз
                 self._roused = exc.kind if self._there else ""  # не впускает — и не стучимся, пока не включат снова
-                self.log(f"📺 экономия Wi-Fi: {exc.kind}: {exc}")
+                self.log(f"📺 Wi-Fi приставки: {exc.kind}: {exc}")
         self._fulfil()
 
     def _fulfil(self) -> None:
@@ -315,20 +316,24 @@ class Tv:
             self._wish, self._trying = None, wish
             said = self._obey(wish.order)
             if not self._wish:
+                self._until = self._clock() + NEAR_S
                 self.tell(f"Приставка вернулась. {said}")
 
     def rouse(self) -> bool:
-        """Снять экономию, если с этого включения ещё не снимали. Ещё загружается — ``False``."""
+        """Чтобы не засыпала и не пропадала: раз за включение — и когда вернулась, потому что Android мог перезапустить
+        Wi-Fi, а с ним забыл и запрет искать точку. Ещё загружается — ``False``."""
         with self._box() as box:
             ready, free, boot = (line.strip() for line in (box.shell(_BOOT).split("\n") + [""] * 3)[:3])
             if ready != "1":
                 return False
-            if boot == self._roused:
-                return True
+            known, self._roused = boot == self._roused, boot
             if free != "1":
-                self._roused = boot
-                self.log("📺 экономию Wi-Fi приставка снять не даёт: в простое может не отвечать")
+                if not known:
+                    self.log("📺 настроить Wi-Fi приставка не даёт: в простое может не отвечать")
                 return True
+            if known and self._clock() < self._eased + SEEK_AGAIN_S:
+                return True
+            self._roused = ""  # пока не сделали
             with contextlib.suppress(AdbError):  # adbd перезапускается, и разговор обрывается
                 box.raw("root:")
         self._rest(REST_S)
@@ -336,8 +341,8 @@ class Tv:
             trouble = box.shell(_AWAKE).strip()
             with contextlib.suppress(AdbError):
                 box.raw("unroot:")
-        self._roused = boot
-        self.log(f"📺 экономия Wi-Fi: {trouble[-100:]}" if trouble else "📺 Wi-Fi приставки больше не засыпает")
+        self._roused, self._eased = boot, self._clock()
+        self.log(f"📺 Wi-Fi приставки: {trouble[-100:]}" if trouble else "📺 Wi-Fi приставки настроен: не заснёт")
         return True
 
     def _mine(self, box: Adb) -> bool:
@@ -632,6 +637,7 @@ class Tv:
         def wanted() -> bool:
             return turn == self._turn
 
+        self._busy.add(turn)
         try:
             with self._box() as box:
                 self._wake(box)
@@ -642,6 +648,8 @@ class Tv:
                     line = "YouTube сейчас не отвечает. Попробуй чуть позже."
         except Exception as exc:  # noqa: BLE001 — обещали поискать: молча пропасть нельзя
             line = self._excuse(whole, exc) if wanted() else str(exc)
+        finally:
+            self._busy.discard(turn)
         self.log(f"📺 поиск {quoted(what)}: {quoted(line) if line else 'играет'}")
         if line and turn == self._turn and not (self._trying and self._wish):  # ждём её дальше: об этом уже сказано
             self.tell(line)
