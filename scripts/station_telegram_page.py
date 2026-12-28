@@ -14,6 +14,11 @@ _HOW = """<h2>Как завести бота</h2><ol>
 <li>Он пришлёт токен: длинную строку с двоеточием. Скопируй её сюда и никому больше не показывай.</li></ol>"""
 
 
+#: Уходит ли в чат и запись голоса: что об этом сказать и что на кнопке.
+_WITH_VOICE = {True: ("вместе со словами в чат уходит и сама запись", "Отправлять только слова"),
+               False: ("в чат уходят только слова, запись не хранится и дома", "Отправлять и голос")}
+
+
 class TelegramPage:
     def __init__(self, chat: Chat) -> None:
         self._chat, self._note = chat, ""
@@ -22,7 +27,8 @@ class TelegramPage:
         """Кнопка на странице. ``allowed`` — только что нажали кнопку и на самой колонке."""
         chat, name, token = self._chat, form.get("name", ""), "".join(form.get("token", "").split())
         deed = {"join": lambda: chat.join(token, form.get("via", "")), "leave": chat.leave,
-                "add": lambda: chat.add(name), "drop": lambda: chat.drop(name)}.get(form.get("do", ""))
+                "add": lambda: chat.add(name), "drop": lambda: chat.drop(name), "voices": chat.with_voices,
+                }.get(form.get("do", ""))
         self._note = "" if deed is None else deed() or "" if allowed else _PRESS
 
     def waits(self) -> bool:
@@ -50,6 +56,9 @@ placeholder="123456789:AA…"></label>
 чужих бот не слушает.</small></p>{"".join(map(_person, chat.people))}
 <form method="post"><label>Кого ещё<input name="name" maxlength="24" autocomplete="off" placeholder="Мама"></label>
 <button name="do" value="add">Добавить</button></form>
+<h2>Голос</h2><p><small>«Игорёк, передай маме, что…» — {_WITH_VOICE[chat.voices][0]}. Голосовое из чата звучит дома
+само.</small></p>
+<form method="post"><button name="do" value="voices">{_WITH_VOICE[chat.voices][1]}</button></form>
 <form method="post"><button name="do" value="leave">Забыть этого бота</button></form>"""
 
 

@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_setup as ss  # noqa: E402
 import station_telegram as st  # noqa: E402
 from station_mail import LETTERS_MOST, Mail  # noqa: E402
-from station_telegram import HOME, STRANGER, Chat, TelegramError, spoken  # noqa: E402
+from station_telegram import HOME, STRANGER, Chat, Station, TelegramError, spoken  # noqa: E402
 from station_telegram_page import TelegramPage  # noqa: E402
 
 TOKEN = "12345:AAsecret"
@@ -32,7 +32,7 @@ class _Telegram:
 
     def __init__(self) -> None:
         self.news, self.sent, self.reactions, self.down, self.via = [], [], [], None, None
-        self.number, self.photos = 0, []
+        self.number, self.photos, self.voices = 0, [], []
 
     def __call__(self, token: str, via: str = ""):
         self.via = via
@@ -56,6 +56,16 @@ class _Telegram:
         self.sent.append((chat_id, text))
         return {}
 
+    def sendVoice(self, chat_id: int, voice: bytes, caption: str) -> dict:  # noqa: N802
+        self.voices.append(voice)
+        return self.sendMessage(chat_id, caption)
+
+    def getFile(self, file_id: str) -> dict:  # noqa: N802
+        return {"file_path": f"voice/{file_id}.oga"}
+
+    def file(self, path: str) -> bytes:
+        return path.encode()
+
     def sendPhoto(self, chat_id: int, photo: bytes, caption: str) -> dict:  # noqa: N802
         self.photos.append(photo)
         return self.sendMessage(chat_id, caption)
@@ -75,22 +85,26 @@ class _Home:
         self.mail = Mail(self.base, self.lines.append, clock=lambda: self.now)
         self.chat = Chat(self.base, self.lines.append, self.mail, dial=self.telegram, clock=lambda: self.now,
                          pause=lambda seconds: None)
-        self.chat.ask, self.chat.frame = self._ask, lambda: self.lit
+        self.chat.station = Station(
+            self._ask, bare=lambda words: words.partition(" ")[2] if words.startswith("Игорёк, ") else None,
+            frame=lambda: self.lit, sound=lambda message: b"sound of " + message if self.opens else b"",
+            message=lambda sound: b"Ogg " + sound if sound else b"", words=lambda sound: self.says_in_voice)
 
-    #: Кадр с лампы; темно.
-    lit = b""
+    #: Кадр с лампы — темно; открываются ли записи и что в них сказано.
+    lit, opens, says_in_voice = b"", True, "Кирилл, иди ужинать"
 
     def _ask(self, words: str, aloud: bool, who: str) -> str:
         self.asked.append(words)
         self.heard = aloud, who
         return f"ответ на «{words}»"
 
-    def writes(self, chat: int, words: str, reply: str = "", kind: str = "private") -> list:
+    def writes(self, chat: int, words: str, reply: str = "", kind: str = "private", **more) -> list:
         """Человек пишет боту; ответ — что бот ему сказал."""
         self.telegram.number += 1
         answered = {"reply_to_message": {"text": reply}} if reply else {}
         self.telegram.news.append({"update_id": self.telegram.number, "message": {
-            "message_id": 100 + self.telegram.number, "chat": {"id": chat, "type": kind}, "text": words, **answered}})
+            "message_id": 100 + self.telegram.number, "chat": {"id": chat, "type": kind}, "text": words, **answered,
+            **more}})
         before = len(self.telegram.sent)
         assert self.chat.hear()
         return [words for to, words in self.telegram.sent[before:] if to == chat]
@@ -111,8 +125,14 @@ class _Home:
         self.chat.carry()
         return self.telegram.sent[before:]
 
+    def records(self, chat: int, reply: str = "", seconds: int = 4) -> list:
+        """Человек прислал голосовое."""
+        return self.writes(chat, "", reply, voice={"file_id": "f1", "duration": seconds})
+
     def aloud(self) -> str:
-        return self.mail.due(time.localtime(self.now).tm_hour, busy=False, playing=False)
+        """Что звучит дома; запись голоса — в скобках."""
+        parts = self.mail.due(time.localtime(self.now).tm_hour, busy=False, playing=False)
+        return " ".join(f"[{sound.decode()}]" if sound else line for line, sound in parts)
 
 
 @pytest.fixture
@@ -274,12 +294,12 @@ def test_at_night_it_waits_for_the_morning(home):
 
 def test_what_cannot_be_said_is_answered(home):
     home.invite("Папа", 9)
-    assert home.writes(9, "") == ["Я понимаю только слова."]  # картинка или голосовое
+    assert home.writes(9, "") == ["Я понимаю только слова и голосовые."]  # картинка или наклейка
     assert home.writes(9, "скажи всем: " + "а" * (LETTERS_MOST + 1)) == [
         f"Вслух длинное не слушают: уложись в {LETTERS_MOST} букв."]
-    home.chat.ask = lambda *_: ""
+    home.chat.station = Station(lambda *_: "")
     assert home.writes(9, "погаси лампу") == ["Готово."]
-    home.chat.ask = lambda *_: 1 / 0
+    home.chat.station = Station(lambda *_: 1 / 0)
     assert home.writes(9, "погаси лампу") == ["Думаю слишком долго. Спроси ещё раз."]
 
 
@@ -305,9 +325,73 @@ def test_the_lamp_is_shown(home):
     (shot,) = home.telegram.photos
     wide, high, rows = _read(shot)
     assert (wide, high) == (512, 256) and rows[0][:4] == [(255, 0, 0)] * 4 and rows[0][15] == rows[15][0] == (0, 0, 0)
-    home.chat.frame = lambda: 1 / 0
+    home.chat.station = home.chat.station._replace(frame=lambda: 1 / 0)
     assert home.writes(9, "что горит на лампе?") == ["ответ на «что горит на лампе?»"]
     assert len(home.telegram.photos) == 1
+
+
+# ------------------------------------------------------------------ голос
+
+
+def test_a_voice_message_sounds_at_home(home):
+    home.invite("Папа", 9)
+    assert home.records(9) == [] and home.asked == []
+    assert home.aloud() == "Папа передаёт: [sound of voice/f1.oga]"
+    home.carried()
+    assert home.telegram.reactions == [(9, 102, "👌")]
+    assert home.says("ответь ему, что иду") == "Передал папе: иду"
+    home.says_in_voice = ""  # ни слова не разобрать: смех, песня — всё равно звучит
+    assert home.records(9) == [] and "[sound of" in home.aloud()
+
+
+def test_a_voice_message_may_be_for_the_speaker(home):
+    home.invite("Папа", 9)
+    home.says_in_voice = "Игорёк, погаси лампу"
+    assert home.records(9) == ["ответ на «погаси лампу»"] and home.aloud() == ""
+    assert home.writes(9, "Игорёк, скажи всем: еду") == [] and home.aloud() == "Папа передаёт: еду."  # и письмом
+
+
+def test_a_voice_answers_the_crew_in_words(home):
+    home.invite("Папа", 9)
+    home.says_in_voice = "давай вечером"
+    assert home.records(9, reply="✉ Гром: Обновить?") == [] and home.aloud() == ""
+    assert home.mail.box()["letters"][0]["text"] == "давай вечером"
+
+
+def test_a_voice_that_will_not_sound_is_answered(home):
+    home.invite("Папа", 9)
+    assert home.records(9, seconds=61) == ["Длиннее минуты дома не дослушают. Скажи короче."]
+    home.opens = False
+    assert home.records(9) == ["Запись не открылась. Пришли ещё раз."] and home.aloud() == ""
+    home.telegram.getFile = lambda **_fields: (_ for _ in ()).throw(TelegramError(0, "ReadTimeout"))
+    assert home.records(9) == ["Запись не открылась. Пришли ещё раз."]
+    home.now = _at(23)
+    home.opens = True
+    del home.telegram.getFile
+    assert home.records(9) == ["Скажу в 8 утра: сейчас дома, может быть, спят."] and home.aloud() == ""
+
+
+def test_a_letter_from_home_comes_with_the_voice(home):
+    home.invite("Мама", 5)
+    order = home.mail.asked("передай маме, что я поел")
+    home.mail.do(order, sound=b"I ate")
+    assert home.carried() == [(5, HOME + "я поел")] and home.telegram.voices == [b"Ogg I ate"]
+    home.telegram.sendVoice = lambda **_fields: (_ for _ in ()).throw(TelegramError(400, "VOICE_MESSAGES_FORBIDDEN"))
+    home.mail.do(home.mail.asked("передай маме, что я сыт"), sound=b"full")
+    assert home.carried() == [(5, HOME + "я сыт")]  # голосовых не принимает — словами
+    home.chat.with_voices()
+    del home.telegram.sendVoice
+    home.mail.do(home.mail.asked("передай маме, что я сплю"), sound=b"zzz")
+    assert home.carried() == [(5, HOME + "я сплю")] and len(home.telegram.voices) == 1
+    home.start_again()
+    assert not home.chat.voices
+
+
+def test_an_answer_to_a_letter_with_the_voice_is_said_aloud(home):
+    """У голосового слова — в подписи."""
+    home.invite("Мама", 5)
+    assert home.writes(5, "молодец", reply_to_message={"caption": HOME + "я поел"}) == []
+    assert home.aloud() == "Мама передаёт: молодец."
 
 
 def _read(png: bytes) -> tuple:
@@ -348,7 +432,7 @@ def test_it_listens_and_carries_by_itself(home):
     home.chat._pause = lambda seconds: time.sleep(0.01)
     quick = home.telegram.getUpdates
     home.telegram.getUpdates = lambda **fields: time.sleep(0.01) or quick(**fields)
-    home.chat.start(lambda words, aloud, who: f"слышу: {words}")
+    home.chat.start(Station(lambda words, aloud, who: f"слышу: {words}"))
     home.says("передай маме, что я поел")
     home.telegram.news.append({"update_id": 50, "message": {
         "message_id": 1, "chat": {"id": 5, "type": "private"}, "text": "что играет?"}})
@@ -385,6 +469,13 @@ def test_the_way_through_is_only_a_way(monkeypatch, via, where):
     how = asked[-1][1]
     assert how["files"] == {"photo": ("photo.png", b"PNG")} and how["data"] == {"chat_id": 5, "caption": "кот"}
     assert "json" not in how
+    client.get = lambda url, **how: asked.append((url, how)) or types.SimpleNamespace(status_code=404, content=b"{}")
+    assert call("file", path="voice/f1.oga") == b""  # не нашлось
+    url, how = asked[-1]
+    assert url == f"https://{where}/file/bot{TOKEN}/voice/f1.oga" and how["headers"] == {"Host": "api.telegram.org"}
+    assert how["extensions"] == {"sni_hostname": "api.telegram.org"}
+    client.get = lambda url, **how: types.SimpleNamespace(status_code=200, content=b"OggS")
+    assert call("file", path="voice/f1.oga") == b"OggS"
     client.post = lambda url, **how: (_ for _ in ()).throw(OSError(url))
     with pytest.raises(TelegramError) as lost:
         call("getMe")
@@ -422,6 +513,7 @@ def test_the_page_leads_from_a_token_to_a_chat(site):
     assert "чат открыт" in _page(site) and "?start=" not in _page(site)
     site.home.chat.trouble = "<ConnectTimeout>"
     assert "Telegram сейчас не отвечает (&lt;ConnectTimeout&gt;)" in _page(site)
+    assert "уходит и сама запись" in _page(site) and "уходят только слова" in _page(site, b"do=voices")
     assert "<b>Мама</b>" not in _page(site, "do=drop&name=Мама".encode())
     assert "@BotFather" in _page(site, b"do=leave") and 'value="10.1.1.9:8443"' in _page(site)
 

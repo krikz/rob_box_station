@@ -1072,6 +1072,18 @@ def test_a_letter_about_the_lamp_is_a_letter(tmp_path):
     assert live.said == ["Передал Кульману: лампа погасла"] and light.heard == light.work == []
 
 
+def test_a_letter_keeps_the_voice_that_dictated_it(tmp_path):
+    """«Передай папе» — «что передать?» — и дальше без имени: запись уходит вместе со словами."""
+    live = _Live()
+    live.mail = sh.station_mail.Mail(tmp_path, print)
+    live.mail.family = ("Папа",)
+    for text, live.phrase, live.called in (("Игорёк, передай папе", b"call", True), ("Игорёк, включи свет", b"mum", False)):
+        assert asyncio.run(sh.code_command(text, live, None, None, None, None))
+    assert live.said == ["Что передать папе?", "Передал папе: включи свет"]
+    (letter,) = live.mail.letters_to("Папа", 0)
+    assert live.mail.sound(letter["id"]) == b"mum"
+
+
 @pytest.mark.parametrize("state", [
     {"waiting": False}, {"busy": lambda: True}, {"alarms": types.SimpleNamespace(ringing=("подъём",))}, {"call": True},
     {"hour": 3}])
@@ -1101,6 +1113,34 @@ def test_a_letter_from_the_crew_waits_for_a_free_moment(tmp_path, monkeypatch, s
         return held
 
     assert asyncio.run(run()) == [] and live.said == ["Кульман передаёт: Приставка готова."]
+
+
+def test_a_voice_from_the_chat_is_played_and_not_retold(tmp_path, monkeypatch):
+    live = _Live()
+    live.mail, live.alarms, live.player = sh.station_mail.Mail(tmp_path, print), None, None
+    live.waiting, live.busy, live.tone = True, lambda: False, lambda _kind: None
+    live.recording = lambda sound, words: live.said.append((sound, words))
+    live.mail.family = ("Папа",)
+    live.mail.arrive("Папа", "еду домой", urgent=True, sound=b"voice")
+    monkeypatch.setattr(sh.time, "localtime", lambda *_at: types.SimpleNamespace(tm_hour=12))
+
+    async def run():
+        carrier = asyncio.ensure_future(sh.mail_carrier(live, lambda: False, 0.01))
+        await asyncio.sleep(0.05)
+        carrier.cancel()
+
+    asyncio.run(run())
+    assert live.said == ["Папа передаёт:", (b"voice", "еду домой")]
+
+
+@pytest.mark.parametrize("whispers, loud", [(False, 1000), (True, 1000 * sh.station_whisper.HUSHED_GAIN)])
+def test_a_recording_is_hushed_while_it_whispers(whispers, loud):
+    queued = []
+    voice = types.SimpleNamespace(whispers=lambda: whispers)
+    voice.softly = lambda pcm: sh.Voice.softly(voice, pcm)
+    live = types.SimpleNamespace(_voice=voice, sound=lambda pcm, what: queued.append((what, sh.audioop.max(pcm, 2))))
+    sh.LiveOut.recording(live, (1000).to_bytes(2, "little") * 10, "еду")
+    assert queued == [("еду", pytest.approx(loud, abs=1))]
 
 
 @pytest.mark.parametrize("again, heard", [(0, []), (10, ["слушаю"])])
@@ -1323,12 +1363,13 @@ def test_what_the_lamp_says_later_is_said_in_the_event_loop(monkeypatch):
 
 
 def test_what_the_code_asked_is_asked_once():
-    """Спросил будильник, пылесос или память — ответ без имени; второй раз его не ждём, даже если спросили разом."""
-    asks = [True, True, True]
+    """Спросил будильник, пылесос, память или почта — ответ без имени; второй раз его не ждём, даже если спросили
+    разом."""
+    asks = [True, True, True, True]
     device = types.SimpleNamespace(asking=lambda: asks.pop() if asks else False)
-    live = types.SimpleNamespace(alarms=device, vacuum=device, memory=device)
+    live = types.SimpleNamespace(alarms=device, vacuum=device, memory=device, mail=device)
     assert sh.LiveOut.asking(live) and not sh.LiveOut.asking(live)
-    assert not sh.LiveOut.asking(types.SimpleNamespace(alarms=None, vacuum=None, memory=None))
+    assert not sh.LiveOut.asking(types.SimpleNamespace(alarms=None, vacuum=None, memory=None, mail=None))
 
 
 class _Proc:
