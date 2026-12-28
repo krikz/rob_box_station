@@ -961,6 +961,100 @@ def test_a_deed_of_its_hour_goes_the_usual_way(monkeypatch, hour, aloud):
     assert sure == ["уборка"] and len(pages) == 1 and live.said == ["Поехал убирать."] * aloud
 
 
+def _with_routine(monkeypatch, tmp_path, deeds: tuple) -> tuple:
+    """Колонка со сценарием «я ушёл» и что с ней было: по порядку, вместе со звуками."""
+    went: list = []
+
+    class _Voice:
+        """Говорит долго: пока ``slow`` не отпустят, первая фраза всё звучит."""
+
+        proc, hushed, cut, slow = None, False, False, None
+
+        async def say(self, line, mic, on_sound, voice):
+            on_sound()
+            await self.slow.wait()
+            went.append(line)
+            return 0.1
+
+    monkeypatch.setattr(sh, "log", lambda line: None)
+    monkeypatch.setattr(sh, "play_click", lambda: went.append("щелчок"))
+    monkeypatch.setattr(sh, "remember_deed", lambda *_args: None)
+    routines = sh.station_routine.Routines(tmp_path, lambda line: None)
+    routines.save("я ушёл", list(deeds))
+    lamp = types.SimpleNamespace(asked=lambda text: ON if "свет" in text else None,
+                                 do=lambda wish: went.append("погас") or "Лампа погасла.")
+    vacuum = types.SimpleNamespace(asked=lambda text, aside=False: "уборка" if text == "пропылесось" else None,
+                                   now=lambda order: went.append("поехал") or "Поехал убирать.")
+    stand = types.SimpleNamespace(rbx_routines=routines, rbx_light=lamp, rbx_vacuum=vacuum,
+                                  ports=types.SimpleNamespace(stage=lambda *_: None),
+                                  session=types.SimpleNamespace(snapshot=types.SimpleNamespace(
+                                      voice=types.SimpleNamespace(applied=""))),
+                                  speech=types.SimpleNamespace(say=lambda *_: None))
+    return stand, _Voice(), went
+
+
+def test_routine_does_everything_at_once_and_tells_after(monkeypatch, tmp_path):
+    """«Я ушёл»: свет и пылесос не ждут, пока договорят про свет. Щелчок один, и пылесос не переспрашивает."""
+    stand, voice, went = _with_routine(monkeypatch, tmp_path, ("погаси свет", "пропылесось"))
+
+    async def leave() -> bool:
+        voice.slow = asyncio.Event()
+        live = sh.LiveOut(stand, voice, None)
+        monkeypatch.setattr(live.offline, "pcm", lambda key: None)
+        leaving = asyncio.ensure_future(sh.code_command("Игорёк, я ушла", live, None, None, None, None))
+        while "поехал" not in went:
+            await asyncio.sleep(0.01)
+        assert went == ["щелчок", "погас", "поехал"] and not leaving.done()
+        voice.slow.set()
+        done = await leaving
+        live.close()
+        return done
+
+    assert asyncio.run(leave()) and went[3:] == ["Лампа погасла.", "Поехал убирать."]
+    assert not stand.rbx_routines.running
+
+
+def test_routine_may_ask_the_model_too(monkeypatch, tmp_path):
+    """«Расскажи, какая погода» — дело для модели. Слова сценария внутри сценария — просто слова: иначе по кругу."""
+    asked = []
+    stand, voice, went = _with_routine(monkeypatch, tmp_path, ("расскажи, какая погода", "я ушёл"))
+
+    async def turn(_stand, text, *_when):
+        asked.append(text)
+        return types.SimpleNamespace(addressed=True, said=[])
+
+    monkeypatch.setattr(sh, "take_turn", turn)
+
+    async def leave() -> None:
+        voice.slow = asyncio.Event()
+        live = sh.LiveOut(stand, voice, None)
+        assert await sh.code_command("Игорёк, я ушёл", live, None, None, types.SimpleNamespace(handle=_no_phone), None)
+        live.close()
+
+    asyncio.run(leave())
+    assert asked == ["Игорёк, расскажи, какая погода", "Игорёк, я ушёл"] and went == ["щелчок"]
+
+
+async def _no_phone(_text: str) -> str:
+    return ""
+
+
+def test_routine_is_forgotten_by_the_word(monkeypatch, tmp_path):
+    stand, voice, went = _with_routine(monkeypatch, tmp_path, ("погаси свет",))
+    monkeypatch.setattr(sh, "remember_answer", lambda *_args: None)
+
+    async def forget() -> None:
+        voice.slow = asyncio.Event()
+        voice.slow.set()
+        live = sh.LiveOut(stand, voice, None)
+        monkeypatch.setattr(live.offline, "pcm", lambda key: None)
+        assert await sh.code_command("Игорёк, забудь сценарий «я ушёл»", live, None, None, None, None)
+        live.close()
+
+    asyncio.run(forget())
+    assert went == ["щелчок", "Забыл: «я ушёл»."] and stand.rbx_routines.items == []
+
+
 def test_a_letter_about_the_lamp_is_a_letter(tmp_path):
     """«Передай Кульману, что лампа погасла»: слова о лампе в письме — не просьба к ней."""
     live, light = _Live(), _Slow()

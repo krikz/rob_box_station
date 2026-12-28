@@ -13,6 +13,7 @@ from typing import Callable, NamedTuple, Optional
 
 import station_light
 import station_media_ask
+import station_routine
 import station_vacuum_ask
 
 #: Столько страница ждёт ответа на письмо и столько знаков в нём самое большее.
@@ -89,6 +90,7 @@ class Page:
                 "player": live.player.about() if live.player else {},
                 "lamp": live.light.about() if live.light else None,
                 "alarms": live.alarms and {"ringing": bool(live.alarms.ringing), "rows": live.alarms.rows()},
+                "routines": live.routines.rows() if live.routines else None,
                 "vacuum": self._sweeper(), "mail": live.mail.shown() if live.mail else []}
 
     def _sweeper(self) -> Optional[dict]:
@@ -109,7 +111,8 @@ class Page:
     async def do(self, wish: dict) -> str:
         """Выполнить нажатое и сказать, что вышло. Непонятное — ``ValueError``."""
         deeds = {"volume": self._to_volume, "mic": self._to_mic, "player": self._to_player, "play": self._to_play,
-                 "lamp": self._to_lamp, "alarm": self._to_alarm, "vacuum": self._to_vacuum, "mail": self._to_mail}
+                 "lamp": self._to_lamp, "alarm": self._to_alarm, "routine": self._to_routine,
+                 "vacuum": self._to_vacuum, "mail": self._to_mail}
         deed = deeds.get(str(wish.get("what")))
         if deed is None:
             raise ValueError("страница просит то, чего колонка не умеет")
@@ -160,6 +163,14 @@ class Page:
         if wish.get("drop"):
             return alarms.drop(str(wish["drop"]))
         return alarms.typed(str(wish.get("say", ""))[:LETTER_CHARS])
+
+    async def _to_routine(self, wish: dict) -> str:
+        """Сценарий забыть, а исполнить и назначить — теми же словами, что и вслух."""
+        if not self._live.routines:
+            raise ValueError("сценариев у колонки нет")
+        if wish.get("forget"):
+            return self._live.routines.do(station_routine.Order("forget", str(wish["forget"])))
+        return await self.say(str(wish.get("say", "")), False)
 
     async def _to_vacuum(self, wish: dict) -> str:
         """Нажали «Убрать» — значит, уборки и хотят: переспрашивать, как вслух, незачем."""

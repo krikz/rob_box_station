@@ -139,6 +139,12 @@ nav a{color:var(--text);text-decoration:none;border:1px solid var(--line);border
   <div class="chips" id="a-chips"></div>
 </section>
 
+<section id="routines" hidden aria-labelledby="h-own">
+  <h2 id="h-own">Сценарии</h2>
+  <ul id="r-list"></ul><p class="empty" id="r-none">Одно слово — и всё сразу. Скажи или напиши: «когда я скажу „я ушёл“, погаси свет и пропылесось».</p>
+  <form class="row" id="own"><input type="text" id="r-say" placeholder="Когда я скажу…" autocomplete="off" maxlength="500" aria-label="Новый сценарий"><button>Запомнить</button></form>
+</section>
+
 <section id="vacuum" hidden aria-labelledby="h-vac">
   <h2 id="h-vac">Пылесос</h2>
   <p class="what" id="vac-name"></p><p class="sub" id="vac-line"></p>
@@ -174,11 +180,16 @@ function toast(text) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => $("toast").classList.remove("on"), 4200);
 }
+function tell(text) {  // длинное за четыре секунды не прочесть — такое в разговор
+  if ((text || "").length < 160) return toast(text);
+  line("he", text);
+  $("talk").scrollIntoView({block: "center", behavior: "smooth"});
+}
 async function press(wish, quiet) {
   busy++;
   try {
     const answer = await ask("/do", wish);
-    if (!quiet) toast(answer.said);
+    if (!quiet) tell(answer.said);
     if (answer.state) show(answer.state);
     return answer.said;
   } catch (error) {
@@ -259,6 +270,19 @@ function show(state) {
       const row = document.createElement("li"), text = document.createElement("span"), drop = document.createElement("button");
       text.textContent = title; drop.textContent = "Снять"; drop.onclick = () => press({what: "alarm", drop: key});
       row.append(text, drop);
+      return row;
+    }));
+  }
+  const own = state.routines;
+  $("routines").hidden = !own;
+  if (own) {
+    $("r-none").hidden = own.length > 0;
+    $("r-list").replaceChildren(...own.map(({words, deeds}) => {
+      const row = document.createElement("li"), text = document.createElement("span"), all = document.createElement("small"), go = document.createElement("button"), drop = document.createElement("button");
+      text.textContent = words[0].toUpperCase() + words.slice(1); all.className = "sub"; all.style.display = "block"; all.textContent = deeds.join(", "); text.append(all);
+      go.textContent = "Сделать"; go.className = "main"; go.onclick = () => press({what: "routine", say: words});
+      drop.textContent = "Забыть"; drop.onclick = () => press({what: "routine", forget: words});
+      row.append(text, go, drop);
       return row;
     }));
   }
@@ -392,6 +416,7 @@ form("say", "phrase", say);
 form("find", "p-find", text => press({what: "play", text}));
 form("draw", "l-what", text => press({what: "lamp", do: "draw", text}));
 form("set", "a-say", text => press({what: "alarm", say: text}));
+form("own", "r-say", text => press({what: "routine", say: text}));
 form("reply", "m-text", text => press({what: "mail", letter: now.mail[now.mail.length - 1].id, text}));
 const flip = (button, act) => button.onclick = () => { const on = button.getAttribute("aria-checked") !== "true"; check(button, on); act(on); };
 flip($("aloud"), () => {});
