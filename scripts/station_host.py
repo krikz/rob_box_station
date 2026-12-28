@@ -88,6 +88,7 @@ import station_net  # noqa: E402  (соединения с облаками — 
 import station_netwatch  # noqa: E402  (интернет пропал — починить связь самой)
 import station_mail  # noqa: E402  (письма бригаде и от неё)
 import station_memory  # noqa: E402  (что просили запомнить: показать и забыть)
+import station_midnight  # noqa: E402  (новогодняя полночь вслух)
 import station_offline  # noqa: E402  (фразы заранее — звучат без сети)
 import station_opus  # noqa: E402  (голосовые сообщения)
 import station_over  # noqa: E402  (имя поверх своего голоса)
@@ -1100,7 +1101,7 @@ def device_facts(offered=()) -> str:
             "phone), «Игорёк, говори шёпотом» (you really whisper, until morning or «говори нормально»), «расскажи "
             "сказку шёпотом» (this answer only).\n"
             + (HUSH_FACT if hears else BUTTON_FACT) + known + report + station_mail.MAIL_FACTS + phone + not_here
-            + alarms + lamp + vacuum
+            + alarms + station_midnight.facts(time.time(), bool(lamp)) + lamp + vacuum
             + station_tv.TV_FACTS * shows + listening + singing + JOKE_RULES)
 
 
@@ -1906,6 +1907,13 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         await live.drain()
         return True
     light = getattr(live, "light", None)
+    midnight = station_midnight.asked(rest)
+    if midnight:  # «на Новый год поздравь нас громко»: раньше будильника — «в полночь» у него сегодня
+        live.earcon()
+        save_setting(station_midnight.SETTING, midnight)
+        live.answer(rest, station_midnight.agreed(midnight, bool(light and light.known())))
+        await live.drain()
+        return True
     bell = alarms.asked(rest) if alarms else None
     wish = light.asked(rest) if light else None  # лампа слышит всё: заговорили о другом — «выключи» уже не о ней
     vacuum, player = getattr(live, "vacuum", None), getattr(live, "player", None)
@@ -2289,11 +2297,11 @@ async def start_hfp(live: "LiveOut", mic: Mic, ring: "Ring"):
 RING_VOLUME = 205
 
 
-def ring_volume(ringing: bool) -> None:
+def ring_volume(ringing: bool, least: int = RING_VOLUME) -> None:
     """Зазвонил — прибавить громкость, если она мала, замолчал — вернуть, какая стоит."""
     volume = STATION_STATE["volume"]
-    if volume < RING_VOLUME:
-        subprocess.run(["amixer", "-q", "sset", "Master", str(RING_VOLUME if ringing else volume)], check=False)
+    if volume < least:
+        subprocess.run(["amixer", "-q", "sset", "Master", str(least if ringing else volume)], check=False)
 
 
 #: Ночь по часам колонки; столько после включения в розетку человек ждёт, что она отзовётся, с; отметки в окружении:
@@ -2383,7 +2391,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             if live.player:
                 live.player.hold()
         called = time.monotonic()
-        live.stop()
+        live.stop(asked=word == station_name.STOP)
         if by_button:  # звонит дальше: просили замолкать только от кнопки
             live.say_offline("button_only")
         if word == station_name.NAME:
@@ -2507,6 +2515,11 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             dawn=lambda seconds: light and light.do(station_light.Order("dawn", str(seconds))),
             sing=singer and singer.wake, deed=lambda text: on_time(text, live))
         asyncio.ensure_future(bell.run())
+    asyncio.ensure_future(station_midnight.Party(
+        live, log, mode=lambda: os.environ.get(station_midnight.SETTING, ""),
+        shout=lambda line: voice.tts.synthesize_bytes(line, live.voice(), format=TTS_FORMAT, **station_midnight.SHOUT),
+        loud=lambda on: ring_volume(on, VOL_MAX), quiet=lambda: voice.whispers(),
+        talking=lambda: not live.waiting or buttons.armed(), calling=lambda: bool(hfp and hfp.in_call)).run())
     aside, apart = float("-inf"), station_apart.Apart(log)  # когда рядом последний раз говорили не колонке — и что
     voice_heard: "asyncio.Future | None" = None  # фраза, которую ждём от микрофона
     try:
@@ -2660,6 +2673,8 @@ class LiveOut:
     _aloud, _paged, _called, _writer = True, 0.0, 0.0, ""
     #: Фраза, на которую отвечаем, как она прозвучала (написанная — пусто), и назвали ли в ней колонку по имени.
     phrase, called = b"", True
+    #: Сколько раз просили замолчать — и праздник ли сейчас (``station_midnight``): он идёт и в паузах между криками.
+    hushes, partying = 0, False
 
     def __init__(self, stand, voice: Voice, mic: Mic | None, ring: "Ring | None" = None) -> None:
         import functools  # noqa: PLC0415
@@ -2899,8 +2914,9 @@ class LiveOut:
         if self._letter is None or self._aloud:
             self._queue.put_nowait((kind, None, "tone"))
 
-    def sound(self, pcm: bytes, what: str) -> None:
-        """Готовый звук — в ту же очередь."""
+    def sound(self, pcm: bytes, what: str, whole: bool = False) -> None:
+        """Готовый звук — в ту же очередь. ``whole`` — своего имени в нём не ищем: прервёт его только кнопка."""
+        self._deaf_to = what if whole else self._deaf_to
         self._queue.put_nowait((what, None, pcm))
 
     def recording(self, pcm: bytes, words: str) -> None:
@@ -2944,12 +2960,13 @@ class LiveOut:
         return self._ring.state if self._ring else "off"
 
     def busy(self) -> bool:
-        return (not self._queue.empty() or self.performing()
+        return (not self._queue.empty() or self.performing() or self.partying
                 or (self._voice.proc is not None and self._voice.proc.poll() is None))
 
-    def stop(self) -> None:
+    def stop(self, asked: bool = True) -> None:
         """Кнопка Алисы во время речи: оборвать реплику и всё, что стоит в очереди. Песню — и пока она считается.
-        Что не дали досказать, помним: :meth:`go_on`."""
+        Что не дали досказать, помним: :meth:`go_on`. ``asked`` — просили замолчать, а не просто назвали по имени."""
+        self.hushes += asked
         self._queue_held()
         left = [self._now] if self._now else []
         while not self._queue.empty():

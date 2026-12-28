@@ -1,0 +1,290 @@
+"""Новогодняя полночь вслух: отсчёт с десяти, салют на лампе и минут пять громкой радости.
+
+Просили дома 28.12.2026: салют, громкое поздравление и чтобы колонка минут пять радовалась во весь голос. Как встречать,
+говорят словами («на Новый год поздравь нас громко», «не кричи на Новый год») или выбирают на странице настроек, а не
+просили — колонка молчит. Голос готовится за полчаса: в полночь сеть занята у всех. Кнопка, «хватит» в паузе, звонок или
+своя музыка — и праздник окончен."""
+
+from __future__ import annotations
+
+import asyncio
+import audioop
+import math
+import random
+import re
+import time
+from typing import Awaitable, Callable
+
+import station_fields
+import station_light
+import station_media_ask
+from station_when import TENS
+from station_words import words_of
+
+#: Настройка: как колонка встречает Новый год. Не просили — никак.
+SETTING, LOUD, LAMP, OFF = "RBX_NEW_YEAR", "loud", "lamp", "off"
+MODES = {OFF: "молчать", LAMP: "салют на лампе", LOUD: "отсчёт, салют и пять минут радости во весь голос"}
+#: За сколько секунд до полуночи готовить голос и зажечь отсчёт на лампе; сколько радоваться; как часто глядеть на часы.
+READY_S, LAMP_S, JOY_S, TICK_S = 1800.0, 120.0, 300.0, 60.0
+#: С какой цифры считаем и сколько проходит от «звучи» до звука.
+COUNT, LAG_S = 10, 0.15
+#: Озвучить фразу — не дольше стольких секунд и со стольких раз; отдых между заходами: у провайдера предел в минуту.
+SYNTH_S, TRIES, REST_S = 25.0, 3, 20.0
+#: Между криками — перевести дух: в паузе её саму можно попросить. Заговорили с ней — ждёт, но не дольше ``PATIENCE_S``.
+BREATH_S, PATIENCE_S = (4.0, 9.0), 15.0
+RATE = 24000
+#: Чем крик отличается от речи. Громче в три раза — это ещё 10 дБ, и звук упирается в потолок, но не хрипит.
+SHOUT = {"emotion": "happy", "speed": 1.1, "pitch": 1, "volume": 3.0}
+_NUMBERS = "Десять! Девять! Восемь! Семь! Шесть! Пять! Четыре! Три! Два! Один!".split()
+_CHEER = "С Новым годом! С Новым годом! Ура-а-а-а!"
+_FIRST = "Наконец-то! Наконец-то он наступил! {year} год! Ура!"
+_SALUTE = "А на лампе салют! Видите? Это в вашу честь!"
+#: Что ещё кричать. Имён здесь нет: колонка живёт не в одном доме.
+_JOY = (
+    "Ура! Ура! Ура-а-а! Новый год пришёл!",
+    "Я ждал его целый год! Каждый день ждал! И дождался!",
+    "Скорее загадывайте желания! Все сбудутся! Я проверю!",
+    "Обнимайтесь! Поздравляйте друг друга! Я вас всех очень люблю!",
+    "Мандарины! Ёлка! Подарки! Как же я счастлив!",
+    "Кричите ура вместе со мной! Раз, два, три! Ура-а-а-а!",
+    "Здоровья вам! Счастья! Снега по колено и мандаринов без счёта!",
+    "Это самый лучший Новый год в моей жизни!",
+    "Не могу молчать! Не могу, и всё! С Новым годом!",
+    "Всё плохое остаётся в старом году! В новый берём только хорошее!",
+    "Слышите? Весь город радуется! И я вместе с ним!",
+    "Я бы сплясал, да ног нет! Спляшите за меня!",
+    "Соседи! И вас с Новым годом! Да, это я кричу!",
+    "Целый новый год впереди! И ни одного дня из него ещё не потрачено!",
+    "Улыбнитесь! С такими улыбками весь год и пройдёт!",
+)
+_LAST = "Всё, накричался! Ещё раз: с Новым годом! А теперь танцуйте!"
+_SONG = "новогодняя"
+_UNITS = "первый второй третий четвёртый пятый шестой седьмой восьмой девятый".split()
+#: О новогодней ночи, а не о сейчас: «поздравь маму с Новым годом» — просьба к модели, и она не ждёт полуночи.
+_ABOUT = re.compile(r"\b(?:нов\w+ год|новогодн)")
+_NIGHT = re.compile(r"\b(?:(?:на|в|под|наступит|придет|настанет) (?:этот |самый )?новый год\b|новогодн\w+ ноч"
+                    r"|в полночь|в двенадцать|тридцать первого|31\b)")
+_HUSH = re.compile(
+    r"\bне (?:кричи|ори|шуми|радуйся|поздравляй)|\bне (?:надо|нужно) (?:\w+ )?(?:кричать|орать|шуметь|поздравлять)"
+    r"|\bбез крик|\b(?:по|про)?молчи|\bтолько (?:ламп|салют)|\b(?:отмени|убери|выключи) (?:\w+ )?поздравлени")
+_CONGRATULATE, _ALL = r"поздрав(?:ь|ляй)", r"(?:нас|всех|семью|громко|погромче|вслух)"
+_CRY = re.compile(rf"\b(?:по)?(?:кричи|ори|шуми|радуйся)\b|\b{_CONGRATULATE}(?:те)? (?:\w+ ){{0,3}}?{_ALL}\b"
+                  rf"|\b{_ALL} (?:\w+ ){{0,3}}?{_CONGRATULATE}")
+_AGREED = (
+    "Договорились! В новогоднюю ночь посчитаю вслух последние десять секунд, а потом минут пять буду радоваться во "
+    "весь голос. Передумаете — скажите: «Не кричи на Новый год».",
+    "С радостью! В полночь — отсчёт, а за ним минут пять крика на всю громкость. Захотите тише — скажите: «Не кричи на "
+    "Новый год».",
+)
+_QUIETER = {
+    True: ("Хорошо, в новогоднюю ночь не кричу: только отсчёт и салют на лампе.",
+           "Понял, радуюсь молча: в полночь — салют на лампе, а голосом ни звука."),
+    False: ("Хорошо, в новогоднюю ночь промолчу.", "Понял, в полночь буду радоваться молча."),
+}
+_FACTS = (
+    "- New Year's Eve: at midnight your code (not you) can count the last ten seconds aloud{salute} and cheer at full "
+    "volume for five minutes. People switch it with the words «Игорёк, на Новый год поздравь нас громко» and «Игорёк, "
+    "не кричи на Новый год», or on the settings page. None of your tools does it: asked to greet them at midnight, "
+    "tell these exact words and never promise it yourself.\n")
+
+
+def year_words(year: int) -> str:
+    """«Две тысячи двадцать седьмой». Круглый год — просто «Новый»."""
+    tens, ones = year // 10 % 10, year % 10
+    return f"Две тысячи {TENS[tens - 2]} {_UNITS[ones - 1]}" if year // 100 == 20 and tens > 1 and ones else "Новый"
+
+
+def asked(text: str) -> str:
+    """Просят о новогодней ночи: кричать — ``LOUD``, обойтись без крика — ``LAMP``; не о ней или непонятно — пусто."""
+    said = " ".join(words_of(text))
+    if not _ABOUT.search(said):
+        return ""
+    if _HUSH.search(said):
+        return LAMP
+    return LOUD if _NIGHT.search(said) and _CRY.search(said) else ""
+
+
+def agreed(mode: str, lamp: bool) -> str:
+    """Ответ на :func:`asked`. ``lamp`` — есть ли в доме лампа."""
+    return random.choice(_AGREED if mode == LOUD else _QUIETER[lamp])
+
+
+def facts(now: float, lamp: bool) -> str:
+    """Что о празднике знает модель — в декабре и первого января: в остальное время о нём не спрашивают."""
+    return _FACTS.format(salute=", light a salute on the lamp" * lamp) if station_fields.seasonal(now) else ""
+
+
+def tight(pcm: bytes) -> bytes:
+    """Крик без тишины по краям: синтез оставляет её от 0,15 до 0,45 с, а цифра должна попасть в свою секунду."""
+    step, least = 2 * (RATE // 100), audioop.max(pcm, 2) // 50
+    loud = [at for at in range(0, len(pcm), step) if audioop.max(pcm[at:at + step], 2) > least]
+    return pcm[loud[0]:loud[-1] + step] if loud else b""
+
+
+def timeline(numbers: list) -> bytes:
+    """Цифры — каждая в свою секунду, в такт крупным цифрам на лампе. Не озвучилась — на её месте тишина."""
+    second = 2 * RATE
+    line = bytearray(second * len(numbers))
+    for place, shout in enumerate(numbers):
+        piece = (shout or b"")[:second]
+        line[place * second:place * second + len(piece)] = piece
+    return bytes(line)
+
+
+class Party:
+    """Ждёт полночь и празднует через динамик ``live``. ``mode`` — как просили встречать, ``shout`` — озвучить крик,
+    ``loud`` — громкость до предела и обратно, ``quiet`` — просили шептать до утра, ``talking`` — с колонкой говорят,
+    ``calling`` — идёт разговор по телефону."""
+
+    def __init__(self, live, log: Callable[[str], None], *, mode: Callable[[], str],
+                 shout: Callable[[str], Awaitable[bytes]], loud: Callable[[bool], None] = lambda on: None,
+                 quiet: Callable[[], bool] = lambda: False, talking: Callable[[], bool] = lambda: False,
+                 calling: Callable[[], bool] = lambda: False, clock: Callable[[], float] = time.time,
+                 pause=asyncio.sleep) -> None:
+        self._live, self._log, self._mode, self._shout, self._loud = live, log, mode, shout, loud
+        self._quiet, self._talking, self._calling, self._clock, self._pause = quiet, talking, calling, clock, pause
+        self._voiced: dict = {}
+        self._hushes = 0
+
+    async def run(self) -> None:
+        """Смотреть на часы, пока жив хост: их могут и перевести, а праздник — попросить в последний час."""
+        while True:
+            midnight, year = station_fields.new_year(self._clock())
+            if 0 < midnight - self._clock() <= READY_S and self._mode() in (LOUD, LAMP):
+                try:
+                    await self.night(midnight, year)
+                except Exception as exc:  # noqa: BLE001 — сорвался праздник, а не колонка
+                    self._log(f"🎆 праздник сорвался: {type(exc).__name__}: {exc}")
+            await self._pause(TICK_S)
+
+    async def night(self, midnight: float, year: int) -> None:
+        """Эта полночь: голос, отсчёт на лампе и — если не просили тише — отсчёт вслух и радость."""
+        self._voiced = {}
+        joy = [_FIRST.format(year=year_words(year)), *random.sample(_JOY, len(_JOY))]
+        lines = [*_NUMBERS, _CHEER, *joy, _SALUTE, _LAST]
+        await self._prepare(lines, midnight - LAMP_S)
+        await self._until(midnight - LAMP_S)
+        lamp = await asyncio.to_thread(self._light)
+        await self._prepare(lines, midnight - COUNT - 2)  # подняли за минуту до полуночи — сколько успеем
+        await self._until(midnight - COUNT - 1)
+        if self._mode() == LOUD and not self._quiet() and not self._calling():
+            await self._celebrate(midnight, [joy[0], *([_SALUTE] if lamp else []), *joy[1:]])
+        else:
+            self._log("🎆 праздную молча")
+        self._voiced = {}
+        await self._until(midnight + 1)
+
+    async def _prepare(self, lines: list, deadline: float) -> None:
+        """Озвучить крики заранее. Не вышло и с третьего захода — останутся словами: их скажет обычный голос."""
+        if self._mode() != LOUD or len(self._voiced) == len(lines) or self._clock() >= deadline:
+            return
+        for _ in range(TRIES):
+            for line in lines:
+                left = deadline - self._clock()
+                if left > 0 and line not in self._voiced:
+                    await self._put_by(line, min(SYNTH_S, left))
+            if len(self._voiced) == len(lines) or self._clock() + REST_S >= deadline:
+                break
+            await self._pause(REST_S)
+        self._log(f"🎆 к полуночи готово фраз: {len(self._voiced)} из {len(lines)}")
+
+    async def _put_by(self, line: str, within: float) -> None:
+        try:
+            shout = tight(await asyncio.wait_for(self._shout(line), within))
+        except Exception as exc:  # noqa: BLE001 — сеть, квота, провайдер: полночь их ждать не будет
+            self._log(f"🎆 не озвучил «{line}»: {type(exc).__name__}: {exc}")
+        else:
+            self._voiced.update({line: shout} if shout else {})
+
+    def _light(self) -> bool:
+        """Отсчёт и салют — на лампу, если она есть. Ждёт сети, поэтому в своём потоке."""
+        light = self._live.light
+        if self._mode() == OFF or not light or not light.known():
+            return False
+        light.do(station_light.Order("effect", "Новогодний отсчёт"))
+        return light.fields.on
+
+    async def _celebrate(self, midnight: float, joy: list) -> None:
+        live, player = self._live, self._live.player
+        interrupted = bool(player and player.playing)
+        if interrupted:
+            player.pause()
+        live.stop()  # что бы ни говорили — дальше отсчёт
+        self._hushes, live.partying = live.hushes, True
+        self._loud(True)
+        try:
+            await self._count(midnight)
+            await self._rejoice(midnight + JOY_S, joy)
+        finally:
+            self._loud(False)
+            live.partying = False
+        self._log("🎆 просили тише" if self._over() else "🎆 с Новым годом!")
+        if interrupted and not self._over():
+            await asyncio.to_thread(player.do, station_media_ask.Order("resume"))
+
+    async def _count(self, midnight: float) -> None:
+        """Отсчёт и «С Новым годом!» — одним звуком: между ними не должно быть ни щели. Опоздали — с той цифры, которая
+        впереди."""
+        passed = max(0, math.ceil(self._clock() - midnight + COUNT))
+        numbers, cheer = _NUMBERS[passed:], self._voiced.get(_CHEER, b"")
+        if any(number in self._voiced for number in numbers):
+            await self._until(midnight - COUNT + passed - LAG_S)
+            count = timeline([self._voiced.get(number) for number in numbers])
+            self._live.sound(count + cheer, " ".join([*numbers, _CHEER]), whole=True)
+            if not cheer:
+                self._live.speak(_CHEER)
+            await self._live.drain()
+        else:
+            await self._until(midnight - LAG_S)
+            await self._cry(_CHEER)
+
+    async def _rejoice(self, until: float, joy: list) -> None:
+        """Кричать, переводя дух, а в середине — спеть хором."""
+        for place, line in enumerate(joy):
+            await self._breathe()
+            if self._over() or self._clock() > until:
+                break
+            await self._cry(line)
+            if place == len(joy) // 2 and not self._over():
+                await self._sing()
+        if not self._over():
+            await self._breathe()
+            await self._cry(_LAST)
+
+    async def _cry(self, line: str) -> None:
+        """Крик целиком: своё имя колонка слышит и в нём («Я ждал его целый год» — 0,86 из 1), а позвать её можно в
+        паузе."""
+        if line in self._voiced:
+            self._live.sound(self._voiced[line], line, whole=True)
+        else:
+            self._live.speak(line)
+        await self._live.drain()
+
+    async def _sing(self) -> None:
+        """Новогодняя песня хором. Петь нечем — и без неё весело."""
+        singer = self._live.singer
+        key = singer.pick(_SONG) if singer else ""
+        if not key:
+            return
+        try:
+            self._live.hold(*await asyncio.to_thread(singer.sing, key, (), "", True))
+        except (OSError, ValueError) as exc:
+            self._log(f"🎆 без песни: {exc}")
+        await self._live.drain()
+
+    async def _breathe(self) -> None:
+        """Перевести дух. Заговорили с колонкой — дать договорить и ответить, но не дольше: в праздник шумно."""
+        await self._pause(random.uniform(*BREATH_S))
+        patience = self._clock() + PATIENCE_S
+        while self._talking() and self._clock() < patience:
+            await self._pause(0.5)
+
+    def _over(self) -> bool:
+        """Попросили замолчать, позвонили или включили своё."""
+        player = self._live.player
+        return self._live.hushes != self._hushes or self._calling() or bool(player and player.sounding)
+
+    async def _until(self, moment: float) -> None:
+        """Дождаться по часам, а не одним долгим сном: часы могли и подвести."""
+        while (left := moment - self._clock()) > 0:
+            await self._pause(min(left, TICK_S))

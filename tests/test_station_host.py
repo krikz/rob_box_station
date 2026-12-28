@@ -75,6 +75,20 @@ def test_whisper_is_kept_in_the_settings(monkeypatch, tmp_path, words, kept):
     assert bool(json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))[sh.station_whisper.SETTING]) is kept
 
 
+@pytest.mark.parametrize("words, mode", [
+    ("на Новый год поздравь нас громко", "loud"), ("не кричи на Новый год", "lamp")])
+def test_how_to_meet_the_new_year_is_kept_in_the_settings(monkeypatch, tmp_path, words, mode):
+    """Раньше будильника: «в полночь» у него — ближайшая, а праздник — раз в году."""
+    monkeypatch.setattr(sh, "SETTINGS", tmp_path / "settings.json")
+    monkeypatch.setenv(sh.station_midnight.SETTING, "")
+    live = _Live()
+    live.alarms = types.SimpleNamespace(asked=lambda _rest: pytest.fail("просьба ушла будильнику"))
+    live.light = types.SimpleNamespace(known=lambda: False, asked=lambda _rest: pytest.fail("просьба ушла лампе"))
+    assert asyncio.run(sh.code_command(f"Игорёк, {words}", live, None, None, None, None))
+    assert json.loads((tmp_path / "settings.json").read_text(encoding="utf-8")) == {"RBX_NEW_YEAR": mode}
+    assert sh.os.environ["RBX_NEW_YEAR"] == mode and len(live.said) == 1
+
+
 class _Result:
     def __init__(self, addressed: bool, said: list, acted: bool = False) -> None:
         self.addressed, self.said, self.acted = addressed, said, acted
@@ -250,6 +264,16 @@ def test_without_a_vacuum_the_model_is_told_not_to_promise_cleaning(monkeypatch)
 
     assert sh.station_vacuum.NO_VACUUM_FACTS in facts and sh.station_vacuum.VACUUM_FACTS not in facts
     assert "control of home devices other than the lamp." in facts
+
+
+@pytest.mark.parametrize("now, offered, known, lamp", [
+    ("2026-12-28", {"lamp"}, True, True), ("2027-01-01", set(), True, False), ("2027-06-01", {"lamp"}, False, False)])
+def test_device_facts_know_new_years_eve_when_it_is_near(monkeypatch, now, offered, known, lamp):
+    monkeypatch.setattr(sh, "wifi_now", lambda: {"ssid": "net", "ip": "10.1.1.13"})
+    noon = time.mktime(time.strptime(f"{now} 12", "%Y-%m-%d %H"))
+    monkeypatch.setattr(sh.time, "time", lambda: noon)
+    facts = sh.device_facts(offered)
+    assert ("на Новый год поздравь нас громко" in facts) is known and ("a salute on the lamp" in facts) is lamp
 
 
 def test_device_facts_know_the_alarm_only_with_its_tool(monkeypatch):
@@ -1279,6 +1303,8 @@ def test_bell_is_not_quieter_than_a_sleeper_needs(monkeypatch):
         sh.ring_volume(True)
         sh.ring_volume(False)
     assert mixer == [str(sh.RING_VOLUME), "100"]
+    sh.ring_volume(True, sh.VOL_MAX)  # новогодняя полночь — во весь голос
+    assert mixer[2:] == [str(sh.VOL_MAX)]
 
 
 def test_bell_sounds_through_the_same_queue_as_speech(monkeypatch):
@@ -1312,6 +1338,41 @@ def test_bell_sounds_through_the_same_queue_as_speech(monkeypatch):
 
     asyncio.run(ring())
     assert played == [sh.station_offline.tone("ok"), b"\1\2", "стоп"]
+
+
+def test_speaker_tells_a_request_to_be_quiet_from_its_name(monkeypatch):
+    """Праздник кончается от «стоп» и от кнопки, а не от имени, которое послышалось; отсчёт имя и вовсе не прервёт. Идёт
+    он и в паузах между криками: кнопка тогда — тоже «стоп», а письма бригады ждут."""
+    deaf = []
+
+    class _Voice:
+        proc, hushed = None, False
+
+        async def play_pcm(self, pcm, mic=None, on_sound=None):
+            deaf.append(mic.over.deaf)
+
+        def stop(self) -> None:
+            pass
+
+    stand = types.SimpleNamespace(ports=types.SimpleNamespace(stage=lambda *_: None),
+                                  speech=types.SimpleNamespace(say=lambda *_: None))
+
+    async def party() -> None:
+        live = sh.LiveOut(stand, _Voice(), types.SimpleNamespace(over=types.SimpleNamespace(deaf=False)))
+        live.sound(b"\1\2", "Три! Два! Один!", whole=True)
+        live.sound(b"\1\2", "Ура!")
+        await live.played()
+        assert not live.busy()
+        live.partying = True
+        assert live.busy()
+        live.stop(asked=False)
+        assert live.hushes == 0
+        live.stop()
+        assert live.hushes == 1
+        live.close()
+
+    asyncio.run(party())
+    assert deaf == [True, False]
 
 
 def test_heroes_of_a_tale_have_voices_of_their_own(monkeypatch):
