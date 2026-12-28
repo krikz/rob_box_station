@@ -78,7 +78,9 @@ LOUD = ("show", "channel", "open", "play", "on", "loud")
 #: Поиску видео это не мешает: просят громче, пока он идёт, — а не другого. Остальное его отменяет.
 _BESIDE = ("on", "louder", "quieter", "volume", "mute", "loud", "status")
 #: А после этого «другое» — уже не о найденном.
-_ANEW = ("show", "channel", "open", "home", "off")
+_ANEW = ("show", "channel", "open", "home", "close", "off")
+#: Кто сейчас маленьким окном поверх остального: «картинка в картинке».
+_PINNED = "dumpsys activity activities | grep mode=pinned"
 #: Кто отвечает: модель, серийный номер, версия Android.
 _WHO = "getprop ro.product.model; getprop ro.serialno; getprop ro.build.version.sdk"
 _TITLES = ", ".join(channel.title for channel in CHANNELS)
@@ -394,7 +396,25 @@ class Tv:
     def _home(self, _what: str) -> str:
         with self._box() as box:
             box.shell("input keyevent KEYCODE_HOME")
+            self._rest(1.0)
+            self._unpin(box)
         return "Главный экран."
+
+    def _close(self, what: str) -> str:
+        """Закрыть приложение совсем: то, из которого просто ушли, продолжает играть."""
+        with self._box() as box:
+            package = app_of(what, _packages(box))
+            if not package:
+                return f"Приложения «{what}» на телевизоре нет."
+            box.shell(f"am force-stop {package}")
+        return "Закрыл."
+
+    @staticmethod
+    def _unpin(box: Adb) -> None:
+        """Убрать «картинку в картинке»: видео, из которого ушли, остаётся окном поверх всего. 28.12 так поверх кино
+        висело «ВК Видео», и закрыть его просили четыре раза."""
+        for package in set(re.findall(r" A=\d+:(\S+)", box.shell(_PINNED))):
+            box.shell(f"am force-stop {package}")
 
     def _ours(self, now: Playing) -> bool:
         """Играет то, что включили по ссылке: названия такого видео плеер не говорит, а следующего за ним — говорит."""
@@ -481,6 +501,7 @@ class Tv:
             if not app:
                 return "Каналы я включаю в приложении «Цифровое ТВ», а на приставке его нет. Поставь его из магазина."
             self._wake(box)
+            self._unpin(box)
             said = box.shell(f"am start -a android.intent.action.VIEW -d 'lhd://{app}.video/{channel.number}' -p {app}")
             if "Error" in said:
                 self.log(f"📺 {app}: {said.strip()[-200:]}")
@@ -544,6 +565,7 @@ class Tv:
 
     def _link(self, box: Adb, tube: str, video: Video, place: int = 0) -> bool:
         """Включить видео, с секунды ``place``."""
+        self._unpin(box)
         self._linked = video
         link = video.link + (f"&t={place}" if place else "")
         return "Error" not in box.shell(f"am start -a android.intent.action.VIEW -d '{link}' -p {tube}")
@@ -654,8 +676,8 @@ def app_of(name: str, packages: set) -> str:
 # ------------------------------------------------------------------ тул модели
 
 TV_TOOL = "tv"
-_DEEDS = ("show", "channel", "open", "pause", "play", "next", "previous", "wind", "louder", "quieter", "volume", "mute",
-          "loud", "on", "off", "home", "back", "status")
+_DEEDS = ("show", "channel", "open", "close", "pause", "play", "next", "previous", "wind", "louder", "quieter",
+          "volume", "mute", "loud", "on", "off", "home", "back", "status")
 TV_FACTS = f"- The TV at this home is yours to control: the `{TV_TOOL}` tool; never say you cannot.\n"
 
 
@@ -667,14 +689,15 @@ def tool_row() -> tuple:
         "yourself: the speaker does it and answers. `show` finds a video on YouTube and plays it: put a short search "
         "query in `what`; asked for «something good», choose what to search for yourself. `next` right after `show` "
         "plays another one it has found. `channel` turns on a live TV channel "
-        f"named in `what`: {_TITLES}. `open` opens an app named in `what`. "
+        f"named in `what`: {_TITLES}. `open` opens an app named in `what`, `close` closes it, "
+        "with its small window too. "
         "`wind` takes seconds in `what`: «+300» — forward, «-60» — back, «0» — from the beginning. "
         "`volume` takes percent in `what`. `loud` brings the sound back after `mute`. `on` wakes the box, `off` puts "
         "it to sleep. The speaker's own music, radio and stories are not the TV: use this only when the TV is meant.")
     return TV_TOOL, text, {"type": "object", "required": ["do"], "properties": {
         "do": {"type": "string", "enum": list(_DEEDS)},
         "what": {"type": "string", "description": "For `show` — what to search for, for `channel` — the channel, for "
-                 "`open` — the app, for `volume` — percent, for `wind` — seconds. Otherwise omit."}},
+                 "`open` and `close` — the app, for `volume` — percent, for `wind` — seconds. Otherwise omit."}},
     }, "action.local", "say"
 
 

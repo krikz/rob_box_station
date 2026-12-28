@@ -13,7 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from station_adb import _SHA1, message  # noqa: E402
-from station_tv import _WHO  # noqa: E402
+from station_tv import _PINNED, _WHO  # noqa: E402
 
 FOUND = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0">
 <node resource-id="com.vk.vkvideo:id/search" text="{query}" bounds="[84,16][1890,68]" />
@@ -36,6 +36,7 @@ class Box(threading.Thread):
         self.results, self.ads, self.query, self.video = 1, 2, "", False
         self.links, self.tube, self.uptime = 0, "", 100  # через сколько взглядов видео по ссылке заиграет
         self.at = 0  # и на какой оно секунде
+        self.pinned = ""  # кто висит маленьким окном поверх остального
         self._ear = socket.create_server(("127.0.0.1", 0))
         self.port = self._ear.getsockname()[1]
         self.start()
@@ -119,6 +120,8 @@ class Box(threading.Thread):
                  "cut -d' ' -f1 /proc/uptime": f"{self.uptime}.50\n",
                  "dumpsys power | grep mWakefulness=": f"  mWakefulness={'Awake' if self.awake else 'Asleep'}\n",
                  "pm list packages": "".join(f"package:{name}\n" for name in self.packages),
+                 _PINNED: f"  * Task{{1 #2 type=standard A=10069:{self.pinned} U=0 mode=pinned sz=1}}\n" * bool(
+                     self.pinned),
                  "cmd media_session volume --stream 3 --get":
                      f"[V] will get volume\n[V] volume is {0 if self.muted else self.level} in range [0..15]\n"}
         if command in known:
@@ -134,6 +137,8 @@ class Box(threading.Thread):
             self.awake = command.endswith("KEYCODE_WAKEUP")
         elif "volume --stream 3 --set" in command:
             self.level, self.muted = int(command.split()[-1]), False
+        elif command.startswith("am force-stop"):
+            self.pinned = "" if command.split()[-1] == self.pinned else self.pinned
         elif command.startswith("cmd package resolve-activity"):
             self.done.pop()
             name = command.split()[-1]

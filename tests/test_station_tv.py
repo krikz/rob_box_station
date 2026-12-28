@@ -335,6 +335,19 @@ def test_an_app_is_opened_by_its_name(home, text, door):
     assert home.say(text) == "Открываю." and home.box.done == [f"am start -n {door}"]
 
 
+def test_an_app_is_closed_for_good(home):
+    assert home.say("закрой ВК видео") == "Закрыл." and home.box.done == ["am force-stop com.vk.vkvideo"]
+    assert home.say("закрой нетфликс") == "Приложения «нетфликс» на телевизоре нет." and len(home.box.done) == 1
+
+
+@pytest.mark.parametrize("text", ["телевизор, домой", "включи НТВ", "включи на ютубе котиков"])
+def test_a_small_window_does_not_stay_on_top(home, text):
+    """28.12: ушли из «ВК Видео», а его видео осталось окошком поверх кино."""
+    home.tubes, home.box.pinned = CATS, "com.vk.vkvideo"
+    home.box.packages.append("limehd.ru.ctv")
+    assert "am force-stop com.vk.vkvideo" in home.shown(text) and not home.box.pinned
+
+
 def test_a_channel_is_opened_by_a_link(home):
     home.box.awake = False
     home.box.packages.append("limehd.ru.ctv")

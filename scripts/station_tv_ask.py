@@ -24,6 +24,10 @@ _PLACE = re.compile(rf"(?:\b(?:на|в|во|из|с|по)\s+)?\b(?:(?P<youtube>{
 #: За этими именами — приложение, а не то, что в нём искать: «включи ютуб», «запусти Кинопоиск».
 _APP = re.compile(rf"{_TUBE}|(?:вк|vk)(?: (?:видео|video))?|вконтакте|кинопоиск\w?|иви|окко|кион\w?|винк\w?|wink|"
                   r"рутуб\w?|rutube|нетфликс\w?|netflix|тик ?ток\w?|tiktok|премьер|амедиатек\w|коди|kodi|браузер\w?")
+#: Чем закрывают приложение и что ещё при этом говорят: «потуши ВК видео», «убери вкладку ВК видео».
+_CLOSE = frozenset("закрой закройте закрыть закрывай выключи выключите выключить потуши потушите убери уберите убрать "
+                   "сверни сверните выйди выйдите".split())
+_PANE = re.compile(r"вкладк\w+|ок(?:н|ошк)\w+|приложени\w+|картинк\w+")
 #: Стоят перед «телевизором» и уходят вместе с ним: «на телевизоре», «по телику».
 _AT = frozenset("на по у в с к из о про".split())
 #: Слово → его смысл. Незнакомое слово, кроме :data:`_FILLERS`, — это уже то, что показать.
@@ -136,12 +140,22 @@ def asked(text: str, near: bool = False) -> Optional[Order]:
     if channel:
         return Order("channel", channel.title)
     tube = any(re.fullmatch(_TUBE, word) for word in words)
+    closed = _closed([word for word, _own in rest])
+    if closed:
+        return closed
     seen = not any(map(_HEARD.fullmatch, words)) and any(
         _CARTOON.fullmatch(word) or _FILM.fullmatch(word) for word in words)
     if not (named or near or tube or seen):
         return None
     return _wound(text) or _deed([word for word, _own in rest], bool(named)) or (
         _wish(rest) if named or tube or seen and _watched(words) else None)
+
+
+def _closed(words: list) -> Optional[Order]:
+    """«Закрой ютуб», «потуши ВК видео»: просят закрыть приложение, а такие есть только на телевизоре."""
+    rest = [word for word in words if word not in _FILLERS and not _PANE.fullmatch(word)]
+    app = " ".join(rest[1:])
+    return Order("close", app) if rest and rest[0] in _CLOSE and _APP.fullmatch(app) else None
 
 
 def _watched(words: list) -> bool:
