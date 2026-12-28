@@ -927,6 +927,8 @@ def test_named_frame_does_not_change_the_lamp_and_tells_the_real_result(status, 
         def __init__(self):
             self.orders, self.thread = [], None
 
+        asked = staticmethod(sh.station_frame.asked)
+
         def do(self, order):
             self.orders.append(order)
             self.thread = threading.get_ident()
@@ -947,6 +949,8 @@ def test_a_sentence_about_an_alarm_on_the_frame_is_not_an_alarm():
         def __init__(self):
             self.orders = []
 
+        asked = staticmethod(sh.station_frame.asked)
+
         def do(self, order):
             self.orders.append(order)
             return sh.station_frame.Answer("done", "Надпись на рамке.")
@@ -961,7 +965,8 @@ def test_a_sentence_about_an_alarm_on_the_frame_is_not_an_alarm():
 def test_an_unclear_request_for_the_frame_does_not_become_a_picture_on_the_lamp():
     """«Нарисуй на рамке» — а что, не сказано: спросит модель. Лампа раньше рисовала «на рамке»."""
     live, light = _Live(), _Slow()
-    live.light, live.frame = light, types.SimpleNamespace(do=lambda _order: pytest.fail("нечего показывать"))
+    live.light, live.frame = light, types.SimpleNamespace(asked=sh.station_frame.asked,
+                                                          do=lambda _order: pytest.fail("нечего показывать"))
     phone = types.SimpleNamespace(handle=_no_phone)
     assert not asyncio.run(sh.code_command("Игорёк, нарисуй на рамке", live, None, None, phone, None))
     assert light.heard == [""] and not light.work

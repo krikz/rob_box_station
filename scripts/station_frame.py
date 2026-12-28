@@ -1,5 +1,5 @@
-"""Второй экран колонки: явно адресованные Игортрету слова, готовый рисунок или возврат лица, а к радости и к беде в
-доме — открытка и сценка лица.
+"""Второй экран колонки: явно адресованные Игортрету слова, готовый рисунок или возврат лица, просьбы к самому лицу, а к
+радости и к беде в доме — открытка и сценка.
 
 Контракт: GOODWORKRINKZ/igortret, README (96e8372). Колонка посылает RGB, а не программу для исполнения на плате.
 POST означает «команда принята»; только последующий GET может подтвердить, что именно её кадр передан на панели.
@@ -18,12 +18,16 @@ from pathlib import Path
 from typing import NamedTuple, Optional
 
 import station_face
+import station_face_ask
 import station_lux as lux
 from station_lamp import JSON, Lamp, LampError, address_by_name, lan_transport
 from station_lamp_ask import Order, asked as lamp_order
 from station_words import words_of
 
 FRAME_TOOL, NAME = "frame", "igortret.local"
+#: Без этих слов модели тул не показывают. Рамку назвали — или говорят о самом лице.
+FRAME_WORDS = tuple("рамк рамочк игортрет лицо лица лицом гримас рожиц улыб подмиг кивни нахмур надень одень сними "
+                    "шляп корон очки очков бабочк превратись".split())
 SIDE, TEXT_MAX, BODY_MAX = 32, 120, 6144
 SHOW_S = 600
 #: Открытка к случаю: рисунок и слово («УРА!», «Я РЯДОМ») придумывает сама рамка по номеру.
@@ -35,6 +39,7 @@ _TEXT_SIGNS = "«°·»–—‘’“”„…№←↑→↓☺♥"
 _LOST = ("Рамка не отозвалась в моей сети Wi-Fi.", "Не нашёл Игортрет в домашней сети.")
 _UNSEEN = ("Не могу подтвердить, что рамка это показала.", "Подтверждения с экрана не получил.")
 _NO_HERO = ("Такой фигурки для рамки у меня пока нет.", "Этого героя в наборе рамки пока нет.")
+_CANNOT = ("Такого моё лицо не умеет.", "Этому я своё лицо ещё не научил.")
 _DONE = {"draw": ("На рамке — {}.", "На рамке рисунок: {}."),
          "text": ("Надпись на рамке.", "Вывел надпись на рамку."),
          "face": ("Лицо снова в рамке.", "Вернул лицо на рамку.")}
@@ -165,7 +170,7 @@ class Frame:
         self._lock, self._log, self._hand = threading.Lock(), log, ThreadPoolExecutor(1)
         #: Сказать человеку то, что выяснилось уже после ответа. Динамик подставляет свою очередь.
         self.tell = log
-        self._scene = -1  # какую сценку играли в прошлый раз
+        self._scene, self._posed_until = -1, 0.0  # прошлая сценка; до какого времени держать лицо, о котором просили
         try:
             book = json.loads(self._path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -175,6 +180,10 @@ class Frame:
     def known(self) -> bool:
         """Хотя бы раз видели ответ именно этой модели. Это не гарантия, что она сейчас в сети."""
         return bool(self.host)
+
+    def asked(self, text: str) -> Optional[Order]:
+        """Просьба к рамке: её назвали или, раз она в доме есть, обратились к самому лицу — «надень корону»."""
+        return asked(text) or (station_face_ask.asked(text) if self.known() or addressed(text) else None)
 
     def answer(self, order: Order) -> Answer:
         """То же для тула модели: рамка думает дольше — итог колонка скажет сама, когда он будет."""
@@ -191,6 +200,10 @@ class Frame:
         own = _ip(self._own_ip())
         if own and (named := _ip(self._resolve(own, NAME))) and named != self.host:
             yield named
+
+    def posing(self) -> bool:
+        """«Улыбнись» — и лицо улыбается, сколько просили, хотя колонка при этом слушает и говорит."""
+        return time.monotonic() < self._posed_until
 
     def glance(self, host: str = "") -> tuple:
         """Рамка по этому адресу, а без него по прежнему, и её состояние; не она или молчит — ``(None, {})``."""
@@ -245,10 +258,33 @@ class Frame:
     def do(self, order: Order) -> Answer:
         """Показать и сказать, что вышло на самом деле. Ждёт рамку — звать не из цикла событий."""
         try:
-            return self._do(order)
+            said = self._pose(order) if order.do in station_face_ask.DEEDS else self._do(order)
         except Exception as exc:  # noqa: BLE001 — человек ждёт ответа, чем бы рамка ни удивила
-            self._log(f"🖼 {order.do}: {type(exc).__name__}")
-            return Answer("unconfirmed", random.choice(_UNSEEN))
+            if isinstance(exc, LampError) and exc.kind == "rejected":
+                said = Answer("rejected", "Рамка не приняла команду.")
+            else:  # ответ мог пропасть и после принятия
+                self._log(f"🖼 {order.do}: {type(exc).__name__}")
+                said = Answer("unconfirmed", random.choice(_UNSEEN))
+        self._log(f"🖼 {order.do}: {said.status}")
+        return said
+
+    def _pose(self, order: Order) -> Answer:
+        """Наряд, облик, выражение и жест рамка принимает сразу, но лицу, может быть, ещё выйти из темноты."""
+        with self._lock:
+            device, seen = self._reach()
+            if not device:
+                return Answer("offline", random.choice(_LOST))
+            deed = station_face_ask.deed(order, seen["guest"].get("wear") or [])
+            if not deed:
+                return Answer("invalid", random.choice(_CANNOT))
+            device.face(show=True, **deed.request)
+            self._posed_until = time.monotonic() + deed.request.get("for", 0)
+            for delay in POLL_S:
+                self._pause(delay)
+                guest = device.status()["guest"]
+                if guest.get("here") is True and all(guest.get(name) == value for name, value in deed.seen.items()):
+                    return Answer("done", deed.say)
+        return Answer("unconfirmed", random.choice(_UNSEEN))
 
     def _do(self, order: Order) -> Answer:
         kind, what = order.do, order.what.strip()
@@ -278,18 +314,10 @@ class Frame:
             device, _ = self._reach()
             if not device:
                 return Answer("offline", random.choice(_LOST))
-            said = self._present(device, kind, body, title)
-        self._log(f"🖼 {kind}: {said.status}")
-        return said
+            return self._present(device, kind, body, title)
 
     def _present(self, device: Lamp, kind: str, body: bytes, title: str) -> Answer:
-        try:
-            accepted = device._call("POST", "/api/display", body, JSON)  # noqa: SLF001
-        except LampError as exc:
-            if exc.kind == "rejected":
-                return Answer("rejected", "Рамка не приняла команду.")
-            return Answer("unconfirmed", random.choice(_UNSEEN))  # ответ мог пропасть после принятия
-        revision = accepted.get("revision")
+        revision = device._call("POST", "/api/display", body, JSON).get("revision")  # noqa: SLF001
         if type(revision) is not int or not 0 < revision <= 0xFFFFFFFF:
             return Answer("unconfirmed", random.choice(_UNSEEN))
         expected = {"draw": "picture", "text": "text", "face": "face"}[kind]
@@ -310,13 +338,19 @@ class Frame:
         return Answer("unconfirmed", random.choice(_UNSEEN))
 
 
+_TEXT = (
+    "Only for an explicit request about the wall frame Igortret — your own face lives in it — not about the lamp or "
+    "TV. Show text, a still portrait of a named figure, or the face again; dress the face, change who it is or its "
+    "expression, make it move. Let the code report the outcome.")
+_WHAT = ("text: the exact words. draw: the name of one figure in Russian. face: omit. wear: everything that stays on, "
+         "omit to take all off. ") + " ".join(f"{do}: {', '.join(of)}." for do, of in station_face_ask.DEEDS.items())
+
+
 def tool_row() -> tuple:
-    return FRAME_TOOL, ("Only for an explicit request about the wall frame Igortret, not the lamp or TV. Show text, "
-                        "a still portrait of a named figure, or the default face. Let the code report the outcome."), {
-        "type": "object", "required": ["do"], "properties": {
-            "do": {"type": "string", "enum": list(_DEEDS)},
-            "what": {"type": "string", "description": "Exact text or name of one figure in Russian; omit for face."},
-        }}, "action.local", "say"
+    return FRAME_TOOL, _TEXT, {"type": "object", "required": ["do"], "properties": {
+        "do": {"type": "string", "enum": [*_DEEDS, *station_face_ask.DEEDS]},
+        "what": {"type": "string", "description": _WHAT},
+    }}, "action.local", "say"
 
 
 def install_tool(stand, frame: Frame) -> None:
@@ -324,7 +358,7 @@ def install_tool(stand, frame: Frame) -> None:
 
     def display(args: dict) -> tuple:
         do = str(args.get("do") or "")
-        if do not in _DEEDS:
+        if do not in (*_DEEDS, *station_face_ask.DEEDS):
             return False, {"status": "rejected", "detail": f"рамка не умеет «{do}»"}
         result = frame.answer(Order(do, str(args.get("what") or "")))
         return result.status == "done", {"status": result.status, "say": result.say, "detail": result.say}

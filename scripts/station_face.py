@@ -61,9 +61,10 @@ SCENES = {"joy": _JOY, "trouble": _TROUBLE}
 
 
 def dressed(now, put_on) -> list:
-    """Наряд, когда надели ещё и это. Шляпа и корона занимают одно место."""
-    keep = [item for item in now if not (item in _ON_THE_HEAD and _ON_THE_HEAD & set(put_on))]
-    return [item for item in WARDROBE if item in keep or item in put_on]
+    """Наряд, когда надели ещё и это. Шляпа и корона занимают одно место: надели обе — останется корона."""
+    new = set(put_on) - ({"hat"} if "crown" in put_on else set())
+    keep = [item for item in now if not (item in _ON_THE_HEAD and _ON_THE_HEAD & new)]
+    return [item for item in WARDROBE if item in keep or item in new]
 
 
 def scene(feeling: str, wear, morph: str, but: int = -1) -> tuple:
@@ -147,7 +148,7 @@ class Together:
             self._away_until = self._clock() + AWAY_S
             return ""
         awake = self._awake()
-        if free(seen, awake):
+        if free(seen, awake) and (state == "muted" or not self._frame.posing()):
             mood, seconds = MIEN[state]
             device.feel(mood, seconds)
         return self._frame.host if state == "speak" and lit(seen, awake) else ""

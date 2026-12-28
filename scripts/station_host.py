@@ -1663,7 +1663,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
                         (station_song.SAY_TOOL, station_song.SAY_WORDS),
                         (station_routine.ROUTINE_TOOL, station_routine.ROUTINE_WORDS),
                         (station_mood.MOOD_TOOL, station_mood.MOOD_WORDS),
-                        (station_frame.FRAME_TOOL, ("рамк", "рамочк", "игортрет")),
+                        (station_frame.FRAME_TOOL, station_frame.FRAME_WORDS),
                         (station_chimera.CRY_TOOL, station_chimera.CRY_WORDS)):
         only_when_named(tool, words)
     reword_tool(station_chimera.CRY_TOOL, station_chimera.CRY_TOOL_DESCRIPTION)
@@ -1943,8 +1943,8 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         await live.drain()
         return True
     frame, for_frame = getattr(live, "frame", None), station_frame.addressed(rest)
-    wall = station_frame.asked(rest) if for_frame and frame else None
-    if wall:  # «напиши на рамке „разбуди меня в 7“» — это надпись, а не будильник
+    wall = frame.asked(rest) if frame else None
+    if wall:  # «напиши на рамке „разбуди меня в 7“» — это надпись, а не будильник; «надень корону» — тоже ей
         if alarms:
             alarms.heard()
         if light:
