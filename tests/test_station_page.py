@@ -150,8 +150,8 @@ def test_volume_microphone_and_alarms(room):
 
 def test_routine_is_done_by_its_words_and_forgotten_by_a_button(room, monkeypatch):
     """Исполнить и назначить — теми же словами, что и вслух: решает разговор."""
-    async def ask(text: str, aloud: bool) -> str:
-        return f"{text}: {aloud}"
+    async def ask(text: str, aloud: bool, who: str) -> str:
+        return f"{text}: {aloud}{who}"
 
     monkeypatch.setattr(room.letters, "ask", ask)
     assert room.do(what="routine", say="я ушёл") == "я ушёл: False" and not room.routines.orders
@@ -227,6 +227,25 @@ def test_letters_wait_for_no_voice_and_voice_for_no_letters():
         second.cancel()
 
     asyncio.run(talk())
+
+
+def test_a_letter_from_the_chat_is_signed(room):
+    async def talk() -> str:
+        asking = asyncio.ensure_future(room.page.say(" что  играет? ", True, "Папа"))
+        letter = await room.letters.before(asyncio.get_running_loop().create_future())
+        assert letter[:2] == ("что играет?", True) and letter.who == "Папа"
+        letter.answer.set_result("Джаз.")
+        return await asking
+
+    assert asyncio.run(talk()) == "Джаз."
+
+
+def test_the_lamp_is_not_shot_while_it_is_being_painted(room):
+    assert room.page.shot() == b"\x01" * 1536
+    room.light.about = lambda: {"painting": "кот"}
+    assert room.page.shot() == b"" and room.page.frame()
+    room.live.light = None
+    assert room.page.shot() == b""
 
 
 @pytest.mark.parametrize("text", ["", "  \n "])

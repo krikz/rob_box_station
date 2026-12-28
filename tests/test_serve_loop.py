@@ -123,7 +123,7 @@ class _Live:
         self.begun.append(t1)
 
     @contextlib.contextmanager
-    def letter(self, aloud: bool):
+    def letter(self, aloud: bool, who: str = ""):
         self.letters.append(aloud)
         self.lines = []
         yield self.lines

@@ -32,11 +32,13 @@ _THINGS = {"сказка": "сказку", "книга": "книгу", "ауди
 
 
 class Letter(NamedTuple):
-    """Фраза со страницы. ``aloud`` — ответить и вслух, ``answer`` — куда положить ответ."""
+    """Фраза со страницы. ``aloud`` — ответить и вслух, ``answer`` — куда положить ответ, ``who`` — кто её написал, если
+    не со страницы, а из чата (:mod:`station_telegram`)."""
 
     text: str
     aloud: bool
     answer: asyncio.Future
+    who: str = ""
 
 
 class Letters:
@@ -45,9 +47,9 @@ class Letters:
     def __init__(self) -> None:
         self._queue: asyncio.Queue = asyncio.Queue()
 
-    async def ask(self, text: str, aloud: bool) -> str:
+    async def ask(self, text: str, aloud: bool, who: str = "") -> str:
         """Отдать фразу разговору и дождаться, что на неё ответят."""
-        letter = Letter(text, aloud, asyncio.get_running_loop().create_future())
+        letter = Letter(text, aloud, asyncio.get_running_loop().create_future(), who)
         self._queue.put_nowait(letter)
         return await asyncio.wait_for(letter.answer, LETTER_S)
 
@@ -71,6 +73,8 @@ class Page:
         self._live, self._letters, self._state, self._percent = live, letters, state, percent
         self._volume, self._mute, self._wifi, self._version, self._path = volume, mute, wifi, version, path
         self._note = [0, ""]
+        #: Что выяснилось позже ответа — тому, кто просил из чата: имя, строка и о лампе ли она.
+        self.chat: Callable[[str, str, bool], None] = lambda who, line, lamp: None
         self._swept, self._swept_at, self._net, self._net_at = "", -GLANCE_S, "", -60.0
 
     def html(self) -> str:
@@ -110,6 +114,11 @@ class Page:
         """Кадр с диодов лампы; погашена или не отвечает — пусто."""
         return self._live.light.frame() if self._live.light else b""
 
+    def shot(self) -> bytes:
+        """Он же — для снимка в чат: пока рисуют новое, снимать прежнее незачем."""
+        light = self._live.light
+        return b"" if not light or (light.about() or {}).get("painting") else light.frame()
+
     # ---------------------------------------------------------------- что нажали
 
     async def do(self, wish: dict) -> str:
@@ -123,12 +132,12 @@ class Page:
         self._live.from_page()
         return await deed(wish)
 
-    async def say(self, text: str, aloud: bool) -> str:
-        """Написанная фраза — в разговор."""
+    async def say(self, text: str, aloud: bool, who: str = "") -> str:
+        """Написанная фраза — в разговор. ``who`` — кто пишет из чата."""
         text = " ".join(text.split())[:LETTER_CHARS]
         if not text:
             raise ValueError("фраза пустая")
-        return await self._letters.ask(text, aloud)
+        return await self._letters.ask(text, aloud, who)
 
     async def _to_volume(self, wish: dict) -> str:
         self._volume(max(0, min(100, int(wish["percent"]))))
