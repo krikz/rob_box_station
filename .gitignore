@@ -4,6 +4,7 @@ __pycache__/
 *.raw
 training/kws/out/
 tools/echo/out/
+tools/fields/out/
 tools/hearing/out/
 tools/player/out/
 training/kws/data/

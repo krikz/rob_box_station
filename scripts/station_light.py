@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Callable, Iterator, NamedTuple, Optional
 
 import station_deepseek
+import station_fields
 import station_lux as lux
 import station_scene as scene
 from station_lamp import BRIGHTNESS_MAX, DARK, SLEEP_MAX_MIN, Lamp, LampError, find_lamp, is_lamp, lan_transport
@@ -68,8 +69,9 @@ _FADE_S, _MORNING_MIN = 2.0, 60
 _NOT_WORDS = re.compile(r"иероглиф|узор|картин|рисун|орнамент", re.I)
 #: Как часто спрашивать лампу о ней самой, пока открыта страница колонки, и какие готовые картинки — на её кнопках.
 GLANCE_S = 3.0
-_BUTTONS = ("Ёлочка", "Огонь", "Снегопад", "Северное сияние", "Море", "Ночник", "Салют", "Радуга", "Гирлянда",
-            "Эквалайзер", "Лава-лампа", "Сердечко", "Часы")
+_BUTTONS = ("Живые картинки", "Ёлочка", "Огонь", "Снегопад", "Северное сияние", "Море", "Ночник", "Салют", "Радуга",
+            "Гирлянда", "Аттрактор Лоренца", "Множество Мандельброта", "Живые кораллы", "Эквалайзер", "Лава-лампа",
+            "Сердечко", "Часы")
 #: Список, который колонка заводит в лампе, если своего у неё нет, и сколько секунд горит каждый эффект.
 _CYCLE, _CYCLE_MOST, _CYCLE_S = "igor-cycle", 15, 60
 #: Нарисованное руками на странице самой лампы: так начинается id рисунка, так зовётся список из них, столько секунд
@@ -143,7 +145,10 @@ def _has_studio(seen: dict) -> bool:
 
 
 def _on_air(seen: dict) -> Optional[dict]:
-    """Что горит, по словам самой лампы. О картинке, которую ей прислали, она не помнит — ``None``."""
+    """Что горит, по словам самой лампы. О картинке, которую ей прислали, она не помнит — ``None``. Как и о той, что
+    рисуют для неё сейчас: называет она свою, которая под ней."""
+    if seen.get("streaming"):
+        return None
     preset = seen.get("activePresetId")
     name = seen.get("activePresetName") or preset
     if seen.get("activePlaylistId"):
@@ -185,6 +190,7 @@ class Light:
         self._learnt = -_LEARNT_S
         #: Кто меняет картинки под то, что вокруг (``station_follow``). Даёт хост, когда начал слушать.
         self.follower = None
+        self.fields = station_fields.Fields(base, log, clock=clock, pause=pause)
         self._hand = ThreadPoolExecutor(1)
 
     # ---------------------------------------------------------------- просьба
@@ -352,6 +358,7 @@ class Light:
             try:
                 seen = Lamp(known, self._transport, KNOWN_S).status()
                 if is_lamp(seen):
+                    self._meet(seen)
                     return Lamp(known, self._transport), self._corrected(seen)
             except LampError as exc:
                 self.log(f"💡 по прежнему адресу лампы нет: {exc}")
@@ -362,9 +369,19 @@ class Light:
         seen = lamp.status()
         self.log(f"💡 лампа нашлась: {found}, прошивка {seen.get('version')}")
         self._keep(url=found)
+        self._meet(seen)
         self._learn(lamp)
         self._same_time(lamp)
         return lamp, seen
+
+    def _meet(self, seen: dict) -> None:
+        """Прошивка лампы сменилась — запомнить: от неё зависит, какие картинки можно обещать."""
+        if seen.get("version") != self._book.get("version"):
+            self._keep(version=seen.get("version"))
+
+    def _alive(self) -> bool:
+        """Можно ли показать картинку, которую рисует колонка: есть чем, и лампа чужие кадры берёт."""
+        return self.fields.ready() and station_fields.takes_frames(self._book.get("version"))
 
     def _same_time(self, lamp: Lamp) -> None:
         """Часы на лампе идут по её поясу. Хозяин его не выбрал — пусть будет как у колонки."""
@@ -379,7 +396,7 @@ class Light:
             return seen
         shown = {} if self._book["dark"] else self._book["shown"]
         return {**seen, "activePresetId": shown.get("preset"), "activePresetName": shown.get("name"),
-                "activePlaylistId": shown.get("playlist")}
+                "activePlaylistId": shown.get("playlist"), "streaming": "field" in shown}
 
     def _learn(self, lamp: Lamp) -> bool:
         """Перечитать, какие эффекты лежат в лампе. ``True`` — есть новое."""
@@ -393,10 +410,32 @@ class Light:
         """Время от времени узнавать, что нового в лампе: рисунок, который ребёнок только что назвал, код должен узнать
         по имени сразу, а не спрашивать модель. Свой поток, на всё время работы."""
         while going():
+            with contextlib.suppress(LampError):  # погашена или унесли — не новость
+                self._tend()
             self._pause(_WATCH_S)
             if self.known() and self._clock() - self._learnt >= _WATCH_S:
-                with contextlib.suppress(LampError):  # погашена или унесли — не новость
+                with contextlib.suppress(LampError):
                     self._learn(Lamp(self._book["url"], self._transport, KNOWN_S))
+
+    def _tend(self) -> None:
+        """Присмотреть за живой картинкой. Лампу погасили или выбрали на ней другую — рисовать больше незачем. Колонку
+        перезапустили — рисовать дальше."""
+        with self._lock:
+            shown = self._book.get("shown") or {}
+            wanted = "field" in shown and not self._book.get("dark") and not self._book.get("dawned")
+            if not self.known() or not (wanted or self.fields.on):
+                return
+            lamp = Lamp(self._book["url"], self._transport, KNOWN_S)
+            seen = lamp.status()
+            self._meet(seen)
+            if not (seen.get("power") or {}).get("on", True):
+                self.fields.stop()
+                self._keep(dark=True)
+            elif self.fields.on and not seen.get("streaming"):
+                self.fields.stop()
+                self._keep(shown=_on_air(seen))
+            elif wanted and not self.fields.on and self._alive():
+                self._animate(lamp, shown["field"])
 
     def _refresh(self, lamp: Lamp) -> None:
         """Вспомнить, что в лампе, если смотрели давно. Не вышло — хватит и того, что помним."""
@@ -411,9 +450,11 @@ class Light:
 
     # ---------------------------------------------------------------- картинки
 
-    def _all(self) -> Iterator[tuple]:
-        """Все готовые: имена и сама картинка. Та, что просили запомнить, — раньше заводской с тем же именем."""
+    def _all(self, loose: bool = False) -> Iterator[tuple]:
+        """Все готовые: имена и сама картинка. Та, что просили запомнить, — раньше заводской с тем же именем.
+        ``loose`` — речь точно о лампе, и «дым» — это картинка."""
         yield from map(_drawn, self._kept)
+        yield from self._living(loose)
         for preset, name in self._book.get("effects") or ():
             yield (name, *_ALSO.get(preset, ())), _named(name, preset=preset)
         yield from map(_drawn, self._pictures)
@@ -427,15 +468,42 @@ class Light:
                          if any(alike(name if whole else name[:len(words)], words) for name in map(words_of, names))),
                         None)
 
-        ready = found(list(map(_drawn, self._kept) if kept else self._all()), whole=True)
+        if kept:  # живую картинку модель не нарисует: «нарисуй фрактал» — это она
+            ready = found([*map(_drawn, self._kept), *self._living()], whole=True)
+        else:
+            ready = found(list(self._all(loose=lamp is not None)), whole=True)
         if ready or not lamp:
             return ready
         if kept:
             return found(list(map(_drawn, self._kept)), whole=False)
         return self._learn(lamp) and self._ready(what) or found(list(map(_drawn, self._kept)), whole=False)
 
+    def _living(self, loose: bool = False) -> Iterator[tuple]:
+        """Картинки, которые рисует сама колонка (:mod:`station_fields`)."""
+        if self._alive():
+            for field in station_fields.FIELDS:
+                names = (field.name, *field.also, *(field.loose if loose else ()))
+                yield names, {"name": field.name, "line": field.line, "field": field.draws}
+
     def _light(self, lamp: Lamp, picture: dict, looks: int = 1) -> tuple:
         """Зажечь. Отдаёт картинку, какой она осталась гореть, и её нагрузку (``None`` — прошивка не показывает)."""
+        if "field" in picture:
+            self._animate(lamp, picture["field"])
+            return picture, None
+        lit = self._lit(lamp, picture, looks)
+        self.fields.stop()  # не раньше: между двумя картинками мелькнула бы та, что под ними
+        return lit
+
+    def _animate(self, lamp: Lamp, draws: str) -> None:
+        """Живая картинка: рисует её колонка, лампа только показывает."""
+        self.fields.show(lamp.base_url, draws)
+        lamp.switch(True)  # чужие кадры погашенную лампу не зажигают
+        self._pause(LOOK_S)
+        if not lamp.status().get("streaming"):
+            self.fields.stop()
+            raise LampError("rejected", "лампа не берёт кадры из сети")
+
+    def _lit(self, lamp: Lamp, picture: dict, looks: int) -> tuple:
         if "preset" in picture:
             lamp.activate(picture["preset"])
             return picture, None
@@ -482,7 +550,8 @@ class Light:
     def _burning(self, seen: dict) -> Optional[dict]:
         """Что горит. Присланной картинки лампа не назовёт, но её помнит колонка; ``None`` — не узнать."""
         shown = self._book.get("shown") or {}
-        return _on_air(seen) or (shown if "source" in shown and not self._book.get("dark") else None)
+        sent = "source" in shown or "field" in shown
+        return _on_air(seen) or (shown if sent and not self._book.get("dark") else None)
 
     def _dark(self, lamp: Lamp, seen: dict) -> bool:
         """Погашена ли. Прошивка без выключателя об этом не скажет: погашенная она горит картинкой, в которой пусто."""
@@ -495,7 +564,8 @@ class Light:
     def _on(self, lamp: Lamp, seen: dict, _what: str) -> str:
         if not self._dark(lamp, seen):
             return "Лампа уже горит."
-        if "power" in seen and not self._book.get("dawned") and lamp.switch(True):  # картинку лампа помнит сама
+        ours = "field" in (self._book.get("shown") or {})  # живой картинки лампа не помнит, остальные — сама
+        if "power" in seen and not ours and not self._book.get("dawned") and lamp.switch(True):
             self._keep(dark=False)
             return self._phrase("lamp_on")
         try:
@@ -511,6 +581,7 @@ class Light:
             return "Лампа и так не горит."
         self._ticket += 1
         lamp.turn_off()
+        self.fields.stop()
         self._remember(self._burning(seen) or self._book.get("shown"), dark=True)
         return self._phrase("lamp_off")
 
@@ -694,6 +765,7 @@ class Light:
         self._ticket += 1
         picture = next(picture for picture in self._pictures if picture.name == _SUNRISE)
         lamp.run(picture.source.replace(_PACE, f"clamp(t / {what}, 0, 1)"))
+        self.fields.stop()
         self._keep(dawned=True, dark=False, before_dawn=self._book.get("before_dawn") or lamp.brightness())
         self._pause(_FADE_S)
         lamp.set_brightness(BRIGHTNESS_MAX)

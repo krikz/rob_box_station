@@ -1,0 +1,1009 @@
+/* fields — картинки, которым мало формулы: фракталы, странные аттракторы, жидкость, волны, колонии.
+ *
+ * Каждый кадр вырастает из прошлого, и на это у лампы нет ни памяти, ни процессора. Считает колонка, а лампа только
+ * показывает: кадры 32×16 уходят ей по DDP двадцать пять раз в секунду, переходы между ними она рисует сама.
+ *
+ *   fields АДРЕС                  просьбы — строками на stdin: «имя зерно»; конец stdin — попрощаться и выйти
+ *   fields - ИМЯ ЗЕРНО СЕКУНД     те же кадры в stdout, по 1536 байт: проверки и предпросмотр
+ *   fields -                      имена
+ *
+ * Лампа — цилиндр: столбец 31 соседствует с нулевым, и всё здесь замкнуто по кругу. Сборка — build.sh.
+ */
+#include <complex.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { W = 32, H = 16, FPS = 25 };
+enum { GW = 2 * W, GH = 2 * H };        /* сетка, на которой живут поля: вдвое чаще огоньков */
+enum { FADE = FPS };                    /* столько кадров одна картинка тает в другой */
+#define TURN 6.28318530717958647692
+#define PI 3.14159265358979323846
+/* Ограничителя тока у лампы нет: столько света в среднем на огонёк, если белый — это 3 (station_lux.LOAD_MAX — 0,8). */
+#define LIGHT_MOST 0.72f
+
+static float canvas[H][W][3];           /* свет, а не числа из палитры: 1 — огонёк на полную */
+
+/* ------------------------------------------------------------------ случай и краски */
+
+static uint32_t luck = 1;
+
+static float chance(void) {
+    luck ^= luck << 13;
+    luck ^= luck >> 17;
+    luck ^= luck << 5;
+    return (float)(luck >> 8) * 0x1p-24f;
+}
+
+static float between(float low, float high) { return low + (high - low) * chance(); }
+
+static float clamp(float value) { return value < 0 ? 0 : value > 1 ? 1 : value; }
+
+static int around(int x, int size) { return ((x % size) + size) % size; }
+
+enum { FIRE, SEA, AURORA, CANDY, SUNSET, ICE, LAGOON, EMBER, RAINBOW, PALETTES };
+enum { SHADES = 512 };
+
+static const struct { int count; uint32_t stop[7]; } palettes[PALETTES] = {
+    [FIRE] = {6, {0x000000, 0x480000, 0xB01000, 0xFF4800, 0xFFA010, 0xFFE070}},
+    [SEA] = {6, {0x00000C, 0x001058, 0x0048B0, 0x00A8C8, 0x50FFD0, 0xE0FFF0}},
+    [AURORA] = {6, {0x000410, 0x00384C, 0x00B060, 0x60FF50, 0x9838FF, 0xFF40B0}},
+    [CANDY] = {6, {0x140028, 0x7000C8, 0xFF0088, 0xFF5030, 0xFFC820, 0x20FFB0}},
+    [SUNSET] = {6, {0x080020, 0x501078, 0xC81860, 0xFF5028, 0xFFB030, 0xFFF0A0}},
+    [ICE] = {6, {0x000008, 0x100858, 0x3038D8, 0x3090FF, 0x90E8FF, 0xFFFFFF}},
+    [LAGOON] = {6, {0x001870, 0x0060D0, 0x00C0B0, 0x30FF80, 0x00A8E8, 0x3020C8}},
+    [EMBER] = {6, {0x600010, 0xD01800, 0xFF6000, 0xFFB818, 0xFF3868, 0x90006C}},
+    [RAINBOW] = {6, {0xFF0000, 0xFFB000, 0x20FF00, 0x00FFC0, 0x2020FF, 0xFF00C0}},
+};
+static float shades[PALETTES][SHADES][3];
+
+static float light_of(uint32_t stop, int shift) { return powf((float)((stop >> shift) & 255) / 255.0f, 2.2f); }
+
+static void mix_paints(void) {
+    for (int p = 0; p < PALETTES; p++)
+        for (int i = 0; i < SHADES; i++) {
+            float at = (float)i * (float)palettes[p].count / SHADES;
+            int stop = (int)at, next = (stop + 1) % palettes[p].count;
+            for (int c = 0; c < 3; c++) {
+                float from = light_of(palettes[p].stop[stop], 16 - 8 * c), to = light_of(palettes[p].stop[next], 16 - 8 * c);
+                shades[p][i][c] = from + (to - from) * (at - (float)stop);
+            }
+        }
+}
+
+/* По кругу: краска 1 — снова краска 0. */
+static const float *paint(int palette, float at) {
+    at -= floorf(at);
+    return shades[palette][(int)(at * SHADES) & (SHADES - 1)];
+}
+
+/* По высоте: 0 — первая краска, 1 — последняя. */
+static const float *rise(int palette, float at) {
+    int count = palettes[palette].count;
+    return shades[palette][(int)(clamp(at) * (float)(SHADES - 1) * (float)(count - 1) / (float)count)];
+}
+
+/* ------------------------------------------------------------------ кисти */
+
+static void dim(float share) {
+    for (int i = 0; i < W * H * 3; i++) (&canvas[0][0][0])[i] *= share;
+}
+
+/* Искра между огоньками: свет делится на четыре соседних. */
+static void spark_on(float (*where)[W][3], float x, float y, const float *color, float power) {
+    float left = floorf(x), top = floorf(y);
+    float fx = x - left, fy = y - top;
+    for (int dy = 0; dy < 2; dy++)
+        for (int dx = 0; dx < 2; dx++) {
+            int row = (int)top + dy, column = around((int)left + dx, W);
+            if (row < 0 || row >= H) continue;
+            float part = power * (dx ? fx : 1 - fx) * (dy ? fy : 1 - fy);
+            for (int c = 0; c < 3; c++) where[row][column][c] += color[c] * part;
+        }
+}
+
+static void spark(float x, float y, const float *color, float power) { spark_on(canvas, x, y, color, power); }
+
+/* Четыре клетки поля — один огонёк. */
+static void lay(float (*color)[GW][3]) {
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++)
+            for (int c = 0; c < 3; c++)
+                canvas[y][x][c] = 0.25f * (color[2 * y][2 * x][c] + color[2 * y][2 * x + 1][c]
+                                           + color[2 * y + 1][2 * x][c] + color[2 * y + 1][2 * x + 1][c]);
+}
+
+static float cells[GH][GW][3];
+static int palette;
+
+/* ------------------------------------------------------------------ странные аттракторы */
+
+/* Аттрактор висит внутри лампы и медленно поворачивается: на одной её стороне он виден спереди, на другой — сзади.
+ * Тусклый силуэт — облако его точек, по нему бегут кометы. */
+typedef enum { ALONG_Z, ALONG_DIAGONAL, ACROSS_DIAGONAL } Up;
+typedef struct {
+    void (*flow)(const double *p, double *d);
+    double step;                        /* времени потока за кадр */
+    Up up;
+    double tilt;                        /* наклон к зрителю, радиан */
+    int palette;
+    double start[3];
+} Attractor;
+
+static void lorenz(const double *p, double *d) {
+    d[0] = 10 * (p[1] - p[0]);
+    d[1] = p[0] * (28 - p[2]) - p[1];
+    d[2] = p[0] * p[1] - 8.0 / 3 * p[2];
+}
+static void rossler(const double *p, double *d) {
+    d[0] = -p[1] - p[2];
+    d[1] = p[0] + 0.2 * p[1];
+    d[2] = 0.2 + p[2] * (p[0] - 5.7);
+}
+static void thomas(const double *p, double *d) {
+    for (int i = 0; i < 3; i++) d[i] = sin(p[(i + 1) % 3]) - 0.19 * p[i];
+}
+static void aizawa(const double *p, double *d) {
+    double x = p[0], y = p[1], z = p[2];
+    d[0] = (z - 0.7) * x - 3.5 * y;
+    d[1] = 3.5 * x + (z - 0.7) * y;
+    d[2] = 0.6 + 0.95 * z - z * z * z / 3 - (x * x + y * y) * (1 + 0.25 * z) + 0.1 * z * x * x * x;
+}
+static void halvorsen(const double *p, double *d) {
+    for (int i = 0; i < 3; i++) {
+        double next = p[(i + 1) % 3], after = p[(i + 2) % 3];
+        d[i] = -1.89 * p[i] - 4 * next - 4 * after - next * next;
+    }
+}
+static void dadras(const double *p, double *d) {
+    d[0] = p[1] - 3 * p[0] + 2.7 * p[1] * p[2];
+    d[1] = 1.7 * p[1] - p[0] * p[2] + p[2];
+    d[2] = 2 * p[0] * p[1] - 9 * p[2];
+}
+
+static const Attractor attractors[] = {
+    {lorenz, 0.026, ALONG_Z, 0.1, CANDY, {1, 1, 20}},       {rossler, 0.150, ALONG_Z, 0.95, SUNSET, {1, 1, 0}},
+    {thomas, 0.220, ALONG_DIAGONAL, 0.35, AURORA, {1.1, 0.3, -0.4}}, {aizawa, 0.050, ALONG_Z, 0.45, LAGOON, {0.1, 0, 0}},
+    {halvorsen, 0.026, ACROSS_DIAGONAL, 0, EMBER, {-1.5, -0.6, 0.3}}, {dadras, 0.034, ALONG_Z, 0.5, RAINBOW, {1, 1, 0.5}},
+};
+/* Куда смотрит зритель: вправо, вглубь, вверх. */
+static const double views[][3][3] = {
+    [ALONG_Z] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}},
+    [ALONG_DIAGONAL] = {{0.70710678, -0.70710678, 0}, {0.40824829, 0.40824829, -0.81649658}, {0.57735027, 0.57735027, 0.57735027}},
+    [ACROSS_DIAGONAL] = {{0.70710678, -0.70710678, 0}, {0.57735027, 0.57735027, 0.57735027}, {0.40824829, 0.40824829, -0.81649658}},
+};
+
+enum { CLOUD = 900, COMETS = 7, STROKES = 6 };
+static const Attractor *attractor;
+static double cloud[CLOUD][3], comets[COMETS][3], middle[3], wide, low, high;
+static float tails[H][W][3];
+
+static void flow_on(double *p, double step) {
+    double a[3], b[3], c[3], d[3], q[3];
+    attractor->flow(p, a);
+    for (int i = 0; i < 3; i++) q[i] = p[i] + step / 2 * a[i];
+    attractor->flow(q, b);
+    for (int i = 0; i < 3; i++) q[i] = p[i] + step / 2 * b[i];
+    attractor->flow(q, c);
+    for (int i = 0; i < 3; i++) q[i] = p[i] + step * c[i];
+    attractor->flow(q, d);
+    for (int i = 0; i < 3; i++) p[i] += step / 6 * (a[i] + 2 * b[i] + 2 * c[i] + d[i]);
+}
+
+/* Точка глазами того, кто обошёл лампу на ``turn``: вправо, вглубь и вверх. */
+static void look(const double *p, double turn, double *seen) {
+    double side[3];
+    for (int i = 0; i < 3; i++) {
+        side[i] = 0;
+        for (int k = 0; k < 3; k++) side[i] += (p[k] - middle[k]) * views[attractor->up][i][k];
+    }
+    double right = side[0] * cos(turn) + side[1] * sin(turn), deep = side[1] * cos(turn) - side[0] * sin(turn);
+    seen[0] = right;
+    seen[1] = deep * cos(attractor->tilt) - side[2] * sin(attractor->tilt);
+    seen[2] = side[2] * cos(attractor->tilt) + deep * sin(attractor->tilt);
+}
+
+static int by_size(const void *one_of, const void *other) {
+    double a = *(const double *)one_of, b = *(const double *)other;
+    return (a > b) - (a < b);
+}
+
+static void attractor_start(int which) {
+    static double rights[CLOUD], ups[CLOUD];
+    attractor = &attractors[which];
+    palette = attractor->palette;
+    double p[3], low_at[3], high_at[3], seen[3], step = attractor->step / STROKES;
+    memcpy(p, attractor->start, sizeof p);
+    p[0] += between(-0.05f, 0.05f);
+    for (int i = 0; i < 4000; i++) flow_on(p, step);
+    memcpy(low_at, p, sizeof p);
+    memcpy(high_at, p, sizeof p);
+    for (int n = 0; n < CLOUD; n++) {
+        for (int i = 0; i < 9; i++) flow_on(p, step * 1.7);
+        memcpy(cloud[n], p, sizeof p);
+        for (int k = 0; k < 3; k++) low_at[k] = fmin(low_at[k], p[k]), high_at[k] = fmax(high_at[k], p[k]);
+        if (n % (CLOUD / COMETS) == 0 && n / (CLOUD / COMETS) < COMETS) memcpy(comets[n / (CLOUD / COMETS)], p, sizeof p);
+    }
+    for (int k = 0; k < 3; k++) middle[k] = (low_at[k] + high_at[k]) / 2;
+    for (int n = 0; n < CLOUD; n++) {   /* размер — по девяноста семи точкам из ста: редкий выброс уйдёт за край */
+        look(cloud[n], n, seen);
+        rights[n] = fabs(seen[0]);
+        ups[n] = seen[2];
+    }
+    qsort(rights, CLOUD, sizeof *rights, by_size);
+    qsort(ups, CLOUD, sizeof *ups, by_size);
+    wide = rights[CLOUD * 97 / 100];
+    low = ups[CLOUD * 3 / 200];
+    high = ups[CLOUD * 197 / 200];
+    memset(tails, 0, sizeof tails);
+}
+
+static void both_sides(float (*where)[W][3], const double *p, double turn, const float *color, float power) {
+    double seen[3];
+    look(p, turn, seen);
+    float right = (float)(seen[0] / wide * 7.2), row = (float)(0.6 + (H - 2.2) * (high - seen[2]) / (high - low));
+    if (fabsf(right) > 7.9f) return;    /* дальше — уже другая сторона лампы */
+    float deep = clamp((float)(0.5 - 0.5 * seen[1] / wide));
+    spark_on(where, 7.5f + right, row, color, power * (0.25f + 0.75f * deep));
+    spark_on(where, 23.5f - right, row, color, power * (1 - 0.75f * deep));
+}
+
+static void attractor_step(float t) {
+    double turn = 0.25 * t + 0.6;
+    for (int i = 0; i < W * H * 3; i++) (&tails[0][0][0])[i] *= 0.87f;
+    for (int n = 0; n < COMETS; n++)
+        for (int i = 0; i < STROKES; i++) {
+            flow_on(comets[n], attractor->step / STROKES);
+            both_sides(tails, comets[n], turn, paint(palette, 0.3f + (float)n * 0.6f / COMETS + 0.02f * t), 0.32f);
+        }
+    memcpy(canvas, tails, sizeof canvas);
+    for (int n = 0; n < CLOUD; n++) both_sides(canvas, cloud[n], turn, paint(palette, 0.35f + 0.25f * (float)n / CLOUD + 0.02f * t), 0.011f);
+}
+
+static void lorenz_start(void) { attractor_start(0); }
+static void rossler_start(void) { attractor_start(1); }
+static void thomas_start(void) { attractor_start(2); }
+static void aizawa_start(void) { attractor_start(3); }
+static void halvorsen_start(void) { attractor_start(4); }
+static void dadras_start(void) { attractor_start(5); }
+
+/* ------------------------------------------------------------------ Мандельброт и Жюлиа */
+
+/* Множество развёрнуто вокруг точки: по кругу — угол, вверх — всё ближе к ней. Шаг вверх — во столько же раз ближе,
+ * во сколько шире шаг по кругу, поэтому приближение — это просто езда вверх, а картинка нигде не рвётся. */
+enum { RING = 2 * GH };
+static float strip[RING][GW][3];
+static double complex hub;
+static int64_t deepest;
+static double dive;
+
+/* Точки Мисюревича: орбита нуля приходит в них на отталкивающий круг, и узор вокруг повторяет себя без конца, сколько ни
+ * приближайся. Найдены методом Ньютона. */
+static const double hubs[][2] = {
+    {-0.10109636384562219, 0.9562865108091415},
+    {-0.607031022616088, 0.6052513812789341},
+    {-0.2906465509035142, 0.8586146809330573},
+    {-0.5062944581958893, 0.683991968089373},
+    {0.03713367232990377, 0.8063783164917658},
+    {-0.38761191786866306, 0.6840034348551202},
+    {-0.13299633215268952, 0.9876201025264011},
+    {0.0256548492076612, 0.8733628229172309},
+    {-0.1253259102118229, 1.0227520195027453},
+    {-1.2463053347886526, 0.4145509895287247},
+    {-1.2836575751682051, 0.34772469142135004},
+    {0.013177803044809753, 0.736499684913964},
+};
+
+/* Цвет точки: сколько шагов до побега — краска, близко ли само множество — яркость. */
+static void escape(double complex z, double complex c, double complex dz, double grow, double size, int limit, float hue,
+                   float shift, float *out) {
+    double zr = creal(z), zi = cimag(z), cr = creal(c), ci = cimag(c), dr = creal(dz), di = cimag(dz);
+    int step = 0;
+    double square = zr * zr + zi * zi;
+    for (; step < limit && square < 1e6; step++) {
+        double next = 2 * (zr * dr - zi * di) + grow;
+        di = 2 * (zr * di + zi * dr);
+        dr = next;
+        next = zr * zr - zi * zi + cr;
+        zi = 2 * zr * zi + ci;
+        zr = next;
+        square = zr * zr + zi * zi;
+    }
+    out[0] = out[1] = out[2] = 0;
+    if (square < 1e6) return;
+    double smooth = step + 1 - log2(0.5 * log(square));
+    double far = 0.5 * log(square) * sqrt(square / (dr * dr + di * di)) / size;   /* в огоньках */
+    const float *color = paint(palette, 0.2f + shift + hue * (float)smooth);
+    float glow = 0.07f + 0.93f * expf(-0.55f * (float)far);
+    if (far < 0.12) glow *= (float)(far / 0.12);
+    for (int k = 0; k < 3; k++) out[k] = color[k] * glow;
+}
+
+static void mandelbrot_start(void) {
+    int which = (int)(chance() * (float)(sizeof hubs / sizeof *hubs));
+    palette = (int[]){LAGOON, CANDY, EMBER, AURORA, RAINBOW}[(int)(chance() * 5)];
+    hub = hubs[which][0] + hubs[which][1] * I;
+    dive = 0;
+    deepest = 0;
+}
+
+static void mandelbrot_step(float t) {
+    const double ratio = TURN / GW;
+    dive += 2.6 / FPS;                  /* строк сетки за кадр */
+    for (; deepest < (int64_t)dive + GH + 2; deepest++) {
+        double far = 1.6 * exp(-ratio * (double)deepest);
+        for (int x = 0; x < GW; x++)
+            escape(0, hub + far * cexp(I * (ratio * x)), 0, 1, far * ratio * 2, 3000, 0.045f, 0, strip[deepest % RING][x]);
+    }
+    for (int y = 0; y < GH; y++) {
+        double at = dive + (GH - 1 - y);
+        int64_t low = (int64_t)at;
+        float part = (float)(at - (double)low);
+        for (int x = 0; x < GW; x++)
+            for (int c = 0; c < 3; c++)
+                cells[y][x][c] = strip[low % RING][x][c] * (1 - part) + strip[(low + 1) % RING][x][c] * part;
+    }
+    lay(cells);
+    if (1.6 * exp(-ratio * dive) < 1e-11) mandelbrot_start();   /* глубже числам не хватает знаков */
+    (void)t;
+}
+
+/* Жюлиа для точки, которая ползёт вдоль края Мандельброта. С другой стороны лампы — то же самое: у z и −z одна судьба. */
+static float julia_turn;
+
+static void julia_start(void) {
+    palette = (int[]){CANDY, AURORA, LAGOON, EMBER, RAINBOW}[(int)(chance() * 5)];
+    julia_turn = chance() * (float)TURN;
+}
+
+static void julia_step(float t) {
+    enum { FINE = 3 };
+    double complex edge = cexp(I * (julia_turn + 0.05 * t));
+    double complex c = (edge / 2 - edge * edge / 4) * (1.02 + 0.03 * sin(0.23 * t));
+    const double size = 3.1 / (W / 2);
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W / 2; x++) {
+            float sum[3] = {0, 0, 0}, part[3];
+            for (int k = 0; k < FINE * FINE; k++) {
+                double re = (x + (k % FINE + 0.5) / FINE - W / 4.0) * size, im = (H / 2.0 - y - (k / FINE + 0.5) / FINE) * size;
+                escape(re + im * I, c, 1, 0, size, 90, 0.05f, 0.02f * t, part);
+                for (int i = 0; i < 3; i++) sum[i] += part[i] / (FINE * FINE);
+            }
+            memcpy(canvas[y][x], sum, sizeof sum);
+            memcpy(canvas[y][x + W / 2], sum, sizeof sum);
+        }
+}
+
+/* ------------------------------------------------------------------ поля на сетке */
+
+static float one[GH][GW], two[GH][GW], spare[GH][GW], spare_too[GH][GW];
+
+static float cross(float (*field)[GW], int y, int x) {
+    int up = y ? y - 1 : 0, down = y < GH - 1 ? y + 1 : GH - 1;
+    return field[up][x] + field[down][x] + field[y][(x + GW - 1) % GW] + field[y][(x + 1) % GW];
+}
+
+static float corners(float (*field)[GW], int y, int x) {
+    int up = y ? y - 1 : 0, down = y < GH - 1 ? y + 1 : GH - 1, left = (x + GW - 1) % GW, right = (x + 1) % GW;
+    return field[up][left] + field[up][right] + field[down][left] + field[down][right];
+}
+
+/* Кораллы: реакция Грея — Скотта. Пищу и убыль ведём от узора к узору. */
+static const float diets[][2] = {
+    {0.0545f, 0.0620f}, {0.0367f, 0.0649f}, {0.0300f, 0.0570f}, {0.0460f, 0.0594f}, {0.0260f, 0.0510f}, {0.0390f, 0.0580f},
+};
+
+static void sow(int count) {
+    for (int n = 0; n < count; n++) {
+        int cy = (int)(chance() * GH), cx = (int)(chance() * GW);
+        for (int y = cy - 3; y <= cy + 3; y++)
+            for (int x = cx - 3; x <= cx + 3; x++)
+                if (y >= 0 && y < GH) one[y][around(x, GW)] = 0.4f, two[y][around(x, GW)] = 0.35f + 0.1f * chance();
+    }
+}
+
+static void coral_start(void) {
+    palette = (int[]){EMBER, LAGOON, AURORA, CANDY}[(int)(chance() * 4)];
+    for (int y = 0; y < GH; y++)
+        for (int x = 0; x < GW; x++) one[y][x] = 1, two[y][x] = 0;
+    sow(9);
+}
+
+static void coral_step(float t) {
+    enum { DIETS = sizeof diets / sizeof *diets };
+    float at = t / 16;
+    int from = (int)at % DIETS, to = (from + 1) % DIETS;
+    float part = clamp((at - floorf(at)) * 3 - 2), most = 0;
+    float feed = diets[from][0] + (diets[to][0] - diets[from][0]) * part;
+    float kill = diets[from][1] + (diets[to][1] - diets[from][1]) * part;
+    for (int turn = 0; turn < 10; turn++) {
+        for (int y = 0; y < GH; y++)
+            for (int x = 0; x < GW; x++) {
+                float u = one[y][x], v = two[y][x], eaten = u * v * v;
+                spare[y][x] = u + 0.92f * (0.2f * cross(one, y, x) + 0.05f * corners(one, y, x) - u) - eaten + feed * (1 - u);
+                spare_too[y][x] = v + 0.46f * (0.2f * cross(two, y, x) + 0.05f * corners(two, y, x) - v) + eaten - (feed + kill) * v;
+            }
+        memcpy(one, spare, sizeof one);
+        memcpy(two, spare_too, sizeof two);
+    }
+    for (int y = 0; y < GH; y++)
+        for (int x = 0; x < GW; x++) {
+            float v = two[y][x];
+            most = fmaxf(most, v);
+            const float *color = paint(palette, 0.22f + 1.1f * v + 0.13f * sinf((float)TURN * x / GW + 0.1f * t) + 0.01f * t);
+            float full = clamp(v * 4.5f - 0.25f);
+            for (int c = 0; c < 3; c++) cells[y][x][c] = color[c] * full * full;
+        }
+    if (most < 0.12f || chance() < 0.004f) sow(most < 0.12f ? 9 : 1);
+    lay(cells);
+}
+
+/* Спиральные волны: возбудимая среда Баркли, как в реакции Белоусова — Жаботинского и в сердце. */
+static void spirals_start(void) {
+    palette = (int[]){CANDY, AURORA, EMBER, LAGOON}[(int)(chance() * 4)];
+    int shift = (int)(chance() * GW);
+    for (int y = 0; y < GH; y++)
+        for (int x = 0; x < GW; x++) {
+            int at = around(x + shift, GW);
+            one[y][at] = x > 8 && x < 14 && y < GH * 2 / 3;
+            two[y][at] = x <= 8 && y < GH * 2 / 3 ? 0.4f : x > 38 && x < 46 && y > GH / 3 ? 0.35f : 0;
+            if (x >= 46 && x < 52 && y > GH / 3) one[y][at] = 1;
+        }
+}
+
+static void spirals_step(float t) {
+    float most = 0;
+    for (int turn = 0; turn < 5; turn++) {
+        for (int y = 0; y < GH; y++)
+            for (int x = 0; x < GW; x++) {
+                float u = one[y][x], v = two[y][x];
+                float spread = (cross(one, y, x) * 4 + corners(one, y, x) - 20 * u) / 6 / 0.42f;
+                spare[y][x] = clamp(u + 0.022f * (u * (1 - u) * (u - (v + 0.045f) / 0.72f) / 0.022f + spread));
+                spare_too[y][x] = v + 0.022f * (u - v);
+            }
+        memcpy(one, spare, sizeof one);
+        memcpy(two, spare_too, sizeof two);
+    }
+    for (int y = 0; y < GH; y++)
+        for (int x = 0; x < GW; x++) {
+            float u = one[y][x], v = two[y][x], phase = atan2f(v - 0.28f, u - 0.45f) / (float)TURN;
+            float glow = clamp(0.9f * u + 0.75f * v - 0.03f);
+            const float *color = paint(palette, 0.52f + phase * 0.55f + 0.012f * t);
+            most = fmaxf(most, u);
+            for (int c = 0; c < 3; c++) cells[y][x][c] = color[c] * glow;
+        }
+    if (most < 0.3f) spirals_start();
+    if (chance() < 0.0025f) {           /* порвать волну: из обрыва вырастет новая спираль */
+        int x = (int)(chance() * GW), low = (int)(chance() * GH / 2);
+        for (int y = low; y < low + GH / 2; y++)
+            for (int k = 0; k < 6; k++) one[y][(x + k) % GW] = 0, two[y][(x + k) % GW] = 0.3f;
+    }
+    lay(cells);
+}
+
+/* Пруд: волны от капель. Свет — по наклону воды. */
+static void pond_start(void) {
+    palette = SEA;
+    memset(one, 0, sizeof one);
+    memset(two, 0, sizeof two);
+}
+
+static void pond_step(float t) {
+    if (chance() < 0.030f || t == 0) {
+        float cx = chance() * GW, cy = chance() * GH, size = between(2.4f, 3.8f), power = between(1.5f, 3.2f);
+        for (int y = 0; y < GH; y++)
+            for (int x = 0; x < GW; x++) {
+                float dx = fabsf((float)x - cx);
+                if (dx > GW / 2.0f) dx = GW - dx;
+                one[y][x] -= power * expf(-(dx * dx + ((float)y - cy) * ((float)y - cy)) / (size * size));
+            }
+    }
+    for (int turn = 0; turn < 2; turn++) {
+        for (int y = 0; y < GH; y++)
+            for (int x = 0; x < GW; x++) {
+                float bend = cross(one, y, x) - 4 * one[y][x], drag = cross(two, y, x) - 4 * two[y][x];
+                spare[y][x] = (two[y][x] + 0.12f * bend + 0.05f * drag) * 0.986f;
+            }
+        memcpy(two, spare, sizeof two);
+        for (int i = 0; i < GW * GH; i++) (&one[0][0])[i] = ((&one[0][0])[i] + (&two[0][0])[i]) * 0.9985f;
+    }
+    for (int y = 0; y < GH; y++)
+        for (int x = 0; x < GW; x++) {
+            int down = y < GH - 1 ? y + 1 : y, right = (x + 1) % GW;
+            float slope = one[y][x] - one[y][right] + one[y][x] - one[down][x];
+            memcpy(cells[y][x], rise(SEA, 0.26f + 0.10f * one[y][x] + 3.2f * slope), sizeof cells[y][x]);
+        }
+    lay(cells);
+}
+
+/* ------------------------------------------------------------------ дым */
+
+static float vx[GH][GW], vy[GH][GW], smoke[3][GH][GW], press[GH][GW], curl[GH][GW];
+
+static float sample(float (*field)[GW], float y, float x) {
+    y = y < 0 ? 0 : y > GH - 1 ? GH - 1 : y;
+    int top = (int)y, bottom = top < GH - 1 ? top + 1 : top, left = (int)floorf(x);
+    float fy = y - (float)top, fx = x - (float)left;
+    int a = around(left, GW), b = around(left + 1, GW);
+    return (field[top][a] * (1 - fx) + field[top][b] * fx) * (1 - fy) + (field[bottom][a] * (1 - fx) + field[bottom][b] * fx) * fy;
+}
+
+static void carry(float (*field)[GW], float keep) {
+    for (int y = 0; y < GH; y++)
+        for (int x = 0; x < GW; x++) spare[y][x] = keep * sample(field, (float)y - vy[y][x] / FPS, (float)x - vx[y][x] / FPS);
+    memcpy(field, spare, sizeof spare);
+}
+
+static void smoke_start(void) {
+    palette = (int[]){RAINBOW, CANDY, EMBER, LAGOON}[(int)(chance() * 4)];
+    memset(vx, 0, sizeof vx);
+    memset(vy, 0, sizeof vy);
+    memset(smoke, 0, sizeof smoke);
+    memset(press, 0, sizeof press);
+}
+
+static void smoke_step(float t) {
+    for (int jet = 0; jet < 3; jet++) {
+        float cx = GW * (0.02f * t * (jet == 1 ? -1.6f : 1) + (float)jet / 3) + 5 * sinf(0.7f * t + 2 * (float)jet);
+        float lean = 20 * sinf(0.9f * t + 2.1f * (float)jet), power = 34 + 14 * sinf(0.53f * t + (float)jet);
+        const float *color = paint(palette, 0.045f * t + (float)jet / 3);
+        for (int y = GH - 4; y < GH; y++)
+            for (int dx = -2; dx <= 2; dx++) {
+                int x = around((int)cx + dx, GW);
+                vx[y][x] += (lean - vx[y][x]) * 0.35f;
+                vy[y][x] += (-power - vy[y][x]) * 0.35f;
+                for (int c = 0; c < 3; c++) smoke[c][y][x] += (color[c] * 1.25f - smoke[c][y][x]) * 0.4f;
+            }
+    }
+    for (int y = 0; y < GH; y++)        /* завитки сетка съедает — вернуть им силу */
+        for (int x = 0; x < GW; x++) {
+            int up = y ? y - 1 : 0, down = y < GH - 1 ? y + 1 : y;
+            curl[y][x] = 0.5f * (vy[y][(x + 1) % GW] - vy[y][(x + GW - 1) % GW] - vx[down][x] + vx[up][x]);
+        }
+    for (int y = 1; y < GH - 1; y++)
+        for (int x = 0; x < GW; x++) {
+            float gx = fabsf(curl[y][(x + 1) % GW]) - fabsf(curl[y][(x + GW - 1) % GW]);
+            float gy = fabsf(curl[y + 1][x]) - fabsf(curl[y - 1][x]), size = sqrtf(gx * gx + gy * gy) + 1e-3f;
+            vx[y][x] += 0.42f * gy / size * curl[y][x];
+            vy[y][x] -= 0.42f * gx / size * curl[y][x];
+        }
+    memcpy(spare_too, vx, sizeof vx);
+    carry(vy, 0.995f);
+    memcpy(one, vy, sizeof vy);
+    memcpy(vx, spare_too, sizeof vx);
+    carry(vx, 0.995f);
+    memcpy(vy, one, sizeof vy);
+    for (int turn = 0; turn < 24; turn++)       /* вода и дым не сжимаются */
+        for (int y = 0; y < GH; y++)
+            for (int x = turn & 1 ? (y + 1) % 2 : y % 2; x < GW; x += 2) {
+                float in = vx[y][(x + 1) % GW] - vx[y][(x + GW - 1) % GW] + (y < GH - 1 ? vy[y + 1][x] : 0) - (y ? vy[y - 1][x] : 0);
+                press[y][x] = 0.25f * (cross(press, y, x) - 0.5f * in);
+            }
+    for (int y = 0; y < GH; y++)
+        for (int x = 0; x < GW; x++) {
+            int up = y ? y - 1 : 0, down = y < GH - 1 ? y + 1 : y;
+            vx[y][x] -= 0.5f * (press[y][(x + 1) % GW] - press[y][(x + GW - 1) % GW]);
+            vy[y][x] -= 0.5f * (press[down][x] - press[up][x]);
+        }
+    for (int c = 0; c < 3; c++) {
+        carry(smoke[c], 0.980f);
+        for (int y = 0; y < GH; y++)
+            for (int x = 0; x < GW; x++) cells[y][x][c] = smoke[c][y][x];
+    }
+    for (int y = 0; y < GH; y++)
+        for (int x = 0; x < GW; x++) {
+            float *cell = cells[y][x], dense = fmaxf(cell[0], fmaxf(cell[1], cell[2]));
+            for (int c = 0; c < 3; c++) cell[c] *= 0.45f + 1.2f * dense;
+        }
+    lay(cells);
+}
+
+/* ------------------------------------------------------------------ живое */
+
+static uint8_t alive[H][W], born[H][W];
+static float hue[H][W], glow[H][W], fresh[H][W];
+static uint32_t past[12];
+static int dull;
+
+static void seed_life(int size) {
+    int cy = (int)(chance() * H), cx = (int)(chance() * W);
+    float tint = chance();
+    for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+            if (chance() < 0.42f) {
+                int row = around(cy + y, H), column = around(cx + x, W);
+                alive[row][column] = 1;
+                hue[row][column] = tint + 0.1f * chance();
+                fresh[row][column] = 1;
+            }
+}
+
+static void life_start(void) {
+    memset(alive, 0, sizeof alive);
+    memset(glow, 0, sizeof glow);
+    memset(fresh, 0, sizeof fresh);
+    for (int n = 0; n < 5; n++) seed_life(8);
+    dull = 0;
+}
+
+static void life_grow(void) {
+    uint32_t mark = 2166136261u;
+    int count = 0;
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            int near = 0;
+            float cosine = 0, sine = 0;
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++) {
+                    int row = around(y + dy, H), column = around(x + dx, W);
+                    if ((dx || dy) && alive[row][column]) {
+                        near++;
+                        cosine += cosf((float)TURN * hue[row][column]);
+                        sine += sinf((float)TURN * hue[row][column]);
+                    }
+                }
+            born[y][x] = near == 3 || (alive[y][x] && near == 2);
+            if (born[y][x] && !alive[y][x]) {   /* цвет — от родителей */
+                hue[y][x] = atan2f(sine, cosine) / (float)TURN + 0.02f;
+                fresh[y][x] = 1;
+            }
+            mark = (mark ^ born[y][x]) * 16777619u;
+            count += born[y][x];
+        }
+    memcpy(alive, born, sizeof alive);
+    int same = 0;
+    for (int i = 0; i < 12; i++) same |= past[i] == mark;
+    memmove(past + 1, past, sizeof past - sizeof *past);
+    past[0] = mark;
+    dull = same ? dull + 1 : 0;
+    if (dull > 14 || count < 14) {
+        seed_life(count < 14 ? 9 : 6);
+        seed_life(7);
+        dull = 0;
+    }
+}
+
+static void life_step(float t) {
+    static int frame;
+    if (frame++ % 6 == 0) life_grow();
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            glow[y][x] += (float)(alive[y][x] ? 0.45f * (1 - glow[y][x]) : -0.16f * glow[y][x]);
+            fresh[y][x] *= 0.93f;
+            const float *color = paint(RAINBOW, hue[y][x] + 0.004f * t);
+            for (int c = 0; c < 3; c++) canvas[y][x][c] = glow[y][x] * (color[c] * (0.30f + 0.55f * fresh[y][x]) + 0.10f * fresh[y][x]);
+        }
+}
+
+/* Светлячки: каждый мигает сам по себе, но чужая вспышка его торопит — и через минуту мигают все разом. */
+enum { FLIES = 120 };
+static struct { float x, y, phase, pace, tint; } flies[FLIES];
+static float together;
+
+static void fireflies_start(void) {
+    for (int n = 0; n < FLIES; n++) {
+        flies[n].x = chance() * W;
+        flies[n].y = 1 + chance() * (H - 2);
+        flies[n].phase = chance();
+        flies[n].pace = between(0.42f, 0.50f);
+        flies[n].tint = chance();
+    }
+    together = 0;
+}
+
+static void fireflies_step(float t) {
+    int flashes = 0;
+    for (int n = 0; n < FLIES; n++) {
+        flies[n].phase += flies[n].pace / FPS;
+        flies[n].x += 0.25f * sinf(0.4f * t + 9 * flies[n].tint) / FPS * 4;
+        flies[n].y += 0.2f * cosf(0.5f * t + 17 * flies[n].tint) / FPS * 3;
+        if (flies[n].phase >= 1) flies[n].phase -= 1, flashes++;
+    }
+    float pull = 0.055f * (float)flashes / FLIES * 10;
+    for (int n = 0; n < FLIES; n++)
+        if (flies[n].phase > 0.3f) flies[n].phase = fminf(1, flies[n].phase + pull * flies[n].phase);
+    together = flashes > FLIES * 2 / 3 ? together + 1 : together;
+    if (together > 9) {                 /* помигали разом — и разбрелись */
+        for (int n = 0; n < FLIES; n++) flies[n].phase = chance(), flies[n].pace = between(0.38f, 0.54f);
+        together = 0;
+    }
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            float low = (float)y / H;
+            canvas[y][x][0] = 0.0008f;
+            canvas[y][x][1] = 0.002f + 0.010f * low * low;
+            canvas[y][x][2] = 0.012f * (1 - low) + 0.002f;
+        }
+    for (int n = 0; n < FLIES; n++) {
+        float power = expf(-6.5f * flies[n].phase) * 0.85f;
+        float color[3] = {0.45f + 0.4f * flies[n].tint, 0.95f, 0.05f};
+        spark(flies[n].x, flies[n].y, color, power);
+    }
+}
+
+/* Три стаи: держаться своих и лететь, как они, а сталкиваться нельзя ни с кем. */
+enum { BIRDS = 36, FLOCKS = 3 };
+static struct { float x, y, vx, vy; } birds[BIRDS];
+
+static void flock_start(void) {
+    palette = (int[]){RAINBOW, CANDY, AURORA}[(int)(chance() * 3)];
+    for (int n = 0; n < BIRDS; n++) {
+        float way = chance() * (float)TURN;
+        birds[n].x = chance() * W;
+        birds[n].y = chance() * H;
+        birds[n].vx = 7 * cosf(way);
+        birds[n].vy = 7 * sinf(way);
+    }
+}
+
+static void flock_step(float t) {
+    dim(0.74f);
+    for (int n = 0; n < BIRDS; n++) {
+        float cx = 0, cy = 0, ax = 0, ay = 0, px = 0, py = 0;
+        int near = 0;
+        for (int k = 0; k < BIRDS; k++) {
+            float dx = birds[k].x - birds[n].x, dy = birds[k].y - birds[n].y;
+            dx -= W * roundf(dx / W);
+            float square = dx * dx + dy * dy;
+            if (k == n || square > 36) continue;
+            if (square < 5) px -= dx / (square + 0.1f), py -= dy / (square + 0.1f);
+            if (k % FLOCKS != n % FLOCKS) continue;
+            near++;
+            cx += dx, cy += dy;
+            ax += birds[k].vx, ay += birds[k].vy;
+        }
+        if (near) {
+            birds[n].vx += (0.9f * cx / (float)near + 1.7f * (ax / (float)near - birds[n].vx)) / FPS;
+            birds[n].vy += (0.9f * cy / (float)near + 1.7f * (ay / (float)near - birds[n].vy)) / FPS;
+        }
+        float wind = 0.23f * t + 2.1f * (float)(n % FLOCKS);
+        birds[n].vx += (13 * px + 7 * sinf(wind + sinf(0.7f * wind)) + between(-16, 16)) / FPS;
+        birds[n].vy += (13 * py + 3 * sinf(1.7f * wind) - 1.7f * (birds[n].y - (H - 1) / 2.0f) + between(-16, 16)) / FPS;
+        if (birds[n].y < 1) birds[n].vy = fabsf(birds[n].vy);
+        if (birds[n].y > H - 2) birds[n].vy = -fabsf(birds[n].vy);
+        float fast = hypotf(birds[n].vx, birds[n].vy) + 1e-3f, keep = fast > 9 ? 9 / fast : fast < 5 ? 5 / fast : 1;
+        birds[n].vx *= keep;
+        birds[n].vy *= keep;
+        for (int part = 0; part < 2; part++) {
+            birds[n].x += birds[n].vx / FPS / 2;
+            birds[n].y += birds[n].vy / FPS / 2;
+            spark(birds[n].x, birds[n].y, paint(palette, 0.2f + (float)(n % FLOCKS) / FLOCKS + 0.01f * t), 0.34f);
+        }
+        birds[n].x -= W * floorf(birds[n].x / W);
+    }
+}
+
+/* ------------------------------------------------------------------ песок и туманность */
+
+/* Фигуры Хладни: песок сбегает оттуда, где пластина дрожит, и лежит там, где она спокойна. */
+enum { GRAINS = 1500 };
+static float grains[GRAINS][2];
+static int tone[4];
+static float turned[2], until;
+
+static void new_tone(float t) {
+    for (int i = 0; i < 4; i++) tone[i] = 1 + (int)(chance() * 4);
+    if (tone[0] == tone[2]) tone[2] = tone[2] % 4 + 1;
+    turned[0] = chance() * (float)TURN;
+    turned[1] = chance() * (float)TURN;
+    until = t + between(7, 10);
+}
+
+static void sand_start(void) {
+    palette = (int[]){SUNSET, FIRE, ICE}[(int)(chance() * 3)];
+    for (int n = 0; n < GRAINS; n++) grains[n][0] = chance() * W, grains[n][1] = chance() * (H - 1);
+    new_tone(0);
+}
+
+static float shake(float x, float y) {
+    float way = (float)TURN * x / W, up = (float)PI * (y + 0.5f) / H;
+    return 0.5f * (cosf((float)tone[0] * way + turned[0]) * cosf((float)tone[1] * up)
+                   + cosf((float)tone[2] * way + turned[1]) * cosf((float)tone[3] * up));
+}
+
+static void sand_step(float t) {
+    if (t > until) new_tone(t);
+    dim(0.72f);
+    for (int n = 0; n < GRAINS; n++) {
+        float jump = 2.6f * fabsf(shake(grains[n][0], grains[n][1])) + 0.05f;
+        grains[n][0] += between(-jump, jump);
+        grains[n][1] += between(-jump, jump) * 0.8f;
+        grains[n][0] -= W * floorf(grains[n][0] / W);
+        if (grains[n][1] < 0) grains[n][1] = -grains[n][1];
+        if (grains[n][1] > H - 1) grains[n][1] = 2 * (H - 1) - grains[n][1];
+        spark(grains[n][0], grains[n][1], rise(palette, 0.45f + 0.5f * clamp(1 - 2.2f * jump)), 0.034f);
+    }
+}
+
+/* Туманность: точка скачет по отображению де Йонга, и где бывает чаще, там ярче. Вторая половина — отражение первой. */
+static double leap[2];
+static float shape[4], ahead;
+
+static void nebula_start(void) {
+    ahead = 0;
+    palette = (int[]){AURORA, CANDY, LAGOON, EMBER}[(int)(chance() * 4)];
+    for (int i = 0; i < 4; i++) shape[i] = chance() * (float)TURN;
+    leap[0] = leap[1] = 0.1;
+}
+
+static void nebula_step(float t) {
+    uint8_t seen[H][W / 2] = {{0}};
+    int places = 0;
+    float at = t + ahead;
+    double a = 1.6 + 0.7 * sin(0.061 * at + shape[0]), b = -2.2 + 0.5 * sin(0.047 * at + shape[1]);
+    double c = 2.1 + 0.6 * sin(0.053 * at + shape[2]), d = -1.9 + 0.6 * sin(0.071 * at + shape[3]);
+    dim(0.86f);
+    for (int n = 0; n < 3200; n++) {
+        double x = sin(a * leap[1]) - cos(b * leap[0]), y = sin(c * leap[0]) - cos(d * leap[1]);
+        float far = (float)hypot(x - leap[0], y - leap[1]);
+        leap[0] = x, leap[1] = y;
+        float column = (float)((x + 2) / 4 * (H - 1)), row = (float)((y + 2) / 4 * (H - 1));
+        uint8_t *place = &seen[(int)row][(int)column];
+        places += !*place;
+        *place = 1;
+        const float *color = paint(palette, 0.25f + 0.16f * far + 0.01f * t);
+        spark(column, row, color, 0.019f);
+        spark(W - 1 - column, row, color, 0.019f);
+    }
+    if (places < 90) ahead += 0.5f;     /* скачет по кругу из нескольких точек — скорее дальше, к туманности */
+}
+
+/* ------------------------------------------------------------------ показ */
+
+static const struct { const char *name; void (*start)(void); void (*step)(float); } fields[] = {
+    {"lorenz", lorenz_start, attractor_step},     {"rossler", rossler_start, attractor_step},
+    {"thomas", thomas_start, attractor_step},     {"aizawa", aizawa_start, attractor_step},
+    {"halvorsen", halvorsen_start, attractor_step}, {"dadras", dadras_start, attractor_step},
+    {"mandelbrot", mandelbrot_start, mandelbrot_step}, {"julia", julia_start, julia_step},
+    {"coral", coral_start, coral_step},           {"spirals", spirals_start, spirals_step},
+    {"pond", pond_start, pond_step},              {"smoke", smoke_start, smoke_step},
+    {"life", life_start, life_step},              {"fireflies", fireflies_start, fireflies_step},
+    {"flock", flock_start, flock_step},           {"sand", sand_start, sand_step},
+    {"nebula", nebula_start, nebula_step},
+};
+enum { FIELDS = sizeof fields / sizeof *fields };
+
+static int shown = -1, melting;
+static long frames;
+static float before[H][W][3], owed[H][W][3], calm = 1;
+
+static int choose(const char *name, unsigned seed) {
+    for (int n = 0; n < FIELDS; n++)
+        if (!strcmp(fields[n].name, name)) {
+            if (shown >= 0) memcpy(before, canvas, sizeof before), melting = FADE;
+            shown = n;
+            frames = 0;
+            luck = seed * 2654435761u | 1;
+            for (int i = 0; i < 8; i++) chance();
+            memset(canvas, 0, sizeof canvas);
+            fields[n].start();
+            return 1;
+        }
+    return 0;
+}
+
+/* Следующий кадр. Слишком яркое — тусклее, но того же цвета; чего не хватает до целого числа, помним до следующего
+ * кадра: иначе тёмные места пошли бы ступенями. */
+static void render(uint8_t *out) {
+    static float mixed[H][W][3];
+    fields[shown].step((float)frames++ / FPS);
+    float share = melting ? (float)melting-- / FADE : 0, total = 0;
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            float *cell = mixed[y][x], most = 0;
+            for (int c = 0; c < 3; c++) {
+                float value = canvas[y][x][c];
+                cell[c] = isfinite(value) && value > 0 ? value : 0;
+                most = fmaxf(most, cell[c]);
+            }
+            float keep = most > 0.6f ? (1 - 0.4f * expf((0.6f - most) / 0.4f)) / most : 1;
+            for (int c = 0; c < 3; c++) {
+                cell[c] = cell[c] * keep * (1 - share) + fminf(1, before[y][x][c]) * share;
+                total += cell[c];
+            }
+        }
+    float needed = total > LIGHT_MOST * W * H ? LIGHT_MOST * W * H / total : 1;
+    calm = needed < calm ? needed : calm + 0.05f * (needed - calm);
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++)
+            for (int c = 0; c < 3; c++) {
+                float exact = 255 * calm * mixed[y][x][c] + owed[y][x][c];
+                int level = exact < 0 ? 0 : exact > 255 ? 255 : (int)exact;
+                owed[y][x][c] = clamp(exact - (float)level);
+                *out++ = (uint8_t)level;
+            }
+}
+
+enum { FRAME = W * H * 3 };
+
+#ifndef FIELDS_ONLY_FILES
+#include <netdb.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+
+enum { PART = 1440, HEAD = 10 };        /* столько байт света в пакете — как у WLED */
+
+static void send_part(int link, const uint8_t *light, int offset, int size, int last) {
+    uint8_t packet[HEAD + PART] = {(uint8_t)(0x40 | last), 0, 0x0B, 1, 0, 0, (uint8_t)(offset >> 8), (uint8_t)offset,
+                                   (uint8_t)(size >> 8), (uint8_t)size};
+    if (size) memcpy(packet + HEAD, light, (size_t)size);
+    if (send(link, packet, (size_t)(HEAD + size), 0) < 0) return;       /* лампу унесли — это узнает колонка */
+}
+
+static double now(void) {
+    struct timespec moment;
+    clock_gettime(CLOCK_MONOTONIC, &moment);
+    return (double)moment.tv_sec + (double)moment.tv_nsec * 1e-9;
+}
+
+static int perform(const char *host) {
+    struct addrinfo wanted = {.ai_family = AF_INET, .ai_socktype = SOCK_DGRAM}, *found = NULL;
+    if (getaddrinfo(host, "4048", &wanted, &found) || !found) return 3;
+    int link = socket(found->ai_family, found->ai_socktype, 0);
+    if (link < 0 || connect(link, found->ai_addr, found->ai_addrlen)) return 3;
+    freeaddrinfo(found);
+    static uint8_t light[FRAME];
+    char line[80];
+    size_t length = 0;
+    double due = now();
+    for (;;) {
+        double left = shown < 0 ? 1 : due - now();
+        struct pollfd ask = {.fd = 0, .events = POLLIN};
+        if (poll(&ask, 1, left > 0 ? (int)(left * 1000) + 1 : 0) > 0) {
+            char letter;
+            if (read(0, &letter, 1) != 1) break;
+            if (letter != '\n') {
+                if (length < sizeof line - 1) line[length++] = letter;
+                continue;
+            }
+            line[length] = 0;
+            length = 0;
+            char name[24] = "";
+            unsigned seed = 1;
+            sscanf(line, "%23s %u", name, &seed);
+            printf(choose(name, seed) ? "+%s\n" : "?%s\n", name);
+            fflush(stdout);
+            continue;
+        }
+        if (shown < 0 || now() < due) continue;
+        render(light);
+        for (int offset = 0; offset < FRAME; offset += PART) {
+            int size = FRAME - offset < PART ? FRAME - offset : PART;
+            send_part(link, light + offset, offset, size, offset + size == FRAME);
+        }
+        due = fmax(due + 1.0 / FPS, now() - 0.2);       /* отстали — не догоняем рывком */
+    }
+    send_part(link, NULL, 0, 0, 1);
+    return 0;
+}
+#else
+#include <fcntl.h>
+#include <io.h>
+static int perform(const char *host) {
+    (void)host;
+    return 3;
+}
+#endif
+
+int main(int count, char **words) {
+    mix_paints();
+    if (count == 2 && strcmp(words[1], "-")) return perform(words[1]);
+    if (count == 2) {
+        for (int n = 0; n < FIELDS; n++) puts(fields[n].name);
+        return 0;
+    }
+    if (count != 5 || !choose(words[2], (unsigned)atoi(words[3]))) return 2;
+#ifdef FIELDS_ONLY_FILES
+    _setmode(1, _O_BINARY);
+#endif
+    static uint8_t light[FRAME];
+    for (long left = lround(atof(words[4]) * FPS); left > 0; left--) {
+        render(light);
+        if (fwrite(light, FRAME, 1, stdout) != 1) return 1;
+    }
+    return 0;
+}
