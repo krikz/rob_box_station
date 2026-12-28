@@ -32,13 +32,14 @@ class _Wall:
         self.late, self.never, self.taken_by, self.refuse, self.lost_answer = 0, False, None, None, False
         self.lit, self.here, self.playing, self.wear, self.morph, self.mood = True, True, False, [], "mask", "calm"
         self.deaf = False
+        self.streaming = False
         self.posted: list = []
         self.played: list = []
         self.polls = 0
 
     def status(self) -> dict:
         about = {"product": self.product, "canvasWidth": 64, "canvasHeight": 64, "hardwareType": "esp32-hub75-64x64",
-                 "power": {"on": self.lit, "offInSeconds": 0}}
+                 "power": {"on": self.lit, "offInSeconds": 0}, "streaming": self.streaming}
         return {**about, "guest": self.screen()} if self.product == "igortret" else {**about, "activeEffect": "fire"}
 
     def screen(self) -> dict:
@@ -296,6 +297,40 @@ def test_a_picture_chosen_during_the_card_stays(tmp_path):
     assert len(wall.posted) == 1 and not wall.played
 
 
+@pytest.mark.parametrize("feeling", ["joy", "trouble"])
+def test_automatic_card_leaves_a_pixel_stream_alone_and_resumes_after_it(tmp_path, feeling):
+    frame, wall, _, _ = _frame(tmp_path)
+    # Firmware renders DDP first, even though the guest still reports its face as selected.
+    wall.streaming = True
+    frame.moment(feeling, True)
+    assert not wall.posted and not wall.played
+    wall.streaming = False
+    frame.moment(feeling, True)
+    assert [card["scene"]["theme"] for card in wall.posted] == [sf.CARDS[feeling]]
+    assert len(wall.played) == 1 and wall.played[0]["acts"]
+
+
+def test_stream_starting_during_an_automatic_card_keeps_the_screen(tmp_path):
+    frame, wall, _, _ = _frame(tmp_path)
+
+    def start_stream(_seconds):
+        # Starting a pixel stream does not increment the last display-command revision.
+        wall.streaming = True
+
+    frame._pause = start_stream
+    frame.moment("joy", True)
+    assert len(wall.posted) == 1 and wall.showing == "scene"
+    assert not wall.played  # A show=True face command would refuse the sender's stream.
+
+
+def test_explicit_request_to_replace_a_stream_is_still_allowed(tmp_path):
+    frame, wall, _, _ = _frame(tmp_path)
+    wall.streaming = True
+    answer = frame.do(Order("text", "Привет!"))
+    assert wall.posted == [{"text": "Привет!", "seconds": sf.SHOW_S}]
+    assert answer.status == "done" and wall.polls > 0
+
+
 def test_frame_that_is_away_does_not_break_the_talk(tmp_path):
     frame, wall, _, log = _frame(tmp_path, wall=_Wall(host="10.1.1.90"))
     frame.moment("joy", True)
@@ -402,6 +437,26 @@ def test_dark_room_stays_dark_at_night(tmp_path, here, played):
     wall.here = here
     notice("speak")
     assert len(wall.played) == played and face.speaks is here
+
+
+@pytest.mark.parametrize("state", ["listen", "think", "speak", "muted"])
+def test_automatic_ring_state_leaves_the_stream_alone(tmp_path, state):
+    face, wall, notice, _ = _together(tmp_path)
+    wall.streaming = True
+    notice(state)
+    assert not wall.played and not face.speaks
+    wall.streaming = False
+    notice("speak")
+    assert wall.played == [{"mood": "calm", "for": 0}] and face.speaks
+
+
+def test_automatic_face_needs_a_known_idle_stream_state():
+    status = _Wall().status()
+    del status["streaming"]
+    assert not station_face.lit(status, True)
+    for unknown in (None, 0, "false"):
+        status["streaming"] = unknown
+        assert not station_face.lit(status, True)
 
 
 def test_only_the_last_of_quick_changes_matters(tmp_path):

@@ -98,8 +98,10 @@ def lit(seen: dict, awake: bool) -> bool:
     """Экран горит, и на нём сама рамка, а не эффект, который выбрал человек. Лицо, ушедшее из тёмной комнаты, ночью не
     зовём: рядом спят."""
     guest, power = seen["guest"], seen.get("power") or {}
-    return (power.get("on") is not False and guest.get("onScreen") is True and not guest.get("checking")
-            and (awake or guest.get("here") is True))
+    # Поток пикселей виден поверх лица и открыток, не меняя onScreen и номера команды.
+    # Если рамка не подтвердила, что потока нет, фоновая реакция не занимает экран.
+    return (seen.get("streaming") is False and power.get("on") is not False and guest.get("onScreen") is True
+            and not guest.get("checking") and (awake or guest.get("here") is True))
 
 
 def free(seen: dict, awake: bool) -> bool:
