@@ -231,9 +231,15 @@ def keep_picture(folder: Path, name: str, asked: str, source: str) -> None:
 # ------------------------------------------------------------------ фигурки
 
 
+#: Глаз: зрачок и белок. Закрывается он весь.
+_EYES = "ow"
+#: Белок: белее и ярче — слепит. Кожа светлая, если краски в сумме не меньше ``_LIGHT``: на ней виден и тёмный глаз.
+_WHITE, _LIGHT = (225, 225, 235), 330
+
+
 class Drawing(NamedTuple):
-    """Рисунок точками: цвета букв A, B, … и ряды. ``.`` — пусто, ``o`` — глаз, ``x`` — прорезь: рот, окно. ``step`` —
-    ряды второго кадра: шаг, взмах крыльев, оборот колёс; бывает он не у всех."""
+    """Рисунок точками: цвета букв A, B, … и ряды. ``.`` — пусто, ``o`` — глаз, ``w`` — белок в нём, ``x`` — прорезь:
+    рот, окно. ``step`` — ряды второго кадра: шаг, взмах крыльев, оборот колёс; бывает он не у всех."""
 
     colours: list
     rows: list
@@ -241,7 +247,7 @@ class Drawing(NamedTuple):
 
     @property
     def alive(self) -> bool:
-        return any("o" in row for row in self.rows)
+        return any(dot in row for row in self.rows for dot in _EYES)
 
 
 class Figure(NamedTuple):
@@ -437,6 +443,39 @@ def shine(drawing: Drawing, paint: str = "") -> str:
     return ", ".join(map(str, max(seen, key=lambda colour: (max(colour) - min(colour) + 1) * seen[colour])))
 
 
+def _spots(rows: list) -> list:
+    """Сросшиеся точки глаз: у каждого — (столбец, ряд) всех его точек."""
+    left, found = {(x, y) for y, row in enumerate(rows) for x, dot in enumerate(row) if dot == "o"}, []
+    while left:
+        spot, edge = [], [min(left)]
+        while edge:
+            x, y = edge.pop()
+            if (x, y) in left:
+                left.remove((x, y))
+                spot.append((x, y))
+                edge += [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]
+        found.append(spot)
+    return found
+
+
+def bright_eyed(drawing: Drawing) -> Drawing:
+    """Тот же рисунок, но глаза видно. Тёмная точка на лампе — дырка: 28.12 про глаза на тёмном герое дети сказали
+    «выколотые». Глазу из нескольких точек — белок, а зрачок внизу и смотрит, куда герой, влево; из одной — на тёмном
+    светится сам. Белое вокруг уже нарисовано — так и задумано, а большое пятно — это очки или маска."""
+    rows = [list(row) for row in drawing.rows]
+    paints = {chr(65 + place): colour for place, colour in enumerate(drawing.colours)}
+    for spot in _spots(drawing.rows):
+        near = "".join(row[max(0, x - 1):x + 2] for x, y in spot for row in drawing.rows[max(0, y - 1):y + 2])
+        skin = [paints[dot] for dot in near if dot in paints]
+        pupil = min(spot, key=lambda dot: (-dot[1], dot[0]))
+        if len(spot) > 4 or any(min(colour) > 0.6 * max(colour) > 84 for colour in skin):
+            continue
+        if len(spot) > 1 or sum(sum(colour) < _LIGHT for colour in skin) > len(skin) / 2:
+            for x, y in spot:
+                rows[y][x] = "o" if (x, y) == pupil and len(spot) > 1 else "w"
+    return drawing._replace(rows=["".join(row) for row in rows])
+
+
 def _closed(rows: list) -> list:
     """Тот же рисунок с закрытыми глазами: на их месте — то, что вокруг."""
     def lid(top: int, left: int) -> str:
@@ -444,7 +483,7 @@ def _closed(rows: list) -> list:
         skin = [dot for dot in near if dot.isupper()]
         return max(skin, key=skin.count) if skin else "x"
 
-    return ["".join(lid(top, left) if dot == "o" else dot for left, dot in enumerate(row))
+    return ["".join(lid(top, left) if dot in _EYES else dot for left, dot in enumerate(row))
             for top, row in enumerate(rows)]
 
 
@@ -465,7 +504,8 @@ def declared(name: str, drawing: Drawing, right: bool = False, paint: str = "") 
     if drawing.step:
         frames.append(("move", turned(drawing.step)))
     colours = [(chr(65 + place), colour) for place, colour in enumerate(drawing.colours)]
-    colours += [(dot, (0, 0, 0)) for dot in "ox" if any(dot in row for _, rows in frames for row in rows)]
+    colours += [(dot, _WHITE if dot == "w" else (0, 0, 0)) for dot in "oxw"
+                if any(dot in row for _, rows in frames for row in rows)]
     palette = "".join(f"  {letter} = rgb({red}, {green}, {blue})\n" for letter, (red, green, blue) in colours)
     drawn = bitmap(still) if len(frames) == 1 else "".join(
         f"  frame {word} {{\n{bitmap(rows)}  }}\n" for word, rows in frames)

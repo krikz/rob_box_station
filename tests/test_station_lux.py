@@ -299,6 +299,34 @@ def test_the_living_blink_by_themselves():
     assert "frame" not in _use("big_birthday_cake")  # а торту моргать нечем
 
 
+def _eyed(*rows: str, body: tuple = (110, 60, 20)) -> list:
+    """Рисунок модели, как его увидят: A — тело, B — белое."""
+    return lux.bright_eyed(lux.Drawing([body, (240, 240, 255)], list(rows))).rows
+
+
+def test_eyes_are_lit_on_the_dark():
+    """28.12 дети про глаза на тёмном герое: «выколотые». Погасший огонёк — дырка, а не глаз."""
+    assert _eyed("AAAAA", "AoAoA", "AAAAA") == ["AAAAA", "AwAwA", "AAAAA"]  # из одной точки — светится
+    assert _eyed("AAAAA", "AooAA", "AooAA") == ["AAAAA", "AwwAA", "AowAA"]  # крупный — белок, а зрачок смотрит влево
+    assert _eyed("AAAA", "AooA", "AAAA") == ["AAAA", "AowA", "AAAA"]
+
+
+def test_eyes_that_are_seen_anyway_stay():
+    assert _eyed("AAAAA", "AoAoA", "AAAAA", body=(255, 200, 0)) == ["AAAAA", "AoAoA", "AAAAA"]  # на светлом видно и тёмный
+    assert _eyed("ABBBA", "ABoBA", "ABBBA") == ["ABBBA", "ABoBA", "ABBBA"]  # белок уже нарисован
+    assert _eyed("AAAAAA", "oooooo", "AAAAAA") == ["AAAAAA", "oooooo", "AAAAAA"]  # это очки или маска
+
+
+def test_the_whole_eye_is_closed():
+    """Веко закрывает и белок, а живой — и тот, у кого в глазах одни белки."""
+    drawing = lux.bright_eyed(lux.Drawing([(110, 60, 20)], ["AAAAA", "AooAo", "AooAA"]))
+    assert drawing.rows == ["AAAAA", "AwwAw", "AowAA"] and drawing.alive
+    program = lux.declared("hero", drawing)
+    paints, frames = _sprite(program, "hero")
+    assert "w = rgb(225, 225, 235)" in program and set("".join(frames[1])) <= {"A", "x", "."}
+    assert lux.Drawing([(110, 60, 20)], ["AwA"]).alive and not lux.Drawing([(110, 60, 20)], ["AxA"]).alive
+
+
 def test_figure_turns_and_changes_colour():
     _, left = _sprite(_use("fig_tractor"), "fig_tractor")
     palette, right = _sprite(_use("fig_tractor_blue_right"), "fig_tractor_blue_right")
