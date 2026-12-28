@@ -231,8 +231,7 @@ class VacuumPage:
         spot = self._spot(form)
         if not spot:
             return "Сначала нажми место на плане."
-        said = self._vacuum.do(Order("start", spot))
-        return self._vacuum.do(Order("go")) if self._vacuum.asking() else said
+        return self._vacuum.now(Order("start", spot))
 
     def _goto(self, form: dict) -> str:
         spot = self._spot(form)

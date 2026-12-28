@@ -542,3 +542,12 @@ def test_player_is_only_where_its_program_is(tmp_path):
     (tmp_path / "assets/player").mkdir(parents=True)
     (tmp_path / station_player.PROGRAM).write_text("")
     assert station_player.open_player(tmp_path, print, []) is not None
+
+
+@pytest.mark.parametrize("deed, whole, can", [
+    ("включи радио джаз", "в девять включи радио джаз", True), ("включи джаз", "включи джаз в девять", True),
+    ("выключи радио", "в десять выключи радио", True), ("включи свет", "включи свет в девять", False),
+    ("выключи радио", "выключи радио через полчаса", False), ("дальше", "через час дальше", False)])
+def test_it_knows_what_can_be_put_off(stand, deed, whole, can):
+    """Таймер сна у проигрывателя свой, а «включи свет» — не станция."""
+    assert stand.player.can(deed, whole) is can and not _Stream.opened

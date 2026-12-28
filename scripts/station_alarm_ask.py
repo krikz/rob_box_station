@@ -13,9 +13,10 @@ from station_when import HOUR, MINUTE, Moment, Phrase, Span, moment, spans
 
 
 class Order(NamedTuple):
-    """Что сделать: поставить ``timer``, ``alarm`` или ``reminder``, ``cancel`` или ``list``, а звонящему — ``stop``
-    или ``snooze``. ``kind`` — что снять или назвать (пусто — всё), ``every`` — снять все такие, ``dawn`` — будить ещё и
-    светом, ``song`` — и песней: её ключ у певца или :data:`ANY`, ``button`` — замолчит он только от кнопки."""
+    """Что сделать: поставить ``timer``, ``alarm`` или ``reminder``, исполнить в срок просьбу ``text`` — ``deed``,
+    ``cancel`` или ``list``, а звонящему — ``stop`` или ``snooze``. ``kind`` — что снять или назвать (пусто — всё),
+    ``every`` — снять все такие, ``dawn`` — будить ещё и светом, ``song`` — и песней: её ключ у певца или :data:`ANY`,
+    ``button`` — замолчит он только от кнопки."""
 
     do: str
     when: Optional[Moment] = None
@@ -27,7 +28,8 @@ class Order(NamedTuple):
     button: bool = False
 
 
-NOUNS = {"timer": r"таймер\w*", "alarm": r"будильник\w*", "reminder": r"напоминани\w+|напоминалк\w+"}
+NOUNS = {"timer": r"таймер\w*", "alarm": r"будильник\w*", "reminder": r"напоминани\w+|напоминалк\w+",
+         "deed": r"запланирован\w*|расписани\w*"}
 _NOUN = "|".join(NOUNS.values())
 _SET = ("поставь(?:те)?|поставить|заведи(?:те)?|завести|включи(?:те)?|запусти(?:те)?|установи(?:те)?|сделай(?:те)?"
         "|засеки(?:те)?|создай(?:те)?|добавь(?:те)?|нужен|нужно|хочу")
@@ -134,6 +136,21 @@ def _reminder(phrase: Phrase, now: datetime) -> Optional[Order]:
     return Order("reminder", when, text.spoken()) if when and not ahead and not doubt else None
 
 
+#: С чего начинают срок. «Громкость на семь», «радио семь» — не о времени.
+_WHEN = (r"в|во|к|ко|через|без|ровно|сегодня|завтра|послезавтра|утром|днем|вечером|ночью|кажд\w+|ежедневно|по|со?"
+         r"|час(?:а|ов|иков)")
+
+
+def _deed(phrase: Phrase, now: datetime, can: Callable[[str, str], bool]) -> Optional[Order]:
+    """«Через час пропылесось», «в 23:55 включи Первый канал», «по будням в десять убери на кухне»."""
+    when, rest = moment(phrase, now, free=True)
+    first = next((word.said for word in phrase.words if word not in rest.words), "")
+    text = rest.spoken()
+    if not when or not re.fullmatch(_WHEN, first) or not can(text, phrase.text):
+        return None
+    return Order("deed", when, text[:1].lower() + text[1:])
+
+
 def _trimmed(words: list) -> list:
     """Без вежливых слов в начале."""
     while words and re.fullmatch(_FILL, words[0].said):
@@ -173,9 +190,9 @@ def _cancel(phrase: Phrase, now: datetime) -> Optional[Order]:
     when = None
     if span:
         when, rest = Moment(now, after=span.seconds), rest.cut(span.start, span.end)
-    elif kind in ("alarm", "reminder"):
+    elif kind in ("alarm", "reminder", "deed"):
         when, rest = moment(rest, now, waking=kind == "alarm", free=True)
-    known = (kind == "reminder" or kind == "timer" and re.match("(?:для|на|про) ", rest.line)
+    known = (kind in ("reminder", "deed") or kind == "timer" and re.match("(?:для|на|про) ", rest.line)
              or kind == "alarm" and _only(rest.line, _SOME_DAY))
     return Order("cancel", when, rest.spoken(), kind, every) if known or not rest.words else None
 
@@ -199,15 +216,16 @@ def _list(phrase: Phrase) -> Optional[Order]:
     return Order("list", kind=kinds[0] if len(kinds) == 1 else "") if kinds else None
 
 
-def asked(text: str, now: datetime, song: Callable[[str], str] = lambda named: "") -> Optional[Order]:
+def asked(text: str, now: datetime, song: Callable[[str], str] = lambda named: "",
+          can: Callable[[str, str], bool] = lambda deed, whole: False) -> Optional[Order]:
     """Фраза без имени колонки → просьба или ``None``: решит модель. ``song`` — найти песню, которую назвали: ключ или
-    пусто."""
+    пусто. ``can`` — исполнит ли какое-нибудь устройство просьбу, из которой вынули срок: она и вся фраза."""
     phrase = Phrase(text)
     phrase = Phrase(text, [word for word in phrase.words if word.said != "пожалуйста"])
     if _LAMP.search(phrase.line) and _has(phrase.line, NOUNS["timer"]):
         return None
     return (_cancel(phrase, now) or _list(phrase) or _timer(phrase, now) or _reminder(phrase, now)
-            or _alarm(phrase, now, song))
+            or _alarm(phrase, now, song) or _deed(phrase, now, can))
 
 
 # ------------------------------------------------------------------ пока звонит

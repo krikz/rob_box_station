@@ -31,6 +31,11 @@ class _Device:
         self.orders.append(order[:3])
         return "Хорошо."
 
+    def now(self, order) -> str:
+        """Пылесос: не переспрашивая."""
+        self.sure = True
+        return self.do(order)
+
 
 class _Alarms:
     ringing = ()
@@ -52,8 +57,8 @@ class _Room:
         self.asked, self.did = [], []
         self.player = _Device({"playing": True, "title": "Конь"}, asked=self._asked)
         self.light = _Device({"on": True}, frame=lambda: b"\x01" * 1536)
-        self.vacuum = _Device({"name": ""}, known=lambda: True, glance=self._glance, asking=lambda: self.asks)
-        self.asks, self.glanced = False, 0
+        self.vacuum = _Device({"name": ""}, known=lambda: True, glance=self._glance)
+        self.glanced = 0
         self.mail = types.SimpleNamespace(shown=lambda: [{"id": 4, "from": "Гром"}],
                                           seen=lambda letter, text: f"Передал: {text}." if text else "")
         self.live = types.SimpleNamespace(player=self.player, light=self.light, vacuum=self.vacuum, alarms=_Alarms(),
@@ -139,12 +144,10 @@ def test_a_letter_is_read_and_answered_on_the_page(room):
     assert room.do(what="mail", letter="4", text=" и \n так ") == "Передал: и так."
 
 
-@pytest.mark.parametrize("asks, orders", [(True, ["start", "go"]), (False, ["start"])])
-def test_clean_means_clean(room, asks, orders):
-    """Вслух колонка переспрашивает, а кнопку «Убрать» случайно не скажут. Нечем убирать — скажет и не поедет."""
-    room.asks = asks
+def test_clean_means_clean(room):
+    """Вслух колонка переспрашивает, а кнопку «Убрать» случайно не скажут."""
     room.do(what="vacuum", do="start")
-    assert [order[0] for order in room.vacuum.orders] == orders
+    assert room.vacuum.sure and room.vacuum.orders == [("start", "", False)]
 
 
 @pytest.mark.parametrize("wish", [

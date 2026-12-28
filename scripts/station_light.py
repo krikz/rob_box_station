@@ -47,6 +47,8 @@ _TRIED_MOST = 4
 FRESH_S = 600.0
 #: «Сделай её красной» — о картинке, если последним делом показали её, и о самой лампе, если её включили.
 _PICTURES, _ITSELF = ("draw", "effect", "next"), ("on", "off")
+#: На это лампа отвечает словами, а таймер сна у неё свой: в назначенный час исполнять тут нечего.
+_TOLD = ("now", "list", "climate", "studio", "sleep")
 
 #: Как ещё называют эффекты, которые лежат в самой лампе.
 _ALSO = {"noise-fire": ("камин", "костёр", "пламя"), "fire-particles": ("искры", "светлячки"), "rain": ("ливень",),
@@ -194,12 +196,22 @@ class Light:
         order = asked(text, near)
         if self._before() and (redraws(text) or near and (complains(text) or self._amended(order, text))):
             order = Order("draw", text)
-        if order and order.guess and not (self._book.get("url") and (order.do != "effect" or self._ready(order.what))):
+        if order and not self._ours(order):
             order = None
         if order == Order("follow", "0", True) and not (self.follower and self.follower.on):
             order = None  # «хватит рисовать» — не лампе: сама она и не рисует
         self._talked(order)
         return order
+
+    def _ours(self, order: Order) -> bool:
+        """Лампу назвали — или она в доме есть и такая картинка готова."""
+        return not order.guess or bool(self._book.get("url")) and (
+            order.do != "effect" or bool(self._ready(order.what)))
+
+    def can(self, deed: str, whole: str) -> bool:
+        """Исполнит ли лампа такую просьбу, когда придёт её час. «Погаси свет через полчаса» — это её таймер сна."""
+        order = asked(deed) if self.known() else None
+        return bool(order) and order.do not in _TOLD and self._ours(order) and not asked(whole)
 
     def _amended(self, order: Optional[Order], text: str) -> bool:
         """Поправка к картинке. Просто «синий» — тоже: одним цветом лампа горит, если назвали или включили её саму."""

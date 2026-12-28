@@ -1230,3 +1230,17 @@ def test_page_sees_what_is_being_drawn(home):
     assert home.told[0] == "жираф ест листья" and home.light.about()["painting"] == ""
     home.do("save", "")
     assert home.light.about()["pictures"][0] == "Жираф ест листья"  # запомненные — первыми
+
+
+@pytest.mark.parametrize("deed, whole, can", [
+    ("включи лампу", "через час включи лампу", True), ("выключи свет", "в десять выключи свет", True),
+    ("включи огонь", "в девять вечера включи огонь", True),
+    ("нарисуй на лампе кота", "через час нарисуй на лампе кота", True),
+    ("погаси свет", "погаси свет через полчаса", False), ("что горит на лампе", "что горит на лампе через час", False),
+    ("включи бубен", "через час включи бубен", False)])
+def test_it_knows_what_can_be_put_off(home, deed, whole, can):
+    """Таймер сна у лампы свой, а на вопрос она отвечает сразу."""
+    assert not home.light.can(deed, whole)  # лампу ещё не видели
+    home.say("включи лампу")
+    searches = home.searches
+    assert home.light.can(deed, whole) is can and home.searches == searches

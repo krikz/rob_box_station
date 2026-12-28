@@ -85,6 +85,68 @@ def test_reminder_says_what_for(home):
         "Напоминание завтра в девять утра про врача. Напоминание по средам в семь вечера: вынести мусор.")
 
 
+# ------------------------------------------------------------------ дела по часам
+
+
+@pytest.fixture
+def maid(home) -> _Home:
+    """В доме есть пылесос: что он умеет, решает он сам."""
+    home.alarms.can = lambda deed, whole: "пылесос" in deed and "мух" not in deed
+    return home
+
+
+@pytest.mark.parametrize("asked, told, text", [
+    ("через час пропылесось на кухне", "Сделаю через час: пропылесось на кухне.", "пропылесось на кухне"),
+    ("Пропылесось через полчаса, пожалуйста", "Сделаю через полчаса: пропылесось.", "пропылесось"),
+    ("пропылесось завтра в 10 утра в детской", "Сделаю завтра в десять утра: пропылесось в детской.",
+     "пропылесось в детской"),
+    ("в 23:55 пропылесось", "Сделаю сегодня в одиннадцать пятьдесят пять вечера: пропылесось.", "пропылесось"),
+    ("по будням в десять утра пропылесось", "Буду делать по будням в десять утра: пропылесось.", "пропылесось")])
+def test_a_deed_waits_for_its_hour(maid, asked, told, text):
+    assert maid.say(asked) == told
+    (deed,) = maid.alarms.items
+    assert (deed.kind, deed.text) == ("deed", text)
+    maid.wait(deed.when() - maid.now - 1)
+    assert maid.alarms.tick() == ((), ())
+    maid.wait(1)
+    due, missed = maid.alarms.tick()
+    assert [alarm.text for alarm in due] == [text] and not missed
+    assert bool(maid.alarms.items) == bool(deed.days)  # повторное ждёт следующего раза
+
+
+@pytest.mark.parametrize("asked", [
+    "пропылесось", "пропылесось на семь", "через час вымой окна", "пропылесось через край", "поймай муху через час"])
+def test_what_is_not_a_deed(maid, asked):
+    """Срока нет, «на семь» — не час, а окна мыть некому."""
+    assert maid.say(asked) == "модель" and not maid.alarms.items
+
+
+def test_other_kinds_come_first(maid):
+    assert maid.say("напомни через час, что пора пылесосить").startswith("Напомню через час")
+    assert maid.say("передай, чтобы пропылесосили") == "модель"
+
+
+def test_deeds_are_told_and_taken_back(maid):
+    assert maid.say("что запланировано?") == "Ничего не запланировано."
+    maid.say("через час пропылесось")
+    maid.say("завтра в 10 утра пропылесось в детской")
+    assert maid.say("что запланировано?") == (
+        "Дело сегодня в час ноль пять дня: пропылесось. Дело завтра в десять утра: пропылесось в детской.")
+    assert maid.say("отмени запланированное на завтра в 10") == (
+        "Отменил: дело завтра в десять утра: пропылесось в детской.")
+    assert maid.say("отмени всё запланированное") == "Отменил: дело сегодня в час ноль пять дня: пропылесось."
+    assert not maid.alarms.items
+
+
+def test_a_deed_missed_while_off_is_told(maid):
+    maid.say("через час пропылесось")
+    maid.wait(3 * 3600)
+    maid.start()
+    due, missed = maid.alarms.tick()
+    assert due == () and maid.alarms.missed(missed[0]) == (
+        "Пока я был выключен, пропустил дело сегодня в час ноль пять дня: пропылесось.")
+
+
 def test_stop_and_put_off_need_a_ringing_bell(home):
     assert home.say("стоп") == home.say("ещё пять минут") == "модель"
     assert not home.alarms.answered("стоп")
@@ -385,6 +447,15 @@ _NOTHING = "Ни таймеров, ни будильников, ни напом�
 ])
 def test_tool(tool, args, say):
     assert tool(args) == (True, {"status": "done", "say": say})
+
+
+def test_tool_puts_off_a_deed_only_if_somebody_can_do_it(maid, tool):
+    """Модель понимает и «пусть приберёт, пока нас нет», но обещать чужое нельзя."""
+    asked = {"do": "deed", "when": "через 2 часа"}
+    assert tool({**asked, "text": "пропылесось на кухне"})[1]["say"] == "Сделаю через два часа: пропылесось на кухне."
+    assert "сделать не смогу" in tool({**asked, "text": "вымой окна"})[1]["say"] and len(maid.alarms.items) == 1
+    assert "На когда" in tool({"do": "deed", "when": "потом", "text": "пропылесось"})[1]["say"]
+    assert tool({"do": "cancel_all", "kind": "deed"})[1]["say"].startswith("Отменил: дело")
 
 
 def test_bell_says_what_for(home, tool):

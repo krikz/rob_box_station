@@ -1,4 +1,4 @@
-"""Таймеры, будильники и напоминания: что поставлено, когда звонить и что об этом сказать (ADR-0148).
+"""Таймеры, будильники, напоминания и дела по часам: что поставлено, когда звонить и что об этом сказать (ADR-0148).
 
 Слова разбирает :mod:`station_alarm_ask`, звонит :mod:`station_bell`. Список лежит в ``alarms.json``: ни перезапуск
 колонки, ни её обновление его не теряют."""
@@ -36,7 +36,7 @@ class Alarm(NamedTuple):
     """Один звонок. ``due`` — его секунда, если сказали «через»; ``at`` — местное время, если назвали час: сменился
     пояс колонки, а будильник на семь остался на семь. ``span`` — на сколько таймер, ``days`` — дни недели повтора,
     ``dawn`` — будить и светом, ``lit`` — к какому звонку лампа уже светает, ``song`` — будить и песней: ключ певца
-    или ``ANY``, ``button`` — слова его не остановят, только кнопка."""
+    или ``ANY``, ``button`` — слова его не остановят, только кнопка. ``deed`` не звонит: в срок исполняется ``text``."""
 
     kind: str
     text: str = ""
@@ -65,7 +65,8 @@ class Alarm(NamedTuple):
 #: Один, два, пять, все.
 _NAMES = {"timer": ("таймер", "таймера", "таймеров", "таймеры"),
           "alarm": ("будильник", "будильника", "будильников", "будильники"),
-          "reminder": ("напоминание", "напоминания", "напоминаний", "напоминания")}
+          "reminder": ("напоминание", "напоминания", "напоминаний", "напоминания"),
+          "deed": ("дело", "дела", "дел", "дела")}
 _SMALL = frozenset("про о об обо насчет для на под в во с к по и".split())
 _FOR = re.compile(r"(?:про|о|об|обо|насч[её]т|для|на|под)\s", re.I)
 
@@ -92,8 +93,11 @@ class Alarms:
     """Что поставлено. ``ringing`` — кто звонит сейчас: пусто — никто, так звонок и останавливают."""
 
     def __init__(self, base: Path, log: Callable[[str], None], *, lamp: Callable[[], bool] = lambda: False,
-                 singer=None, clock=time.time, steady=time.monotonic) -> None:
+                 singer=None, can: Callable[[str, str], bool] = lambda deed, whole: False, clock=time.time,
+                 steady=time.monotonic) -> None:
         self.log, self._lamp, self._clock, self._steady = log, lamp, clock, steady
+        #: Исполнит ли устройство такую просьбу; вторым словом — вся фраза, вместе со сроком.
+        self.can = can
         self.singer = singer  # station_song.Singer; без него будим мелодией
         self._path = base / "alarms.json"
         self.items: list = self._read()
@@ -111,7 +115,7 @@ class Alarms:
         """Фраза человека → просьба или ``None``: решит модель. Пока звонит — ещё и ответ звонку."""
         now = self._now()
         song = self.singer.meant if self.singer else lambda named: ""
-        order = (hushed(text, now) if self.ringing else None) or asked(text, now, song)
+        order = (hushed(text, now) if self.ringing else None) or asked(text, now, song, self.can)
         if order and order.do in ("cancel", "list") and order.kind == "timer" and not self._of("timer"):
             return None  # таймер есть и у лампы, а «сколько осталось» бывает о чём угодно
         return order
@@ -233,6 +237,10 @@ class Alarms:
         how = "Буду напоминать" if order.when.days else "Напомню"
         return self._set(order, f"{how} {moment_words(order.when, self._now())}{_about(order.text)}.")
 
+    def _deed(self, order: Order) -> str:
+        how = "Буду делать" if order.when.days else "Сделаю"
+        return self._set(order, f"{how} {moment_words(order.when, self._now())}: {order.text}.")
+
     def _list(self, order: Order) -> str:
         kin = self._of(order.kind)
         if not kin:
@@ -286,6 +294,8 @@ class Alarms:
     # ---------------------------------------------------------------- как их назвать
 
     def _none(self, kind: str) -> str:
+        if kind == "deed":
+            return "Ничего не запланировано."
         return f"{_capital(_NAMES[kind][2])} нет." if kind else "Ни таймеров, ни будильников, ни напоминаний нет."
 
     def _on(self, alarm: Alarm) -> str:
@@ -322,7 +332,8 @@ class Alarms:
     # ---------------------------------------------------------------- пора
 
     def tick(self) -> tuple:
-        """Кому звонить сейчас и о каких напоминаниях сказать, что пропущены. Повторный переходит на следующий раз."""
+        """Кому звонить сейчас, а делам — исполняться, и о чём сказать, что пропущено. Повторный переходит на
+        следующий раз."""
         now = self._clock()
         self._follow(now)
         due = [alarm for alarm in self.items if alarm.when() <= now]
@@ -332,7 +343,8 @@ class Alarms:
         late = [alarm for alarm in due if now - alarm.when() > LATE_S]
         for alarm in late:
             self.log(f"⏰ пропущено, колонка была выключена: {quoted(self._title(alarm))}")
-        return tuple(alarm for alarm in due if alarm not in late), tuple(a for a in late if a.kind == "reminder")
+        missed = tuple(alarm for alarm in late if alarm.kind in ("reminder", "deed"))
+        return tuple(alarm for alarm in due if alarm not in late), missed
 
     def dawning(self) -> list:
         """Пора ли лампе светать: через сколько секунд звонить каждому, кому пора. Один раз на звонок, и перезапуск
@@ -369,10 +381,12 @@ class Alarms:
 # ------------------------------------------------------------------ тул модели
 
 ALARM_TOOL = "alarm"
+_DO = ("timer", "alarm", "reminder", "deed", "cancel", "cancel_all", "list")
 ALARM_FACTS = (
     f"- Timers, alarms and reminders are yours to set: the `{ALARM_TOOL}` tool; never say you cannot, and never "
     "promise to wake or remind without calling it. One rings until the person says «стоп» (your name is not needed "
     "then) or presses any button; «ещё пять минут» puts it off. An alarm can be a strict one: only a button stops it. "
+    "The same tool makes home devices act later by themselves («через час пропылесось», «в девять включи радио»). "
     "Asked whether you can, just say yes. There is no stopwatch.\n")
 
 
@@ -381,20 +395,21 @@ def tool_row() -> tuple:
     text = (
         "Timers, alarms and reminders of this speaker: it rings and speaks by itself at that moment, also without the "
         "internet. Call it whenever the person wants to be woken, reminded or told when some time has passed, however "
-        "they put it («толкни меня в семь», «через двадцать минут скажи, что пора выходить»), or asks about or cancels "
-        "what is set, and say nothing yourself: the speaker does it and names the exact time. No time given — ask for "
-        "it first, do not invent one.")
+        "they put it («толкни меня в семь», «через двадцать минут скажи, что пора выходить»), wants a home device to "
+        "do something later (`deed`), or asks about or cancels what is set, and say nothing yourself: the speaker does "
+        "it and names the exact time. No time given — ask for it first, do not invent one.")
     return ALARM_TOOL, text, {"type": "object", "required": ["do"], "properties": {
-        "do": {"type": "string", "enum": ["timer", "alarm", "reminder", "cancel", "cancel_all", "list"]},
+        "do": {"type": "string", "enum": list(_DO)},
         "when": {"type": "string", "description": (
-            "In Russian. For `timer` how long: «10 минут», «полтора часа». For `alarm` and `reminder` the moment, in "
+            "In Russian. For `timer` how long: «10 минут», «полтора часа». For the others the moment, in "
             "one of these forms: «через 20 минут», «завтра в 7 утра», «в пятницу в 18:30», «25 декабря в 9 утра», "
             "«каждый день в 21:00», «по будням в 7:30», «по выходным в 11 утра», «по средам и пятницам в 19:00»; it "
             "repeats by days only. For `cancel` the time of the one to cancel, if it was named.")},
         "text": {"type": "string", "description": (
             "In Russian, without the time. For `reminder` what to say at that moment, addressing the person: "
-            "«позвонить маме», «пицца в духовке», «про врача». For `timer` and `alarm` what for, if named: «для "
-            "пиццы», «самолёт в десять». For `cancel` words of the one to cancel.")},
+            "«позвонить маме», «пицца в духовке», «про врача». For `deed` the order to the device, as if it were given "
+            "now: «пропылесось на кухне», «включи лампу», «включи радио джаз». For `timer` and `alarm` what for, if "
+            "named: «для пиццы», «самолёт в десять». For `cancel` words of the one to cancel.")},
         "kind": {"type": "string", "enum": list(_NAMES),
                  "description": "For `cancel`, `cancel_all` and `list`: which sort; omit for all of them."},
         "dawn": {"type": "boolean", "description": (
@@ -455,9 +470,12 @@ def install_tool(stand, alarms: Alarms) -> None:
     """Обработчик тула: человеку отвечает сама колонка (``say``), а не модель."""
 
     def alarm(args: dict) -> tuple:
-        if args.get("do") not in ("timer", "alarm", "reminder", "cancel", "cancel_all", "list"):
+        if args.get("do") not in _DO:
             return False, {"status": "rejected", "detail": f"будильник не умеет «{args.get('do')}»"}
         order = order_of(args, alarms._now())  # noqa: SLF001
+        if order and order.do == "deed" and not alarms.can(order.text, ""):
+            alarms.log(f"⏰ дело не понятно: {quoted(order.text)}")
+            return True, {"status": "done", "say": "Такого в назначенный час я сделать не смогу. Могу напомнить."}
         if order:
             song, missing = _song_of(args, alarms.singer)
             return True, {"status": "done", "say": alarms.do(order._replace(song=song)) + missing}

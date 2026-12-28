@@ -161,13 +161,11 @@ class Page:
         return alarms.typed(str(wish.get("say", ""))[:LETTER_CHARS])
 
     async def _to_vacuum(self, wish: dict) -> str:
-        """Нажали «Убрать» — значит, уборки и хотят: переспрашивать, как вслух, незачем. Сел или застрял — скажет."""
+        """Нажали «Убрать» — значит, уборки и хотят: переспрашивать, как вслух, незачем."""
         vacuum, do = self._live.vacuum, VACUUM.get(str(wish.get("do")))
         if not vacuum or not do:
             raise ValueError("такой кнопки у пылесоса нет")
-        said = await asyncio.to_thread(vacuum.do, station_vacuum_ask.Order(do))
-        if do == "start" and vacuum.asking():
-            said = await asyncio.to_thread(vacuum.do, station_vacuum_ask.Order("go"))
+        said = await asyncio.to_thread(vacuum.now, station_vacuum_ask.Order(do))
         self._swept_at = -GLANCE_S
         return said
 

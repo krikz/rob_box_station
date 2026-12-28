@@ -150,6 +150,13 @@ class Player:
             return None
         return order
 
+    def can(self, deed: str, whole: str) -> bool:
+        """Включит ли — или выключит — он это, когда придёт час. «Выключи радио через полчаса» он помнит сам."""
+        order, own = asked(deed), asked(whole)
+        if not order or order.do not in ("start", "stop") or own and own.do in ("sleep", "back", "ahead"):
+            return False
+        return not order.guess or bool(self._catalogue.known_radio(self._folder, order.what))
+
     def hold(self) -> None:
         """Замолчать сейчас же: колонку назвали или она сама заговорит. Дальше пойдёт сама, когда станет тихо."""
         self._held, self._holds = True, self._holds + 1
