@@ -79,6 +79,12 @@ _SHOW = frozenset("включи включите включить включай
 #: Бывают между глаголами: «ты можешь мне включить и найти». Название с таких слов тоже начинается: «Ну, погоди!».
 _LEAD = frozenset("а и ну ка же ты бы можешь можете давай сейчас теперь еще опять снова".split())
 _MINE = frozenset("мне нам нас там тут пожалуйста".split())
+#: Это смотрят, а экран в доме один: «поставь фильм на паузу», «включи мультик про кота». Одно «включи видео» — мало:
+#: какое, спросит модель. А рядом с тем, что слушают, — не телевизору: «музыку из фильма», «включи на лампе мультик».
+_CARTOON = re.compile(r"мульт(?:ик\w{0,2}|фильм\w{0,2}|яшк\w{1,2}|ы)?")
+_FILM = re.compile(r"фильм\w{0,2}|кино\w{0,3}|сериал\w{0,2}|видео\w{0,5}|ролик\w{0,2}|клип\w{0,2}")
+_HEARD = re.compile(r"ламп\w+|светильник\w*|пес[не]\w+|музык\w+|мелоди\w+|радио|подкаст\w*|сказк\w+|аудио\w*|"
+                    r"книг\w+")
 #: «Что-нибудь» — это не то, что искать: выберет модель.
 _ANY = frozenset("что-нибудь что-то чего-нибудь что нибудь какое-нибудь какой-нибудь какую-нибудь интересное хорошее "
                  "веселое".split())
@@ -115,10 +121,18 @@ def asked(text: str, near: bool = False) -> Optional[Order]:
     if channel:
         return Order("channel", channel.title)
     tube = any(re.fullmatch(_TUBE, word) for word in words)
-    if not (named or near or tube):
+    seen = not any(map(_HEARD.fullmatch, words)) and any(
+        _CARTOON.fullmatch(word) or _FILM.fullmatch(word) for word in words)
+    if not (named or near or tube or seen):
         return None
     return _wound(text) or _deed([word for word, _own in rest], bool(named)) or (
-        _wish(rest) if named or tube else None)
+        _wish(rest) if named or tube or seen and _watched(words) else None)
+
+
+def _watched(words: list) -> bool:
+    """«Включи фильм Один дома 3», «поставь мультики»: просят именно его, и сказано достаточно, чтобы искать."""
+    after = [word for word in words if word not in _SHOW | _LEAD | _MINE | _FILLERS]
+    return bool(after and (_CARTOON.fullmatch(after[0]) or _FILM.fullmatch(after[0]) and len(after) > 1))
 
 
 def _wound(text: str) -> Optional[Order]:
