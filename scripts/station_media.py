@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import functools
+import gzip
 import http.client
 import itertools
 import json
@@ -21,11 +22,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Iterator, NamedTuple, Optional
+from typing import Callable, Iterator, NamedTuple, Optional
 
 from station_words import akin, alike, same, words_of
 
@@ -48,6 +50,13 @@ _ITUNES = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
 #: двадцать три.
 _TOPICS = {"искусственный интеллект": "ИИ", "искусственном интеллекте": "ИИ", "нейросетях": "ИИ", "нейросети": "ИИ",
            "айти": "IT", "машины": "автомобили"}
+#: Что спросить у модели о передачах, найденных по теме. 28.12 на «рукоделие» Apple отдал три, и колонка взяла ту, что
+#: ещё выходит, — тру-крайм с выпуском «Коробка для рукоделия».
+ABOUT = """Человек попросил умную колонку включить подкаст на тему. Каталог нашёл передачи, но ищет он по словам — и в
+описании выпусков, — поэтому часть из них о другом. Верни только JSON, без пояснений: {"fits": []}
+fits — номера передач, которые правда об этой теме, лучшая первой. Лучшая — та, у которой тема главная, выпусков много
+и они ещё выходят; старая, но об этом — лучше новой не об этом. Проповеди, продажи и чужой язык — только если просили.
+Об этой теме нет ни одной — список пуст."""
 
 
 class Offline(Exception):
@@ -127,12 +136,28 @@ def fetch(url: str, start: int = 0, timeout: float = WAIT_S, patience: float = P
         time.sleep(0.3 * attempt)
 
 
+#: Просить ответ сжатым: длинный по дороге к колонке обрывается. 28.12 список подкастов в 50 КБ не дошёл два раза из
+#: шести, а сжатый — это 6 КБ — доходит всегда.
+SQUEEZED = {"Accept-Encoding": "gzip"}
+#: Ответ оборвался или в нём не то.
+_BROKEN = (OSError, EOFError, ValueError, zlib.error)
+
+
+def unpacked(answer):
+    """Тело ответа, который просили сжатым: распаковать на ходу. Сервер мог и не послушаться."""
+    squeezed = (getattr(answer, "headers", None) or {}).get("Content-Encoding") == "gzip"
+    return gzip.GzipFile(fileobj=answer) if squeezed else answer
+
+
 def _json(url: str, **query):
-    try:
-        with fetch(url + ("?" + urllib.parse.urlencode(query) if query else "")) as answer:
-            return json.load(answer)
-    except (OSError, ValueError) as exc:
-        raise Offline(str(exc)) from exc
+    link = url + ("?" + urllib.parse.urlencode(query) if query else "")
+    for last in (False, True):
+        try:
+            with fetch(link, headers=SQUEEZED) as answer:
+                return json.load(unpacked(answer))
+        except _BROKEN as exc:  # оборвался на полпути — спросить ещё раз
+            if last:
+                raise Offline(str(exc)) from exc
 
 
 # ------------------------------------------------------------------ подкасты
@@ -161,13 +186,16 @@ def known_podcasts(folder: Path, words: str, topic: bool = False) -> list:
     return found
 
 
-def podcasts(words: str, topic: bool = False, only: Optional[set] = None, today: Optional[datetime] = None) -> list:
-    """Передачи у Apple по имени или теме, лучшая — первой. ``topic`` — спросили «про что-то»: важнее, чтобы выпуски
-    выходили; ``only`` — только из этих разделов, и тогда просьба — это имя, а похожего не надо."""
+def podcasts(words: str, topic: bool = False, only: Optional[set] = None, today: Optional[datetime] = None,
+             judge: Optional[Callable[[str], str]] = None) -> list:
+    """Передачи у Apple по имени или теме, лучшая — первой. ``topic`` — спросили «про что-то»: какие из найденных
+    правда об этом, решает модель (``judge``, вопрос — :data:`ABOUT`), а без неё важнее, чтобы выпуски выходили;
+    ``only`` — только из этих разделов, и тогда просьба — это имя, а похожего не надо."""
     asked = words_of(words)
     term = _TOPICS.get(" ".join(asked), words)
     found = _json(SEARCH, term=term, media="podcast", country="RU", limit=25).get("results", [])
-    since = ((today or datetime.now(timezone.utc)) - timedelta(days=FRESH_DAYS)).strftime("%Y-%m-%d")
+    now = today or datetime.now(timezone.utc)
+    since = (now - timedelta(days=FRESH_DAYS)).strftime("%Y-%m-%d")
     rows = []
     for item in found:
         title, link = item.get("collectionName") or "", item.get("feedUrl") or ""
@@ -177,9 +205,24 @@ def podcasts(words: str, topic: bool = False, only: Optional[set] = None, today:
         name = 0 if topic else _named(asked, title)
         if only and not name:
             continue
-        rows.append(((-name, not alive, (item.get("trackCount") or 0) < ENOUGH), len(rows),
-                     Show(PODCAST, title.strip(), link, (item.get("artistName") or "").strip())))
-    return [show for _, _, show in sorted(rows, key=lambda row: row[:2])]
+        show = Show(PODCAST, title.strip(), link, (item.get("artistName") or "").strip())
+        about = (f"«{show.title[:90]}», {show.by[:40]}; {item.get('primaryGenreName')}; выпусков "
+                 f"{item.get('trackCount')}, последний {(item.get('releaseDate') or '')[:7]}")
+        rows.append(((-name, not alive, (item.get("trackCount") or 0) < ENOUGH), len(rows), show, about))
+    rows.sort(key=lambda row: row[:2])
+    shows, lines = [row[2] for row in rows], [row[3] for row in rows]
+    fits = _judged(f"Тема: {words}\nСейчас: {now:%Y-%m}", lines, judge) if topic and judge and rows else None
+    return shows if fits is None else [shows[number] for number in fits]
+
+
+def _judged(question: str, lines: list, judge: Callable[[str], str]) -> Optional[list]:
+    """Номера строк, с нуля, которые подходят, по мнению модели. Не ответила — ``None``."""
+    try:
+        answer = judge("\n".join([question, *(f"{number}. {line}" for number, line in enumerate(lines, 1))]))
+        fits = json.loads(answer[answer.find("{"):answer.rfind("}") + 1])["fits"]
+        return [int(number) - 1 for number in dict.fromkeys(map(int, fits)) if 0 < number <= len(lines)]
+    except Exception:  # noqa: BLE001 — чем бы модель ни удивила, выберем и без неё
+        return None
 
 
 def _seconds(text: str) -> int:
@@ -211,8 +254,8 @@ def _item(entry) -> Optional[Item]:
 def _feed(link: str) -> Iterator:
     """Лента по порядку: сперва — слово ``"serial"``, если передачу слушают с начала, потом выпуски."""
     try:
-        with fetch(link, timeout=15) as answer:
-            for _, element in ET.iterparse(answer):
+        with fetch(link, timeout=15, headers=SQUEEZED) as answer:
+            for _, element in ET.iterparse(unpacked(answer)):
                 if element.tag == f"{_ITUNES}type" and (element.text or "").strip().lower() == "serial":
                     yield "serial"
                 elif element.tag == "item":
@@ -220,7 +263,7 @@ def _feed(link: str) -> Iterator:
                     element.clear()  # ленты бывают в мегабайты, а памяти немного
                     if item:
                         yield item
-    except (OSError, ET.ParseError) as exc:
+    except (*_BROKEN, ET.ParseError) as exc:
         raise Offline(f"лента: {exc}") from exc
 
 

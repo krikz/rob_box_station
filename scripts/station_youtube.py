@@ -5,9 +5,10 @@ from __future__ import annotations
 
 import json
 import re
+import zlib
 from typing import Iterator, NamedTuple
 
-from station_media import Offline, fetch
+from station_media import SQUEEZED, Offline, fetch, unpacked
 
 #: Адрес приложений, а не ``www.youtube.com``: про тот провайдер через раз отвечает, что такого имени нет.
 _URL = "https://youtubei.googleapis.com/youtubei/v1/search?prettyPrint=false"
@@ -37,9 +38,9 @@ def search(wish: str) -> list:
     :class:`station_media.Offline`."""
     body = json.dumps({**_ABOUT, "query": wish}).encode("utf-8")
     try:
-        with fetch(_URL, headers={"Content-Type": "application/json"}, data=body) as answer:
-            found = list(_videos(json.load(answer)))
-    except (OSError, ValueError) as exc:
+        with fetch(_URL, headers={"Content-Type": "application/json", **SQUEEZED}, data=body) as answer:
+            found = list(_videos(json.load(unpacked(answer))))
+    except (OSError, EOFError, ValueError, zlib.error) as exc:
         raise Offline(f"youtube: {exc}") from exc
     least = _FILM_S if _FILM.search(wish) else _SHORT_S
     return sorted(found, key=lambda video: 0 < video.seconds < least)
