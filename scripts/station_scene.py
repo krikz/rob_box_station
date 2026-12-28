@@ -14,9 +14,11 @@ from typing import Optional, Union
 import station_lux as lux
 from station_stage import (AIRY, AROUND, CALLED, LAYERS, LIGHTS, PACE, PLACES, ROUND, SENSORS, SHOWS, SKY, TALL,
                            WEATHER, WIDE, Actor, Stage, big_sun, heaven, sky)
+from station_wear import HATS, worn
 
 #: Что герой делает, что от него исходит и где второй — слова листа, которые понимает код.
-DOES = ("stand walk run ride swim fly jump flip dance sleep shake spin swing pulse fall rise eat throw grow").split()
+DOES = ("stand walk run ride swim fly jump flip dance circle sleep shake spin swing pulse fall rise eat throw grow"
+        ).split()
 GIVES = ("fire shot sound water fountain lava smoke steam exhaust sparks magic hearts notes tears zzz bubbles light"
          ).split()
 WHERE = ("ahead behind above below on").split()
@@ -25,12 +27,14 @@ SPEEDS = {"slow": 0.5, "fast": 1.8}
 #: Летит вперёд — герой отступает к краю; поднимается — ему нужно место сверху.
 _FORWARD = ("fire", "shot", "sound", "water", "magic")
 _UPWARD = ("fountain", "lava", "smoke", "steam", "notes", "hearts", "zzz")
-#: Хоровод: танцуют несколько — и вместе идут по кругу.
-_RING_DANCE = 1.5
+#: Танцуют несколько — и вместе идут по кругу. А хоровод водят вокруг кого-то: столько их и столько точек в секунду.
+_RING_DANCE, _RING, _RING_PACE = 1.5, 4, 2.2
 #: Как часто стреляет: доля пути снаряда. На первых долях — вспышка.
 _SHOT = "fract(t * 0.5)"
 #: Превращение: сколько секунд каждый на сцене, какую долю их он растёт и сколько их бывает.
 _TURN_S, _GROWS, _TURNS_MOST = 3.2, 0.36, 5
+#: Вокруг неё водят хоровод, если не сказано вокруг кого.
+_TREE, _TOWER = "christmas_tree", "kremlin_clock"
 #: Ряд, с которого начинается надпись, и сколько в ней букв.
 _WORDS_TOP, _WORDS_MAX = 11, 24
 
@@ -179,6 +183,8 @@ def compose(sheet: dict, book: Path) -> str:
     hero = _drawn(art) if isinstance(art, dict) and art.get("rows") else _found(book, who) if who else None
     if who and hero is None:
         raise SheetError(f"Фигурки «{who}» нет. Назови похожую из списка или нарисуй сам в art.")
+    hat = _word(sheet, "wears", HATS)
+    hero = worn(hero, hat) if hero and hat else hero
     turns = _chain(book, sheet.get("then")) if hero else []
     other = _found(book, second) if second and hero and not turns else None
     if second and hero and not (other or turns):
@@ -189,6 +195,11 @@ def compose(sheet: dict, book: Path) -> str:
         place = "slope"
     if place == "garden" and (turns or does == "grow"):  # среди чужих цветов свой не разглядеть
         place = "field"
+    seen = [getattr(one, "slug", "") for one in (hero, other)]
+    if place == "holiday" and (does == "circle" or _TREE in seen):  # второй ёлки не нужно
+        place = "floor"
+    if place == "city" and seen[0] == _TOWER:  # среди чужих окон башни не видно
+        place = ""
     if place != "clouds" or light:
         sky(stage, light)
     ground = PLACES[place](stage, PACE.get(does, 0) if hero else 0, right, light) if place else TALL
@@ -204,7 +215,9 @@ def compose(sheet: dict, book: Path) -> str:
     if weather:
         WEATHER[weather](stage)
     _write(stage, words)
-    if turns or does == "grow":
+    if hero and does == "circle":
+        _circle(stage, hero, other or lux.figure_by_slug(book, _TREE), (right, min(ground, 15), sheet))
+    elif turns or does == "grow":
         floor = min(ground, _WORDS_TOP - 1) if words else ground
         _turns(stage, [hero, *turns], (does, right, floor, place in AIRY, _word(sheet, "paint", lux.PAINTS)))
     elif hero:  # последним: искрам и дыму достаются слои, которые остались
@@ -221,6 +234,8 @@ def _heroes(stage: Stage, sheet: dict, hero: Union[lux.Figure, lux.Drawing], oth
     where, airy = _word(sheet, "where", WHERE) or "ahead", place in AIRY
     if does == "eat" and other:  # еда — перед самым ртом и маленькая: 27.12 петух клевал зёрнышко, стоя на колосе
         where, other = "ahead", other._replace(sizes=other.sizes[:1])
+    if does == "throw" and other:  # снежок не больше того, кто его бросил
+        other = other._replace(sizes=other.sizes[:1])
     floor = min(ground, _WORDS_TOP - 1) if words else TALL if airy else ground  # надпись занимает низ
     count = sheet.get("count")
     crowd = isinstance(count, int) and 2 <= count <= 5 and not other
@@ -347,6 +362,27 @@ def _crowd(stage: Stage, hero: Union[lux.Figure, lux.Drawing], count: int, how: 
     late = re.sub(r"\bt \*", "(t + k * 0.6) *", y)
     stage.layer(stage.cast(actor), f"x = k * {every:g} + {x}{stage.going}", f"y = {late}", "z = 4", *_look(actor, does),
                 *more, times=count)
+
+
+def _circle(stage: Stage, hero: Union[lux.Figure, lux.Drawing], other: lux.Figure, how: tuple) -> None:
+    """Хоровод: маленькие идут по кругу перед тем, вокруг кого его водят, а его, большого, видно поверх голов. Мальчик и
+    девочка — через одного."""
+    right, floor, sheet = how
+    paint, second_paint = (_word(sheet, key, lux.PAINTS) for key in ("paint", "second_paint"))
+    middle = Actor("second", lux.fitting(other, WIDE, floor + 1), second_paint)
+    middle = middle._replace(left=(WIDE - middle.width) / 2, top=floor - middle.height)
+    stage.twice(stage.cast(middle), f"{middle.left:g}", f"y = {middle.top:g}", "z = -3", *_look(middle, "stand"))
+    every, heroes = ROUND // _RING, [hero]
+    if isinstance(hero, lux.Figure) and hero.slug in ("boy", "girl"):
+        heroes = [lux.figure_by_slug(stage.book, slug) for slug in ("girl", "boy")]
+    for place, one in enumerate(heroes):
+        drawing = lux.fitting(one, every + 1, every) if isinstance(one, lux.Figure) else one
+        if len(drawing.rows[0]) > every:
+            raise SheetError(f"Для хоровода рисунок в art не шире {every} точек. Нарисуй такого же, но мелкого.")
+        actor, step = Actor(f"hero{place or ''}", drawing, paint, right), every * len(heroes)
+        stage.layer(stage.cast(actor), f"x = k * {step} + {place * every} {'+' if right else '-'} t * {_RING_PACE}",
+                    f"y = {floor - actor.height} - 1.3 * abs(sin(t * 4 + k * 1.6 + {place * 0.8}))", "z = 4",
+                    *_look(actor, "walk"), times=_RING // len(heroes))
 
 
 def _turns(stage: Stage, heroes: list, how: tuple) -> None:
