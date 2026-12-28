@@ -1748,11 +1748,13 @@ def test_name_of_the_network_in_russian(monkeypatch):
     assert sh.wifi_now() == {"ssid": "Дом", "ip": "10.1.1.13"}
 
 
-@pytest.mark.parametrize("hour, uptime, awaited, said", [
-    (12, 9000.0, "", ["Обновился до версии v2. Слушаю."]), (23, 9000.0, "", []), (3, 9000.0, "", []),
-    (3, 90.0, "", ["Обновился до версии v2. Слушаю."]),  # включили в розетку
-    (3, 9000.0, "1", ["Обновился до версии v2. Слушаю."])])  # «обновись» сказали ночью
-def test_nobody_is_woken_by_a_start_nobody_asked_for(monkeypatch, tmp_path, hour, uptime, awaited, said):
+@pytest.mark.parametrize("hour, uptime, awaited, hush, said", [
+    (12, 9000.0, "", "", ["Обновился до версии v2. Слушаю."]), (23, 9000.0, "", "", []), (3, 9000.0, "", "", []),
+    (3, 90.0, "", "", ["Обновился до версии v2. Слушаю."]),  # включили в розетку
+    (3, 9000.0, "1", "", ["Обновился до версии v2. Слушаю."]),  # «обновись» сказали ночью
+    (12, 9000.0, "", "1", []), (12, 90.0, "", "1", ["Обновился до версии v2. Слушаю."]),  # рядом спят и днём
+    (12, 9000.0, "1", "1", ["Обновился до версии v2. Слушаю."])])
+def test_nobody_is_woken_by_a_start_nobody_asked_for(monkeypatch, tmp_path, hour, uptime, awaited, hush, said):
     spoken, clock = [], tmp_path / "uptime"
     clock.write_text(f"{uptime} 1.0\n", encoding="utf-8")
     (tmp_path / "announced_version").write_text("v1", encoding="utf-8")
@@ -1761,9 +1763,10 @@ def test_nobody_is_woken_by_a_start_nobody_asked_for(monkeypatch, tmp_path, hour
     monkeypatch.setattr(sh.nobody_waits, "__defaults__", (clock,))
     monkeypatch.setattr(sh.time, "localtime", lambda: types.SimpleNamespace(tm_hour=hour))
     monkeypatch.setenv(sh.AWAITED, awaited)
+    monkeypatch.setenv(sh.HUSH, hush)
     sh.announce_start(types.SimpleNamespace(begin=lambda t1: None, speak=spoken.append), "v2")
     assert spoken == said and (tmp_path / "announced_version").read_text(encoding="utf-8") == "v2"
-    assert sh.AWAITED not in os.environ  # следующий запуск — уже не по этой просьбе
+    assert not {sh.AWAITED, sh.HUSH} & set(os.environ)  # следующий запуск — уже не по этой просьбе
 
 
 @pytest.mark.parametrize("ip, online, trouble", [

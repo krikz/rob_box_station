@@ -2247,14 +2247,16 @@ def ring_volume(ringing: bool) -> None:
         subprocess.run(["amixer", "-q", "sset", "Master", str(RING_VOLUME if ringing else volume)], check=False)
 
 
-#: Ночь по часам колонки; столько после включения в розетку человек ждёт, что она отзовётся, с; отметка в окружении:
-#: перезапуск просил человек (:func:`start_anew`).
-NIGHT, PLUGGED_S, AWAITED = (22, 8), 300.0, "RBX_AWAITED"
+#: Ночь по часам колонки; столько после включения в розетку человек ждёт, что она отзовётся, с; отметки в окружении:
+#: перезапуск просил человек (:func:`start_anew`) и просили перезапустить молча: ``RBX_HUSH=1 S99zzzrbxhost restart``.
+NIGHT, PLUGGED_S, AWAITED, HUSH = (22, 8), 300.0, "RBX_AWAITED", "RBX_HUSH"
 
 
 def nobody_waits(uptime: Path = Path("/proc/uptime")) -> bool:
-    """Ночью поднялась сама — после сбоя или по сети, а не из розетки и не по просьбе: голос только разбудит."""
-    if os.environ.pop(AWAITED, "") or NIGHT[1] <= time.localtime().tm_hour < NIGHT[0]:
+    """Ночью поднялась сама — после сбоя или по сети, а не из розетки и не по просьбе: голос только разбудит. Днём молчит,
+    когда так попросили: рядом могут и спать."""
+    awaited, hushed = (os.environ.pop(mark, "") for mark in (AWAITED, HUSH))
+    if awaited or not hushed and NIGHT[1] <= time.localtime().tm_hour < NIGHT[0]:
         return False
     try:
         return float(uptime.read_text(encoding="utf-8").split()[0]) > PLUGGED_S
@@ -2274,7 +2276,7 @@ def announce_start(live: "LiveOut", version: str) -> None:
     except OSError:
         before = ""
     if nobody_waits():
-        log("🔊 ночь — о запуске молчу")
+        log("🔊 о запуске молчу: ночь или так просили")
     elif before and version and before != version:
         live.speak(f"Обновился до версии {version}. Слушаю.")
     else:
