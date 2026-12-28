@@ -140,6 +140,29 @@ def test_the_same_record_is_kept_once(home):
     assert home.store.facts == ["на даче две кошки.", GARAGE, CODE]
 
 
+@pytest.mark.parametrize("category, fact", [
+    ("name", "Просит обращаться к нему по имени Егорьян"), ("Name", "Егорьян"), (" name ", "Зовут Егорьян"),
+    ("preference", "Просит обращаться к нему по имени Егорьян"), ("general", "Пользователя зовут Тамара"),
+    (None, "Меня зовут Саша"), ("general", "Зовите меня Егорьяном"), ("habit", "Моё имя — Саша"),
+    ("general", "Пользователь просит называть его Игорьяном")])
+def test_the_name_of_whoever_speaks_is_not_kept(home, category, fact):
+    """28.12 в памяти дома лежало «Просит обращаться к нему по имени Игорьян» — и так колонка звала всех: голосов она не
+    различает. Отказ — как у ядра, когда голос не узнан: «Не узнаю твой голос, поэтому не запомню.» Имена родных и
+    кота — обычные записи."""
+    written = []
+    stand = types.SimpleNamespace(tools=types.SimpleNamespace(), rbx_asked=False)
+    stand.tools._t_memory_save = lambda args: written.append(args) or (True, {"id": 9})
+    sm.install_tool(stand, home.memory)
+
+    asked = {"fact": fact, **({"category": category} if category is not None else {})}
+    assert stand.tools._t_memory_save(asked) == (False, {"status": "rejected", "reason": "no_person"})
+    assert written == [] and len(home.store.facts) == 3 and fact in " ".join(home.log)
+    kin = ["Кота зовут Батон", "Бабушку зовут Валя", "У сына аллергия на орехи", "Сына зовут Петя, ему десять"]
+    for other in kin:
+        assert stand.tools._t_memory_save({"fact": other, "category": "general"})[0]
+    assert [args["fact"] for args in written] == kin
+
+
 @pytest.mark.parametrize("said, private", [
     (["Забыл: Код домофона — тридцать восемь."], True), (["Тридцать восемь."], True), (["На даче кошек две."], True),
     (["Гаражный код: 4512."], True), (["Сейчас полдень."], False), (["Включаю."], False), ([], False)])

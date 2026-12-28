@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import html
 import random
+import re
 import time
 from datetime import date
 from functools import lru_cache
@@ -20,12 +21,30 @@ from station_words import plural, quoted, same, spelled, stem, words_of
 #: на «забудь», а у колонки запись ещё и устаревает: «кошек теперь три».
 FORGET_TOOL = "forget_record"
 #: Роботу велено записывать о человеке всё важное: предпочтения, привычки. На «что означает слово эмпатия?» колонка
-#: записала «интересуется значениями слов» — и не ответила (27.12).
+#: записала «интересуется значениями слов» — и не ответила (27.12). Имя того, кто говорит, она не пишет совсем:
+#: :data:`NAME_CATEGORY`.
 SAVE_TOOL_DESCRIPTION = (
     "Write one record into the memory of this home, for good. Only when the person asks to remember («запомни…», «не "
-    "забудь…», «учти») or tells you a lasting fact about themselves or the home («меня зовут Саша», «у меня аллергия "
-    "на орехи», «кота зовут Батон»). Never write down what they asked you about, what you answered or a passing "
-    "remark: a question is answered, not recorded.")
+    "забудь…», «учти») or tells you a lasting fact about the home or the family («у сына аллергия на орехи», «кота "
+    "зовут Батон», «бабушку зовут Валя»). Never write down what they asked you about, what you answered or a passing "
+    "remark: a question is answered, not recorded. Never write down the name of whoever is speaking or how to call "
+    "them (category `name`): you cannot tell voices apart, and that name would become everyone's. Use it in this talk "
+    "only.")
+#: Категория ``memory_save`` «как зовут того, кто говорит». Голосов колонка не различает, память у неё одна на дом
+#: (``HOME``), и имя одного становится именем каждого. 28.12 в ней лежало «Просит обращаться к нему по имени Игорьян» —
+#: так колонка звала весь дом, Шифу тоже. На «не называй меня Игоряном» распознавание съело «не», и записалось
+#: «Егорьян».
+NAME_CATEGORY = "name"
+#: Так же имя записывают и без категории — модель и диктовка ядра («запомни: меня зовут Саша»): «Пользователя зовут
+#: Тамара», «Просит обращаться к нему по имени Игорьян», «Зовите меня Егорьяном». Имена родных и кота — не оно.
+_OWN_NAME = re.compile(r"\b(?:меня|пользовател[ья]|собеседни(?:ка|цы))\s+зовут\b|\bзовут\s+меня\b|\bмо[её]\s+имя\b|"
+                       r"\bимя\s+(?:пользователя|собеседника)\b|"
+                       r"\b(?:зови|зовите|называй|называйте|называть|звать)\s+(?:меня|себя|его|е[её])\b|"
+                       r"\bобраща(?:ться|йся|йтесь)\s+(?:ко\s+мне|к\s+нему|к\s+ней)\b", re.IGNORECASE)
+#: Причина отказа — та же, что у ``memory_save`` ядра, когда голос не узнан (``knowledge.NO_PERSON_REASON``): человек
+#: слышит фразу ядра «Не узнаю твой голос, поэтому не запомню.», а из окна модели такой отказ ядро убирает
+#: (``WINDOW_DROPPED_REJECTS``). Своя причина звучала бы «Не вышло.» (проверено на ядре v0.7.360).
+NAME_REASON = "no_person"
 #: Тулы памяти, которых модели не показывают. Поиск: все записи и так перед ней. С ним на «какой код домофона?» она
 #: сначала шла искать — лишний круг, полторы секунды, — а его описание стоило пятисот токенов в каждом вопросе.
 #: И роботское «забудь»: своё — :data:`FORGET_TOOL`.
@@ -103,6 +122,11 @@ class Memory:
         for fact in self.facts():
             if words_of(fact["fact"]) == words_of(said):
                 self._store.delete_fact(fact["id"])
+
+    def nameless(self, fact: str) -> tuple:
+        """Имя того, кто говорит, в общую память не пишем (:data:`NAME_CATEGORY`): отказ, как у ядра без голоса."""
+        self._log(f"🧠 имя в память дома не пишу: {quoted(fact)}")
+        return False, {"status": "rejected", "reason": NAME_REASON}
 
     def asked(self, text: str) -> str:
         """Просят стереть всё (``offer``) или отвечают, стирать ли (``wipe``, ``keep``); фраза о другом — пусто."""
@@ -195,11 +219,15 @@ def tool_row() -> tuple:
 
 
 def install_tool(stand, memory: Memory) -> None:
-    """Обработчик тула: отвечает человеку сама колонка (``say``), а не модель. Записывает по-прежнему ядро."""
+    """Обработчик тула: отвечает человеку сама колонка (``say``), а не модель. Записывает по-прежнему ядро, кроме имени
+    того, кто говорит."""
     write = stand.tools._t_memory_save  # noqa: SLF001
 
     def save(args: dict) -> tuple:
-        memory.outdate(str(args.get("fact") or ""))
+        fact = str(args.get("fact") or "")
+        if str(args.get("category") or "").strip().lower() == NAME_CATEGORY or _OWN_NAME.search(fact):
+            return memory.nameless(fact)
+        memory.outdate(fact)
         return write(args)
 
     def forget(args: dict) -> tuple:

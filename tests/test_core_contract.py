@@ -337,6 +337,14 @@ async def turns():
     out["changed"]["facts"] = [row["fact"] for row in stand.rbx_memory.facts()]
     out["forgotten"] = await turn("Игорёк, забудь про кошек", [
         ToolCall("c1", sh.station_memory.FORGET_TOOL, {"record": "На даче три кошки"})])
+    # Имя того, кто говорит, общей памяти не достаётся: голосов колонка не различает (28.12 «Игорьян», ответ 20:11).
+    out["own_name"] = await turn("Игорёк, называй меня Игорьяном", [ToolCall("c1", "command", {
+        "speech": "Хорошо, Игорьян.", "actions": [{"tool": "memory_save", "args": {
+            "fact": "Просит обращаться к нему по имени Игорьян", "category": "name"}}]})])
+    out["own_name"]["facts"] = [row["fact"] for row in stand.rbx_memory.facts()]
+    out["own_name_dictated"] = await turn("Игорёк, запомни: меня зовут Игорьян", [
+        ToolCall("c1", "command", {"speech": "Запомнил!"}), ToolCall("c2", "command", {"speech": "Запомнил!"})])
+    out["own_name_dictated"]["facts"] = [row["fact"] for row in stand.rbx_memory.facts()]
     out["new_talk"] = await turn("Игорёк, забудь всё", [])
     out["after_new_talk"] = await turn("Игорёк, какой код домофона?", [
         ToolCall("c1", "command", {"speech": "Тридцать восемь."})])
@@ -818,6 +826,16 @@ def test_what_it_was_told_to_forget_is_gone(contract):
     assert gone["executed"] == ["forget_record"] and "На даче три кошки" in gone["said"][0]
     after = _turn(contract, "after_new_talk")["asked"]
     assert "Код домофона — 38" in after and "три кошки" not in after and "две кошки" not in after
+
+
+def test_the_name_of_whoever_speaks_is_not_kept_for_the_whole_home(contract):
+    """28.12 колонка звала весь дом «Игорьяном»: голосов она не различает, а имя одного лежало в памяти дома. Теперь
+    его не пишут ни модель, ни диктовка ядра, а человек слышит фразу ядра о неузнанном голосе, без «Не вышло.»."""
+    refused = "Не узнаю твой голос, поэтому не запомню."
+    named, dictated = _turn(contract, "own_name"), _turn(contract, "own_name_dictated")
+    assert named["said"] == [refused, "Хорошо, Игорьян."] and dictated["said"] == [refused]
+    for turn in (named, dictated):
+        assert turn["executed"] == ["memory_save"] and not any("горьян" in fact for fact in turn["facts"])
 
 
 def test_everything_is_not_erased_by_the_model(contract):
