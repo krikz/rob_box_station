@@ -1,9 +1,11 @@
 """Письма между домом и бригадой: «Игорёк, передай Кульману, что пылесос застрял» — а ответ колонка скажет вслух.
 
 Бригада — сессии, которые пишут код робота и колонки. С хозяином они переписываются в Telegram, а дома проще сказать.
-Он и сам бывает не дома: «передай папе, что…» бригада пересылает ему, а его слова домашним — письмом от папы.
 Письма лежат на самой колонке, в ``mail.json``: бригада забирает их и кладёт свои по Tailscale (``/mail``,
-:class:`station_setup.SettingsServer`), наружу не уходит ничего.
+:class:`station_setup.SettingsServer`).
+
+Свои тоже бывают не дома: «передай папе, что я поел» — письмо ему в чат с колонкой (:mod:`station_telegram`), а его
+ответ она скажет вслух. Кого так зовут и есть ли у него чат, решают на её странице.
 
 Вслух чужое письмо звучит, только когда есть кому: днём, если с колонкой недавно говорили и она не занята. Иначе
 ждёт — и лежит карточкой на странице колонки. Письмо «до ответа» колонка повторяет и, прочитав, слушает: ответить
@@ -17,7 +19,7 @@ import re
 import threading
 import time
 from pathlib import Path
-from typing import Callable, NamedTuple, Optional
+from typing import Callable, Iterable, NamedTuple, Optional
 
 from station_name import distance
 from station_words import quoted, words_of
@@ -26,8 +28,10 @@ from station_words import quoted, words_of
 CREW = {"кульман": ("Кульман", "Кульману"), "гром": ("Гром", "Грому"), "лоцман": ("Лоцман", "Лоцману"),
         "камертон": ("Камертон", "Камертону"), "стапел": ("Стапель", "Стапелю"),
         "бригад": ("Бригада", "бригаде"), "клод": ("Бригада", "бригаде"), "вектор": ("Бригада", "бригаде"),
-        "разработчик": ("Бригада", "бригаде"),
-        "пап": ("Папа", "папе"), "папочк": ("Папа", "папе"), "отц": ("Папа", "папе"), "шиф": ("Папа", "папе")}
+        "разработчик": ("Бригада", "бригаде")}
+#: Родные — с маленькой буквы: «передал папе», но «передал Юле».
+_KIN = frozenset("папа мама бабушка дедушка сын дочка дочь жена муж брат сестра дядя тётя хозяин хозяйка".split())
+_CONSONANTS = "бвгджзклмнпрстфхцчшщ"
 #: Столько писем в каждую сторону помним и столько букв в письме самое большее.
 MOST, LETTERS_MOST = 100, 600
 #: Человек рядом, если говорил с колонкой не раньше стольких секунд назад. «Ответь ему» — о письме не старше часа.
@@ -83,10 +87,27 @@ class Order(NamedTuple):
     text: str = ""
 
 
-def _member(said: str) -> str:
-    """Имя из бригады по тому, как его расслышали: «громму», «лотсману». Не из неё — пусто. Правку прощаем только
-    длинному имени и не «Вектору»: рядом с ним живут лектор и ректор."""
-    word = re.sub(r"(\w)\1", r"\1", said.lower().split()[-1].replace("тс", "ц"))
+def whom_of(name: str) -> str:
+    """Кому: «Папа» — «папе», «Юля» — «Юле», «Андрей» — «Андрею»."""
+    ends = {"ия": "ии", "а": "е", "я": "е", "й": "ю", "ь": "ю"}
+    end = next((end for end in ends if name.endswith(end)), "")
+    whom = name[:len(name) - len(end)] + ends[end] if end else name + "у" * (name[-1].lower() in _CONSONANTS)
+    return whom.lower() if name.lower() in _KIN else whom
+
+
+def _plain(word: str) -> str:
+    return re.sub(r"(\w)\1", r"\1", word.lower().replace("ё", "е"))
+
+
+def _member(said: str, family: Iterable[str] = ()) -> str:
+    """Имя по тому, как его расслышали: из своих (``family``) или из бригады — «громму», «лотсману». Никто — пусто.
+    Правку прощаем только длинному имени и не «Вектору»: рядом с ним живут лектор и ректор."""
+    word = _plain(said.split()[-1])
+    for name in family:
+        start = re.sub("[аяеийоуыьюэ]$", "", _plain(name))
+        if any(word == start + ending for ending in (*_ENDINGS, "и", "й", "ей")):
+            return name
+    word = word.replace("тс", "ц")
     for slips in (0, 1):
         for start, (name, _whom) in CREW.items():
             if slips and (len(start) < 6 or name == "Бригада"):
@@ -96,13 +117,14 @@ def _member(said: str) -> str:
     return ""
 
 
-def asked(text: str, lately: str = "") -> Optional[Order]:
-    """Фраза без имени колонки → письмо, просьба прочитать или ``None``. ``lately`` — от кого было последнее письмо."""
+def asked(text: str, lately: str = "", family: Iterable[str] = ()) -> Optional[Order]:
+    """Фраза без имени колонки → письмо, просьба прочитать или ``None``. ``lately`` — от кого было последнее письмо,
+    ``family`` — как зовут своих, у кого есть чат с колонкой."""
     text = text.strip()
     send = _SEND.fullmatch(text)
     him = send["to"].lower() if send else ""
-    to = lately if him in ("ему", "ей", "им", "обратно") else him and _member(him)
-    if to == "Папа" and send["verb"].lower() == "скажи" and _FACE_TO_FACE.match(send["text"] or ""):
+    to = lately if him in ("ему", "ей", "им", "обратно") else him and _member(him, family)
+    if to in family and send["verb"].lower() == "скажи" and _FACE_TO_FACE.match(send["text"] or ""):
         to = ""
     if to:
         line = (send["text"] or "").strip()
@@ -111,14 +133,14 @@ def asked(text: str, lately: str = "") -> Optional[Order]:
     reply = _REPLY.fullmatch(text) if lately else None
     if reply:
         return Order("send", lately, reply["text"].strip())
-    return Order("read") if _reads(words_of(text)) else None
+    return Order("read") if _reads(words_of(text), family) else None
 
 
-def _reads(words: list) -> bool:
+def _reads(words: list, family: Iterable[str]) -> bool:
     """«Есть письма?», «что мне написали?», «Кульман ответил?», «что нового от Грома?»."""
     about = [word for word in words if word not in _BESIDE]
     letters, wrote, said = ([word for word in about if kind.fullmatch(word)] for kind in (_LETTER, _WROTE, _SAID))
-    names = [word for word in about if _member(word)]
+    names = [word for word in about if _member(word, family)]
     if len(letters) + len(wrote) + len(said) + len(names) < len(about):
         return False
     return bool(letters or wrote and "мне" in words or names and (wrote or said or {"от", "нового"} & {*words}))
@@ -130,6 +152,9 @@ class Mail:
     def __init__(self, base: Path, log: Callable[[str], None], *, clock=time.time) -> None:
         self._log, self._clock, self._lock = log, clock, threading.Lock()
         self._path, self._spoke, self._listens = base / "mail.json", 0.0, 0.0
+        #: Как зовут своих и читает ли этот человек чат с колонкой (:class:`station_telegram.Chat`).
+        self.family: tuple = ()
+        self.reached: Callable[[str], bool] = lambda name: True
         self._out: list = []  # из дома: {id, at, to, text}
         #: В дом: {id, at, from, text, told, urgent}, а «до ответа» — ещё {again, times, answered}: через сколько минут
         #: повторять, сколько раз сказали и когда ответили.
@@ -146,7 +171,7 @@ class Mail:
         """Обратились к колонке: значит, рядом кто-то есть. Письмо ли это — :func:`asked`."""
         self._spoke = self._clock()
         last = next((row for row in reversed(self._in) if row["told"] and self._clock() - row["told"] < REPLY_S), None)
-        return asked(text, last["from"] if last else "") or self._answered(text)
+        return asked(text, last["from"] if last else "", self.family) or self._answered(text)
 
     def _answered(self, text: str) -> Optional[Order]:
         """Ответ на письмо, которое его ждёт: «сейчас сделаю», «я не знаю, где пульт»."""
@@ -175,7 +200,7 @@ class Mail:
         if order.do == "read":
             return self._read()
         if not order.text:
-            whom = CREW_TO[order.to]
+            whom = _whom(order.to)
             return f"Что передать {whom}? Скажи одной фразой, например: «передай {whom}, что всё работает»."
         return self._write(order.to, order.text)
 
@@ -185,8 +210,11 @@ class Mail:
                 if row["from"] == to and row.get("again") and row["told"] and not row["answered"]:
                     row["answered"] = int(self._clock())
             self._add(self._out, {"to": to, "text": text[:LETTERS_MOST]})
-        self._log(f"✉ письмо {CREW_TO[to]}: {quoted(text)}")
-        return f"Передал {CREW_TO[to]}: {text}"
+        whom = _whom(to)
+        self._log(f"✉ письмо {whom if to in CREW_TO else quoted(whom)}: {quoted(text)}")
+        if not self.reached(to):
+            return f"Записал. {to} прочтёт это, когда откроет чат со мной."
+        return f"Передал {whom}: {text}"
 
     def _read(self) -> str:
         """Непрочитанное, а нет его — последнее ещё раз."""
@@ -218,7 +246,7 @@ class Mail:
     def shown(self) -> list:
         """Непрочитанные и те, на которые ещё отвечают: от кого, кому ответ, что в письме и новое ли."""
         with self._lock:
-            return [{"id": row["id"], "from": row["from"], "whom": CREW_TO[row["from"]], "text": row["text"],
+            return [{"id": row["id"], "from": row["from"], "whom": _whom(row["from"]), "text": row["text"],
                      "new": not row["told"]}
                     for row in self._in if not row["told"] or self._clock() - row["told"] < REPLY_S]
 
@@ -239,21 +267,35 @@ class Mail:
     def arrive(self, sender: str, text: str, urgent: bool = False, again: int = 0) -> dict:
         """Письмо в дом. Пустое или длинное — ``ValueError``: вслух длинное не слушают. ``again`` — повторять раз в
         столько минут, пока не ответят; такое всегда срочное."""
-        name, text = _member(sender), " ".join(text.split())
+        name, text = _member(sender, self.family), " ".join(text.split())
         if not name or not text or len(text) > LETTERS_MOST:
-            raise ValueError(f"нужны from — кто из бригады — и text, до {LETTERS_MOST} букв")
+            raise ValueError(f"нужны from — кто из бригады или своих — и text, до {LETTERS_MOST} букв")
         if not 0 <= again <= AGAIN_MOST_MIN:
             raise ValueError(f"again — раз в сколько минут повторять, до {AGAIN_MOST_MIN}")
         waits = {"again": again, "times": 0, "answered": 0} if again else {}
         with self._lock:
             row = self._add(self._in, {"from": name, "text": text, "told": 0, "urgent": bool(urgent or again), **waits})
-        self._log(f"✉ письмо от {name}: {len(text)} букв")
+        self._log(f"✉ письмо от {name if name in CREW_TO else quoted(name)}: {len(text)} букв")
         return row
 
     def box(self, after: int = 0) -> dict:
-        """Письма из дома новее ``after`` и что стало с нашими: ``told`` — когда прозвучало, 0 — ещё ждёт."""
+        """Письма бригаде новее ``after`` и что стало с её собственными: ``told`` — когда прозвучало, 0 — ещё ждёт.
+        Чужих писем — своим и от своих — бригада не видит."""
         with self._lock:
-            return {"letters": [row for row in self._out if row["id"] > after], "sent": self._in[-10:]}
+            return {"letters": [row for row in self._out if row["id"] > after and row["to"] in CREW_TO],
+                    "sent": [row for row in self._in if row["from"] in CREW_TO][-10:]}
+
+    # ---------------------------------------------------------------- своим
+
+    def letters_to(self, name: str, after: int) -> list:
+        """Письма ему новее ``after``."""
+        with self._lock:
+            return [row for row in self._out if row["id"] > after and row["to"] == name]
+
+    def told(self, number: int) -> bool:
+        """Прозвучало ли письмо."""
+        with self._lock:
+            return any(row["told"] for row in self._in if row["id"] == number)
 
     # ---------------------------------------------------------------- книга
 
@@ -283,17 +325,22 @@ class Mail:
 CREW_TO = dict(CREW.values())
 
 
+def _whom(name: str) -> str:
+    return CREW_TO.get(name) or whom_of(name)
+
+
 def _aloud(rows: list) -> str:
     """Письма вслух: «Кульман передаёт: …», а в конце — что можно ответить."""
     said = [f"{row['from']} передаёт{' ещё раз' * (row.get('times', 0) > 1)}: {row['text']}"
             f"{'' if row['text'][-1] in '.!?…' else '.'}" for row in rows]
-    asks = next((CREW_TO[row["from"]] for row in reversed(rows) if row.get("again") and not row["answered"]), "")
+    asks = next((_whom(row["from"]) for row in reversed(rows) if row.get("again") and not row["answered"]), "")
     return " ".join(said + [f"Что ответить {asks}? Говори сразу, звать меня не нужно."] * bool(asks))
 
 
 #: Что о письмах знает модель: слова — для человека, делает код.
 MAIL_FACTS = (
-    "- Letters to your developers («бригада»: Кульман, Гром, Лоцман, Камертон, Стапель) and to the owner of this home "
-    "when he is away («папа»): your code (not you) takes them when the person says «Игорёк, передай Кульману, что …», "
-    "«передай папе, что …» or «ответь ему, что …», and reads theirs on «есть письма?». Never say yourself that you "
-    "passed something on.\n")
+    "- Letters to your developers («бригада»: Кульман, Гром, Лоцман, Камертон, Стапель) and to people of this home who "
+    "have a Telegram chat with you: your code (not you) takes them when the person says «Игорёк, передай Кульману, что "
+    "…», «передай маме, что …» or «ответь ему, что …», and reads theirs on «есть письма?». Never say yourself that you "
+    "passed something on. Asked to pass something to anybody else, say that on your page «Телеграм» the owner can add "
+    "them.\n")

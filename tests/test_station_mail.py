@@ -10,7 +10,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_setup as ss  # noqa: E402
-from station_mail import LETTERS_MOST, MOST, NEAR_S, REPLY_S, TIMES, Mail, Order, asked  # noqa: E402
+from station_mail import LETTERS_MOST, MOST, NEAR_S, REPLY_S, TIMES, Mail, Order, asked, whom_of  # noqa: E402
+
+#: Кто живёт дома: их вписывают на странице «Телеграм».
+FAMILY = ("Папа", "Юля", "Андрей", "Ия")
 
 
 @pytest.mark.parametrize("phrase, to, text", [
@@ -25,11 +28,6 @@ from station_mail import LETTERS_MOST, MOST, NEAR_S, REPLY_S, TIMES, Mail, Order
     # до v0.14.1 это была жалоба в открытый GitHub, а сказанному дома там не место
     ("передай разработчикам, что ты глухой", "Бригада", "ты глухой"),
     ("передай разработчику чтобы он включил интернет", "Бригада", "чтобы он включил интернет"),
-    # хозяин не дома: бригада перешлёт
-    ("передай папе то что он молодец", "Папа", "он молодец"), ("скажи папе, что ужин готов", "Папа", "ужин готов"),
-    ("скажи папе чтобы он купил хлеба", "Папа", "чтобы он купил хлеба"), ("скажи папе: я дома", "Папа", "я дома"),
-    ("напиши отцу, что я дома", "Папа", "я дома"), ("передай Шифу: приставка ожила", "Папа", "приставка ожила"),
-    ("спроси у папы, когда он приедет", "Папа", "Спрашивает: когда он приедет"),
     ("сообщи ребятам из бригады, что я уехал", "Бригада", "я уехал"),
     # имя расслышано не в точности
     ("передай громму, что сказка понравилась", "Гром", "сказка понравилась"),
@@ -40,6 +38,24 @@ from station_mail import LETTERS_MOST, MOST, NEAR_S, REPLY_S, TIMES, Mail, Order
     ("спросил Кульмана, когда будет готово.", "Кульман", "Спрашивает: когда будет готово.")])
 def test_a_letter_is_told_by_its_words(phrase, to, text):
     assert asked(phrase) == Order("send", to, text)
+
+
+@pytest.mark.parametrize("phrase, to, text", [
+    ("передай папе то что он молодец", "Папа", "он молодец"), ("скажи папе, что ужин готов", "Папа", "ужин готов"),
+    ("скажи папе чтобы он купил хлеба", "Папа", "чтобы он купил хлеба"), ("скажи папе: я дома", "Папа", "я дома"),
+    ("спроси у папы, когда он приедет", "Папа", "Спрашивает: когда он приедет"),
+    ("передай Юле, что я дома", "Юля", "я дома"), ("спроси у Юли, где ключи", "Юля", "Спрашивает: где ключи"),
+    ("напиши Андрею: купи хлеба", "Андрей", "купи хлеба")])
+def test_a_letter_goes_to_those_who_live_here(phrase, to, text):
+    """Кого вписали на странице, тому и письмо; не вписали — это не письмо."""
+    assert asked(phrase, family=FAMILY) == Order("send", to, text) and asked(phrase) is None
+
+
+@pytest.mark.parametrize("name, whom", [
+    ("Папа", "папе"), ("Мама", "маме"), ("Юля", "Юле"), ("Мария", "Марии"), ("Андрей", "Андрею"), ("Кирилл", "Кириллу"),
+    ("Игорь", "Игорю"), ("Марко", "Марко"), ("Дядя", "дяде"), ("Sam", "Sam")])
+def test_whom_a_letter_is_for(name, whom):
+    assert whom_of(name) == whom
 
 
 @pytest.mark.parametrize("phrase, text", [
@@ -59,7 +75,7 @@ def test_letters_are_read_when_asked_for(phrase):
 
 @pytest.mark.parametrize("phrase", [
     "скажи ребятам, что ужин готов", "скажи папе спокойной ночи", "скажи папе привет", "что подарить папе",
-    "передай привет",
+    "передай привет", "передай бабушке, что я поел",
     "скажи громче", "ответь на вопрос", "что писал Пушкин", "сколько весит письмо", "скажи, кто такой Громыко",
     "скажи гному, что пора спать", "передай лектору конспект", "скажи громко привет", "что нового", "какие новости",
     "расскажи сказку, где есть письмо", "напиши письмо Деду Морозу", "удали письма", "что ты мне сказал", "был гром?",
@@ -67,7 +83,7 @@ def test_letters_are_read_when_asked_for(phrase):
     "расскажи про гром", ""])
 def test_the_rest_is_not_a_letter(phrase):
     """«Ребятам» — это домашним. И папа, если с ним прощаются на ночь, рядом: сказать надо вслух."""
-    assert asked(phrase, "Гром") is None
+    assert asked(phrase, "Гром", FAMILY) is None
 
 
 # ------------------------------------------------------------------ ящик
@@ -144,12 +160,30 @@ def test_an_urgent_one_does_not_wait_but_the_night_is_the_night(home):
     assert home.due(playing=True) == "Стапель передаёт: Выключаю робота."
 
 
-def test_papa_writes_home_and_is_answered(home):
-    """Слова хозяина, пока он не дома, — письмом от него: «Суп на балконе» — «ответь ему, что съел»."""
+def test_one_of_them_writes_home_and_is_answered(home):
+    """Кто не дома, пишет в чат с колонкой: «Суп на балконе» — «ответь ему, что съел»."""
+    home.mail.family = FAMILY
     home.mail.arrive("папа", "Суп на балконе, разогрей", urgent=True)
     assert home.due() == "Папа передаёт: Суп на балконе, разогрей."
     assert home.say("ответь ему, что уже съел") == "Передал папе: уже съел"
-    assert home.mail.box()["letters"][0]["to"] == "Папа"
+    assert [row["text"] for row in home.mail.letters_to("Папа", 0)] == ["уже съел"]
+    assert home.mail.letters_to("Папа", 2) == home.mail.letters_to("Юля", 0) == []
+
+
+def test_the_crew_does_not_see_what_they_write_each_other(home):
+    home.mail.family = FAMILY
+    home.mail.arrive("папа", "Скоро буду")
+    home.say("передай папе, что скучаю")
+    home.say("передай Кульману спасибо")
+    assert [row["text"] for row in home.mail.box()["letters"]] == ["спасибо"] and home.mail.box()["sent"] == []
+    assert home.lines[:2] == ["✉ письмо от «Папа»: 10 букв", "✉ письмо «папе»: «скучаю»"]  # имена — тоже в кавычках
+
+
+def test_a_letter_to_the_one_without_a_chat_waits(home):
+    home.mail.family, home.mail.reached = FAMILY, lambda name: name == "Папа"
+    assert home.say("передай папе спасибо") == "Передал папе: спасибо"
+    assert home.say("передай Юле спасибо") == "Записал. Юля прочтёт это, когда откроет чат со мной."
+    assert home.say("передай Юле") == "Что передать Юле? Скажи одной фразой, например: «передай Юле, что всё работает»."
 
 
 ASKS = "Кульман передаёт: Проверь приставку. Что ответить Кульману? Говори сразу, звать меня не нужно."

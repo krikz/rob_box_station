@@ -1,0 +1,352 @@
+"""Чат с колонкой в Telegram: кого бот слушает, что звучит дома, что приходит из дома и что остаётся на диске."""
+
+import asyncio
+import json
+import os
+import sys
+import time
+import types
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import station_setup as ss  # noqa: E402
+import station_telegram as st  # noqa: E402
+from station_mail import LETTERS_MOST, Mail  # noqa: E402
+from station_telegram import HOME, STRANGER, Chat, TelegramError, spoken  # noqa: E402
+from station_telegram_page import TelegramPage  # noqa: E402
+
+TOKEN = "12345:AAsecret"
+#: Полдень и полночь по часам машины, на которой идут тесты.
+NOON, NIGHT = (time.mktime((2026, 12, 28, hour, 0, 0, 0, 0, -1)) for hour in (12, 23))
+
+
+class _Telegram:
+    """Telegram на столе: ``news`` — что ему написали, ``sent`` — что ответил бот, ``down`` — чем он сейчас отвечает."""
+
+    def __init__(self) -> None:
+        self.news, self.sent, self.reactions, self.down, self.via = [], [], [], None, None
+        self.number = 0
+
+    def __call__(self, token: str, via: str = ""):
+        self.via = via
+
+        def call(method: str, **fields) -> object:
+            if self.down:
+                raise self.down
+            if token != TOKEN:
+                raise TelegramError(401 if token else 404, "Unauthorized")
+            return getattr(self, method)(**fields)
+
+        return call
+
+    def getMe(self) -> dict:  # noqa: N802
+        return {"username": "home_speaker_bot"}
+
+    def getUpdates(self, offset: int, timeout: int, allowed_updates: list) -> list:  # noqa: N802
+        return [update for update in self.news if update["update_id"] >= offset]
+
+    def sendMessage(self, chat_id: int, text: str, **_kwargs) -> dict:  # noqa: N802
+        self.sent.append((chat_id, text))
+        return {}
+
+    def setMessageReaction(self, chat_id: int, message_id: int, reaction: list) -> bool:  # noqa: N802
+        self.reactions.append((chat_id, message_id, reaction[0]["emoji"]))
+        return True
+
+
+class _Home:
+    def __init__(self, base: Path) -> None:
+        self.base, self.lines, self.now, self.telegram, self.asked = base, [], NOON, _Telegram(), []
+        self.start_again()
+
+    def start_again(self) -> None:
+        """Колонку перезапустили."""
+        self.mail = Mail(self.base, self.lines.append, clock=lambda: self.now)
+        self.chat = Chat(self.base, self.lines.append, self.mail, dial=self.telegram, clock=lambda: self.now)
+        self.chat.ask = lambda words: self.asked.append(words) or f"ответ на «{words}»"
+
+    def writes(self, chat: int, words: str, reply: str = "", kind: str = "private") -> list:
+        """Человек пишет боту; ответ — что бот ему сказал."""
+        self.telegram.number += 1
+        answered = {"reply_to_message": {"text": reply}} if reply else {}
+        self.telegram.news.append({"update_id": self.telegram.number, "message": {
+            "message_id": 100 + self.telegram.number, "chat": {"id": chat, "type": kind}, "text": words, **answered}})
+        before = len(self.telegram.sent)
+        assert self.chat.hear()
+        return [words for to, words in self.telegram.sent[before:] if to == chat]
+
+    def invite(self, name: str, chat: int) -> str:
+        assert self.chat.add(name) == ""
+        link = next(one["link"] for one in self.chat.people if one["name"] == name)
+        assert self.writes(chat, "/start " + link.partition("start=")[2])
+        return link
+
+    def says(self, words: str) -> str:
+        """Дома сказали вслух."""
+        order = self.mail.asked(words)
+        return self.mail.do(order) if order else ""
+
+    def carried(self) -> list:
+        before = len(self.telegram.sent)
+        self.chat.carry()
+        return self.telegram.sent[before:]
+
+    def aloud(self) -> str:
+        return self.mail.due(time.localtime(self.now).tm_hour, busy=False, playing=False)
+
+
+@pytest.fixture
+def home(tmp_path):
+    made = _Home(tmp_path)
+    assert made.chat.join(TOKEN) == ""
+    return made
+
+
+# ------------------------------------------------------------------ бот и приглашения
+
+
+def test_a_bot_is_joined_by_its_token(tmp_path):
+    home = _Home(tmp_path)
+    assert home.chat.bot == "" and home.chat.join("12345:wrong") == "Такого бота нет: проверь токен."
+    home.telegram.down = TelegramError(0, "ConnectTimeout")
+    assert home.chat.join(TOKEN, " https://10.1.1.9:8443/ ").startswith("Telegram не отвечает.")
+    assert home.chat.bot == "" and home.chat.via == home.telegram.via == "10.1.1.9:8443"
+    home.telegram.down = None
+    assert home.chat.join(TOKEN, home.chat.via) == "" and home.chat.bot == "home_speaker_bot"
+    assert os.name == "nt" or (tmp_path / "telegram.json").stat().st_mode & 0o777 == 0o600
+    home.start_again()
+    assert home.chat.bot == "home_speaker_bot" and home.telegram.via == "10.1.1.9:8443" and home.chat.hear()
+    assert not any(word in " ".join(home.lines) for word in ("secret", "wrong", "home_speaker_bot"))
+
+
+def test_only_the_invited_are_listened_to(home):
+    assert home.writes(7, "погаси лампу") == home.writes(7, "/start") == home.writes(7, "/start чужой") == [STRANGER]
+    link = home.invite("Мама", 5)
+    assert link.startswith("https://t.me/home_speaker_bot?start=")
+    assert home.writes(7, "/start " + link.partition("start=")[2]) == [STRANGER]  # ссылка — на один раз
+    assert home.writes(5, "погаси лампу") == ["ответ на «погаси лампу»"] and home.asked == ["погаси лампу"]
+    assert home.chat.people[0]["open"] and home.chat.people[0]["link"] != link
+    home.chat.drop("Мама")
+    assert home.writes(5, "погаси лампу") == [STRANGER] and home.chat.people == []
+
+
+def test_a_group_is_not_answered(home):
+    home.invite("Мама", 5)
+    assert home.writes(5, "погаси лампу", kind="group") == [] and home.asked == []
+
+
+def test_hello_says_how_to_talk(home):
+    home.invite("Юля", 5)
+    hello = home.telegram.sent[-1][1]
+    assert "Игорёк, передай Юле" in hello and home.writes(5, "/start") == home.writes(5, "/help") == [hello]
+
+
+@pytest.mark.parametrize("name", ["", "  ", "Папа Коля", "Гром", "<b>"])
+def test_a_name_is_one_word_and_not_of_the_crew(home, name):
+    assert home.chat.add(name).startswith("Впиши одно слово") and home.chat.people == []
+
+
+def test_everybody_has_a_name_of_his_own(home):
+    assert home.chat.add(" мама ") == "" and home.chat.add("Мама") == "Мама здесь уже есть."
+    names = [f"Гость{number}" for number in range(st.PEOPLE_MOST)]
+    assert [bool(home.chat.add(name)) for name in names] == [False] * (st.PEOPLE_MOST - 1) + [True]
+
+
+def test_a_bot_is_forgotten_but_not_the_people(home):
+    home.invite("Мама", 5)
+    home.chat.leave()
+    home.start_again()
+    assert home.chat.bot == "" and [one["open"] for one in home.chat.people] == [False]
+    assert home.chat.hear() and home.carried() == []
+
+
+# ------------------------------------------------------------------ из дома и домой
+
+
+def test_words_from_home_come_to_the_chat_and_the_answer_is_said_aloud(home):
+    home.invite("Мама", 5)
+    assert home.says("передай маме, что я поел") == "Передал маме: я поел"
+    assert home.carried() == [(5, HOME + "я поел")] and home.carried() == []
+    assert home.writes(5, "молодец, скоро буду", reply=HOME + "я поел") == [] and home.asked == []
+    assert home.carried() == [] and home.telegram.reactions == []
+    assert home.aloud() == "Мама передаёт: молодец, скоро буду."
+    assert home.carried() == [] and home.telegram.reactions == [(5, 102, "👌")]
+    home.carried()
+    assert len(home.telegram.reactions) == 1
+
+
+def test_what_was_said_before_the_chat_waits_for_it(home):
+    """28.12 дома восемь раз просили передать папе, а чата у него ещё не было."""
+    home.chat.add("Папа")
+    assert home.says("передай папе, что я дома") == "Записал. Папа прочтёт это, когда откроет чат со мной."
+    home.now += 3600
+    assert home.carried() == []
+    link = home.chat.people[0]["link"]
+    home.writes(9, "/start " + link.partition("start=")[2])
+    assert home.says("передай папе, что скучаю") == "Передал папе: скучаю"
+    assert home.carried() == [(9, HOME + "28.12 12:00 — я дома"), (9, HOME + "скучаю")]
+    home.start_again()
+    assert home.carried() == []
+
+
+def test_a_closed_chat_loses_nothing(home):
+    home.invite("Мама", 5)
+    home.says("передай маме, что я поел")
+    home.telegram.down = TelegramError(403, "Forbidden: bot was blocked by the user")
+    home.chat.carry()
+    assert not home.chat.people[0]["open"]
+    home.telegram.down = None
+    home.writes(5, "/start " + home.chat.people[0]["link"].partition("start=")[2])
+    assert home.carried() == [(5, HOME + "я поел")]
+
+
+def test_telegram_is_away_and_comes_back(home):
+    home.invite("Мама", 5)
+    home.says("передай маме, что я поел")
+    home.telegram.down = TelegramError(0, "ConnectTimeout")
+    assert not home.chat.hear() and not home.chat.hear() and home.chat.trouble == "ConnectTimeout"
+    assert sum("ConnectTimeout" in line for line in home.lines) == 1  # раз на беду
+    with pytest.raises(TelegramError):
+        home.chat.carry()
+    home.telegram.down = None
+    assert home.chat.hear() and home.chat.trouble == "" and home.carried() == [(5, HOME + "я поел")]
+
+
+@pytest.mark.parametrize("words, aloud", [
+    ("передай маме, что буду в семь", "маме — буду в семь"), ("Скажи всем: еду домой", "еду домой"),
+    ("передай Кириллу что суп на балконе", "Кириллу — суп на балконе"), ("скажи дома, что задержусь", "задержусь"),
+    ("скажи Кириллу, чтобы поел", "Кириллу — чтобы поел"), ("передай привет маме", "привет маме"),
+    ("ну передай, пожалуйста, всем спасибо", "спасибо"), ("скажи пожалуйста маме, что люблю", "маме — люблю"),
+    ("передай пожалуйста спасибо", ""), ("скажи громче", ""), ("скажи мне, что играет", ""), ("скажи ещё раз", ""),
+    ("скажи пожалуйста, что играет", ""), ("что играет?", ""), ("погаси лампу", ""),
+    ("передай Кульману, что лампа погасла", ""), ("есть письма?", "")])
+def test_what_is_for_the_home_and_what_for_the_speaker(words, aloud):
+    assert spoken(words) == aloud
+
+
+def test_at_night_it_waits_for_the_morning(home):
+    home.invite("Папа", 9)
+    home.now = NIGHT
+    assert home.writes(9, "скажи всем: я приехал") == ["Скажу в 8 утра: сейчас дома, может быть, спят."]
+    assert home.aloud() == ""
+    home.now += 10 * 3600
+    assert home.aloud() == "Папа передаёт: я приехал."
+
+
+def test_what_cannot_be_said_is_answered(home):
+    home.invite("Папа", 9)
+    assert home.writes(9, "") == ["Я понимаю только слова."]  # картинка или голосовое
+    assert home.writes(9, "скажи всем: " + "а" * (LETTERS_MOST + 1)) == [
+        f"Вслух длинное не слушают: уложись в {LETTERS_MOST} букв."]
+    home.chat.ask = lambda words: ""
+    assert home.writes(9, "погаси лампу") == ["Готово."]
+    home.chat.ask = lambda words: 1 / 0
+    assert home.writes(9, "погаси лампу") == ["Думаю слишком долго. Спроси ещё раз."]
+
+
+def test_names_and_words_do_not_leave_with_the_journal(home):
+    """Журнал уходит с жалобой в открытый GitHub, а из него вырезают то, что в кавычках."""
+    home.invite("Мама", 5)
+    home.writes(5, "погаси лампу")
+    home.writes(5, "скажи всем: еду")
+    home.says("передай маме, что я поел")
+    home.carried()
+    masked = ss.mask_speech("\n".join(home.lines)).lower()
+    assert not any(word in masked for word in ("мама", "маме", "лампу", "еду", "поел"))
+
+
+def test_it_listens_and_carries_by_itself(home):
+    """Сам, в своих потоках: ответить на письмо и принести то, что сказали дома."""
+    home.invite("Мама", 5)
+    home.chat._pause = lambda seconds: time.sleep(0.01)
+    quick = home.telegram.getUpdates
+    home.telegram.getUpdates = lambda **fields: time.sleep(0.01) or quick(**fields)
+    home.chat.start(lambda words: f"слышу: {words}")
+    home.says("передай маме, что я поел")
+    home.telegram.news.append({"update_id": 50, "message": {
+        "message_id": 1, "chat": {"id": 5, "type": "private"}, "text": "что играет?"}})
+    until = time.monotonic() + 10
+    while time.monotonic() < until and len(home.telegram.sent) < 3:
+        time.sleep(0.01)
+    home.chat.leave()
+    assert sorted(home.telegram.sent[1:]) == [(5, "слышу: что играет?"), (5, HOME + "я поел")]
+
+
+# ------------------------------------------------------------------ соединение
+
+
+@pytest.mark.parametrize("via, where", [("", "api.telegram.org"), ("10.1.1.9:8443", "10.1.1.9:8443")])
+def test_the_way_through_is_only_a_way(monkeypatch, via, where):
+    """Проход меняет, куда соединяться, но не с кем: сертификат спрашивают у ``api.telegram.org``."""
+    asked, answers = [], [{"ok": True, "result": {"username": "x"}}, {"ok": False, "error_code": 401,
+                                                                      "description": "Unauthorized"}]
+    client = types.SimpleNamespace(post=lambda url, **how: asked.append((url, how)) or types.SimpleNamespace(
+        json=lambda: answers.pop(0)))
+    monkeypatch.setitem(sys.modules, "httpx", types.SimpleNamespace(
+        HTTPError=OSError, InvalidURL=KeyError, Timeout=lambda whole, connect: (whole, connect)))
+    monkeypatch.setattr(st.station_net, "steady", lambda kind, timeout: client if timeout == (65.0, 8.0) else None)
+    call = st.line(TOKEN, via)
+    assert call("getMe") == {"username": "x"}
+    url, how = asked[0]
+    assert url == f"https://{where}/bot{TOKEN}/getMe" and how["headers"] == {"Host": "api.telegram.org"}
+    assert how["extensions"] == {"sni_hostname": "api.telegram.org"}
+    with pytest.raises(TelegramError) as refused:
+        call("getMe")
+    assert refused.value.code == 401
+    client.post = lambda url, **how: (_ for _ in ()).throw(OSError(url))
+    with pytest.raises(TelegramError) as lost:
+        call("getMe")
+    assert lost.value.code == 0 and TOKEN not in str(lost.value)
+
+
+# ------------------------------------------------------------------ страница
+
+
+@pytest.fixture
+def site(tmp_path):
+    home = _Home(tmp_path)
+    made = ss.SettingsServer(tmp_path / "s.json", tmp_path / ".env", ss.Auth(), lambda *a: None, home.lines.append,
+                             telegram=TelegramPage(home.chat))
+    made.home = home
+    return made
+
+
+def _page(site, body: bytes = b"", peer: str = "192.168.1.20") -> str:
+    status, page = asyncio.run(site._handle("POST" if body else "GET", "/telegram", body, {"peer": peer}))
+    assert status == "200 OK"
+    return page
+
+
+def test_the_page_leads_from_a_token_to_a_chat(site):
+    assert "@BotFather" in _page(site) and ["/telegram", "Телеграм"] in site._links()
+    join = f"do=join&token={TOKEN}&via=10.1.1.9:8443".encode()
+    assert "Нажми любую кнопку на колонке" in _page(site, join) and site.home.chat.bot == ""
+    site.auth.grant()
+    page = _page(site, join)
+    assert "@home_speaker_bot" in page and TOKEN not in page and "@BotFather" not in page
+    page = _page(site, "do=add&name=Мама".encode())
+    assert "<b>Мама</b>" in page and site.home.chat.people[0]["link"] in page
+    site.home.writes(5, "/start " + site.home.chat.people[0]["link"].partition("start=")[2])
+    assert "чат открыт" in _page(site) and "?start=" not in _page(site)
+    site.home.chat.trouble = "<ConnectTimeout>"
+    assert "Telegram сейчас не отвечает (&lt;ConnectTimeout&gt;)" in _page(site)
+    assert "<b>Мама</b>" not in _page(site, "do=drop&name=Мама".encode())
+    assert "@BotFather" in _page(site, b"do=leave") and 'value="10.1.1.9:8443"' in _page(site)
+
+
+def test_those_who_came_by_tailscale_need_no_button(site):
+    """Хозяин в сотне километров от колонки: до её кнопок не дотянуться, а в Tailscale — только свои."""
+    assert "Такого бота нет" in _page(site, b"do=join&token=wrong", peer="100.101.102.103")
+    assert "Нажми любую кнопку" in _page(site, b"do=join&token=wrong", peer="10.0.0.7")
+
+
+def test_no_chat_no_page(tmp_path):
+    bare = ss.SettingsServer(tmp_path / "s.json", tmp_path / ".env", ss.Auth(), lambda *a: None, print)
+    assert asyncio.run(bare._handle("GET", "/telegram", b""))[0].startswith("404")
+
+
+def test_a_broken_book_is_an_empty_one(tmp_path):
+    (tmp_path / "telegram.json").write_text(json.dumps(["чужое"]), encoding="utf-8")
+    assert _Home(tmp_path).chat.people == []

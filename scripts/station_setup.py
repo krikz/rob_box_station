@@ -817,12 +817,12 @@ class SettingsServer:
                  on_wifi: Optional[Callable[[str], None]] = None,
                  base: Optional[Path] = None, log_path: Optional[Path] = None,
                  token: Optional[Callable[[], str]] = None, page=None, memory=None, vacuum=None, tv=None, mail=None,
-                 voices: Optional[Dict[str, str]] = None) -> None:
+                 telegram=None, voices: Optional[Dict[str, str]] = None) -> None:
         self.settings_path, self.env_path, self.auth = settings_path, env_path, auth
         self.page, self.memory, self.mail = page, memory, mail
         #: Страницы, на которых подключают устройства: адрес → заголовок и сама страница.
         self.devices = {path: (title, sheet) for path, title, sheet in (
-            ("/vacuum", "Пылесос", vacuum), ("/tv", "Телевизор", tv)) if sheet}
+            ("/vacuum", "Пылесос", vacuum), ("/tv", "Телевизор", tv), ("/telegram", "Телеграм", telegram)) if sheet}
         self.voices = {**VOICES, **(voices or {})}
         self.on_saved, self.log = on_saved, log
         self.prompts, self.on_prompt, self.on_wifi = prompts, on_prompt, on_wifi
@@ -934,7 +934,8 @@ class SettingsServer:
         if self.mail and path == "/mail":
             return self._mail(method, target, body, (headers or {}).get("peer", ""))
         if target in self.devices:
-            return "200 OK", await self._device(target, form_of(body) if method == "POST" else {})
+            return "200 OK", await self._device(target, form_of(body) if method == "POST" else {},
+                                                trusted((headers or {}).get("peer", "")))
         if method != "POST" or target not in ("/save", "/prompt", "/wifi"):
             return "404 Not Found", "not found"
         form = form_of(body)
@@ -967,10 +968,11 @@ class SettingsServer:
             return "400 Bad Request", f"письмо не разобрать: {exc}"
         return "200 OK", json.dumps(said, ensure_ascii=False), JSON
 
-    async def _device(self, path: str, form: Dict[str, str]) -> str:
-        """Ждут сети — в потоке: цикл событий держит кольцо, очередь речи и кнопки."""
+    async def _device(self, path: str, form: Dict[str, str], ours: bool) -> str:
+        """Ждут сети — в потоке: цикл событий держит кольцо, очередь речи и кнопки. ``ours`` — пришли по Tailscale: там
+        только свои, и кнопку на колонке, до которой, может, сотня километров, нажимать не нужно."""
         title, sheet = self.devices[path]
-        await asyncio.to_thread(sheet.press, form, self.auth.ok())
+        await asyncio.to_thread(sheet.press, form, ours or self.auth.ok())
         return render_sheet(title, sheet.body(), path if sheet.waits() else "")
 
     def _bug_pause(self) -> str:
