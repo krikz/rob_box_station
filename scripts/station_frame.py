@@ -1,0 +1,280 @@
+"""Второй экран колонки: только явно адресованные Игортрету слова, готовый рисунок или возврат лица.
+
+Контракт: GOODWORKRINKZ/igortret, README (96e8372). Колонка посылает RGB, а не программу для исполнения на плате.
+POST означает «команда принята»; только последующий GET может подтвердить, что именно её кадр передан на панели.
+"""
+from __future__ import annotations
+
+import base64
+import ipaddress
+import json
+import random
+import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as Late
+from pathlib import Path
+from typing import NamedTuple, Optional
+
+import station_lux as lux
+from station_lamp import JSON, Lamp, LampError, address_by_name, lan_transport
+from station_lamp_ask import Order, asked as lamp_order
+from station_words import words_of
+
+FRAME_TOOL, NAME = "frame", "igortret.local"
+SIDE, TEXT_MAX, BODY_MAX = 32, 120, 6144
+SHOW_S = 600
+# Через переход между картинками; только чтение, POST никогда не повторяется.
+POLL_S = (0.2, 0.3, 0.5, 0.8, 1.2)
+_DEEDS = ("text", "draw", "face")
+_TEXT_SIGNS = "«°·»–—‘’“”„…№←↑→↓☺♥"
+_LOST = ("Рамка не отозвалась в моей сети Wi-Fi.", "Не нашёл Игортрет в домашней сети.")
+_UNSEEN = ("Не могу подтвердить, что рамка это показала.", "Подтверждения с экрана не получил.")
+_NO_HERO = ("Такой фигурки для рамки у меня пока нет.", "Этого героя в наборе рамки пока нет.")
+_DONE = {"draw": ("На рамке — {}.", "На рамке рисунок: {}."),
+         "text": ("Надпись на рамке.", "Вывел надпись на рамку."),
+         "face": ("Лицо снова в рамке.", "Вернул лицо на рамку.")}
+#: Столько ждёт тул модели: он держит всю колонку. Дольше — итог колонка скажет сама, когда рамка ответит.
+PATIENCE_S = 2.0
+
+
+# Меняем только явно названное место назначения, не само слово внутри надписи или предмет рисунка.
+_PLACE = re.compile(r"\b(?:в|на)\s+(?:(?:наш[уе]й?|эт[уо]й?)\s+)?"
+                    r"(?:рам(?:к|очк)[еу]|игортрет(?:е)?|экран(?:е)?\s+(?:рамки|игортрета))\b", re.I)
+_QUOTED = re.compile(r'''«[^»]*(?:»|$)|“[^”]*(?:”|$)|"[^"]*(?:"|$)''')
+_ELSEWHERE = re.compile(r"\b(?:на|в)\s+(?:ламп|телевизор|телефон|монитор|ноутбук)\w*\b", re.I)
+#: Слова в кавычках — дословно: «напиши на рамке „разбуди меня в семь“». Без кавычек «меня» — уже о разговоре.
+_WRITES = re.compile(r"\b(?:на)?пиш\w*|\bнапечат\w*|\bвывед\w*|\bвывод\w*", re.I)
+_EXACT = re.compile(r'''\W*(?:(?:слов[ао]|текст|надпись|фразу)\W+)?[«“"](?P<words>[^»”"]+)[»”"]\W*''', re.I)
+_FACE = re.compile(r"(?:(?:пожалуйста|теперь|снова|обратно|а) )*(?:покажи|верни) (?:свое |мое |снова )?лицо"
+                   r"(?: (?:обратно|пожалуйста|снова))*")
+
+
+def _destination(text: str):
+    unquoted = _QUOTED.sub(lambda match: " " * len(match[0]), text)
+    return None if _ELSEWHERE.search(unquoted) else _PLACE.search(unquoted)
+
+
+def addressed(text: str) -> bool:
+    """Нужна именно рамка, а не лампа или экран телевизора."""
+    return _destination(text) is not None
+
+
+def asked(text: str) -> Optional[Order]:
+    destination = _destination(text)
+    if destination is None:
+        return None
+    before, after = text[:destination.start()], text[destination.end():]
+    if _FACE.fullmatch(" ".join(words_of(before + " " + after))):
+        return Order("face")
+    exact = _EXACT.fullmatch(after) if _WRITES.search(before) else None
+    if exact:
+        return Order("text", exact["words"].strip())
+    order = lamp_order(before + " на лампе " + after)
+    return order if order and order.do in ("draw", "text") and not order.guess else None
+
+
+def _printable(sign: str) -> bool:
+    return (" " <= sign <= "~" or "А" <= sign <= "я" or sign in "ёЁ" + _TEXT_SIGNS or sign.isspace())
+
+
+def epx(rows: list) -> list:
+    """EPX: точка делится на четыре; угол берёт цвет соседей, если они одинаковы."""
+    high, wide = len(rows), len(rows[0])
+
+    def at(y: int, x: int) -> str:
+        return rows[y][x] if 0 <= y < high and 0 <= x < wide else "."
+
+    doubled = []
+    for y in range(high):
+        upper, lower = [], []
+        for x in range(wide):
+            up, right, left, down = at(y - 1, x), at(y, x + 1), at(y, x - 1), at(y + 1, x)
+            corners = [rows[y][x]] * 4
+            if left == up and left != down and up != right:
+                corners[0] = up
+            if up == right and up != left and right != down:
+                corners[1] = right
+            if down == left and down != right and left != up:
+                corners[2] = left
+            if right == down and right != up and down != left:
+                corners[3] = down
+            upper += corners[:2]
+            lower += corners[2:]
+        doubled += ["".join(upper), "".join(lower)]
+    return doubled
+
+
+def picture(figure: lux.Figure) -> dict:
+    """Сглаженный портрет из фигурки художника лампы. Рамка сама увеличивает RGB целым числом раз и центрирует его."""
+    drawing = lux.bright_eyed(lux.fitting(figure, SIDE - 1, SIDE))
+    rows = drawing.rows
+    if 2 * max(len(rows), len(rows[0])) <= SIDE:
+        rows = epx(rows)
+    high, wide = len(rows), len(rows[0])
+    if not (0 < wide <= SIDE and 0 < high <= SIDE and all(len(row) == wide for row in rows)):
+        raise ValueError("размер фигурки не подходит рамке")
+    palette = {chr(65 + i): bytes(rgb) for i, rgb in enumerate(drawing.colours)}
+    palette.update({".": bytes(3), "x": bytes(3), "o": bytes(3), "w": bytes((225, 225, 235))})
+    pixels = b"".join(palette[dot] for row in rows for dot in row)
+    return {"width": wide, "height": high, "rgb": base64.b64encode(pixels).decode("ascii")}
+
+
+class Answer(NamedTuple):
+    status: str
+    say: str
+
+
+def _ip(host) -> str:
+    try:
+        return str(ipaddress.IPv4Address(host)) if isinstance(host, str) else ""
+    except ValueError:
+        return ""
+
+
+class Frame:
+    """Рамка дома. Её адрес — в ``frame.json``. Соседей по сети не перебирает: прежний адрес или имя
+    ``igortret.local``, и прежде чем что-то прислать — проверить, что отвечает именно рамка."""
+
+    def __init__(self, base: Path, log, own_ip, *, transport=lan_transport, resolve=address_by_name, pause=time.sleep):
+        self._path, self._figures = base / "frame.json", base / "assets" / "lamp" / "figures.txt"
+        self._own_ip, self._transport, self._resolve, self._pause = own_ip, transport, resolve, pause
+        self._lock, self._log, self._hand = threading.Lock(), log, ThreadPoolExecutor(1)
+        #: Сказать человеку то, что выяснилось уже после ответа. Динамик подставляет свою очередь.
+        self.tell = log
+        try:
+            book = json.loads(self._path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            book = {}
+        self._host = _ip(book.get("host")) if isinstance(book, dict) else ""
+
+    def known(self) -> bool:
+        """Хотя бы раз видели ответ именно этой модели. Это не гарантия, что она сейчас в сети."""
+        return bool(self._host)
+
+    def answer(self, order: Order) -> Answer:
+        """То же для тула модели: рамка думает дольше — итог колонка скажет сама, когда он будет."""
+        job = self._hand.submit(self.do, order)
+        try:
+            return job.result(PATIENCE_S)
+        except Late:
+            job.add_done_callback(lambda done: self.tell(done.result().say))
+            return Answer("pending", "Проверяю рамку, подтверждения пока нет.")
+
+    def _candidates(self):
+        if self._host:
+            yield self._host
+        own = _ip(self._own_ip())
+        if own and (named := _ip(self._resolve(own, NAME))) and named != self._host:
+            yield named
+
+    def _reach(self) -> Optional[Lamp]:
+        # Адрес мог перейти лампе. Даже после разрешения имени до первого POST обязательно проверить продукт.
+        for host in self._candidates():
+            device = Lamp(f"http://{host}", self._transport, timeout=1.5)
+            try:
+                seen = device.status()
+            except LampError:
+                continue
+            if not (seen.get("product") == "igortret" and isinstance(seen.get("guest"), dict)
+                    and (seen.get("canvasWidth"), seen.get("canvasHeight")) == (64, 64)):
+                continue
+            if host != self._host:
+                self._host = host
+                try:
+                    spare = self._path.with_suffix(".tmp")
+                    spare.write_text(json.dumps({"host": host}), encoding="utf-8")
+                    spare.replace(self._path)
+                except OSError:
+                    self._log("🖼 адрес рамки запомнил только до перезапуска")
+            return device
+        return None
+
+    def do(self, order: Order) -> Answer:
+        """Показать и сказать, что вышло на самом деле. Ждёт рамку — звать не из цикла событий."""
+        try:
+            return self._do(order)
+        except Exception as exc:  # noqa: BLE001 — человек ждёт ответа, чем бы рамка ни удивила
+            self._log(f"🖼 {order.do}: {type(exc).__name__}")
+            return Answer("unconfirmed", random.choice(_UNSEEN))
+
+    def _do(self, order: Order) -> Answer:
+        kind, what = order.do, order.what.strip()
+        title = ""
+        if kind == "text":
+            if not what or len(what) > TEXT_MAX or not all(map(_printable, what)):
+                return Answer("invalid", "Не вывел надпись: нужно до 120 знаков, которые есть в шрифте рамки.")
+            request = {"text": what, "seconds": SHOW_S}
+        elif kind == "draw":
+            figure = lux.figure_called(self._figures, what) if what and self._figures.is_file() else None
+            if not figure:
+                return Answer("not_found", random.choice(_NO_HERO))
+            title = figure.names[0]
+            try:
+                request = {"picture": picture(figure), "seconds": SHOW_S}
+            except (ValueError, KeyError, IndexError) as exc:
+                self._log(f"🖼 фигурку «{title}» на рамку не переложить: {exc}")
+                return Answer("invalid", random.choice(_NO_HERO))
+        elif kind == "face" and not what:
+            request = {"face": True}
+        else:
+            return Answer("invalid", "Могу написать слова, показать фигурку или вернуть лицо на рамку.")
+        body = json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(body) > BODY_MAX:
+            return Answer("invalid", "Запрос не помещается в рамку.")
+        with self._lock:
+            device = self._reach()
+            if not device:
+                return Answer("offline", random.choice(_LOST))
+            said = self._present(device, kind, body, title)
+        self._log(f"🖼 {kind}: {said.status}")
+        return said
+
+    def _present(self, device: Lamp, kind: str, body: bytes, title: str) -> Answer:
+        try:
+            accepted = device._call("POST", "/api/display", body, JSON)  # noqa: SLF001
+        except LampError as exc:
+            if exc.kind == "rejected":
+                return Answer("rejected", "Рамка не приняла команду.")
+            return Answer("unconfirmed", random.choice(_UNSEEN))  # ответ мог пропасть после принятия
+        revision = accepted.get("revision")
+        if type(revision) is not int or not 0 < revision <= 0xFFFFFFFF:
+            return Answer("unconfirmed", random.choice(_UNSEEN))
+        expected = {"draw": "picture", "text": "text", "face": "face"}[kind]
+        for delay in POLL_S:
+            self._pause(delay)
+            try:
+                seen = device._call("GET", "/api/display")  # noqa: SLF001
+            except LampError:
+                continue
+            current, shown = seen.get("revision"), seen.get("presented")
+            if type(current) is not int:
+                continue
+            if current != revision:
+                return Answer("replaced", "На рамке уже выбрали другое. Оставляю его.")
+            if (type(shown) is int and shown == revision and seen.get("onScreen") is True
+                    and seen.get("showing") == expected):
+                return Answer("done", random.choice(_DONE[kind]).format(title))
+        return Answer("unconfirmed", random.choice(_UNSEEN))
+
+
+def tool_row() -> tuple:
+    return FRAME_TOOL, ("Only for an explicit request about the wall frame Igortret, not the lamp or TV. Show text, "
+                        "a still portrait of a named figure, or the default face. Let the code report the outcome."), {
+        "type": "object", "required": ["do"], "properties": {
+            "do": {"type": "string", "enum": list(_DEEDS)},
+            "what": {"type": "string", "description": "Exact text or name of one figure in Russian; omit for face."},
+        }}, "action.local", "say"
+
+
+def install_tool(stand, frame: Frame) -> None:
+    """Обработчик тула: что вышло, говорит сама колонка (``say``), а модель видит ``status``."""
+
+    def display(args: dict) -> tuple:
+        do = str(args.get("do") or "")
+        if do not in _DEEDS:
+            return False, {"status": "rejected", "detail": f"рамка не умеет «{do}»"}
+        result = frame.answer(Order(do, str(args.get("what") or "")))
+        return result.status == "done", {"status": result.status, "say": result.say, "detail": result.say}
+
+    setattr(stand.tools, f"_t_{FRAME_TOOL}", display)

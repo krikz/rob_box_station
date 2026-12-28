@@ -912,6 +912,52 @@ class _Vacuum:
         return "Запустить пылесос?"
 
 
+@pytest.mark.parametrize("status, refused", [("done", ""), ("unconfirmed", "unconfirmed")])
+def test_named_frame_does_not_change_the_lamp_and_tells_the_real_result(status, refused):
+    class FrameWall:
+        def __init__(self):
+            self.orders, self.thread = [], None
+
+        def do(self, order):
+            self.orders.append(order)
+            self.thread = threading.get_ident()
+            return sh.station_frame.Answer(status, "Проверил рамку.")
+
+    live, light = _Live(), _Slow()
+    live.light, live.frame = light, FrameWall()
+    asyncio.run(sh.code_command("Игорёк, нарисуй на рамке кота", live, None, None, None, None))
+    assert live.said == ["Проверил рамку."] and light.heard == [""] and not light.work
+    assert live.frame.orders == [sh.station_frame.Order("draw", "кота")]
+    assert live.frame.thread != threading.get_ident()
+    assert live.done[0][:4] == ("нарисуй на рамке кота", "frame", {"do": "draw", "what": "кота"}, "Проверил рамку.")
+    assert (live.done[0][4] if len(live.done[0]) > 4 else "") == refused
+
+
+def test_a_sentence_about_an_alarm_on_the_frame_is_not_an_alarm():
+    class FrameWall:
+        def __init__(self):
+            self.orders = []
+
+        def do(self, order):
+            self.orders.append(order)
+            return sh.station_frame.Answer("done", "Надпись на рамке.")
+
+    live = _Live()
+    live.frame = FrameWall()
+    live.alarms = types.SimpleNamespace(asked=lambda _text: pytest.fail("это не будильник"), heard=lambda: None)
+    done = asyncio.run(sh.code_command("Игорёк, напиши на рамке «разбуди меня в 7»", live, None, None, None, None))
+    assert done and live.frame.orders == [sh.station_frame.Order("text", "разбуди меня в 7")]
+
+
+def test_an_unclear_request_for_the_frame_does_not_become_a_picture_on_the_lamp():
+    """«Нарисуй на рамке» — а что, не сказано: спросит модель. Лампа раньше рисовала «на рамке»."""
+    live, light = _Live(), _Slow()
+    live.light, live.frame = light, types.SimpleNamespace(do=lambda _order: pytest.fail("нечего показывать"))
+    phone = types.SimpleNamespace(handle=_no_phone)
+    assert not asyncio.run(sh.code_command("Игорёк, нарисуй на рамке", live, None, None, phone, None))
+    assert light.heard == [""] and not light.work
+
+
 @pytest.mark.parametrize("playing", [True, False])
 def test_vacuum_is_asked_before_the_player_and_told_to_the_model(playing):
     """«Включи пылесос» — не радио с таким названием. А пока играет передача, «хватит» — ей."""
