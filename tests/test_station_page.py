@@ -57,7 +57,8 @@ class _Room:
         self.asked, self.did = [], []
         self.player = _Device({"playing": True, "title": "Конь"}, asked=self._asked)
         self.light = _Device({"on": True}, frame=lambda: b"\x01" * 1536)
-        self.vacuum = _Device({"name": ""}, known=lambda: True, glance=self._glance)
+        self.vacuum = _Device({"name": ""}, known=lambda: True, glance=self._glance,
+                              places=types.SimpleNamespace(rows=[types.SimpleNamespace(name="Кухня")]))
         self.glanced = 0
         self.mail = types.SimpleNamespace(shown=lambda: [{"id": 4, "from": "Гром"}],
                                           seen=lambda letter, text: f"Передал: {text}." if text else "")
@@ -95,7 +96,8 @@ def test_everything_that_goes_on(room):
         "version": "v1", "wifi": "KRIKZ", "doing": "off", "muted": False, "volume": 60, "note": [0, ""]}
     assert seen["player"]["title"] == "Конь" and seen["lamp"] == {"on": True}
     assert seen["alarms"] == {"ringing": False, "rows": [("t1", "Таймер, ещё 8 минут")]}
-    assert seen["vacuum"] == {"name": "Пылесос", "line": "На базе."} and seen["mail"] == [{"id": 4, "from": "Гром"}]
+    assert seen["vacuum"] == {"name": "Пылесос", "line": "На базе.", "places": ["Кухня"]}
+    assert seen["mail"] == [{"id": 4, "from": "Гром"}]
     room.page.state()
     assert room.glanced == 1  # страница спрашивает чаще, чем стоит будить пылесос
     json.dumps(seen)
@@ -137,6 +139,11 @@ def test_volume_microphone_and_alarms(room):
     assert [one for one in room.did if one != "со страницы"] == [100, True, False]
     assert room.do(what="alarm", say="таймер на 10 минут") == "Поставил: таймер на 10 минут."
     assert room.do(what="alarm", drop="t1") == "Отменил: t1."
+
+
+def test_one_room_is_cleaned(room):
+    room.do(what="vacuum", do="start", place="Кухня")
+    assert room.vacuum.sure and room.vacuum.orders == [("start", "Кухня", False)]
 
 
 def test_a_letter_is_read_and_answered_on_the_page(room):

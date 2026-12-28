@@ -97,7 +97,8 @@ class Page:
             return None
         if time.monotonic() - self._swept_at > GLANCE_S:
             self._swept, self._swept_at = vacuum.glance(), time.monotonic()
-        return {"name": vacuum.about()["name"] or "Пылесос", "line": self._swept}
+        return {"name": vacuum.about()["name"] or "Пылесос", "line": self._swept,
+                "places": [row.name for row in vacuum.places.rows]}
 
     def frame(self) -> bytes:
         """Кадр с диодов лампы; погашена или не отвечает — пусто."""
@@ -165,7 +166,8 @@ class Page:
         vacuum, do = self._live.vacuum, VACUUM.get(str(wish.get("do")))
         if not vacuum or not do:
             raise ValueError("такой кнопки у пылесоса нет")
-        said = await asyncio.to_thread(vacuum.now, station_vacuum_ask.Order(do))
+        place = str(wish.get("place") or "") if do == "start" else ""
+        said = await asyncio.to_thread(vacuum.now, station_vacuum_ask.Order(do, place))
         self._swept_at = -GLANCE_S
         return said
 
