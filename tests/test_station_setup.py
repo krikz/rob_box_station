@@ -101,6 +101,17 @@ def test_place_for_the_weather():
     assert "пусто — Самара" in page and 'value="Ижевск&quot;"' in page
 
 
+def test_new_years_eve_on_the_page():
+    """Как встречать Новый год, выбирают и здесь; не выбирали — колонка молчит."""
+    base = {"wake": "игорёк", "volume": "230", "led": "60", "voice": ""}
+    assert ss.check_settings({**base, "midnight": "loud"})["RBX_NEW_YEAR"] == "loud"
+    assert "RBX_NEW_YEAR" not in ss.check_settings(base)
+    with pytest.raises(ValueError, match="Новый год"):
+        ss.check_settings({**base, "midnight": "fireworks"})
+    assert '<option value="off" selected>молчать</option>' in ss.render_page({}, {})
+    assert '<option value="loud" selected>' in ss.render_page({"RBX_NEW_YEAR": "loud"}, {})
+
+
 def test_timezone_written_by_hand_survives_the_page():
     """Пояса нет в списке — страница показывает его первым с пустым значением, и «Сохранить» его не меняет."""
     page = ss.render_page({"RBX_TZ": "IST-5:30"}, {})

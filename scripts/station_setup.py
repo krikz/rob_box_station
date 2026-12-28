@@ -25,6 +25,8 @@ import urllib.parse
 from pathlib import Path
 from typing import Callable, Dict, List, Mapping, Optional, Tuple
 
+import station_midnight
+
 IMPROV_SERVICE = "00467768-6228-2272-4663-277478268000"
 CHAR_STATE = "00467768-6228-2272-4663-277478268001"
 CHAR_ERROR = "00467768-6228-2272-4663-277478268002"
@@ -59,7 +61,7 @@ KEY_NAMES = ("DEEPSEEK_API_KEY", "MINIMAX_API_KEY", "MINIMAX_GROUP_ID", "YANDEX_
 LOG_PATH = Path(os.environ.get("RBX_LOG", "/tmp/station.log"))
 #: Строки, по которым видно, что колонка делала (как в жалобах): остальное — по ``?all=1``.
 LOG_MARKERS = ("🎤", "ход ", "STT", "🔊", "🔔", "🔑", "⚠", "🔘", "⬆", "📮", "📦", "⚙", "📶", "🌐", "💡", "🧹", "⏰", "📞",
-               "🎬", "✉", "Traceback", "Error", "ошибк", "упал", "слушаю", "версия", "🧭", "⏱", "🔎", "ядро:")
+               "🎬", "🎆", "✉", "Traceback", "Error", "ошибк", "упал", "слушаю", "версия", "🧭", "⏱", "🔎", "ядро:")
 #: Стиль кольца (``station_host.Ring``): свои разноцветные эффекты или родные анимации Алисы (одним цветом).
 RING_STYLES = {"color": "разноцветное", "alice": "как у Алисы"}
 #: Часовой пояс для выбора на странице: строка POSIX для ``RBX_TZ`` → город. Базы поясов на колонке нет, имя вроде
@@ -313,6 +315,10 @@ def check_settings(form: Dict[str, str], voices: Dict[str, str] = VOICES) -> Dic
         out["RBX_TZ"] = zone
     if "place" in form:  # страница открыта до обновления — города в ней нет
         out["RBX_PLACE"] = " ".join(form["place"].split())[:PLACE_CHARS]
+    if "midnight" in form:
+        if form["midnight"] not in station_midnight.MODES:
+            raise ValueError("Новый год: нет такого варианта")
+        out[station_midnight.SETTING] = form["midnight"]
     return out
 
 
@@ -491,6 +497,9 @@ def render_page(settings: Dict[str, str], env: Dict[str, str], note: str = "", p
     zones = "" if zone in TIMEZONES else f'<option value="" selected>{html.escape(zone)}, вписан руками</option>'
     zones += "".join(f'<option value="{html.escape(k)}"{" selected" if k == zone else ""}>{html.escape(v)}</option>'
                      for k, v in TIMEZONES.items())
+    party = settings.get(station_midnight.SETTING) or station_midnight.OFF
+    parties = "".join(f'<option value="{k}"{" selected" if k == party else ""}>{html.escape(v)}</option>'
+                      for k, v in station_midnight.MODES.items())
     keys = "".join(f'<label>{k} <small>сейчас {html.escape(mask(env.get(k, "")))}</small>'
                    f'<input name="{k}" type="password" placeholder="пусто — не менять" autocomplete="off"></label>'
                    for k in KEY_NAMES)
@@ -529,6 +538,7 @@ def render_page(settings: Dict[str, str], env: Dict[str, str], note: str = "", p
 <label>Часовой пояс<select name="tz">{zones}</select></label>
 <label>Город <small>для погоды; пусто — {html.escape(home_place({**settings, "RBX_PLACE": ""}))}</small>
 <input name="place" maxlength="{PLACE_CHARS}" value="{html.escape(settings.get("RBX_PLACE", ""))}"></label>
+<label>В новогоднюю полночь<select name="midnight">{parties}</select></label>
 <h3>Ключи</h3>{keys}
 <button type="submit">Сохранить</button></form>{prompt_form}{wifi_form}</body></html>"""
 
@@ -872,7 +882,8 @@ class SettingsServer:
                 "last": self.wifi_last}
 
     def _settings(self) -> Dict[str, str]:
-        names = ("RBX_WAKE", "RBX_VOLUME", "RBX_LED", "RBX_VOICE", "RBX_RING_STYLE", "RBX_TZ", "RBX_PLACE")
+        names = ("RBX_WAKE", "RBX_VOLUME", "RBX_LED", "RBX_VOICE", "RBX_RING_STYLE", "RBX_TZ", "RBX_PLACE",
+                 station_midnight.SETTING)
         return {**{name: os.environ.get(name, "") for name in names}, **load_settings(self.settings_path)}
 
     def _voices(self) -> Dict[str, str]:

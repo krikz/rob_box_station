@@ -116,6 +116,7 @@ class _Live:
         self.said: list = []
         self.unsaid = station_unsaid.Unsaid()
         self.tells = ""  # что звучит, когда прервут
+        self.hushes = 0  # сколько раз просили замолчать
         self.letters: list = []  # отвечать ли на письма вслух
         self.lines: list = []  # что ответили на письмо
 
@@ -137,7 +138,8 @@ class _Live:
     def busy(self) -> bool:
         return False
 
-    def stop(self) -> None:
+    def stop(self, asked: bool = True) -> None:
+        self.hushes += asked
         self.said.append("замолчала")
         if self.tells:
             self.unsaid.keep([(self.tells, None, "")], 0.0, False)
@@ -491,6 +493,7 @@ def test_name_said_over_the_answer_stops_it_and_the_request_is_heard(room, reque
 
     assert room.heard == ["Игорёк, расскажи сказку", request_said][:1 + turns]
     assert "замолчала" in room.live.said and room.phrases[-1] >= 1.7 and not room.mic.caught
+    assert room.live.hushes == 1 - turns  # назвали по имени — ещё не «хватит»
 
 
 def _tale(room: _Room, over: float, after: float = 0.0) -> None:
@@ -579,6 +582,7 @@ def test_stop_said_over_the_ringing_bell_stops_it(room, strict, said):
     _say(room, "Игорёк")
     _serve(room)
     assert bool(room.alarms.ringing) is strict and room.live.said[-len(said):] == said and len(room.phrases) == 1
+    assert room.live.hushes
 
 
 @pytest.mark.parametrize("word, now, hushed, volume", [

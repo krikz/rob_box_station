@@ -1,0 +1,269 @@
+"""Новогодняя полночь: что звучит, когда и до каких пор. Время — подставное, динамик пишет в список."""
+
+import array
+import asyncio
+import sys
+import types
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import station_midnight as sm  # noqa: E402
+
+MIDNIGHT = datetime(2027, 1, 1).timestamp()
+#: Десять цифр, «С Новым годом!», крики, салют и последний.
+LINES = 10 + 1 + 1 + len(sm._JOY) + 1 + 1
+
+
+def tone(seconds: float, level: int = 9000) -> bytes:
+    return array.array("h", [level, -level] * int(sm.RATE * seconds / 2)).tobytes()
+
+
+class _Morning(BaseException):
+    """Прожили, сколько хотели."""
+
+
+class _Home:
+    """Дом в новогоднюю ночь: динамик, лампа, проигрыватель, хор и часы. Секунды — от полуночи."""
+
+    def __init__(self, at: float = -3600.0, mode: str = sm.LOUD) -> None:
+        self.at, self.mode = at, mode
+        self.log: list = []
+        self.sounds: list = []  # (секунда, что, сколько звучит, можно ли прервать именем)
+        self.said: list = []
+        self.lit: list = []
+        self.sung: list = []
+        self.volume: list = []
+        self.events: dict = {}
+        self.mute: set = set()  # что синтез не осилит
+        self.net = self.lamp = True
+        self.whisper = self.talk = self.call = False
+        self.left = 0.0
+        self.hushes, self.partying = 0, False
+        self.light = types.SimpleNamespace(known=lambda: self.lamp, do=self.show,
+                                           fields=types.SimpleNamespace(on=False))
+        self.player = types.SimpleNamespace(playing=False, sounding=False, pause=self.wait, do=self.resume)
+        self.singer = types.SimpleNamespace(pick=lambda mood: mood, sing=lambda key, *how: (key, how))
+        self.party = sm.Party(
+            self, self.log.append, mode=lambda: self.mode, shout=self.shout, loud=self.volume.append,
+            quiet=lambda: self.whisper, talking=lambda: self.talk, calling=lambda: self.call,
+            clock=lambda: MIDNIGHT + self.at, pause=self.pause)
+
+    def live(self, until: float) -> "_Home":
+        self.events[until] = self.leave
+        with pytest.raises(_Morning):
+            asyncio.run(self.party.run())
+        return self
+
+    def leave(self) -> None:
+        raise _Morning
+
+    async def pause(self, seconds: float) -> None:
+        self.at += seconds
+        for moment in sorted(moment for moment in self.events if moment <= self.at):
+            self.events.pop(moment)()
+        await asyncio.sleep(0)
+
+    async def shout(self, line: str) -> bytes:
+        await self.pause(2.0)
+        if not self.net or line in self.mute:
+            raise OSError("сеть занята")
+        return bytes(4800) + tone(0.5 if line in sm._NUMBERS else 3.0) + bytes(9600)
+
+    def show(self, order) -> str:
+        self.lit.append((self.at, order.what))
+        self.light.fields.on = True
+        return "Показываю."
+
+    def wait(self) -> None:
+        self.player.playing = False
+
+    def resume(self, order) -> str:
+        self.player.playing = order.do == "resume"
+        return ""
+
+    # динамик колонки
+    def sound(self, pcm: bytes, what: str, whole: bool = False) -> None:
+        self.sounds.append((round(self.at, 2), what, round(len(pcm) / 2 / sm.RATE, 2), whole))
+        self.left += len(pcm) / 2 / sm.RATE
+
+    def speak(self, line: str) -> None:
+        self.said.append((round(self.at, 2), line))
+        self.left += 3.0
+
+    def hold(self, title: str, render) -> None:
+        self.sung.append((self.at, title, render))
+        self.left += 60.0
+
+    async def drain(self) -> None:
+        while self.left > 0:
+            step = min(self.left, 0.5)
+            self.left -= step
+            await self.pause(step)
+        self.left = 0.0
+
+    def stop(self, asked: bool = True) -> None:
+        self.hushes += asked
+        self.left = 0.0
+
+
+def test_counts_in_step_with_the_lamp_and_rejoices_for_five_minutes():
+    home = _Home().live(3600)
+    assert home.lit == [(pytest.approx(-120), "Новогодний отсчёт")]
+    (at, what, seconds, whole), *joy, last = home.sounds
+    assert at == -10.15 and what.startswith("Десять! Девять!") and what.endswith(sm._CHEER)
+    assert (seconds, whole) == (13.0, True)  # десять секунд и крик без тишины по краям: он — ровно в полночь
+    assert [line for _, line, _, _ in joy[:2]] == [
+        "Наконец-то! Наконец-то он наступил! Две тысячи двадцать седьмой год! Ура!", sm._SALUTE]
+    assert {line for _, line, _, _ in joy[2:]} == set(sm._JOY) and last[1] == sm._LAST
+    assert 200 < last[0] < 330 and all(later[0] - sooner[0] >= 7 for sooner, later in zip(joy, joy[1:]))
+    assert all(whole for *_, whole in joy)  # себя не слушает: своё имя ей слышится и в крике
+    assert [(title, how) for _, title, how in home.sung] == [("новогодняя", ((), "", True))]  # хором
+    assert home.volume == [True, False] and not home.partying and not home.said
+    assert f"🎆 к полуночи готово фраз: {LINES} из {LINES}" in home.log and home.log[-1] == "🎆 с Новым годом!"
+
+
+def test_numbers_stand_each_in_its_own_second():
+    count = array.array("h", sm.timeline([tone(0.5), None, tone(1.7)]))
+    seconds = [count[sm.RATE * place:sm.RATE * (place + 1)] for place in range(3)]
+    assert len(count) == 3 * sm.RATE  # длинный не залезает на соседа
+    assert seconds[0][0] and not any(seconds[0][sm.RATE // 2:]) and not any(seconds[1]) and all(seconds[2])
+
+
+def test_silence_around_a_shout_is_cut():
+    assert sm.tight(bytes(4800) + tone(0.5) + bytes(9600)) == tone(0.5)
+    assert sm.tight(bytes(4800)) == b""
+
+
+@pytest.mark.parametrize("ask", ["стоп", "радио", "звонок"])
+def test_asked_for_quiet_is_quiet(ask):
+    home = _Home()
+    home.events[60] = {"стоп": home.stop, "радио": lambda: setattr(home.player, "sounding", True),
+                       "звонок": lambda: setattr(home, "call", True)}[ask]
+    home.live(3600)
+    assert home.sounds[-1][0] <= 60 and sm._LAST not in [line for _, line, _, _ in home.sounds]
+    assert home.volume == [True, False] and not home.partying and home.log[-1] == "🎆 просили тише"
+
+
+def test_a_name_that_was_only_misheard_does_not_end_the_party():
+    home = _Home()
+    home.events[60] = lambda: home.stop(asked=False)
+    assert home.live(3600).sounds[-1][1] == sm._LAST
+
+
+def test_waits_while_someone_talks_to_it():
+    home = _Home()
+    home.events = {30: lambda: setattr(home, "talk", True), 40: lambda: setattr(home, "talk", False)}
+    home.live(3600)
+    assert not [at for at, *_ in home.sounds if 30.5 < at < 40]
+    home = _Home()
+    home.events = {30: lambda: setattr(home, "talk", True)}  # в праздник шумно: разговор может и не кончиться
+    assert home.live(3600).sounds[-1][0] > 200
+
+
+@pytest.mark.parametrize("change, lit", [
+    ({"mode": sm.LAMP}, True), ({"mode": sm.OFF}, False), ({"mode": ""}, False), ({"whisper": True}, True),
+    ({"call": True}, True), ({"mode": sm.LAMP, "lamp": False}, False)])
+def test_silent_unless_asked_to_shout(change, lit):
+    home = _Home()
+    vars(home).update(change)
+    home.live(3600)
+    assert not home.sounds and not home.said and not home.volume and bool(home.lit) == lit
+
+
+def test_no_lamp_no_words_about_it():
+    home = _Home()
+    home.lamp = False
+    assert sm._SALUTE not in [line for _, line, _, _ in home.live(3600).sounds]
+
+
+def test_without_the_net_it_says_what_it_would_have_shouted():
+    home = _Home()
+    home.net = False
+    home.live(3600)
+    assert not home.sounds and home.said[0] == (-0.15, sm._CHEER) and home.said[-1][1] == sm._LAST
+    home = _Home()
+    home.mute = {"Семь!", sm._CHEER}
+    home.live(3600)
+    assert home.sounds[0][:3] == (-10.15, " ".join([*sm._NUMBERS, sm._CHEER]), 10.0)  # на месте семи — тишина
+    assert home.said == [(-10.15, sm._CHEER)]  # встаёт в очередь за отсчётом: прозвучит в полночь
+
+
+@pytest.mark.parametrize("at, begins, first", [(-60, -10.15, "Десять!"), (-4.6, None, None)])
+def test_raised_at_the_last_minute_it_still_makes_it(at, begins, first):
+    home = _Home(at)
+    home.live(3600)
+    assert home.lit[0][0] == at  # лампа — сразу
+    if first:
+        assert home.sounds[0][0] == begins and home.sounds[0][1].startswith(first)
+    else:
+        assert home.said[0] == (-0.15, sm._CHEER)
+
+
+def test_late_it_joins_the_count():
+    home = _Home(-4.6)
+    home.party._voiced = {line: tone(0.5) for line in [*sm._NUMBERS, sm._CHEER]}
+    asyncio.run(home.party._count(MIDNIGHT))
+    assert home.sounds == [(-4.15, "Четыре! Три! Два! Один! " + sm._CHEER, 4.5, True)]
+
+
+def test_what_was_playing_waits_and_goes_on():
+    home = _Home()
+    home.player.playing = True
+    home.events[0] = lambda: home.said.append(home.player.playing)
+    home.live(3600)
+    assert home.said == [False] and home.player.playing
+    home = _Home()
+    home.player.playing = True
+    home.events[60] = home.stop
+    assert not home.live(3600).player.playing  # просили тишины
+
+
+def test_can_be_asked_for_in_the_last_hour_and_happens_once():
+    home = _Home(mode=sm.OFF)
+    home.events[-600] = lambda: setattr(home, "mode", sm.LOUD)
+    home.live(6 * 3600)
+    assert [line for _, line, _, _ in home.sounds].count(sm._LAST) == 1 and len(home.lit) == 1
+
+
+def test_a_broken_party_does_not_break_the_speaker():
+    home = _Home()
+    home.light.do = lambda order: 1 / 0
+    home.live(3600)
+    assert "🎆 праздник сорвался: ZeroDivisionError: division by zero" in home.log
+
+
+@pytest.mark.parametrize("year, words", [
+    (2027, "Две тысячи двадцать седьмой"), (2031, "Две тысячи тридцать первый"), (2040, "Новый"), (2101, "Новый")])
+def test_year_in_words(year, words):
+    assert sm.year_words(year) == words
+
+
+@pytest.mark.parametrize("text, mode", [
+    ("на Новый год поздравь нас громко", sm.LOUD),
+    ("в новогоднюю ночь громко нас всех поздравь", sm.LOUD),
+    ("поздравь нас с Новым годом в полночь", sm.LOUD),
+    ("когда наступит Новый год, кричи ура", sm.LOUD),
+    ("тридцать первого покричи нам про Новый год", sm.LOUD),
+    ("не кричи на Новый год", sm.LAMP),
+    ("в новогоднюю ночь не надо нас поздравлять", sm.LAMP),
+    ("на Новый год только салют на лампе", sm.LAMP),
+    ("отмени новогоднее поздравление", sm.LAMP),
+    ("поздравь маму с Новым годом", ""),
+    ("поздравь нас с Новым годом", ""),  # сейчас, а не в полночь
+    ("в Новый год поздравь бабушку", ""),
+    ("сделай новогоднюю музыку погромче", ""),
+    ("что ты будешь делать в новогоднюю ночь", ""),
+    ("как поздравить всех на Новый год", ""),
+    ("покажи новогодний отсчёт", ""),
+    ("в полночь поздравь нас", ""),  # не о Новом годе: это к будильнику
+    ("не кричи", "")])
+def test_asked_about_that_night(text, mode):
+    assert sm.asked(text) == mode
+
+
+def test_agrees_and_tells_how_to_take_it_back():
+    assert "Не кричи на Новый год" in sm.agreed(sm.LOUD, True) and sm.asked("Не кричи на Новый год") == sm.LAMP
+    assert "ламп" in sm.agreed(sm.LAMP, True) and "ламп" not in sm.agreed(sm.LAMP, False)
