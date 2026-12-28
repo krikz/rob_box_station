@@ -331,6 +331,13 @@ def test_lamp_is_found_among_the_neighbours():
         assert lamp.is_lamp(lamp.Lamp(url, lamp.lan_transport).status())
 
 
+@pytest.mark.parametrize("product, ours", [(None, True), ("", True), ("mylamp", True), ("igortret", False)])
+def test_a_wall_frame_with_the_same_engine_is_not_a_lamp(product, ours):
+    """Рамка отвечает теми же полями, что и лампа, — без ``product`` колонка приняла бы её за вторую."""
+    status = {**json.loads(LAMP), **({} if product is None else {"product": product})}
+    assert lamp.is_lamp(status) is ours
+
+
 @pytest.mark.parametrize("answer, code", [("<html>router</html>", 200), ('{"status": "ok"}', 200), ("[1]", 200),
                                           (LAMP, 404)])
 def test_another_device_is_not_taken_for_a_lamp(answer, code):

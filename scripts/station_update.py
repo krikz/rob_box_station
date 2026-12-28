@@ -6,7 +6,8 @@
 нужен, только если репозиторий закроют.
 
 Перед установкой — проверка места: новые файлы, прежние в ``prev/`` и запас. Мало — уходит прошлая версия и прежнее
-ядро (с нынешними колонка уже прожила), и только потом отказ словами.
+ядро (с нынешними колонка уже прожила), и только потом отказ словами. Прежнее ядро уходит и само, когда новая версия
+прожила десять минут.
 Порядок: старые файлы → ``prev/``, новые — на место, ``VERSION`` = тег, перезапуск хоста. Сторож (отдельный процесс,
 ``setsid``) взводится хостом **в момент перезапуска** (``arm_watchdog``) и через ``WATCH_S`` проверяет метку
 ``/tmp/rbx_update_ok`` (хост ставит её, когда слушает и прожил 30 с); нет метки — возвращает ``prev/`` и
@@ -41,8 +42,11 @@ CORE_STAGE_S = 30  # оставляем время на старт и 30 с пр
 #: пробуем, столько секунд между попытками, и дольше стольких секунд не начинаем новую.
 TRIES, AGAIN_S, PATIENCE_S = 5, 3.0, 45.0
 UPDATED = ("scripts/", "assets/")  # что берётся из релиза (scripts/*.py кладутся в корень установки)
-#: Сколько оставить свободным после установки: колонке ещё писать журнал, память и фразы. И сколько занимает ядро.
-SPARE, CORE_ROOM = 1 * 2**20, 9 * 2**20
+#: Сколько оставить свободным после установки: колонке ещё писать журнал, память и фразы. Сколько нужно ядру с этим
+#: запасом и какая доля от его файлов ложится на диск: он сжимает сам, 8,1 МБ занимают 5,0 (замер 28.12).
+SPARE, CORE_ROOM, PACKED = 1 * 2**20, 7 * 2**20, 0.65
+#: Столько секунд новая версия живёт рядом с прежним ядром.
+SETTLED_S = 600.0
 
 
 def _get(url: str, token: str, accept: str = "application/vnd.github+json") -> bytes:
@@ -103,7 +107,7 @@ def _extract_core(raw: bytes, target: Path, ref: str) -> None:
     """Распаковать только обычные файлы бандла в отдельный каталог."""
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as tar:
         members = tar.getmembers()
-        if shutil.disk_usage(target.parent).free < sum(m.size for m in members) + 2 * 2**20:
+        if shutil.disk_usage(target.parent).free < PACKED * sum(m.size for m in members) + SPARE:
             raise NoRoom("не хватает места для ядра")
         for member in members:
             rel = PurePosixPath(member.name)
@@ -208,6 +212,12 @@ class Updater:
         self._switch_core(previous)
         self.log(f"⬆ ядро диалога: возвращено {_core_ref(self.base / 'core')}")
         return True
+
+    def settle(self) -> None:
+        """Новая версия прижилась: прежнее ядро больше не понадобится, а места на диске мало."""
+        if (self.base / "core.prev").exists():
+            shutil.rmtree(self.base / "core.prev", ignore_errors=True)
+            self.log("⬆ версия прижилась — прежнее ядро убрано")
 
     def _switch_core(self, candidate: Path) -> None:
         core, previous = self.base / "core", self.base / "core.prev"
