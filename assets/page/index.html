@@ -85,6 +85,12 @@ nav a{color:var(--text);text-decoration:none;border:1px solid var(--line);border
 </header>
 
 <div class="cards">
+<section id="mail" hidden aria-labelledby="h-mail">
+  <h2 id="h-mail">Вам письмо</h2>
+  <ul id="m-list"></ul>
+  <form class="row" id="reply"><input type="text" id="m-text" autocomplete="off" maxlength="500" aria-label="Ответ"><button>Ответить</button></form>
+</section>
+
 <section aria-labelledby="h-talk">
   <h2 id="h-talk">Написать ему
     <label class="right row" style="font-weight:400">вслух <button class="switch" id="aloud" role="switch" aria-checked="false" aria-label="Отвечать вслух"></button></label></h2>
@@ -246,6 +252,18 @@ function show(state) {
       return row;
     }));
   }
+  const letters = state.mail || [], last = letters[letters.length - 1];
+  $("mail").hidden = !last;
+  if (last) {
+    $("m-text").placeholder = "Ответить " + last.whom;
+    $("m-list").replaceChildren(...letters.map(letter => {
+      const row = document.createElement("li"), text = document.createElement("span"), seen = document.createElement("button");
+      text.textContent = letter.from + ": " + letter.text;
+      seen.textContent = "Прочитано"; seen.hidden = !letter.new; seen.onclick = () => press({what: "mail", letter: letter.id});
+      row.append(text, seen);
+      return row;
+    }));
+  }
   $("vacuum").hidden = !state.vacuum;
   if (state.vacuum) { $("vac-name").textContent = state.vacuum.name; $("vac-line").textContent = state.vacuum.line || ""; }
   $("more").replaceChildren(...state.links.map(([href, title]) => {
@@ -359,6 +377,7 @@ form("say", "phrase", say);
 form("find", "p-find", text => press({what: "play", text}));
 form("draw", "l-what", text => press({what: "lamp", do: "draw", text}));
 form("set", "a-say", text => press({what: "alarm", say: text}));
+form("reply", "m-text", text => press({what: "mail", letter: now.mail[now.mail.length - 1].id, text}));
 const flip = (button, act) => button.onclick = () => { const on = button.getAttribute("aria-checked") !== "true"; check(button, on); act(on); };
 flip($("aloud"), () => {});
 flip($("l-on"), on => press({what: "lamp", do: on ? "on" : "off"}));
