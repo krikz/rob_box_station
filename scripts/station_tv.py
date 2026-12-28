@@ -26,7 +26,7 @@ import station_youtube
 from station_adb import PORT, Adb, AdbError, Key
 from station_media import Offline
 from station_tv_ask import Order, asked, names_tv, place
-from station_tv_channels import APPS, CHANNELS, named
+from station_tv_channels import APPS, CHANNELS, named, shelf
 from station_when import span_words
 from station_words import quoted, words_of
 from station_youtube import Video
@@ -135,6 +135,7 @@ class Tv:
         #: оно зовётся, не говорит.
         self._more, self._more_till, self._linked = [], 0.0, None
         self._path, self._book = base / "tv.json", {}
+        self._others = shelf(base / "assets" / "tv" / "channels.txt")
         self._hand, self._until, self._turn = ThreadPoolExecutor(1), 0.0, 0
         #: Когда искали её по всей сети и пропала ли она: о пропавшей журналу хватит одной строки.
         self._sought, self._lost = -SEEK_AGAIN_S, False
@@ -160,7 +161,7 @@ class Tv:
 
     def asked(self, text: str, aside: bool = False) -> Optional[Order]:
         """Фраза человека → просьба или ``None``: решит модель. ``aside`` — играет сама колонка: «пауза» — ей."""
-        order = asked(text, not aside and self._clock() < self._until)
+        order = asked(text, not aside and self._clock() < self._until, self._others)
         if order and not self.known() and not names_tv(text):
             return None  # «включи НТВ», «включи песню с ютуба» в доме без приставки
         self._until = self._clock() + NEAR_S if order and self.known() else 0.0
@@ -168,7 +169,7 @@ class Tv:
 
     def can(self, deed: str, _whole: str) -> bool:
         """Исполнит ли он такую просьбу, когда придёт её час: «через час выключи телевизор»."""
-        order = asked(deed) if self.known() else None
+        order = asked(deed, others=self._others) if self.known() else None
         return bool(order) and order.do != "status"
 
     def do(self, order: Order) -> str:
@@ -600,9 +601,9 @@ class Tv:
 
     def _channel(self, what: str) -> str:
         """Канал — ссылкой в «Цифровом ТВ»: оно открывает его сразу, искать по экрану не нужно."""
-        channel = named(what)
+        channel = named(what, self._others)
         if not channel:
-            return f"Такого канала я включать не умею. Умею: {_TITLES}."
+            return "Такого канала я не знаю. Знаю первую двадцатку, а остальные — по полному имени."
         with self._box() as box:
             packages = _packages(box)
             app = next((package for package in APPS if package in packages), "")
@@ -809,8 +810,8 @@ def tool_row() -> tuple:
         "yourself: the speaker does it and answers. `show` finds a video on YouTube and plays it: put a short search "
         "query in `what`; asked for «something good», choose what to search for yourself. `next` right after `show` "
         "plays another one it has found. `channel` turns on a live TV channel "
-        f"named in `what`: {_TITLES}. `open` opens an app named in `what`, `close` closes it, "
-        "with its small window too. "
+        f"named in `what`: {_TITLES} or any other by its full name. `open` opens an app named in `what`, `close` "
+        "closes it, with its small window too. "
         "`wind` takes seconds in `what`: «+300» — forward, «-60» — back, «0» — from the beginning. "
         "`volume` takes percent in `what`. `loud` brings the sound back after `mute`. `on` wakes the box, `off` puts "
         "it to sleep. The speaker's own music, radio and stories are not the TV: use this only when the TV is meant.")

@@ -114,7 +114,7 @@ def _said(text: str) -> tuple:
     said = re.findall(r"\w+(?:-\w+)*", text)
     words = [word.lower().replace("ё", "е") for word in said]
     return said, words, [number for number, word in enumerate(words) if _TV.fullmatch(word) and not (
-        word == "тв" and number and station_tv_channels.named(words[number - 1]))]
+        station_tv_channels.spelled(words, number))]
 
 
 def names_tv(text: str) -> bool:
@@ -130,14 +130,14 @@ def place(wish: str) -> tuple:
     return found.lastgroup, " ".join(f"{wish[:found.start()]} {wish[found.end():]}".split())
 
 
-def asked(text: str, near: bool = False) -> Optional[Order]:
+def asked(text: str, near: bool = False, others: tuple = ()) -> Optional[Order]:
     """Фраза без имени колонки → просьба или ``None``: решит модель. ``near`` — только что говорили о телевизоре. О нём
-    же и «включи ютуб»: у самой колонки экрана нет."""
+    же и «включи ютуб»: у самой колонки экрана нет. ``others`` — :func:`station_tv_channels.shelf`."""
     text = _own(text)
     said, words, named = _said(text)
     gone = {*named, *(number - 1 for number in named if number and words[number - 1] in _AT)}
     rest = [(word, own) for number, (word, own) in enumerate(zip(words, said)) if number not in gone]
-    channel = station_tv_channels.asked([word for word, _own in rest], bool(named or near))
+    channel = station_tv_channels.asked([word for word, _own in rest], bool(named or near), others)
     if channel:
         return Order("channel", channel.title)
     tube = any(re.fullmatch(_TUBE, word) for word in words)

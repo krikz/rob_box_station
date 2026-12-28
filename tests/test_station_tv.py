@@ -372,7 +372,7 @@ def test_a_channel_is_opened_by_a_link(home):
 
 def test_why_a_channel_is_not_shown(home):
     assert "а на приставке его нет" in home.say("включи НТВ") and home.box.done == []
-    assert home.tv.do(Order("channel", "Карусель")).startswith("Такого канала я включать не умею. Умею: Первый канал")
+    assert home.tv.do(Order("channel", "Сто первый")).startswith("Такого канала я не знаю.")
 
 
 def test_a_channel_in_a_home_without_a_tv(stranger):
