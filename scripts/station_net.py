@@ -9,7 +9,9 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import os
+import secrets
 import socket
+import struct
 import threading
 import time
 from typing import Callable, Iterable
@@ -19,6 +21,50 @@ from typing import Callable, Iterable
 KEEP_S = 100.0
 #: Столько ждём, по какому адресу облако сейчас, если прежний адрес известен, с. Обычно ответ — за 0,02 с.
 ASK_S = 1.5
+#: Имена ``*.ts.net`` знает сам Tailscale (MagicDNS), а роутер и резолвер колонки — нет: 28.12 адрес DuckSidian был ей
+#: неизвестен, хотя туннель работал.
+TAILNET_DNS, TAILNET = ("100.100.100.100", 53), ".ts.net"
+
+
+def tailnet_address(name: str, within: float = 1.0) -> str:
+    """Адрес имени ``*.ts.net`` у Tailscale — вопрос A по UDP — или пусто."""
+    ask = struct.pack("!6H", number := secrets.randbelow(65536), 0x0100, 1, 0, 0, 0) + b"".join(
+        bytes([len(part)]) + part for part in name.encode("idna").rstrip(b".").split(b".")) + b"\0\0\1\0\1"
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as link:
+            link.settimeout(within)
+            link.sendto(ask, TAILNET_DNS)
+            told = link.recv(1500)
+        if struct.unpack("!H", told[:2])[0] != number or told[3] & 0x0F:
+            return ""
+        at = len(ask)  # вопрос в ответе повторён слово в слово
+        for _ in range(struct.unpack("!H", told[6:8])[0]):
+            while told[at] and told[at] < 0xC0:  # имя записи: метками или ссылкой назад
+                at += told[at] + 1
+            at += 2 if told[at] >= 0xC0 else 1
+            kind, _, _, size = struct.unpack("!2HIH", told[at:at + 10])
+            if kind == 1 and size == 4:
+                return ".".join(map(str, told[at + 10:at + 14]))
+            at += 10 + size
+    except (OSError, IndexError, struct.error, UnicodeError):  # Tailscale не ответил — имени нет, как и было
+        pass
+    return ""
+
+
+def with_tailnet(ask: Callable) -> Callable:
+    """``socket.getaddrinfo``, которому неизвестное имя ``*.ts.net`` скажет Tailscale."""
+    def asked(host, port, family=0, type=0, proto=0, flags=0) -> list:  # noqa: A002  (имена — как у socket)
+        try:
+            return ask(host, port, family, type, proto, flags)
+        except socket.gaierror:
+            name = host.decode("ascii", "replace") if isinstance(host, bytes) else str(host or "")
+            address = tailnet_address(name) if name.endswith(TAILNET) and family in (0, socket.AF_INET) else ""
+            if not address:
+                raise
+            where = int(port) if str(port or 0).isdigit() else socket.getservbyname(str(port))
+            return [(socket.AF_INET, type or socket.SOCK_STREAM, proto, "", (address, where))]
+
+    return asked
 
 
 class Names:
@@ -70,7 +116,7 @@ def remember_names(log: Callable[[str], None]) -> None:
     ждал 10,6 с (27.12). Повторять каждую секунду — из 56 новых имён ни одно не заняло больше секунды."""
     os.environ.setdefault("RES_OPTIONS", "timeout:1 attempts:6")
     if not isinstance(socket.getaddrinfo, Names):
-        socket.getaddrinfo = Names(socket.getaddrinfo, log)
+        socket.getaddrinfo = Names(with_tailnet(socket.getaddrinfo), log)
 
 
 def online(clouds: Iterable[tuple] = (("stt.api.cloud.yandex.net", 443), ("api.deepseek.com", 443)),
