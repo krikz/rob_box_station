@@ -138,6 +138,29 @@ def test_deeds_are_told_and_taken_back(maid):
     assert not maid.alarms.items
 
 
+@pytest.mark.parametrize("words", ["отмени", "Нет, отмени.", "ой, не надо", "отмена", "передумал", "убери его",
+                                   "отмени это, пожалуйста", "нет, я передумала"])
+def test_what_was_just_set_is_taken_back_in_a_word(home, words):
+    home.say("разбуди меня завтра в 7")
+    home.say("таймер на 10 минут")
+    home.wait(20)
+    assert home.say(words) == "Отменил: таймер на десять минут."
+    assert home.say(words) == "модель" and home.say("какие будильники стоят") == "Будильник завтра в семь утра."
+
+
+@pytest.mark.parametrize("words", ["отмени заказ", "не надо грустить", "выключи свет", "выключи", "стоп", "нет"])
+def test_other_words_take_nothing_back(home, words):
+    home.say("таймер на 10 минут")
+    assert home.say(words) == "модель" and len(home.alarms.items) == 1
+
+
+def test_later_a_word_is_not_enough(home):
+    """Через две минуты «отмени» — уже о чём-то другом."""
+    home.say("таймер на 10 минут")
+    home.wait(station_alarm.UNDO_S)
+    assert home.say("отмени") == "модель" and home.say("отмени таймер") == "Отменил: таймер на десять минут."
+
+
 def test_a_deed_missed_while_off_is_told(maid):
     maid.say("через час пропылесось")
     maid.wait(3 * 3600)

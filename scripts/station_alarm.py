@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
-from station_alarm_ask import ANY, Order, asked, hushed, song_named
+from station_alarm_ask import ANY, Order, asked, hushed, song_named, undone
 from station_offline import PHRASES
 from station_when import DAY, HOUR, MINUTE, Moment, Phrase, hour_words, moment, moment_words, span_words, spans
 from station_words import plural, quoted, same, spelled, words_of
@@ -22,6 +22,8 @@ from station_words import plural, quoted, same, spelled, words_of
 LATE_S = 30 * MINUTE
 #: Столько звонков колонка помнит, и столько называет за раз.
 MOST, TOLD = 20, 5
+#: Столько секунд после «поставил» хватает одного «отмени».
+UNDO_S = 120.0
 #: Часы прыгнули (колонка узнала время из сети) — таймеры прыгают вместе с ними.
 JUMP_S = 5.0
 #: За столько до будильника лампа начинает светать.
@@ -107,6 +109,8 @@ class Alarms:
         #: Последний ответ: в нём слова человека, и журнал хода их прячет.
         self.told = ""
         self._asks = False
+        #: Что поставили последним и когда.
+        self._last: tuple = (None, float("-inf"))
         self._gap = clock() - steady()
 
     # ---------------------------------------------------------------- просьба
@@ -116,6 +120,9 @@ class Alarms:
         now = self._now()
         song = self.singer.meant if self.singer else lambda named: ""
         order = (hushed(text, now) if self.ringing else None) or asked(text, now, song, self.can)
+        alarm, since = self._last
+        if not order and alarm in self.items and self._steady() - since < UNDO_S and undone(text):
+            order = Order("undo")
         if order and order.do in ("cancel", "list") and order.kind == "timer" and not self._of("timer"):
             return None  # таймер есть и у лампы, а «сколько осталось» бывает о чём угодно
         return order
@@ -213,6 +220,7 @@ class Alarms:
         if len(others) >= MOST:
             return f"Больше {MOST} я не запомню. Отмени что-нибудь лишнее."
         self._keep([*others, alarm])
+        self._last = alarm, self._steady()
         return said
 
     # ---------------------------------------------------------------- что умеет: просьба → ответ
@@ -273,6 +281,11 @@ class Alarms:
             words = _NAMES[order.kind][:3] if order.kind else ("звонок", "звонка", "звонков")
             return f"Отменил {spelled(count)} {plural(count, *words)}."
         return f"Отменил: {names}."
+
+    def _undo(self, _order: Order) -> str:
+        alarm, _since = self._last
+        self._keep([other for other in self.items if other != alarm])
+        return f"Отменил: {self._title(alarm)}."
 
     def _cancel_all(self, order: Order) -> str:
         return self._cancel(order._replace(every=True))
