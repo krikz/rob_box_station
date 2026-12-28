@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
 import station_net
+import station_smiles
 from station_mail import CREW_TO, DAY, LETTERS_MOST, Mail, asked, whom_of
 from station_words import quoted
 
@@ -51,9 +52,9 @@ HOME, CREW = "🏠 ", "✉ "
 HELLO = ("Я {name}, домашняя колонка. Пиши мне, как сказал бы вслух: «что играет?», «погаси лампу», «поставь таймер "
          "на десять минут».\n\nЧтобы я сказал это дома голосом: «передай маме, что буду в семь», «скажи всем: еду "
          "домой». Прозвучит — отмечу 👌. А когда дома скажут «{name}, передай {whom}…», я напишу сюда, и ответ на "
-         "такое письмо тоже прочту вслух.\n\nЗапишешь голосовое — дома прозвучит твой голос. А начнёшь его с имени, "
-         "«{name}, погаси лампу», — сделаю сам.\n\nМоим голосом: «произнеси по-китайски „как дела“», «расскажи вслух "
-         "сказку». Про лампу — ещё и снимок: «что горит на лампе?».")
+         "такое письмо тоже прочту вслух, даже если это смайлик.\n\nЗапишешь голосовое — дома прозвучит твой голос. "
+         "А начнёшь его с имени, «{name}, погаси лампу», — сделаю сам.\n\nМоим голосом: «произнеси по-китайски „как "
+         "дела“», «расскажи вслух сказку». Про лампу — ещё и снимок: «что горит на лампе?».")
 STRANGER = "Я домашняя колонка и говорю только со своими. Ссылка на чат — на моей странице, «Телеграм»."
 #: «Передай Маше, что ужин в духовке», «передай сообщение для Кирилла: …», «скажи всем: еду домой», «передай на колонку:
 #: …». «Скажи громче» и «скажи мне, что…» — самой колонке.
@@ -67,6 +68,9 @@ _ALOUD = re.compile(
     r"(?:(?P<too>всем|домашним|дома|вслух)|(?P<him>детям|маме|папе|жене|мужу|бабушке|дедушке|ребятам"
     r"|(?!(?:мне|нам|ещ[её]|честно|точно|пожалуйста)\b)\w+(?=,? (?:что|чтобы) ))))"
     r"[,:]? (?:(?:то,? )?что )?(?P<text>.*\w.*)", re.IGNORECASE | re.DOTALL)
+#: «Гром, обновим вечером?» — это бригаде: её зовут так же, как в письмах, а «клод» и «вектор» — вся она.
+_CREW_CALL = re.compile(r"\W*(?P<name>\w+)(?=\W)\W*(?P<text>.*\w.*)", re.DOTALL)
+_CREW_NAMES = {name.lower(): name for name in CREW_TO} | {"клод": "Бригада", "вектор": "Бригада"}
 #: Дома вслух — не эти слова, а ответ на них: «произнеси по-китайски „как дела“», «расскажи вслух сказку».
 _LOUD = re.compile(r"\b(?:вслух|произнес\w*|озвуч\w*|колонкой|через колонку)\b", re.IGNORECASE)
 #: О лампе лучше один раз показать.
@@ -269,6 +273,11 @@ class Chat:
         if author in CREW_TO:
             self._mail.write(author, words or "голосовое без слов", who["name"])
             return self._nod(chat, message["message_id"])
+        called = _CREW_CALL.fullmatch(words)
+        mate = _CREW_NAMES.get(called["name"].lower()) if called else ""
+        if mate:
+            self._mail.write(mate, called["text"], who["name"])
+            return self._say(chat, f"Передал {CREW_TO[mate]}.")
         mine = self.station.bare(words)
         if mine:  # «Игорёк, погаси лампу» — и голосом это просьба к нему, а не домашним
             words, sound = mine, b""
@@ -281,7 +290,7 @@ class Chat:
             return self._say(chat, quiet + said, lamp=bool(_LAMP.search(words)))
         if len(aloud) > LETTERS_MOST and not sound:
             return self._say(chat, f"Вслух длинное не слушают: уложись в {LETTERS_MOST} букв.")
-        letter = self._mail.arrive(who["name"], aloud[:LETTERS_MOST], urgent=True, sound=sound)
+        letter = self._mail.arrive(who["name"], station_smiles.aloud(aloud)[:LETTERS_MOST], urgent=True, sound=sound)
         self._spoken[letter["id"]] = (chat, message["message_id"])
         if night:
             self._say(chat, f"Скажу в {DAY[0]} утра: сейчас дома, может быть, спят.")

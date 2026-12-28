@@ -31,8 +31,9 @@ MICROPHONE = "respeaker"
 #: Чья память. Голосов колонка не различает, поэтому всё, что ей велели запомнить, — память дома.
 HOME = "home"
 #: Фразу не сказали, а написали в чат: что об этом знать модели. Второе — просили ответить вслух.
-WRITES = ("in the Telegram chat, most likely away from home: reads your answer there, nobody at home hears it",
-          "in the Telegram chat, away from home; your answer to this one is said aloud at home")
+WRITES = tuple(f"in the Telegram chat under this `name` (a name asked for in the memory is somebody else's), {where}"
+               for where in ("most likely away from home: reads your answer there, nobody at home hears it",
+                             "away from home; your answer to this one is said aloud at home"))
 #: Сколько свежих записей модель видит в каждом вопросе. Больше дому не набрать, а сотня — это полторы тысячи токенов.
 FACTS_SHOWN = 100
 #: Скорость речи, знаков в секунду: столько времени занял ответ.
