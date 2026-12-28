@@ -1102,6 +1102,25 @@ def test_a_letter_from_the_crew_waits_for_a_free_moment(tmp_path, monkeypatch, s
     assert asyncio.run(run()) == [] and live.said == ["Кульман передаёт: Приставка готова."]
 
 
+@pytest.mark.parametrize("again, heard", [(0, []), (10, ["слушаю"])])
+def test_after_a_letter_that_waits_for_an_answer_the_speaker_listens(tmp_path, monkeypatch, again, heard):
+    """Договорила — и слушает без имени: ребёнок отвечает сразу, а «Игорёк» перед этим не говорит."""
+    live, expected = _Live(), []
+    live.mail, live.alarms, live.player = sh.station_mail.Mail(tmp_path, print), None, None
+    live.waiting, live.busy, live.tone = True, lambda: False, lambda _kind: None
+    live.mail.arrive("Кульман", "Ну как там приставка?", urgent=True, again=again)
+    monkeypatch.setattr(sh.time, "localtime", lambda *_at: types.SimpleNamespace(tm_hour=12))
+
+    async def run():
+        carrier = asyncio.ensure_future(
+            sh.mail_carrier(live, lambda: False, 0.01, expect=lambda: expected.append("слушаю")))
+        await asyncio.sleep(0.05)
+        carrier.cancel()
+
+    asyncio.run(run())
+    assert len(live.said) == 1 and expected == heard
+
+
 class _Tv:
     """Телевизор: понимает «телевизор», а включать его или нет — по слову."""
 
