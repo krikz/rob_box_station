@@ -163,7 +163,7 @@ def _draft_problem(title: str, body: str, complaint: str, facts: str) -> str:
 
 
 def deepseek_formatter(log: Callable[[str], None]) -> Optional[Callable[[str], str]]:
-    """Оформление issue моделью. ``None`` — ключа DeepSeek нет: тогда Reporter оформит шаблоном кодом."""
+    """Оформление issue моделью. ``None`` — ключа к ней нет: тогда Reporter оформит шаблоном кодом."""
     ask = station_deepseek.asker(ISSUE_PROMPT, timeout=25.0, temperature=0.2, max_tokens=900)
     if ask is None:
         return None

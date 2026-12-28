@@ -775,7 +775,7 @@ class Light:
         if ready:
             return self._show(lamp, ready)
         if self._director is None:
-            return "Такой картинки у меня нет, а чтобы рисовать новые, нужен ключ DeepSeek."
+            return "Такой картинки у меня нет, а чтобы рисовать новые, нужен ключ MiniMax или DeepSeek."
         self._ticket += 1
         self._painting, self._drawing = self._ticket, what
         threading.Thread(target=self._paint, args=(lamp, what, self._ticket), daemon=True).start()
@@ -807,7 +807,7 @@ class Light:
     def _follow(self, _lamp: Lamp, _seen: dict, what: str) -> str:
         """Раз в ``what`` минут — новая картинка под то, что играет и о чём говорят; «0» — больше не менять."""
         if self.follower is None:
-            return "Чтобы придумывать картинки, нужен ключ DeepSeek."
+            return "Чтобы придумывать картинки, нужен ключ MiniMax или DeepSeek."
         self._ticket += not self._painting  # свою, недорисованную, уже не показывать
         return self.follower.every(int(what) if what.isdigit() else None)
 

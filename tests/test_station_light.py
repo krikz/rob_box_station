@@ -678,7 +678,7 @@ def test_ready_drawing_survives_a_moment_without_the_network(home):
 
 def test_no_model_no_new_drawings(home):
     home.restarted(model=None, painter=None)
-    assert "нужен ключ DeepSeek" in home.do("draw", "как жираф ест листья")
+    assert "нужен ключ MiniMax или DeepSeek" in home.do("draw", "как жираф ест листья")
     assert home.do("draw", "единорога") == "На лампе — Единорог." and "sprite big_unicorn " in home.lamp.source
     assert home.do("draw", "снеговика") == "На лампе — Снеговик."
     home.light.asked("нарисуй на лампе снеговика")
