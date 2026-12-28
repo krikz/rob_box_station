@@ -3,8 +3,10 @@
  * Каждый кадр вырастает из прошлого, и на это у лампы нет ни памяти, ни процессора. Считает колонка, а лампа только
  * показывает: кадры 32×16 уходят ей по DDP двадцать пять раз в секунду, переходы между ними она рисует сама.
  *
- *   fields АДРЕС                  просьбы — строками на stdin: «имя зерно»; конец stdin — попрощаться и выйти
- *   fields - ИМЯ ЗЕРНО СЕКУНД     те же кадры в stdout, по 1536 байт: проверки и предпросмотр. Светомузыке звук — на stdin
+ *   fields АДРЕС                  просьбы — строками на stdin: «имя зерно»; конец stdin — попрощаться и выйти. Новогоднему
+ *                                 отсчёту нужны ещё полночь (секунды от 1970 года) и год: «newyear 7 1798750800 2027»
+ *   fields - ИМЯ ЗЕРНО СЕКУНД     те же кадры в stdout, по 1536 байт: проверки и предпросмотр. Светомузыке звук — на stdin,
+ *                                 отсчёту — ещё сколько до полуночи и год: «fields - newyear 7 20 15 2027»
  *   fields -                      имена
  *
  * Звук для светомузыки — то, что играет динамик самой колонки: s16le, 16 кГц, моно, пакетами на 127.0.0.1:4049. Шлют его
@@ -1040,6 +1042,18 @@ static void burst(float x, float y, float force, int count) {
     }
 }
 
+static void fly(float t) {
+    for (int n = 0; n < DROPS; n++) {
+        if (drops[n].life <= 0) continue;
+        drops[n].x += drops[n].vx / FPS;
+        drops[n].y += drops[n].vy / FPS;
+        drops[n].vx *= 0.94f;
+        drops[n].vy = drops[n].vy * 0.94f + 7.0f / FPS;
+        drops[n].life -= 1.1f / FPS;
+        spark(drops[n].x, drops[n].y, paint(palette, drops[n].tint + 0.01f * t), 0.55f * clamp(drops[n].life));
+    }
+}
+
 static void bursts_step(float t) {
     static long seen;
     attend();
@@ -1052,15 +1066,7 @@ static void bursts_step(float t) {
     }
     float high = (bands[11] + bands[12] + bands[13] + bands[14]) / 4;
     if (chance() < high * 1.3f) burst(chance() * W, between(0, H - 1), 3, 4);     /* тарелки — мелкие искры */
-    for (int n = 0; n < DROPS; n++) {
-        if (drops[n].life <= 0) continue;
-        drops[n].x += drops[n].vx / FPS;
-        drops[n].y += drops[n].vy / FPS;
-        drops[n].vx *= 0.94f;
-        drops[n].vy = drops[n].vy * 0.94f + 7.0f / FPS;
-        drops[n].life -= 1.1f / FPS;
-        spark(drops[n].x, drops[n].y, paint(palette, drops[n].tint + 0.01f * t), 0.55f * clamp(drops[n].life));
-    }
+    fly(t);
     breathe(t);
 }
 
@@ -1094,6 +1100,234 @@ static void liquid_step(float t) {
     breathe(t);
 }
 
+/* ------------------------------------------------------------------ новогодний отсчёт */
+
+/* Сколько секунд до полуночи, говорит перед каждым кадром тот, кто знает время; меньше нуля — Новый год уже наступил. */
+static double left;
+static int year;
+
+/* Знаки: строка — число, старший бит — слева. */
+static const uint8_t small[10][5] = {       /* 3×5 */
+    {7, 5, 5, 5, 7}, {2, 6, 2, 2, 7}, {7, 1, 7, 4, 7}, {7, 1, 3, 1, 7}, {5, 5, 7, 1, 1},
+    {7, 4, 7, 1, 7}, {7, 4, 7, 5, 7}, {7, 1, 2, 2, 2}, {7, 5, 7, 5, 7}, {7, 5, 7, 1, 7},
+};
+static const uint8_t slim[10][7] = {        /* 4×7 */
+    {6, 9, 9, 9, 9, 9, 6}, {2, 6, 2, 2, 2, 2, 7}, {6, 9, 1, 2, 4, 8, 15}, {14, 1, 1, 6, 1, 1, 14}, {9, 9, 9, 15, 1, 1, 1},
+    {15, 8, 8, 14, 1, 1, 14}, {6, 8, 8, 14, 9, 9, 6}, {15, 1, 1, 2, 2, 4, 4}, {6, 9, 9, 6, 9, 9, 6}, {6, 9, 9, 7, 1, 1, 6},
+};
+static const uint8_t broad[10][7] = {       /* 5×7 */
+    {14, 17, 17, 17, 17, 17, 14}, {4, 12, 4, 4, 4, 4, 14}, {14, 17, 1, 2, 4, 8, 31}, {31, 2, 4, 2, 1, 17, 14},
+    {2, 6, 10, 18, 31, 2, 2}, {31, 16, 30, 1, 1, 17, 14}, {6, 8, 16, 30, 17, 17, 14}, {31, 1, 2, 4, 8, 8, 8},
+    {14, 17, 17, 14, 17, 17, 14}, {14, 17, 17, 15, 1, 2, 12},
+};
+static const uint8_t day_sign[5] = {14, 10, 10, 31, 17}, hour_sign[5] = {5, 5, 7, 1, 1};     /* «д» 5×5, «ч» 3×5 */
+static const uint8_t greeting[14][7] = {    /* «С НОВЫМ ГОДОМ!», 5×7 */
+    {14, 17, 16, 16, 16, 17, 14}, {0}, {17, 17, 17, 31, 17, 17, 17}, {14, 17, 17, 17, 17, 17, 14},
+    {30, 17, 17, 30, 17, 17, 30}, {17, 17, 17, 25, 21, 21, 25}, {17, 27, 21, 21, 17, 17, 17}, {0},
+    {31, 16, 16, 16, 16, 16, 16}, {14, 17, 17, 17, 17, 17, 14}, {6, 10, 10, 10, 10, 31, 17}, {14, 17, 17, 17, 17, 17, 14},
+    {17, 27, 21, 21, 17, 17, 17}, {4, 4, 4, 4, 4, 0, 4},
+};
+enum { SIGNS = sizeof greeting / sizeof *greeting, LINE = SIGNS * 6 };
+
+static float ink[H][W];                 /* что написано поверх картинки */
+
+static int dot(const uint8_t *sign, int wide_, int high_, int x, int y) {
+    return x >= 0 && y >= 0 && x < wide_ && y < high_ && sign[y] >> (wide_ - 1 - x) & 1;
+}
+
+/* Знак — на обе стороны лампы. Вдвое крупнее — со срезанными углами: клетка четвертями, как у Scale2x. */
+static void put_sign(const uint8_t *sign, int wide_, int high_, int scale, int column, int row, float power) {
+    for (int y = 0; y < high_ * scale; y++)
+        for (int x = 0; x < wide_ * scale; x++) {
+            int at = x / scale, up = y / scale, on = dot(sign, wide_, high_, at, up);
+            if (scale == 2) {
+                int aside = x & 1 ? 1 : -1, above = y & 1 ? 1 : -1;
+                int beside = dot(sign, wide_, high_, at + aside, up), over = dot(sign, wide_, high_, at, up + above);
+                if (beside == over && beside != dot(sign, wide_, high_, at - aside, up)
+                    && over != dot(sign, wide_, high_, at, up - above)) on = beside;
+            }
+            if (!on || row + y < 0 || row + y >= H) continue;
+            ink[row + y][around(column + x, W)] = ink[row + y][around(column + x + W / 2, W)] = power;
+        }
+}
+
+/* Число цифрами одного размера; отдаёт столбец за ним. */
+static int put_number(const uint8_t *font, int wide_, int high_, int scale, long value, int digits, int column, int row) {
+    for (int n = digits - 1; n >= 0; n--, value /= 10)
+        put_sign(font + (size_t)(value % 10) * (size_t)high_, wide_, high_, scale, column + n * (wide_ * scale + 1), row, 1);
+    return column + digits * (wide_ * scale + 1);
+}
+
+/* Написанное: вокруг знаков картинка гаснет, сами они горят, а рядом — отсвет. */
+static void show_ink(const float *above, const float *below, float power, float halo) {
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            float close = 0, sum = 0;
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++)
+                    if (y + dy >= 0 && y + dy < H) {
+                        float near = ink[y + dy][around(x + dx, W)];
+                        close = fmaxf(close, near);
+                        sum += near;
+                    }
+            const float *color = y < H / 2 ? above : below;
+            float light = ink[y][x] + (1 - ink[y][x]) * halo * sum / 9, dark = 1 - 0.92f * close * fminf(1, 2 * power);
+            for (int c = 0; c < 3; c++) canvas[y][x][c] = canvas[y][x][c] * dark + color[c] * power * light;
+        }
+}
+
+enum { FLAKES = 26 };
+static float flakes[FLAKES][3];
+static float salute_at;
+
+static void newyear_start(void) {
+    for (int n = 0; n < FLAKES; n++) flakes[n][0] = chance() * W, flakes[n][1] = chance() * H, flakes[n][2] = between(1.2f, 2.6f);
+    memset(drops, 0, sizeof drops);
+    salute_at = 0;
+    palette = CANDY;
+}
+
+static void snow(float t) {
+    for (int n = 0; n < FLAKES; n++) {
+        flakes[n][1] += flakes[n][2] / FPS;
+        if (flakes[n][1] > H) flakes[n][0] = chance() * W, flakes[n][1] = -1;
+        spark(flakes[n][0] + 0.9f * sinf(0.8f * t + 2.1f * (float)n), flakes[n][1], (float[]){0.45f, 0.70f, 1}, 0.10f * flakes[n][2]);
+    }
+}
+
+static const float bulbs[4][3] = {{1, 0.03f, 0.01f}, {0.02f, 0.75f, 0.05f}, {0.06f, 0.22f, 1}, {1, 0.42f, 0.02f}};
+
+/* Гирлянда между строками: огоньки через один, меняются с каждой секундой. */
+static void garland(long second, float part) {
+    for (int x = 0; x < W; x += 2) {
+        int bulb = x / 2, on = (int)((bulb / 2 + second) & 1);
+        float change = 0.43f * expf(-6 * part), power = on ? 0.55f - change : 0.12f + change;
+        for (int c = 0; c < 3; c++) canvas[H / 2 - 1 + (bulb & 1)][x][c] = bulbs[bulb % 4][c] * power;
+    }
+}
+
+/* Больше суток — дни и часы, больше часа — часы и минуты, последний час — минуты и секунды. */
+static void far_from_midnight(long whole, float t, float part) {
+    static const float gold[3] = {1, 0.42f, 0.04f}, frost[3] = {0.40f, 0.68f, 1};
+    long days = whole / 86400, hours = whole / 3600, minutes = whole / 60;
+    memset(canvas, 0, sizeof canvas);
+    snow(t);
+    if (days) {
+        int digits = days > 99 ? 3 : days > 9 ? 2 : 1, column = digits == 3 ? 1 : digits == 2 ? 0 : 3;
+        column = put_number(*slim, 4, 7, 1, days, digits, column, 0);
+        if (digits < 3) put_sign(day_sign, 5, 5, 1, column, 2, 0.45f);
+        put_sign(hour_sign, 3, 5, 1, put_number(*slim, 4, 7, 1, hours % 24, 2, 1, 9), 11, 0.45f);
+    } else if (hours) {
+        put_sign(hour_sign, 3, 5, 1, put_number(*slim, 4, 7, 1, hours, 2, 1, 0), 2, 0.45f);
+        put_number(*slim, 4, 7, 1, minutes % 60, 2, 3, 9);
+    } else {
+        put_number(*broad, 5, 7, 1, minutes, 2, 2, 0);
+        put_number(*broad, 5, 7, 1, whole % 60, 2, 2, 9);
+    }
+    show_ink(gold, frost, 0.8f, 0);
+    garland(whole, part);
+}
+
+/* Последняя минута: крупные секунды, а сверху и снизу догорает фитиль. */
+static void last_minute(long whole, float t, float part) {
+    float color[3], heat = clamp((float)left / 60);
+    memcpy(color, rise(FIRE, 0.95f - 0.35f * (1 - heat)), sizeof color);
+    memset(canvas, 0, sizeof canvas);
+    snow(t);
+    put_number(*small, 3, 5, 2, whole, 2, 1, 3);
+    show_ink(color, color, 0.75f + 0.25f * expf(-5 * part), 0.25f);
+    float half = 8 * heat;
+    for (int x = 0; x < W; x++) {
+        float full = clamp(half - fabsf((float)(x % (W / 2)) - 7.5f) + 0.5f), hot = full * (1 - full) * 4;
+        if (hot > 0) full = fmaxf(full, hot * between(0.4f, 1));
+        const float *fuse = rise(FIRE, 0.45f + 0.5f * hot);
+        for (int c = 0; c < 3; c++) canvas[0][x][c] = canvas[H - 1][x][c] = fuse[c] * full * 0.7f;
+    }
+}
+
+/* Последние десять — во весь рост: удар, вспышка и круг от цифры. */
+static void last_ten(long whole, float part) {
+    float color[3], beat = expf(-4 * part);
+    memcpy(color, paint(RAINBOW, 0.066f * (float)(whole - 1)), sizeof color);
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            float dx = (float)(x % (W / 2)) - 7.5f, dy = (float)y - 7.5f, far = hypotf(dx, dy) - 15 * part;
+            float ring = expf(-far * far / 2.5f) * (1 - part) * 0.55f + 0.16f * beat;
+            for (int c = 0; c < 3; c++) canvas[y][x][c] = color[c] * ring;
+        }
+    if (whole > 9) put_number(*small, 3, 5, 2, whole, 2, 1, 3);
+    else put_sign(broad[whole], 5, 7, 2, 3, 1, 1);
+    for (int c = 0; c < 3; c++) color[c] = color[c] * 0.75f + 0.25f;
+    show_ink(color, color, 0.55f + 0.45f * beat, 0.2f);
+}
+
+/* Ёлка: полуширина по строкам, звезда сверху и огоньки. */
+static void fir(float t, float power) {
+    static const float spread[H] = {0.6f, 1.6f, 0.6f, 1.6f, 2.6f, 3.6f, 2.6f, 3.6f, 4.6f, 5.6f, 4.6f, 5.6f, 6.6f, 7.6f, 1.6f, 1.6f};
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            int column = x % (W / 2), lamp = (column * 7 + y * 5) % 9;
+            if (fabsf((float)column - 7.5f) >= spread[y]) continue;
+            float color[3] = {0.01f, 0.13f + 0.03f * (float)(lamp & 1), 0.02f};
+            if (y < 3) color[0] = 1, color[1] = 0.6f, color[2] = 0.08f;
+            else if (y > 13) color[0] = 0.12f, color[1] = 0.04f, color[2] = 0.005f;
+            else if (!lamp) {
+                float blink = 0.3f + 0.7f * powf(0.5f + 0.5f * sinf(2.6f * t + 1.9f * (float)(column + 3 * y)), 2);
+                for (int c = 0; c < 3; c++) color[c] = (float[3][3]){{1, 0.03f, 0.01f}, {1, 0.45f, 0.02f}, {0.1f, 0.3f, 1}}[(column + y) % 3][c] * blink;
+            }
+            float shine = y < 3 ? 0.55f + 0.45f * sinf(4 * t) * sinf(4 * t) : 1;
+            for (int c = 0; c < 3; c++) canvas[y][x][c] += (color[c] * shine - canvas[y][x][c]) * power;
+        }
+}
+
+/* Плавно войти в свою часть круга и выйти: ``from`` и ``to`` — секунды круга. */
+static float turn_of(float at, float from, float to) { return clamp((at - from) / 0.6f) * clamp((to - at) / 0.6f); }
+
+/* Наступил: вспышка, салют, а потом по кругу — год, поздравление и ёлка. Салют гремит, пока на лампе не покажут другое. */
+static void feast(float t, float since) {
+    enum { YEAR_S = 9, LINE_S = 11, FIR_S = 9 };
+    static const float gold[3] = {1, 0.45f, 0.05f};
+    dim(0.84f);
+    if (t >= salute_at) {
+        float x = chance() * W, y = between(2, 9);
+        burst(x, y, between(9, 14), 26);
+        burst(x + W / 2.0f, y, between(9, 14), 26);
+        salute_at = t + (since < 12 ? between(0.18f, 0.5f) : between(0.35f, 0.9f));
+    }
+    fly(t);
+    for (int i = 0; i < W * H * 3; i++) (&canvas[0][0][0])[i] = fmaxf((&canvas[0][0][0])[i], 0.9f * expf(-3 * since));
+    if (since < 3) return;
+    float at = fmodf(since - 3, YEAR_S + LINE_S + FIR_S), power = turn_of(at, 0, YEAR_S);
+    if (power > 0 && year > 0) {
+        put_number(*broad, 5, 7, 1, year / 100, 2, 2, 0);
+        put_number(*broad, 5, 7, 1, year % 100, 2, 2, 9);
+        show_ink(gold, gold, power * (0.75f + 0.2f * sinf(5 * t)), 0.1f);
+    }
+    if (at > YEAR_S && at < YEAR_S + LINE_S) {      /* бежит вокруг лампы: видно отовсюду. Буквы — цветов гирлянды */
+        int start = (int)((at - YEAR_S) * (LINE + W) / LINE_S) - W;
+        for (int y = 0; y < 7; y++)
+            for (int x = 0; x < W; x++)
+                ink[y + 4][x] = start + x >= 0 && start + x < LINE && dot(greeting[(start + x) / 6], 5, 7, (start + x) % 6, y);
+        show_ink(gold, gold, 1, 0);
+        for (int y = 4; y < 11; y++)
+            for (int x = 0; x < W; x++)
+                if (ink[y][x] > 0)
+                    for (int c = 0; c < 3; c++) canvas[y][x][c] = 0.12f + 0.8f * bulbs[(start + x) / 6 % 4][c];
+    }
+    power = turn_of(at, YEAR_S + LINE_S, YEAR_S + LINE_S + FIR_S);
+    if (power > 0) fir(t, power);
+}
+
+static void newyear_step(float t) {
+    long whole = (long)ceil(left);      /* «1» горит всю последнюю секунду */
+    float part = (float)((double)whole - left);
+    memset(ink, 0, sizeof ink);
+    if (left <= 0) feast(t, (float)-left);
+    else if (whole <= 10) last_ten(whole, part);
+    else if (whole < 60) last_minute(whole, t, part);
+    else far_from_midnight(whole, t, part);
+}
+
 /* ------------------------------------------------------------------ показ */
 
 static const struct { const char *name; void (*start)(void); void (*step)(float); } fields[] = {
@@ -1105,7 +1339,7 @@ static const struct { const char *name; void (*start)(void); void (*step)(float)
     {"pond", pond_start, pond_step},              {"smoke", smoke_start, smoke_step},
     {"life", life_start, life_step},              {"fireflies", fireflies_start, fireflies_step},
     {"flock", flock_start, flock_step},           {"sand", sand_start, sand_step},
-    {"nebula", nebula_start, nebula_step},
+    {"nebula", nebula_start, nebula_step},       {"newyear", newyear_start, newyear_step},
     {"spectrum", music_start, spectrum_step},  {"waterfall", music_start, waterfall_step},
     {"scope", music_start, scope_step},        {"bursts", bursts_start, bursts_step},
     {"liquid", liquid_start, liquid_step},
@@ -1182,11 +1416,12 @@ static void send_part(int link, const uint8_t *light, int offset, int size, int 
     if (send(link, packet, (size_t)(HEAD + size), 0) < 0) return;       /* лампу унесли — это узнает колонка */
 }
 
-static double now(void) {
+static double told_by(clockid_t clock) {
     struct timespec moment;
-    clock_gettime(CLOCK_MONOTONIC, &moment);
+    clock_gettime(clock, &moment);
     return (double)moment.tv_sec + (double)moment.tv_nsec * 1e-9;
 }
+static double now(void) { return told_by(CLOCK_MONOTONIC); }
 
 /* Звук динамика: его шлют те, через кого идёт микрофон. Порт занят — светомузыка промолчит, остальное покажем. */
 static int open_ear(void) {
@@ -1206,12 +1441,12 @@ static int perform(const char *host) {
     static int16_t sound[2048];
     char line[80];
     size_t length = 0;
-    double due = now();
+    double due = now(), midnight = 0;
     int ear = open_ear();
     for (;;) {
-        double left = shown < 0 ? 1 : due - now();
+        double idle = shown < 0 ? 1 : due - now();
         struct pollfd ask[2] = {{.fd = 0, .events = POLLIN}, {.fd = ear, .events = POLLIN}};
-        int ready = poll(ask, 2, left > 0 ? (int)(left * 1000) + 1 : 0);
+        int ready = poll(ask, 2, idle > 0 ? (int)(idle * 1000) + 1 : 0);
         if (ready > 0 && ask[1].revents) {
             ssize_t size = recv(ear, sound, sizeof sound, MSG_DONTWAIT);
             if (size > 0) listen_to(sound, (int)(size / (ssize_t)sizeof *sound));
@@ -1227,12 +1462,13 @@ static int perform(const char *host) {
             length = 0;
             char name[24] = "";
             unsigned seed = 1;
-            sscanf(line, "%23s %u", name, &seed);
+            sscanf(line, "%23s %u %lf %d", name, &seed, &midnight, &year);
             printf(choose(name, seed) ? "+%s\n" : "?%s\n", name);
             fflush(stdout);
             continue;
         }
         if (shown < 0 || now() < due) continue;
+        left = midnight - told_by(CLOCK_REALTIME);
         render(light);
         for (int offset = 0; offset < FRAME; offset += PART) {
             int size = FRAME - offset < PART ? FRAME - offset : PART;
@@ -1259,19 +1495,22 @@ int main(int count, char **words) {
         for (int n = 0; n < FIELDS; n++) puts(fields[n].name);
         return 0;
     }
-    if (count != 5 || !choose(words[2], (unsigned)atoi(words[3]))) return 2;
+    if ((count != 5 && count != 7) || !choose(words[2], (unsigned)atoi(words[3]))) return 2;
+    double ahead_of = count == 7 ? atof(words[5]) : 0;
+    if (count == 7) year = atoi(words[6]);
 #ifdef FIELDS_ONLY_FILES
     _setmode(0, _O_BINARY);
     _setmode(1, _O_BINARY);
 #endif
     static uint8_t light[FRAME];
     static int16_t sound[HOP];
-    for (long left = lround(atof(words[4]) * FPS); left > 0; left--) {
+    for (long more = lround(atof(words[4]) * FPS); more > 0; more--) {
         if (shown >= FIELDS - HEARING) {
             size_t got = fread(sound, sizeof *sound, HOP, stdin);
             memset(sound + got, 0, (HOP - got) * sizeof *sound);
             listen_to(sound, HOP);
         }
+        left = ahead_of - (double)frames / FPS;
         render(light);
         if (fwrite(light, FRAME, 1, stdout) != 1) return 1;
     }

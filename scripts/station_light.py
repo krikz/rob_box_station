@@ -299,6 +299,7 @@ class Light:
         try:
             lamp = Lamp(self._book["url"], self._transport, KNOWN_S)
             self._seen, self._bright = lamp.status(), round(100 * lamp.brightness() / BRIGHTNESS_MAX)
+            self._meet(self._seen)
             self._refresh(lamp)
         except LampError:
             self._seen = {}
@@ -310,7 +311,8 @@ class Light:
         kept = [picture.name for picture in self._kept if picture.name not in drawn][-6:]
         ready = set(self.names()) - {*drawn, *kept}
         every = ["Наши рисунки"] if len(drawn) > 1 else []
-        return [*every, *reversed(drawn), *reversed(kept), *(name for name in _BUTTONS if name in ready)]
+        buttons = station_fields.seasonal(time.time()) + _BUTTONS
+        return [*every, *reversed(drawn), *reversed(kept), *(name for name in buttons if name in ready)]
 
     def _by_hand(self) -> list:
         """Рисунки со страницы лампы: ``[id, имя]``, новые — в конце."""
@@ -415,7 +417,9 @@ class Light:
             self._pause(_WATCH_S)
             if self.known() and self._clock() - self._learnt >= _WATCH_S:
                 with contextlib.suppress(LampError):
-                    self._learn(Lamp(self._book["url"], self._transport, KNOWN_S))
+                    lamp = Lamp(self._book["url"], self._transport, KNOWN_S)
+                    self._meet(lamp.status())
+                    self._learn(lamp)
 
     def _tend(self) -> None:
         """Присмотреть за живой картинкой. Лампу погасили или выбрали на ней другую — рисовать больше незачем. Колонку
@@ -723,6 +727,8 @@ class Light:
             return "Лампа не горит."
         shown = _named(_SUNRISE) if self._book.get("dawned") and not _on_air(seen) else self._burning(seen)
         line = (shown or {"line": "Лампа горит, а что на ней, я не знаю."})["line"]
+        if shown and "field" in shown:  # новогодний отсчёт со вчера ушёл вперёд
+            line = next((field.line for field in station_fields.FIELDS if field.draws == shown["field"]), line)
         left = seen.get("power", {}).get("offInSeconds")
         return f"{line} Погаснет через {span_words(MINUTE * math.ceil(left / MINUTE))}." if left else line
 

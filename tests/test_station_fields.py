@@ -2,6 +2,7 @@
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -124,6 +125,33 @@ def test_program_that_fell_or_hangs_is_not_a_trouble(studio):
     (None, False), ("", False), ("main-7", True)])
 def test_which_lamp_shows_frames_of_others(version, takes):
     assert sf.takes_frames(version) is takes
+
+
+def _at(moment: str) -> float:
+    return time.mktime(time.strptime(moment, "%Y-%m-%d %H:%M:%S"))
+
+
+def test_countdown_is_told_when_midnight_is(studio, monkeypatch):
+    monkeypatch.setattr(sf.time, "time", lambda: _at("2026-12-31 23:10:00"))
+    studio.show("http://10.1.1.50", "newyear")
+    name, seed, midnight, year = studio.started[0].asked[0]
+    assert (name, int(midnight), year) == ("newyear", _at("2027-01-01 00:00:00"), "2027") and int(seed) > 0
+
+
+@pytest.mark.parametrize("now, year, said", [
+    ("2026-12-28 12:20:09", 2027, "До Нового года три дня одиннадцать часов. Отсчёт — на лампе."),
+    ("2026-12-31 23:10:00", 2027, "До Нового года пятьдесят минут. Отсчёт — на лампе."),
+    ("2026-12-31 23:59:30", 2027, "До Нового года меньше минуты. Отсчёт — на лампе."),
+    ("2027-01-01 00:00:00", 2027, "С Новым годом! На лампе салют."),
+    ("2027-01-01 21:00:00", 2027, "С Новым годом! На лампе салют."),
+    ("2027-01-02 00:00:00", 2028, "До Нового года 364 дня. Отсчёт — на лампе."),
+    ("2027-12-11 10:00:00", 2028, "До Нового года 20 дней. Отсчёт — на лампе.")])
+def test_how_long_till_the_new_year(monkeypatch, now, year, said):
+    """Первого января праздник весь день: перезапуск колонки его не кончает."""
+    monkeypatch.setattr(sf.time, "time", lambda: _at(now))
+    assert sf.new_year(_at(now)) == (_at(f"{year}-01-01 00:00:00"), year)
+    assert next(field for field in sf.FIELDS if field.draws == sf.COUNTDOWN).line == said
+    assert bool(sf.seasonal(_at(now))) is ("-12-" in now or "-01-01" in now)
 
 
 def test_names_do_not_repeat():
