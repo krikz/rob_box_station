@@ -106,6 +106,15 @@ def test_wax_of_the_lava_lamp_is_everywhere_around():
     assert len(drops) == 6 and [round(float(drop)) for drop in drops] == [3, 8, 13, 19, 24, 29]
 
 
+def test_explosion_is_not_a_firework_and_is_not_too_much_for_the_lamp():
+    """28.12: на «ядерный взрыв» выходил салют. Полей во весь экран — два, шум — один: больше лампа не успевает."""
+    program = _played(show="explosion")
+    fields = [layer for layer in _layers_of(program, "dot") if layer.get("scale") == "32"]
+    assert len(fields) == 2 and len(set(re.findall(r"noise\([^)]*\)", program))) == 1 and "pow(clamp" in program
+    blue = _played(show="explosion", paints=["blue"])
+    assert blue != program and "hsv" not in blue
+
+
 def test_shows_can_be_turned_on_by_name():
     ready = scene.shows(BOOK)
     others = [lux.words_of(name) for picture in lux.load_pictures(KIT) for name in (picture.name, *picture.names)]

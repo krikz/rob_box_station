@@ -41,7 +41,8 @@ sky — что вверху: sun, moon, full_moon, cloud, star, planet, rainbow.
 text — надпись, до 24 букв: только если просили слова.
 show — свет вместо героя: waves волны цвета · glow мягкий свет дышит · fire огонь · rainbow · aurora · disco ·
   lava лава-лампа: капли всплывают и сливаются ·
-  rain дождь по стеклу · stars · hearts · fireworks салют, взрыв · waterfall водопад · equalizer столбики музыки · matrix ·
+  rain дождь по стеклу · stars · hearts · fireworks салют · waterfall водопад · equalizer столбики музыки · matrix ·
+  explosion взрыв бомбы, ядерный взрыв: вспышка, огненный шар и гриб, который растёт и остывает в дым; салют — не взрыв ·
   spiral · rings круги расходятся · stripes полосы, флаг: сверху вниз · checkers шахматная доска, клетки · tetris ·
   fractal фрактал, множество Мандельброта или Жюлиа, узор без конца ·
   heartbeat кардиограмма · snow · confetti. paints — его цвета: список до четырёх слов, как у paint. Просят, чтобы цвет
@@ -146,6 +147,8 @@ lux — true, и больше ничего, кроме name: просят узо
 {"name": "Одноглазый монстрик", "who": "монстрик", "does": "jump", "art": {"paints": {"Y": "ff9600", "V": "a028ff", "W": "f0f0ff", "R": "ff2840"}, "rows": ["Y..........Y", "YY.VVVVVV.YY", ".YVVVVVVVVY.", ".VVVWWWWVVV.", "VVVWWooWWVVV", "VVVWWooWWVVV", "VVVVWWWWVVVV", "VVVVVVVVVVVV", ".VVRRRRRRVV.", ".VVVWRRWVVV.", "..VVVVVVVV..", "..VV....VV..", ".VVV....VVV."]}}
 Нарисуй: множество мандель брота.
 {"name": "Множество Мандельброта", "show": "fractal"}
+Нарисуй: красивый ядерный взрыв.
+{"name": "Ядерный взрыв", "show": "explosion"}
 Нарисуй: как из жёлудя вырастает дуб.
 {"name": "Из жёлудя — дуб", "who": "жёлудь", "then": ["росток", "дерево"], "place": "field"}
 Нарисуй: щенка, который радуется пятёрке.

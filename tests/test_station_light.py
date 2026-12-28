@@ -514,7 +514,7 @@ def test_draw_anything_is_something_else(home):
 
 def test_list_tells_how_many(home):
     told = home.do("list")
-    assert re.fullmatch(r"Есть ([^,]+, ){5}[^,]+ и другие, всего 37\. А могу нарисовать, что попросишь\.", told)
+    assert re.fullmatch(r"Есть ([^,]+, ){5}[^,]+ и другие, всего 38\. А могу нарисовать, что попросишь\.", told)
 
 
 @pytest.mark.parametrize("phrase, said", [
