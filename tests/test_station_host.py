@@ -940,6 +940,27 @@ def test_told_to_turn_off_it_falls_silent_and_says_so(phrase, told):
     assert stopped == ["речь", "передача"] and offline == told and live.said == [] and light.work == []
 
 
+@pytest.mark.parametrize("hour, aloud", [(12, True), (23, False), (3, False)])
+def test_a_deed_of_its_hour_goes_the_usual_way(monkeypatch, hour, aloud):
+    """«В 23:55 включи радио» — та же просьба тем же путём, но ночью молча. Пылесос не спрашивает, запускать ли."""
+    pages, sure = [], []
+
+    async def say(text: str, loud: bool) -> str:
+        pages.append((text, loud))
+        return "Включаю."
+
+    live = _Live()
+    live.page = types.SimpleNamespace(say=say)
+    live.vacuum = types.SimpleNamespace(asked=lambda text: "уборка" if "пылесос" in text else None,
+                                        now=lambda order: sure.append(order) or "Поехал убирать.")
+    monkeypatch.setattr(sh.time, "localtime", lambda *_at: types.SimpleNamespace(tm_hour=hour))
+    monkeypatch.setattr(sh, "log", lambda line: None)
+    asyncio.run(sh.on_time("включи радио", live))
+    assert pages == [("включи радио", aloud)] and live.said == []
+    asyncio.run(sh.on_time("пропылесось", live))
+    assert sure == ["уборка"] and len(pages) == 1 and live.said == ["Поехал убирать."] * aloud
+
+
 def test_a_letter_about_the_lamp_is_a_letter(tmp_path):
     """«Передай Кульману, что лампа погасла»: слова о лампе в письме — не просьба к ней."""
     live, light = _Live(), _Slow()

@@ -135,6 +135,19 @@ class Vacuum:
         self._until = self._clock() + NEAR_S if order else 0.0
         return order
 
+    def can(self, deed: str, _whole: str) -> bool:
+        """Исполнит ли он такую просьбу, когда придёт её час. Разговора она не продолжает."""
+        if not self.known():
+            return False
+        place, rest = self.places.heard(deed)
+        order = asked_there(rest) if place else asked(deed)
+        return bool(order) and order.do in ("start", "goto", "home", "stop", "power")
+
+    def now(self, order: Order) -> str:
+        """Выполнить, не спрашивая «запускать?»: нажали кнопку или договорились заранее. Сел или застрял — скажет."""
+        said = self.do(order)
+        return self.do(Order("go")) if order.do == "start" and self.asking() else said
+
     def do(self, order: Order) -> str:
         """Выполнить и сказать, что вышло. Ждёт пылесос — звать не из цикла событий."""
         try:

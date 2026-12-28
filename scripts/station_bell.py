@@ -87,17 +87,18 @@ class Bell:
     """Звонит по списку ``alarms`` через динамик ``live``. ``synth`` — озвучить слова, ``heard`` — человек говорит или
     его слова ещё разбираются, ``calling`` — идёт разговор по телефону, ``loud`` — звонок начался или кончился,
     ``dawn`` — пусть лампа светает столько секунд (ждёт сети, поэтому в своём потоке), ``sing`` — начать песню,
-    которая будит: ключ и громкость → название и песня."""
+    которая будит: ключ и громкость → название и песня, ``deed`` — исполнить просьбу, чей час настал."""
 
     def __init__(self, alarms: Alarms, live, folder: Path, log: Callable[[str], None], *,
                  synth: Callable[[str, str], Awaitable[bytes]], heard: Callable[[], bool] = lambda: False,
                  calling: Callable[[], bool] = lambda: False, loud: Callable[[bool], None] = lambda on: None,
                  dawn: Callable[[int], object] = lambda seconds: None,
                  sing: Optional[Callable[[str, float], tuple]] = None,
+                 deed: Optional[Callable[[str], Awaitable[None]]] = None,
                  clock: Callable[[], float] = time.monotonic, pause=asyncio.sleep) -> None:
         self._alarms, self._live, self._log = alarms, live, log
         self._synth, self._heard, self._calling, self._loud, self._dawn = synth, heard, calling, loud, dawn
-        self._sing = sing
+        self._sing, self._deed, self._deeds = sing, deed, set()
         self._clock, self._pause = clock, pause
         self._spoken = OfflinePhrases(folder, log, {})
         self._chimes: dict = {}
@@ -122,11 +123,28 @@ class Bell:
             self._rising = asyncio.ensure_future(asyncio.to_thread(self._dawn, seconds))
         if self._calling():
             return
-        due, missed = self._alarms.tick()
+        due, missed = self._due()
         for alarm in missed:
             self._live.speak(self._alarms.missed(alarm))
         if due:
             await self._ring(due)
+
+    def _due(self) -> tuple:
+        """Кому звонить и что пропущено. Дела не звонят: их исполняют рядом, и звонку они не мешают."""
+        due, missed = self._alarms.tick()
+        for alarm in due:
+            if alarm.kind == "deed" and self._deed:
+                self._log(f"⏰ пора: {quoted(alarm.text)}")
+                task = asyncio.ensure_future(self._do(alarm.text))
+                self._deeds.add(task)
+                task.add_done_callback(self._deeds.discard)
+        return tuple(alarm for alarm in due if alarm.kind != "deed"), missed
+
+    async def _do(self, text: str) -> None:
+        try:
+            await self._deed(text)
+        except Exception as exc:  # noqa: BLE001 — сбой одного дела не отменяет остальных
+            self._log(f"⏰ дело не вышло: {type(exc).__name__}: {exc}")
 
     # ---------------------------------------------------------------- заранее
 
@@ -137,7 +155,8 @@ class Bell:
             self._making = asyncio.ensure_future(self._prepare())
 
     async def _prepare(self) -> None:
-        nearest = [*self._alarms.ringing, *sorted(self._alarms.items, key=lambda alarm: alarm.when())[:SPOKEN]]
+        rings = [alarm for alarm in self._alarms.items if alarm.kind != "deed"]
+        nearest = [*self._alarms.ringing, *sorted(rings, key=lambda alarm: alarm.when())[:SPOKEN]]
         self._spoken.phrases = {_key(line): [line] for line in map(self._alarms.line, nearest)}
         if nearest:
             await self._melodies()
@@ -178,7 +197,7 @@ class Bell:
                 await self._live.played()
                 await self._listen(manner.pause)
                 turn += 1
-                more, _missed = self._alarms.tick()  # пока звонил один, подошёл другой
+                more, _missed = self._due()  # пока звонил один, подошёл другой
                 if more:
                     self._alarms.ringing, began, turn = self._alarms.ringing + more, self._clock(), 0
         finally:

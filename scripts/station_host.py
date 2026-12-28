@@ -1678,7 +1678,10 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     stand.rbx_player = player
     if player:
         station_player.install_tool(stand, player)
-    stand.rbx_alarms = station_alarm.Alarms(BASE, log, lamp=light.known if light else lambda: False, singer=singer)
+    devices = [device for device in (light, vacuum, player) if device]
+    stand.rbx_alarms = station_alarm.Alarms(
+        BASE, log, lamp=light.known if light else lambda: False, singer=singer,
+        can=lambda deed, whole: any(device.can(deed, whole) for device in devices))
     station_alarm.install_tool(stand, stand.rbx_alarms)
     log(f"ядро готово за {time.time() - t0:.1f} с (вейк: {', '.join(WAKE_WORDS)})")
     return stand
@@ -2140,6 +2143,20 @@ async def deaf_watchdog(mic: Mic, live: "LiveOut", in_call=lambda: False, every:
             mic.muted = False
 
 
+async def on_time(text: str, live: "LiveOut") -> None:
+    """Дело по часам — «через час пропылесось»: та же просьба тем же путём, что и сказанная вслух. Ночью — молча.
+    Пылесос не переспрашивает: договорились заранее."""
+    aloud = NIGHT[1] <= time.localtime().tm_hour < NIGHT[0]
+    sweep = live.vacuum.asked(text) if live.vacuum else None
+    if sweep:
+        said = await asyncio.to_thread(live.vacuum.now, sweep)
+        if aloud:
+            live.speak(said)
+    else:
+        said = await live.page.say(text, aloud)
+    log(f"⏰ сделано: {quoted(said)}")
+
+
 async def mail_carrier(live: "LiveOut", in_call, every: float = 5.0) -> None:
     """Письма от бригады — вслух, когда колонка только ждёт: не говорит, не думает, не звонит и не слушает."""
     while live.mail:
@@ -2387,7 +2404,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             alarms, live, BASE / "alarm_lines", log, synth=voice.synth_pcm, loud=ring_volume,
             heard=lambda: not vad.idle, calling=lambda: bool(hfp and hfp.in_call),
             dawn=lambda seconds: light and light.do(station_light.Order("dawn", str(seconds))),
-            sing=singer and singer.wake)
+            sing=singer and singer.wake, deed=lambda text: on_time(text, live))
         asyncio.ensure_future(bell.run())
     aside = float("-inf")  # когда рядом последний раз говорили не колонке
     voice_heard: "asyncio.Future | None" = None  # фраза, которую ждём от микрофона

@@ -282,3 +282,37 @@ def test_chime_sounds_like_a_bell():
         wave = array.array("h", station_bell.chime(manner.notes))
         assert station_bell._PEAK - 2 < max(map(abs, wave)) <= station_bell._PEAK
         assert max(map(abs, wave[-240:])) < 300 and 1 < len(wave) / station_bell.RATE < 2
+
+
+def test_a_deed_is_done_in_its_hour_and_does_not_ring(room):
+    done: list = []
+
+    async def deed(text: str) -> None:
+        done.append((round(room.at // 60), text))
+        if "упади" in text:
+            raise OSError("нет сети")
+
+    room.bell._deed = deed
+    room.alarms.can = lambda text, whole: True
+    room.say("через минуту пропылесось")
+    room.say("через две минуты упади")
+    room.say("через три минуты включи лампу")
+    room.live(200)
+    assert done == [(1, "пропылесось"), (2, "упади"), (3, "включи лампу")]
+    assert room.sounds == [] and room.voiced == [] and any("дело не вышло: OSError" in line for line in room.log)
+
+
+def test_a_deed_does_not_wait_for_the_bell(room):
+    """Таймер звонит, а телевизор пора выключать — одно другому не мешает."""
+    done: list = []
+
+    async def deed(text: str) -> None:
+        done.append(round(room.at))
+
+    room.bell._deed = deed
+    room.alarms.can = lambda text, whole: True
+    room.say("таймер на минуту")
+    room.say("через 70 секунд выключи телевизор")
+    room.answers = {90: lambda: room.say("стоп")}
+    room.live(120)
+    assert len(done) == 1 and 70 <= done[0] < 77 and room.sounds

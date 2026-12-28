@@ -101,6 +101,24 @@ def stranger(tmp_path):
 # ------------------------------------------------------------------ уборка
 
 
+@pytest.mark.parametrize("deed, can", [
+    ("пропылесось", True), ("пылесос, на базу", True), ("останови пылесос", True), ("пропылесось на кухне", True),
+    ("подъедь на кухню", False), ("где пылесос", False), ("включи радио", False)])
+def test_it_knows_what_can_be_put_off(home, stranger, deed, can):
+    home.vacuum.places.add("кухня", x=1000, y=0)
+    assert home.vacuum.can(deed, "") is can and home.robot.done == []
+    home.vacuum.forget()
+    assert not home.vacuum.can(deed, "")
+
+
+def test_agreed_beforehand_it_does_not_ask(home):
+    """«Через час пропылесось»: спрашивать, запускать ли, уже некого."""
+    assert home.vacuum.now(home.vacuum.asked("пропылесось")) in PHRASES["vacuum_start"]
+    assert not home.vacuum.asking()
+    home.robot.props.update({STATE: IDLE, CHARGE: 5})
+    assert "зарядки" in home.vacuum.now(Order("start"))  # сел — скажет, а не поедет
+
+
 def test_it_starts_only_after_yes(home):
     """На полу бывают провода и носки: сначала спросить."""
     assert home.say("Пропылесось!") in PHRASES["vacuum_ask"] and home.vacuum.asking()
