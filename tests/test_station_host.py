@@ -1686,6 +1686,7 @@ def test_letter_is_answered_with_letters(monkeypatch, aloud):
 
     monkeypatch.setattr(sh, "log", lambda line: None)
     monkeypatch.setattr(sh, "play_click", lambda: told.append("щелчок"))
+    monkeypatch.setattr(sh.time, "localtime", lambda *_at: types.SimpleNamespace(tm_hour=12))
     stand = types.SimpleNamespace(ports=types.SimpleNamespace(stage=lambda *_: None),
                                   session=types.SimpleNamespace(snapshot=types.SimpleNamespace(
                                       voice=types.SimpleNamespace(applied=""))),
@@ -1715,8 +1716,21 @@ def test_letter_is_answered_with_letters(monkeypatch, aloud):
     lines = asyncio.run(answer())
     assert lines[0] == "Киты поют." and lines[1] in sh.station_offline.PHRASES["llm_fail"] and len(lines) == 2
     words = [line for line in told if line not in sh.station_offline.PHRASES["thinking"]]
-    assert words == [*(lines if aloud else []), "песня", "Дальше вслух.", "щелчок", "Готово: слон."]
-    assert notes == ["Готово: кит."]
+    late = ["Готово: кит."]  # просили вслух — вслух и то, что выяснилось позже
+    assert words == [*(lines if aloud else []), "песня", *(late if aloud else []), "Дальше вслух.", "щелчок",
+                     "Готово: слон."]
+    assert notes == ([] if aloud else late)
+
+
+@pytest.mark.parametrize("hour, called, aloud", [(4, 3600, False), (23, 60, True), (12, 3600, True)])
+def test_late_news_wakes_nobody(monkeypatch, hour, called, aloud):
+    """Пылесос закончил в четыре утра — это прочтут на странице, а вслух услышит тот, кто ещё не лёг."""
+    said, notes = [], []
+    live = types.SimpleNamespace(page=types.SimpleNamespace(note=notes.append), speak=said.append, _paged=0.0,
+                                 _called=sh.time.time() - called)
+    monkeypatch.setattr(sh.time, "localtime", lambda *_at: types.SimpleNamespace(tm_hour=hour))
+    sh.LiveOut.later(live, "Пылесос закончил.")
+    assert (said, notes) == ((["Пылесос закончил."], []) if aloud else ([], ["Пылесос закончил."]))
 
 
 def test_volume_outlives_the_restart(monkeypatch, tmp_path):
