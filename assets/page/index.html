@@ -34,6 +34,8 @@ input[type=text]{background:transparent;border:1px solid var(--line);border-radi
 input[type=text]::placeholder{color:var(--dim)}
 .chips{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;margin:10px -16px 0;padding:0 16px}
 .chips::-webkit-scrollbar{display:none}
+a.wide{display:block;margin-top:14px;padding:11px 16px;border:1px solid var(--warm);border-radius:14px;color:inherit;text-decoration:none;font-weight:600;text-align:center}
+a.wide small{display:block;color:var(--dim);font-weight:400;font-size:13px}
 .chips button{white-space:nowrap;min-height:38px;padding:6px 14px;border-radius:19px;font-size:15px}
 input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:44px;background:transparent;margin:0;cursor:pointer}
 input[type=range]::-webkit-slider-runnable-track{height:10px;border-radius:5px;background:linear-gradient(90deg,var(--warm) var(--at,50%),var(--line) var(--at,50%))}
@@ -73,10 +75,11 @@ nav a{color:var(--text);text-decoration:none;border:1px solid var(--line);border
 #toast{position:fixed;left:50%;bottom:calc(18px + env(safe-area-inset-bottom));transform:translate(-50%,24px);background:#0d0a08;color:#fff;border:1px solid var(--line);border-radius:14px;padding:11px 18px;max-width:min(92vw,520px);opacity:0;pointer-events:none;transition:.2s;z-index:5}
 #toast.on{opacity:1;transform:translate(-50%,0)}
 [hidden]{display:none!important}
+.early .cards{opacity:.3;pointer-events:none}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
-<body>
+<body class="early">
 <main>
 <header>
   <canvas id="face" width="16" height="16" role="img" aria-label="Лицо Игорька"></canvas>
@@ -122,6 +125,7 @@ nav a{color:var(--text);text-decoration:none;border:1px solid var(--line);border
   <p class="name" id="l-name"></p><p class="sub" id="l-sub"></p>
   <form class="row" id="draw" style="margin-top:10px"><input type="text" id="l-what" placeholder="Что нарисовать?" autocomplete="off" maxlength="300" aria-label="Что нарисовать"><button class="main">Нарисовать</button></form>
   <div class="chips" id="l-chips"></div>
+  <a class="wide" id="l-studio" target="_blank" rel="noopener" hidden>Рисовать самим<small>краски, штампы, мультики — сразу на лампе</small></a>
   <div class="line"><span>Яркость <b id="b-now"></b></span></div>
   <input type="range" id="bright" min="1" max="100" step="1" aria-label="Яркость лампы">
   <div class="line" id="l-follow-line"><span>Рисовать самой под то, что играет<br><small class="sub">новая картинка раз в пять минут</small></span><button class="switch" id="l-follow" role="switch" aria-checked="false" aria-label="Рисовать самой"></button></div>
@@ -212,6 +216,7 @@ const check = (button, on) => button.setAttribute("aria-checked", !!on);
 
 function show(state) {
   now = state;
+  document.body.classList.remove("early");  // до первого ответа кнопкам верить нельзя
   const player = state.player || {}, lamp = state.lamp, playing = !!player.playing;
   if (noted >= 0 && state.note[0] > noted) toast(state.note[1]);
   noted = state.note[0];
@@ -239,6 +244,9 @@ function show(state) {
     $("l-sub").textContent = lamp.painting ? "Рисую: " + lamp.painting : lamp.off_in ? `Погаснет через ${Math.ceil(lamp.off_in / 60)} мин` : "";
     slide($("bright"), lamp.brightness || 1, $("b-now"));
     chips($("l-chips"), lamp.pictures || [], name => press({what: "lamp", do: "effect", text: name}));
+    // Лампа видна только из дома: через Tailscale эта ссылка никуда не приведёт.
+    $("l-studio").hidden = !lamp.studio || /^100\./.test(location.hostname);
+    if (lamp.studio) $("l-studio").href = lamp.studio;
   }
   const alarms = state.alarms;
   $("bells").hidden = !alarms;
