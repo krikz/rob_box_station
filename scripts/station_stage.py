@@ -552,11 +552,44 @@ def _show_fractal(stage: Stage, paints: list) -> None:
     stage.twice("fractal", "0", "frame = floor(t * 1.5) + 1", "alpha = smoothstep(0, 1, fract(t * 1.5))")
 
 
+def _show_explosion(stage: Stage, paints: list) -> None:
+    """Ядерный взрыв: вспышка, огненный шар, волна по земле, столб и шляпа гриба, которая остывает в дым.
+
+    То, что зависит только от столбца или только от строки, сложено отдельно: это движок считает раз на столбец или
+    строку, и лампа успевает рисовать двадцать пять кадров в секунду, а не десять."""
+    age, aside, swirl = "fmod(t, 9)", "abs(x % 16 - 7.5)", "noise(x * 0.62, y * 0.62 + t * 1.1, t * 0.5)"
+    top, grown = f"(13.5 - 9 * smoothstep(0.2, 3.6, {age}))", f"sqrt(clamp({age} / 4.2, 0, 1))"
+    ball = f"0.6 + 1.9 * smoothstep(0, 0.35, {age})"
+    across, up = f"({aside} / ({ball} + 4.4 * {grown}))", f"((y - {top}) / ({ball} + 1.5 * {grown}))"
+    cap = f"(1.25 - 2.2 * {across} * {across}) - (2.2 * {up} * {up})"
+    stem = f"(2.6 * step({top}, y) + 5.3 * pow(clamp((y - {top}) / 11, 0, 1), 6) - 1) - (1.76 * {aside})"
+    heat = (f"clamp((1 - {age} / 5.5 - 0.035 * {aside} * {aside}) - (0.3 * min(1, {up} * {up})) + 1.2 * {swirl}, 0, 1)")
+    flash, warm = f"pow(clamp(1 - {age} / 1.1, 0, 1), 2)", f"clamp(1.3 - {age} / 5, 0, 1)"
+    earth = "step(14.5, y)"
+    stage.field(f"rgb(2 + 170 * {flash} + (46 * ny * ny + 80 * {earth}) * {warm} + 40 * {earth}, "
+                f"80 * {flash} + (8 * ny + 24 * {earth}) * {warm} + 14 * {earth}, 14 + 24 * {flash})", z=-9)
+    fire = f"rgb(56 + 330 * {heat}, 22 + 205 * {heat} * {heat}, 30 + 95 * {heat} * {heat} * {heat} * {heat})"
+    if named := _named_paints(paints):
+        fire = "rgb({})".format(", ".join(
+            f"{8 + part // 5} + {part} * {heat} + {235 - part // 2} * {heat} * {heat} * {heat} * {heat}"
+            for part in lux.PAINTS[named[0]]))
+    stage.field(fire, f"clamp(max({cap}, {stem}) + 1.98 * {swirl}, 0, 1)"
+                      f" * ((1 - smoothstep(7.2, 8.8, {age})) * step(y, 14.5))", z=1)
+    for far, bright in ((9, 1), (7.5, 0.55)):
+        stage.layer("dot", "scale = 2", f"x = floor(k / 2) * 16 + 7 + (k % 2 * 2 - 1) * {far:g} * "
+                    f"sqrt(clamp({age} / 1.5, 0, 1))", "y = 13", "color rgb(255, 150, 50)",
+                    f"alpha = {bright:g} * (1 - smoothstep(0.7, 1.6, {age}))", "smooth = 1", "z = 2", times=4)
+    stage.motes(5, "7.5 + 8.5 * sin({n} * 2.4) * (0.5 + 0.5 * {p})", "3 + 12 * {p}", "color rgb(255, 110, 20)",
+                f"alpha = (1 - {{p}}) * smoothstep(1.2, 2.4, {age}) * (1 - smoothstep(5.5, 7.5, {age}))", "smooth = 1",
+                "z = 4", speed=0.45)
+
+
 SHOWS: dict[str, Callable] = {
     "waves": _show_waves, "glow": _show_glow, "fire": _show_fire, "disco": _show_disco, "lava": _show_lava,
     "rain": _show_rain, "stars": _show_stars, "waterfall": _show_waterfall, "equalizer": _show_equalizer,
     "matrix": _show_matrix, "spiral": _show_spiral, "rings": _show_rings, "stripes": _show_stripes,
     "checkers": _show_checkers, "heartbeat": _show_heartbeat, "tetris": _show_tetris, "fractal": _show_fractal,
+    "explosion": _show_explosion,
     "rainbow": lambda stage, _paints: stage.field("hsv(nx * 360 + ny * 60 - t * 40, 1, 0.55)"),
     "aurora": lambda stage, _paints: (_aurora(stage), _stars(stage)),
     "hearts": lambda stage, _paints: _hearts(stage, 14),
@@ -571,4 +604,5 @@ CALLED = {
     "lava": ("Лава-лампа", "лавовая лампа"), "equalizer": ("Эквалайзер", "столбики музыки"), "matrix": ("Матрица",),
     "disco": ("Дискотека", "цветомузыка", "диско"), "waterfall": ("Водопад",), "waves": ("Волны цвета",),
     "tetris": ("Тетрис",), "heartbeat": ("Кардиограмма",), "confetti": ("Конфетти",),
+    "explosion": ("Ядерный взрыв", "ядерный гриб", "атомный взрыв", "атомный гриб", "взрыв", "бабах"),
 }
