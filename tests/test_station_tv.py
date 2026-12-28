@@ -264,6 +264,27 @@ def test_without_youtube_it_looks_in_vk(home, trouble):
     assert urllib.parse.unquote(home.box.query) == "котиков"
 
 
+@pytest.mark.parametrize("vk, told", [
+    (True, "На YouTube нашлось «Кот Басик», но не включилось, в «ВК Видео» тоже не вышло. Скажи «другое» — включу "
+           "следующее."),
+    (False, "На YouTube нашлось «Кот Басик», но не включилось. Скажи «другое» — включу следующее.")])
+def test_a_video_that_would_not_start_is_not_called_missing(home, vk, told):
+    """28.12: YouTube нашёл «Кофе Дэнс», а к видео пускают только после входа в аккаунт, и «ВК Видео» ничего не нашёл —
+    колонка сказала «ничего не нашлось». Нашлось, но не включилось: так и сказать, а «другое» — следующее найденное."""
+    home.tubes, home.box.links, home.box.results = CATS, None, None
+    if not vk:
+        home.box.packages.remove("com.vk.vkvideo")
+    home.shown("включи на телевизоре котиков")
+    assert home.told == [told]
+    assert home.say("другое") == "Включаю другое." and home.box.done[-1] == _link("cat-2")
+
+
+def test_with_nothing_else_found_there_is_nothing_to_offer(home):
+    home.tubes, home.box.links, home.box.results = CATS[:1], None, None
+    home.shown("включи на телевизоре котиков")
+    assert home.told == ["На YouTube нашлось «Кот Басик», но не включилось, в «ВК Видео» тоже не вышло."]
+
+
 def test_a_break_after_the_link_is_not_a_failure(home):
     """У приставки рвётся Wi-Fi, но ссылка уже у неё: мультик пойдёт и без нас, оправдываться не в чем."""
     home.tubes, shell = CATS, home.box._shell  # noqa: SLF001
