@@ -1,4 +1,5 @@
-"""Второй экран колонки: только явно адресованные Игортрету слова, готовый рисунок или возврат лица.
+"""Второй экран колонки: явно адресованные Игортрету слова, готовый рисунок или возврат лица, а к радости и к беде в
+доме — открытка и сценка лица.
 
 Контракт: GOODWORKRINKZ/igortret, README (96e8372). Колонка посылает RGB, а не программу для исполнения на плате.
 POST означает «команда принята»; только последующий GET может подтвердить, что именно её кадр передан на панели.
@@ -16,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as Late
 from pathlib import Path
 from typing import NamedTuple, Optional
 
+import station_face
 import station_lux as lux
 from station_lamp import JSON, Lamp, LampError, address_by_name, lan_transport
 from station_lamp_ask import Order, asked as lamp_order
@@ -24,6 +26,8 @@ from station_words import words_of
 FRAME_TOOL, NAME = "frame", "igortret.local"
 SIDE, TEXT_MAX, BODY_MAX = 32, 120, 6144
 SHOW_S = 600
+#: Открытка к случаю: рисунок и слово («УРА!», «Я РЯДОМ») придумывает сама рамка по номеру.
+CARD_S, CARDS = 10, {"joy": "victory", "trouble": "support"}
 # Через переход между картинками; только чтение, POST никогда не повторяется.
 POLL_S = (0.2, 0.3, 0.5, 0.8, 1.2)
 _DEEDS = ("text", "draw", "face")
@@ -125,6 +129,17 @@ class Answer(NamedTuple):
     say: str
 
 
+def _free(seen: dict, awake: bool, ours: Optional[int] = None) -> bool:
+    """На экране лицо или наша открытка (``ours`` — её номер): надпись, картинку и чужую сценку выбрал человек. Лицо,
+    которое само ушло из тёмной комнаты, ночью не зовём: рядом спят."""
+    guest, power = seen["guest"], seen.get("power") or {}
+    if power.get("on") is False or guest.get("onScreen") is not True or guest.get("playing") or guest.get("checking"):
+        return False
+    if ours is not None:
+        return guest.get("revision") == ours
+    return guest.get("showing") == "face" and (awake or guest.get("here") is True)
+
+
 def _ip(host) -> str:
     try:
         return str(ipaddress.IPv4Address(host)) if isinstance(host, str) else ""
@@ -142,6 +157,7 @@ class Frame:
         self._lock, self._log, self._hand = threading.Lock(), log, ThreadPoolExecutor(1)
         #: Сказать человеку то, что выяснилось уже после ответа. Динамик подставляет свою очередь.
         self.tell = log
+        self._scene = -1  # какую сценку играли в прошлый раз
         try:
             book = json.loads(self._path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -168,7 +184,8 @@ class Frame:
         if own and (named := _ip(self._resolve(own, NAME))) and named != self._host:
             yield named
 
-    def _reach(self) -> Optional[Lamp]:
+    def _reach(self) -> tuple:
+        """Рамка и её состояние; нет её в сети — ``(None, {})``."""
         # Адрес мог перейти лампе. Даже после разрешения имени до первого POST обязательно проверить продукт.
         for host in self._candidates():
             device = Lamp(f"http://{host}", self._transport, timeout=1.5)
@@ -187,8 +204,31 @@ class Frame:
                     spare.replace(self._path)
                 except OSError:
                     self._log("🖼 адрес рамки запомнил только до перезапуска")
-            return device
-        return None
+            return device, seen
+        return None, {}
+
+    def moment(self, feeling: str, awake: bool) -> None:
+        """К радости или к беде (:mod:`station_mood`): открытка, а за ней лицо играет сценку. Уступает всему, что на
+        экране выбрал человек. Ждёт рамку — звать из своего потока."""
+        try:
+            with self._lock:
+                device, seen = self._reach()
+                if not device or not _free(seen, awake):
+                    self._log("🖼 к случаю не показал: " + ("рамка занята или погашена" if device else "рамки нет"))
+                    return
+                card = {"scene": {"theme": CARDS[feeling], "seed": random.getrandbits(31)}, "seconds": CARD_S}
+                ours = device._send("POST", "/api/display", card)["revision"]  # noqa: SLF001
+            self._pause(CARD_S - 1)  # открытка ещё на экране: из неё лицо и проступит
+            with self._lock:
+                seen = device.status()
+                if not _free(seen, awake, ours):
+                    return  # за это время рамку заняли
+                guest = seen["guest"]
+                self._scene, acts = station_face.scene(feeling, guest["wear"], guest["morph"], self._scene)
+                device._send("POST", "/api/face", {"show": True, "acts": acts})  # noqa: SLF001
+            self._log(f"🖼 к случаю: {feeling}, сценка {self._scene + 1}")
+        except Exception as exc:  # noqa: BLE001 — рамка и сеть: слова уже прозвучали и без неё
+            self._log(f"🖼 к случаю не вышло: {type(exc).__name__}: {exc}")
 
     def do(self, order: Order) -> Answer:
         """Показать и сказать, что вышло на самом деле. Ждёт рамку — звать не из цикла событий."""
@@ -223,7 +263,7 @@ class Frame:
         if len(body) > BODY_MAX:
             return Answer("invalid", "Запрос не помещается в рамку.")
         with self._lock:
-            device = self._reach()
+            device, _ = self._reach()
             if not device:
                 return Answer("offline", random.choice(_LOST))
             said = self._present(device, kind, body, title)

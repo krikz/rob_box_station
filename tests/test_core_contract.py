@@ -280,7 +280,7 @@ async def turns():
     # Радость: слова говорит модель, а лампа рядом с ними молчит.
     out["mood"] = await turn("Игорёк, я получила пятёрку по математике", [
         ToolCall("c1", "command", {"speech": "Пятёрка! Ура! За что её дали?", "actions": [
-            {"tool": "mood", "args": {"scene": "щенок с медалью прыгает под салютом"}}]})])
+            {"tool": "mood", "args": {"feeling": "joy", "scene": "щенок с медалью прыгает под салютом"}}]})])
     out["no_such_deed"] = await turn("Игорёк, пусть лампа споёт", [
         ToolCall("c1", "lamp", {"do": "sing"}),
         ToolCall("c2", "command", {"speech": "Петь лампа не умеет."})])

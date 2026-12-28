@@ -1643,7 +1643,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
             *(station_song.tool_table(singer.songs, singer.library) if singer else ())]
     rows += [station_light.tool_row(light)] if light else []
     rows += [station_frame.tool_row()] if frame.known() else []
-    rows += [station_mood.tool_row()] if light and light.known() else []
+    rows += [station_mood.tool_row()] if frame.known() or light and light.known() else []
     rows += [station_vacuum.tool_row()] if vacuum.known() else []  # не подключён — и предлагать его модели незачем
     rows += [station_tv.tool_row()] if tv.known() else []
     rows += [station_player.tool_row()] if player else []
@@ -1714,7 +1714,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     stand.rbx_light = light
     if light:
         station_light.install_tool(stand, light)
-        station_mood.install_tool(stand, light)
+    station_mood.install_tool(stand, light, frame)
     stand.rbx_mail = station_mail.Mail(BASE, log)
     name = "игорёк" if "игорёк" in WAKE_WORDS else WAKE_WORDS[0]
     stand.rbx_chat = station_telegram.Chat(BASE, log, stand.rbx_mail, name=name.capitalize())
