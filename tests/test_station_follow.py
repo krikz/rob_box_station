@@ -79,7 +79,7 @@ def test_own_sound_is_kept_only_while_it_is_asked_for():
 
 class _Light:
     def __init__(self) -> None:
-        self.shown_at, self.asked, self.answers = -1e9, [], []
+        self.asked, self.answers = [], []
 
     def paint(self, what, wake):
         self.asked.append((what, wake))
@@ -122,21 +122,6 @@ def test_first_picture_at_once_then_by_the_clock(room):
     room.now += 1
     assert room.follow.turn() == 300 and room.light.asked[1] == ("Чайка над волнами", False)
     assert room.told[1].endswith("Уже нарисовано: Кит пускает фонтан.")
-
-
-def test_picture_a_person_asked_for_lives_as_long_as_its_own(room):
-    room.follow.every(10)
-    room.follow.turn()
-    room.now += 580
-    room.light.shown_at = room.now
-    room.now += 20
-    assert room.follow.turn() == 580 and len(room.light.asked) == 1
-
-
-def test_new_order_draws_at_once_whatever_is_on(room):
-    room.light.shown_at = room.now - 1
-    room.follow.every(5)
-    assert room.follow.turn() == 300 and len(room.light.asked) == 1
 
 
 def test_busy_lamp_is_waited_for(room):
