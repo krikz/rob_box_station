@@ -55,15 +55,17 @@ SPEED, PITCH = Manner("RBX_SPEED", 1.0, 0.2, 0.6, 1.8), Manner("RBX_PITCH", 0.0,
 class Yandex:
     """Яндекс SpeechKit REST v1, ключ — тот же, что у распознавания."""
 
-    def __init__(self, key: str, folder: str, voice: str, client) -> None:
+    def __init__(self, key: str, folder: str, voice: str, client, spent: Optional[Callable] = None) -> None:
         self.key, self.folder, self.voice, self.client = key, folder, voice, client
+        self.spent = spent or (lambda text: None)
 
     @classmethod
-    def maybe_from_env(cls) -> Optional["Yandex"]:
-        """Ключа нет — запасного голоса тоже."""
+    def maybe_from_env(cls, spent: Optional[Callable] = None) -> Optional["Yandex"]:
+        """Ключа нет — запасного голоса тоже. ``spent(текст)`` — записать сказанное в счёт (``station_spent``)."""
         key, folder = (os.environ.get(name, "").strip() for name in ("YANDEX_API_KEY", "YANDEX_FOLDER_ID"))
         voice = os.environ.get("RBX_SPARE_VOICE", "").strip() or "filipp"
-        return cls(key, folder, voice, station_net.steady("AsyncClient", (3.0, 8.0, 8.0, 3.0))) if key else None
+        client = station_net.steady("AsyncClient", (3.0, 8.0, 8.0, 3.0)) if key else None
+        return cls(key, folder, voice, client, spent) if key else None
 
     async def stream(self, text: str, gain: float = 1.0) -> AsyncIterator[Piece]:
         """Речь кусками; ``gain`` — тише: шептать этот голос не умеет."""
@@ -75,6 +77,7 @@ class Yandex:
                                       headers={"Authorization": f"Api-Key {self.key}"}) as answer:
             if answer.status_code != 200:
                 raise RuntimeError(f"Яндекс: HTTP {answer.status_code} {(await answer.aread())[:120]!r}")
+            self.spent(text)
             odd = b""
             async for data in answer.aiter_bytes():
                 data = odd + data

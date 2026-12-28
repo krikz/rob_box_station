@@ -65,6 +65,7 @@ class _Room:
         self.routines = _Device(None, rows=lambda: [{"words": "я ушёл", "deeds": ["погаси свет"]}])
         self.live = types.SimpleNamespace(player=self.player, light=self.light, vacuum=self.vacuum, alarms=_Alarms(),
                                           mail=self.mail, routines=self.routines, doing="off",
+                                          spent=types.SimpleNamespace(line=lambda: "На Яндекс ушло: сегодня 3 ₽"),
                                           from_page=lambda: self.did.append("со страницы"))
         self.letters = station_page.Letters()
         self.page = station_page.Page(
@@ -99,7 +100,7 @@ def test_everything_that_goes_on(room):
     assert seen["alarms"] == {"ringing": False, "rows": [("t1", "Таймер, ещё 8 минут")]}
     assert seen["vacuum"] == {"name": "Пылесос", "line": "На базе.", "places": ["Кухня"]}
     assert seen["mail"] == [{"id": 4, "from": "Гром"}]
-    assert seen["routines"] == [{"words": "я ушёл", "deeds": ["погаси свет"]}]
+    assert seen["routines"] == [{"words": "я ушёл", "deeds": ["погаси свет"]}] and "3 ₽" in seen["spent"]
     room.page.state()
     assert room.glanced == 1  # страница спрашивает чаще, чем стоит будить пылесос
     json.dumps(seen)
@@ -109,7 +110,7 @@ def test_house_without_devices(room):
     room.vacuum.known = lambda: False
     assert room.page.state()["vacuum"] is None
     room.live.player = room.live.light = room.live.vacuum = room.live.alarms = room.live.mail = None
-    room.live.routines = None
+    room.live.routines = room.live.spent = None
     seen = room.page.state()
     assert seen["player"] == {} and not seen["lamp"] and not seen["alarms"] and room.page.frame() == b""
     assert seen["mail"] == [] and seen["routines"] is None

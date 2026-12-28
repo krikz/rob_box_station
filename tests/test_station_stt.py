@@ -108,6 +108,17 @@ def test_yandex_rest_request_and_result():
     assert seen["body"] == PCM
 
 
+def test_yandex_is_paid_for_every_answer_even_an_empty_one():
+    paid: list = []
+    for status, body in ((200, b'{"result": ""}'), (200, b'{"result": "yes"}'), (429, b"{}")):
+        yandex = st.YandexSTT("K", transport=lambda *a, s=status, b=body: (s, b), spent=paid.append)
+        try:
+            yandex.recognize(PCM)
+        except st.SttError:
+            pass
+    assert paid == [0.1, 0.1]
+
+
 def test_yandex_strips_wav_header_and_maps_errors():
     import io
     import wave

@@ -123,8 +123,10 @@ class YandexSTT:
     name = "yandex"
 
     def __init__(self, api_key: str, folder_id: str = "", transport: Optional[Callable] = None,
-                 timeout: float = 8.0, lang: str = "ru-RU") -> None:
+                 timeout: float = 8.0, lang: str = "ru-RU", spent: Optional[Callable] = None) -> None:
+        """``spent(секунд)`` — записать распознанное в счёт (``station_spent``)."""
         self.api_key, self.folder_id, self.lang = api_key.strip(), folder_id.strip(), lang
+        self.spent = spent or (lambda seconds: None)
         self.transport = transport or Line(timeout)
 
     @classmethod
@@ -151,6 +153,7 @@ class YandexSTT:
         except ValueError:
             data = {}
         if status == 200 and "result" in data:
+            self.spent(seconds_of(pcm))  # платим и за пустой ответ
             return str(data.get("result") or "").strip()
         detail = f"HTTP {status} {str(data.get('error_code') or '')} {str(data.get('error_message') or '')[:120]}"
         if status == 429:
@@ -238,10 +241,11 @@ class SttChain:
         self._pool = cf.ThreadPoolExecutor(max_workers=8, thread_name_prefix="stt")
 
     @classmethod
-    def from_env(cls, available: Optional[dict] = None) -> "SttChain":
-        """Цепочка по ``RBX_STT_ORDER``; ``available`` — имя → провайдер (тесты), иначе ключи из окружения."""
+    def from_env(cls, available: Optional[dict] = None, **given) -> "SttChain":
+        """Цепочка по ``RBX_STT_ORDER``; ``available`` — имя → провайдер (тесты), иначе ключи из окружения. ``given`` —
+        Яндексу: он считает, во что встал."""
         if available is None:
-            available = {"minimax": MiniMaxSTT.maybe_from_env(), "yandex": YandexSTT.maybe_from_env()}
+            available = {"minimax": MiniMaxSTT.maybe_from_env(), "yandex": YandexSTT.maybe_from_env(**given)}
         order = [n.strip().lower() for n in os.environ.get("RBX_STT_ORDER", "minimax,yandex").split(",") if n.strip()]
         chosen = [available.get(name) for name in order]
         return cls(chosen, short_s=_env_float("RBX_STT_SHORT_S", 3.0),

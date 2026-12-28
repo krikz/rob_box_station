@@ -91,7 +91,8 @@ class Page:
                 "lamp": live.light.about() if live.light else None,
                 "alarms": live.alarms and {"ringing": bool(live.alarms.ringing), "rows": live.alarms.rows()},
                 "routines": live.routines.rows() if live.routines else None,
-                "vacuum": self._sweeper(), "mail": live.mail.shown() if live.mail else []}
+                "vacuum": self._sweeper(), "mail": live.mail.shown() if live.mail else [],
+                "spent": live.spent.line() if live.spent else ""}
 
     def _sweeper(self) -> Optional[dict]:
         vacuum = self._live.vacuum

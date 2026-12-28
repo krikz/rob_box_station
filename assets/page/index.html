@@ -156,6 +156,7 @@ nav a{color:var(--text);text-decoration:none;border:1px solid var(--line);border
 </div>
 
 <nav id="more"></nav>
+<p class="sub" id="spent" style="padding:10px 4px 0"></p>
 </main>
 <div id="toast" role="status"></div>
 
@@ -306,6 +307,7 @@ function show(state) {
     $("vac-only").hidden = !places.length;
     chips($("vac-chips"), places, name => press({what: "vacuum", do: "start", place: name}));
   }
+  $("spent").textContent = state.spent || "";
   $("more").replaceChildren(...state.links.map(([href, title]) => {
     const link = document.createElement("a");
     link.href = href; link.textContent = title;
