@@ -1,7 +1,8 @@
-"""Радость и беда в доме: слова говорит модель, а лампа к ним молча показывает картинку — на несколько минут.
+"""Радость и беда в доме: слова говорит модель, а лампа и рамка к ним молча показывают картинку — на несколько минут.
 
 Просили 28.12.2026: за пятёрку праздновать каждый раз по-разному, а когда ребёнку трудно — поддержать. Сценку модель
-придумывает к самому случаю, рисует её тот же художник, что и по просьбе, а потом на лампу возвращается прежнее."""
+придумывает к самому случаю, рисует её тот же художник, что и по просьбе, а потом на лампу возвращается прежнее. Рамке
+хватает и того, радость это или беда: открытка и сценка лица у неё свои."""
 
 from __future__ import annotations
 
@@ -21,28 +22,33 @@ _SCENE_CHARS = 200
 _TEXT = (
     "Someone of this home, above all a child, tells you about something good — a five at school, a win, a birthday, "
     "something made or managed at last — or about something hard: a bad mark, a quarrel, a fear, an illness. Answer in "
-    "`speech` and call this in the same command: the lamp silently shows your scene next to your words and in a few "
-    "minutes goes back to what it was. Good news: be openly glad, name what exactly they did well, ask one question "
-    "about it. Something hard: a kind word first, then one small step that helps right now; no lecture, no correcting "
-    "of their words, no jokes about it. Not for ordinary talk and not for a request to draw.")
+    "`speech` and call this in the same command: the screens of this home silently play your scene next to your words "
+    "and in a few minutes go back to what they showed. Good news: be openly glad, name what exactly they did well, ask "
+    "one question about it. Something hard: a kind word first, then one small step that helps right now; no lecture, "
+    "no correcting of their words, no jokes about it. Not for ordinary talk and not for a request to draw.")
+FEELINGS = ("joy", "trouble")
 
 
 def tool_row() -> tuple:
     """Тул в каталог ядра, как в :func:`station_song.tool_table`. Говорит рядом с ним сама модель."""
-    return MOOD_TOOL, _TEXT, {"type": "object", "required": ["scene"], "properties": {
+    return MOOD_TOOL, _TEXT, {"type": "object", "required": ["feeling", "scene"], "properties": {
+        "feeling": {"type": "string", "enum": list(FEELINGS), "description": "What it is for them."},
         "scene": {"type": "string", "description": (
             "A small scene thought up for this very case, in Russian, up to ten words, a new one every time: «щенок с "
             "медалью прыгает под салютом», «лисёнок греется у костра под звёздами».")}}}, "action.local", ""
 
 
-def install_tool(stand, light) -> None:
-    """Обработчик тула. Лампа и художник отвечают не сразу, а слова уже звучат: рисуем в своём потоке."""
+def install_tool(stand, light, frame) -> None:
+    """Обработчик тула. Лампа, художник и рамка отвечают не сразу, а слова уже звучат: каждый — в своём потоке. Не
+    сказано, радость это или беда, — рамка молчит: салют на беду хуже, чем ничего."""
 
     def mood(args: dict) -> tuple:
         scene = " ".join(str(args.get("scene") or "").split())[:_SCENE_CHARS]
         awake = _DAY[0] <= time.localtime().tm_hour < _DAY[1]
-        if scene:
+        if scene and light and light.known():
             threading.Thread(target=light.moment, args=(scene, awake), daemon=True).start()
+        if args.get("feeling") in FEELINGS and frame.known():
+            threading.Thread(target=frame.moment, args=(args["feeling"], awake), daemon=True).start()
         return True, {"status": "done"}
 
     setattr(stand.tools, f"_t_{MOOD_TOOL}", mood)

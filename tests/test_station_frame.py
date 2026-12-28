@@ -1,7 +1,7 @@
 """Рамка «Игортрет» со стороны колонки: что ей шлём, когда считаем показанным и кому из домашних экранов это адресовано.
 
 Рамка здесь — по её HTTP-API (GOODWORKRINKZ/igortret, README 96e8372): ``POST /api/display`` отвечает номером команды,
-а дошла ли она до панелей, говорит только следующий ``GET /api/display``."""
+а дошла ли она до панелей, говорит только следующий ``GET /api/display``. Лицо — docs/face-tool.md там же."""
 
 import base64
 import json
@@ -13,6 +13,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+import station_face  # noqa: E402
 import station_frame as sf  # noqa: E402
 from station_lamp import LampError  # noqa: E402
 from station_lamp_ask import Order  # noqa: E402
@@ -27,16 +28,20 @@ class _Wall:
         self.host, self.product = host, product
         self.revision, self.presented, self.showing, self.on_screen = 7, 7, "face", True
         self.late, self.never, self.taken_by, self.refuse, self.lost_answer = 0, False, None, None, False
+        self.lit, self.here, self.playing, self.wear, self.morph = True, True, False, [], "mask"
         self.posted: list = []
+        self.played: list = []
         self.polls = 0
 
     def status(self) -> dict:
-        about = {"product": self.product, "canvasWidth": 64, "canvasHeight": 64, "hardwareType": "esp32-hub75-64x64"}
+        about = {"product": self.product, "canvasWidth": 64, "canvasHeight": 64, "hardwareType": "esp32-hub75-64x64",
+                 "power": {"on": self.lit, "offInSeconds": 0}}
         return {**about, "guest": self.screen()} if self.product == "igortret" else {**about, "activeEffect": "fire"}
 
     def screen(self) -> dict:
         return {"revision": self.revision, "presented": self.presented, "showing": self.showing,
-                "onScreen": self.on_screen}
+                "onScreen": self.on_screen, "here": self.here, "playing": self.playing, "checking": False,
+                "wear": self.wear, "morph": self.morph}
 
     def __call__(self, method, url, body, headers, timeout) -> tuple:
         if not url.startswith(f"http://{self.host}/"):
@@ -58,9 +63,14 @@ class _Wall:
             if self.refuse:
                 return self.refuse, json.dumps({"error": "picture: up to 32x32 here"}).encode()
             self.revision += 1
-            self.showing = "picture" if "picture" in request else "text" if "text" in request else "face"
+            self.showing = next((kind for kind in ("picture", "text", "scene") if kind in request), "face")
             if self.lost_answer:
                 raise TimeoutError("timed out")
+            return 200, json.dumps(self.screen()).encode()
+        if path == "/api/face" and method == "POST":
+            assert headers["Content-Type"] == "application/json" and len(body) <= 3072
+            self.played.append(json.loads(body))
+            self.showing, self.playing = "face", True
             return 200, json.dumps(self.screen()).encode()
         raise AssertionError(f"рамке не шлют {method} {path}")
 
@@ -233,3 +243,96 @@ def test_status_of_the_frame_never_raises_out_of_do(tmp_path):
 
     frame._transport = broken
     assert frame.do(Order("face")).status == "offline" and wall.posted == []
+
+
+# ------------------------------------------------------------------ к радости и к беде
+
+
+@pytest.mark.parametrize("feeling, theme", [("joy", "victory"), ("trouble", "support")])
+def test_card_and_then_the_face_plays(tmp_path, feeling, theme):
+    frame, wall, _, log = _frame(tmp_path)
+    frame.moment(feeling, True)
+    assert [sorted(sent) for sent in wall.posted] == [["scene", "seconds"]]
+    assert wall.posted[0]["scene"]["theme"] == theme and type(wall.posted[0]["scene"]["seed"]) is int
+    assert wall.played[0]["show"] is True and wall.played[0]["acts"] and "сценка" in log[-1]
+
+
+@pytest.mark.parametrize("busy", [
+    {"showing": "text"}, {"showing": "picture"}, {"playing": True}, {"lit": False}, {"on_screen": False}])
+def test_screen_chosen_by_someone_or_switched_off_is_not_taken(tmp_path, busy):
+    frame, wall, _, log = _frame(tmp_path)
+    vars(wall).update(busy)
+    frame.moment("joy", True)
+    assert not wall.posted and not wall.played and "занята или погашена" in log[-1]
+
+
+@pytest.mark.parametrize("here, awake, shown", [(True, False, True), (False, False, False), (False, True, True)])
+def test_dark_room_is_not_lit_at_night(tmp_path, here, awake, shown):
+    frame, wall, _, _ = _frame(tmp_path)
+    wall.here = here
+    frame.moment("joy", awake)
+    assert bool(wall.posted) is shown
+
+
+def test_a_picture_chosen_during_the_card_stays(tmp_path):
+    frame, wall, _, _ = _frame(tmp_path)
+
+    def somebody_draws(_seconds):
+        wall.revision, wall.showing = wall.revision + 1, "picture"
+
+    frame._pause = somebody_draws
+    frame.moment("joy", True)
+    assert len(wall.posted) == 1 and not wall.played
+
+
+def test_frame_that_is_away_does_not_break_the_talk(tmp_path):
+    frame, wall, _, log = _frame(tmp_path, wall=_Wall(host="10.1.1.90"))
+    frame.moment("joy", True)
+    assert not wall.posted and "рамки нет" in log[-1]
+
+
+def _follows_the_contract(acts):
+    """docs/face-tool.md: шаги, их поля и пределы."""
+    moods = {"calm", "happy", "laughing", "listening", "thinking", "surprised", "sad", "grumpy", "winking", "tender",
+             "sleepy", "asleep"}
+    ranges = {"size": (0.5, 1.6), "over": (0.15, 8), "hold": (0, 10)}
+    sets = {"mood": moods, "gesture": {"nod", "shake", "wink", "jump", "peek", "wander"}, "morph": {"mask", "boy"}}
+    assert 0 < len(acts) <= 12
+    for act in acts:
+        assert set(act) <= {"at", "look", "wear", *ranges, *sets} and set(act) - {"over", "hold"}
+        assert all(low <= act[name] <= high for name, (low, high) in ranges.items() if name in act)
+        assert all(act[name] in known for name, known in sets.items() if name in act)
+        assert all(len(act[name]) == 2 and -1 <= min(act[name]) and max(act[name]) <= 1
+                   for name in ("at", "look") if name in act)
+        worn = act.get("wear", [])
+        assert len(set(worn)) == len(worn) <= 3 and set(worn) <= set(station_face.WARDROBE)
+        assert not {"hat", "crown"} <= set(worn)
+
+
+@pytest.mark.parametrize("wear, morph", [([], "mask"), (["hat", "glasses"], "boy"), (["crown", "bowtie"], "mask")])
+@pytest.mark.parametrize("feeling", list(station_face.SCENES))
+def test_every_scene_is_one_valid_request_and_leaves_the_face_as_it_was(monkeypatch, feeling, wear, morph):
+    for number in range(len(station_face.SCENES[feeling])):
+        monkeypatch.setattr(station_face.random, "choice", lambda _options, chosen=number: chosen)
+        played, acts = station_face.scene(feeling, wear, morph)
+        _follows_the_contract(acts)
+        assert played == number and len(json.dumps({"show": True, "acts": acts}, ensure_ascii=False).encode()) <= 3072
+        for name, was in (("wear", wear), ("morph", morph)):
+            changed = [act[name] for act in acts if name in act]
+            assert not changed or changed[-1] == was
+
+
+@pytest.mark.parametrize("feeling", list(station_face.SCENES))
+def test_the_same_scene_is_not_played_twice_running(feeling):
+    last = -1
+    for _ in range(40):
+        number, _ = station_face.scene(feeling, [], "mask", last)
+        assert number != last
+        last = number
+
+
+@pytest.mark.parametrize("now, on, then", [
+    ([], ("crown",), ["crown"]), (["hat", "glasses"], ("crown",), ["crown", "glasses"]),
+    (["glasses"], ("hat", "bowtie"), ["hat", "glasses", "bowtie"])])
+def test_hat_and_crown_share_one_place(now, on, then):
+    assert station_face.dressed(now, on) == then
