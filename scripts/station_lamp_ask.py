@@ -306,6 +306,9 @@ def redraws(text: str) -> bool:
     return complains(text) and "рису" in text.lower()
 
 
+#: «Покажи на лампе, сколько осталось до Нового года»: «сколько» — обычно вопрос разговору, но это — картинка.
+_NEW_YEAR = re.compile(r"(?!.*\b(?:не|хватит|убери|выключи|погаси)\b)(?=.*\b(?:сколько|отсч[её]т\w*|считай|считает)\b)"
+                       r"(?=.*\b(?:ламп\w+|покажи|показывай|выведи|включи)\b).*\bдо\W+нового\W+года\b.*", re.I | re.S)
 #: «Раз, два, три, ёлочка, гори!»
 _TREE = re.compile(r"\W*(?:(?:раз|два|три|ну|ка|а|наша)\W+)*[её]л(?:очк|к)а\W+(?:гори|зажгись|зажигайся|светись)\W*",
                    re.I)
@@ -354,4 +357,6 @@ def asked(text: str, near: bool = False) -> Optional[Order]:
     «выключи», «другой», «синий» — это о ней."""
     if _TREE.fullmatch(text):
         return Order("effect", "ёлочка", guess=True)
+    if _NEW_YEAR.fullmatch(text):
+        return Order("effect", "новогодний отсчёт", guess="ламп" not in text.lower())
     return _hands(text) or _follows(text) or _sleepy(text, near) or _closed(text, near) or _open(text, near)

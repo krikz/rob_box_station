@@ -120,6 +120,22 @@ def test_lamp_is_not_named(phrase, do, what):
     assert asked(phrase) == Order(do, what, guess=True)
 
 
+@pytest.mark.parametrize("phrase, guess", [
+    ("покажи на лампе, сколько осталось до Нового года", False), ("пусть лампа считает, сколько до Нового года", False),
+    ("выведи на лампу отсчёт до нового года", False), ("покажи, сколько осталось до нового года", True),
+    ("включи обратный отсчёт до Нового года", True)])
+def test_lamp_counts_down_to_the_new_year(phrase, guess):
+    assert asked(phrase) == Order("effect", "новогодний отсчёт", guess)
+
+
+@pytest.mark.parametrize("phrase", [
+    "сколько осталось до нового года", "сколько дней до Нового года", "не показывай на лампе, сколько до нового года",
+    "хватит показывать отсчёт до нового года"])
+def test_question_about_the_new_year_is_for_the_talk(phrase):
+    order = asked(phrase)
+    assert order is None or order.what != "новогодний отсчёт"
+
+
 @pytest.mark.parametrize("phrase", [
     "Хочу порисовать на лампе", "хочу порисовать", "я хочу сам рисовать на лампе", "можно порисовать?",
     "можно мне порисовать на лампе, пожалуйста", "дай порисовать", "Давай порисуем", "дети хотят рисовать на лампе",

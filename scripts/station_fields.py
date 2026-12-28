@@ -1,5 +1,5 @@
 """Живые картинки лампы: странные аттракторы, фракталы, жидкость, «Жизнь» — всё, что вырастает из прошлого кадра и
-на Lux не записывается, — и светомузыка.
+на Lux не записывается, — светомузыка и новогодний отсчёт.
 
 Считает их программа ``assets/fields/fields`` (исходник — ``tools/fields``): колонке это стоит нескольких процентов
 одного ядра. Кадры она шлёт лампе сама, по домашней сети, а лампа — с прошивки v0.4.0 — показывает. Что играет динамик,
@@ -18,6 +18,9 @@ import time
 from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 from urllib.parse import urlsplit
+
+from station_when import DAY, HOUR, MINUTE, span_words
+from station_words import plural
 
 PROGRAM = "assets/fields/fields"
 #: С какой прошивки лампа берёт кадры из сети.
@@ -40,6 +43,8 @@ class Field(NamedTuple):
     @property
     def line(self) -> str:
         """Что сказать, когда загорится."""
+        if self.draws == COUNTDOWN:
+            return _till_new_year(time.time())
         if self.draws == MUSIC:
             return "На лампе светомузыка: танцует под всё, что я играю."
         if " " in self.draws:
@@ -52,6 +57,8 @@ _ALL = ("mandelbrot coral lorenz spirals smoke julia nebula aizawa flock sand th
         "rossler dadras")
 #: Танцуют под то, что играет колонка.
 MUSIC = "spectrum liquid bursts waterfall scope"
+#: Сколько осталось до Нового года; последние десять секунд — во весь рост, в полночь — салют, год и поздравление.
+COUNTDOWN = "newyear"
 FIELDS = (
     Field(_ALL, "Живые картинки", ("живая картинка", "математические картинки"), (
         "математика", "что-нибудь живое", "что-нибудь математическое", "что-нибудь завораживающее",
@@ -81,7 +88,34 @@ FIELDS = (
     Field("bursts", "Салют под музыку", ("брызги под музыку",)),
     Field("waterfall", "Музыкальный водопад"),
     Field("scope", "Осциллограф", ("звуковая волна",)),
+    Field(COUNTDOWN, "Новогодний отсчёт", (
+        "отсчёт до Нового года", "обратный отсчёт до Нового года", "сколько осталось до Нового года",
+        "сколько до Нового года", "новогодний обратный отсчёт", "новогодний таймер", "таймер до Нового года",
+        "новогодние часы"), ("обратный отсчёт", "Новый год")),
 )
+
+
+def seasonal(now: float) -> tuple:
+    """Картинки ко времени года — первыми на кнопках: отсчёт — в декабре и первого января."""
+    today = time.localtime(now)
+    return ("Новогодний отсчёт",) if today.tm_mon == 12 or today.tm_yday == 1 else ()
+
+
+def new_year(now: float) -> tuple:
+    """Когда полночь — секундами от 1970 года — и какой год наступит. Первого января он уже наступил: праздник — весь
+    день."""
+    today = time.localtime(now)
+    year = today.tm_year + (today.tm_yday > 1)
+    return time.mktime((year, 1, 1, 0, 0, 0, 0, 1, -1)), year
+
+
+def _till_new_year(now: float) -> str:
+    left = int(new_year(now)[0] - now)
+    if left <= 0:
+        return "С Новым годом! На лампе салют."
+    days, step = left // DAY, HOUR if left >= DAY else MINUTE
+    told = f"{days} {plural(days, 'день', 'дня', 'дней')}" if days > 6 else span_words(left // step * step, left=True)
+    return f"До Нового года {told or 'меньше минуты'}. Отсчёт — на лампе."
 
 
 def takes_frames(version: object) -> bool:
@@ -128,10 +162,12 @@ class Fields:
             threading.Thread(target=self._take_turns, args=(names, over), daemon=True).start()
 
     def _draw(self, name: str) -> bool:
-        """Попросить программу. Зерно — случай: и цвета, и узор каждый раз другие."""
-        work = self._work
+        """Попросить программу. Зерно — случай: и цвета, и узор каждый раз другие. Отсчёту — ещё полночь и год."""
+        work, about = self._work, [name, random.randrange(1, 10 ** 6)]
+        if name == COUNTDOWN:
+            about += map(int, new_year(time.time()))
         try:
-            work.stdin.write(f"{name} {random.randrange(1, 10 ** 6)}\n".encode())
+            work.stdin.write((" ".join(map(str, about)) + "\n").encode())
             work.stdin.flush()
         except (AttributeError, OSError, ValueError) as exc:  # остановили или упала сама
             self._log(f"💡 живая картинка: {type(exc).__name__}: {exc}")

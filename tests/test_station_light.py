@@ -5,6 +5,7 @@ import re
 import shutil
 import sys
 import threading
+import time
 import urllib.parse
 from pathlib import Path
 from types import SimpleNamespace
@@ -1359,6 +1360,30 @@ def test_nobody_draws_for_a_dark_lamp(living):
     living.clock.go(100)
     living.do("on")
     assert living.artist.working
+
+
+def test_countdown_is_told_as_of_now(living, monkeypatch):
+    """Картинка зажглась вчера, а спросили о ней сегодня. Кнопка на странице — пока Новый год впереди."""
+    now = [time.mktime((2026, 12, 28, 12, 20, 0, 0, 0, -1))]
+    monkeypatch.setattr(station_fields.time, "time", lambda: now[0])
+    assert living.say("покажи на лампе, сколько осталось до Нового года")[1] == (
+        "До Нового года три дня одиннадцать часов. Отсчёт — на лампе.")
+    assert living.artist.asked == ["newyear"] and "Новогодний отсчёт" in _seen(living)["pictures"]
+    now[0] += 86400
+    assert living.do("now") == "До Нового года два дня одиннадцать часов. Отсчёт — на лампе."
+    now[0] += 30 * 86400
+    assert "Новогодний отсчёт" not in _seen(living)["pictures"]
+
+
+@pytest.mark.parametrize("ask", [_look_after, lambda home: home.light.about()])
+def test_firmware_is_known_before_the_first_request(living, ask):
+    """Колонку обновили, лампу ещё не просили, а кнопки живых картинок на странице уже нужны."""
+    living.do("off")
+    living.light._keep(version=None)  # noqa: SLF001 — книга выпуска, который прошивку не записывал
+    assert "Живые картинки" not in living.light.names()
+    living.clock.go(100)
+    ask(living)
+    assert "Живые картинки" in living.light.names()
 
 
 @pytest.mark.parametrize("phrase, order", [

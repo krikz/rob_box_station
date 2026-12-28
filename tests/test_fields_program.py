@@ -35,9 +35,10 @@ def _song(seconds: int, loud: float) -> bytes:
     return samples.tobytes()
 
 
-def _frames(name: str, seed: int, seconds: float, sound: bytes = b"") -> list:
-    done = subprocess.run([PROGRAM, "-", name, str(seed), str(seconds)], input=sound, capture_output=True, check=True,
-                          timeout=120)
+def _frames(name: str, seed: int, seconds: float, sound: bytes = b"", about: tuple = ()) -> list:
+    """``about`` — отсчёту: сколько до полуночи и какой год."""
+    words = [PROGRAM, "-", name, *map(str, (seed, seconds, *about))]
+    done = subprocess.run(words, input=sound, capture_output=True, check=True, timeout=120)
     assert len(done.stdout) == round(seconds * FPS) * FRAME
     return [done.stdout[at:at + FRAME] for at in range(0, len(done.stdout), FRAME)]
 
@@ -46,6 +47,11 @@ def _lit(frame: bytes, half: int) -> int:
     """Сколько огоньков горит на этой половине лампы."""
     return sum(max(frame[row * ROW + column * 3:][:3]) > 24 for row in range(16)
                for column in range(16 * half, 16 * half + 16))
+
+
+def _apart(one: bytes, other: bytes) -> float:
+    """Насколько кадры разные, в среднем на число."""
+    return sum(abs(left - right) for left, right in zip(one, other)) / len(one)
 
 
 def test_program_knows_the_same_names():
@@ -64,8 +70,7 @@ def test_picture_lives(name, seed):
     assert sum(loads) / len(loads) > 0.015, "почти ничего не видно"
     assert all(max(_lit(frame, half) for frame in settled[at:at + 8 * FPS]) >= 4
                for half in (0, 1) for at in range(0, len(settled) - 8 * FPS, 8 * FPS)), "с одной стороны темно"
-    moved = [sum(abs(one - other) for one, other in zip(settled[at], settled[at + FPS])) / FRAME
-             for at in range(0, len(settled) - FPS, FPS)]
+    moved = [_apart(settled[at], settled[at + FPS]) for at in range(0, len(settled) - FPS, FPS)]
     assert sorted(moved)[len(moved) // 5] > 0.35, "стоит на месте"
 
 
@@ -77,10 +82,55 @@ def test_lamp_dances_to_a_loud_song_and_to_a_soft_one(name, loud):
     loads = [lux.load(frame) for frame in frames]
     dance, after = frames[5 * FPS:16 * FPS], loads[-3 * FPS:]
     assert max(loads) <= lux.LOAD_MAX and sum(loads[5 * FPS:16 * FPS]) / len(dance) > 0.03
-    steps = [sum(abs(one - other) for one, other in zip(frame, later)) / FRAME for frame, later in zip(dance, dance[3:])]
+    steps = [_apart(frame, later) for frame, later in zip(dance, dance[3:])]
     assert sum(steps) / len(steps) > 1.0, "под музыку почти не движется"
     assert 0.004 < sum(after) / len(after) < 0.12, "в тишине — темно или слишком ярко"
     assert all(max(_lit(frame, half) for frame in dance) >= 12 for half in (0, 1))
+
+
+def _halves(frame: bytes) -> tuple:
+    rows = [frame[at:at + ROW] for at in range(0, FRAME, ROW)]
+    return b"".join(row[:ROW // 2] for row in rows), b"".join(row[ROW // 2:] for row in rows)
+
+
+def test_last_seconds_are_counted_and_midnight_is_a_salute():
+    """Каждую секунду — новая цифра, одна и та же с обеих сторон; в полночь — вспышка, а за ней салют."""
+    frames = _frames("newyear", 3, 40, about=(10.5, 2027))
+    digits = [frames[round((10.5 - left) * FPS)] for left in (8.5, 7.5, 6.5, 5.5, 4.5, 3.5, 2.5, 1.5, 0.5)]
+    assert all(_apart(*_halves(frame)) < 1.01 for frame in digits)
+    assert all(_apart(one, other) > 8 for at, one in enumerate(digits) for other in digits[at + 1:])
+    before, flash = (max(lux.load(frame) for frame in frames[at:at + 5]) for at in (257, 263))
+    assert flash > 0.6 and flash > 1.5 * before
+    later = [lux.load(frame) for frame in frames[14 * FPS:]]
+    assert max(map(lux.load, frames)) <= lux.LOAD_MAX
+    assert min(sum(later[at:at + FPS]) / FPS for at in range(0, len(later) - FPS)) > 0.02, "праздник гаснет"
+
+
+@pytest.mark.parametrize("left", [364 * 86400, 12 * 86400 + 7, 3 * 86400 + 50000, 50000, 3601, 3599, 61, 45, 11])
+def test_time_left_is_seen_from_both_sides(left):
+    frames = _frames("newyear", 5, 2, about=(left + 0.5, 2027))
+    assert all(0.02 < lux.load(frame) <= lux.LOAD_MAX and min(_lit(frame, 0), _lit(frame, 1)) > 20 for frame in frames)
+
+
+def test_midnight_comes_by_the_clock_of_the_speaker():
+    lamp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    lamp.bind(("127.0.0.1", 4048))
+    lamp.settimeout(3)
+    midnight = time.time() + 2.5
+    artist = subprocess.Popen([PROGRAM, "127.0.0.1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        artist.stdin.write(f"newyear 1 {midnight} 2027\n".encode())
+        artist.stdin.flush()
+        assert artist.stdout.readline() == b"+newyear\n"
+        flash = 0.0
+        while time.time() < midnight + 1 and not flash:
+            packet = lamp.recv(2000)
+            flash = time.time() if len(packet) > 1000 and sum(packet[10:]) > 50 * len(packet) else 0.0
+        assert abs(flash - midnight) < 0.25
+    finally:
+        artist.stdin.close()
+        artist.wait(3)
+        lamp.close()
 
 
 def test_same_seed_is_the_same_picture():
