@@ -37,23 +37,26 @@ REQUIRED_TOOLS = {"get_current_time", "search_web", "memory_save", "set_volume",
                   "get_battery_level"}
 #: Тулы хоста: будильник, лампа, жалоба и звонок — всегда, пылесос — если подключён, пение — если комплект цел (на
 #: Windows подмена программы не запускается).
-HOST_TOOLS = ["alarm", "chimera_perform", "lamp", "memory_forget", "phone_call", "play", "report_issue", "vacuum"]
+HOST_TOOLS = ["alarm", "chimera_perform", "forget_record", "lamp", "phone_call", "play", "report_issue", "vacuum"]
 if os.name != "nt":
     HOST_TOOLS = sorted([*HOST_TOOLS, "chimera_say", "sing"])
 #: Движение, лицо, камера, музыка — владельцев у колонки нет (ADR-0160 §8 К3): модель этих тулов видеть не должна.
 #: Поиска по памяти — тоже: все записи и так перед ней.
 FORBIDDEN_TOOLS = {"navigate_to_waypoint", "move_direction", "stop_navigation", "play_animation", "people_list",
-                   "get_perception_context", "request_music", "dj_set", "play_sound", "memory_search", "memory_context"}
+                   "get_perception_context", "request_music", "dj_set", "play_sound", "memory_search", "memory_context",
+                   "memory_forget", "later", "power_off"}
 
 #: Выполняется отдельным интерпретатором: хост при импорте ставит пути ядра в ``sys.path`` по ``RBX_BASE``.
 PROBE = r'''
 import argparse
 import asyncio
+import contextlib
 import json
 import os
 import re
 import sys
 import time
+import urllib.parse
 from pathlib import Path
 
 base = Path(os.environ["RBX_BASE"])
@@ -186,6 +189,32 @@ def find(search, query, max_results=5):
 web_search.WebSearch.find, os.environ["RBX_TZ"] = find, "SAMT-4"
 searched["answer"] = sh.web_search({"query": "погода завтра"})
 web_search.WebSearch.find, os.environ["RBX_TZ"] = plain_find, "MSK-3"
+
+# Прогноз дома спрашивают заранее. Город по пути сменился — следующий прогноз уже о новом.
+went = []
+
+
+def internet(method, url, headers, body, timeout):
+    went.append(urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("name", ["прогноз"])[0])
+    town = {"name": went[-1], "population": 10**6, "country": "Россия", "latitude": 1, "longitude": len(went)}
+    now = {"time": "2026-12-28T04:00", "temperature_2m": -5, "apparent_temperature": -9, "weather_code": 3,
+           "wind_speed_10m": 3}
+    hours = {"time": [], "temperature_2m": [], "weather_code": []}
+    return 200, json.dumps({"results": [town], "current": now, "hourly": hours, "daily": {"time": []}}).encode()
+
+
+def moved(seconds):
+    went.append(seconds)
+    if os.environ["RBX_TZ"] != "MSK-3":
+        raise InterruptedError
+    os.environ["RBX_TZ"] = "SAMT-4"
+
+
+sh._searcher()._transport = internet
+with contextlib.suppress(InterruptedError):
+    sh.keep_forecast(moved)
+forecast = {"ahead": list(went), "told": sh.web_search({"query": "какая погода"})[1]["results"][0]["title"]}
+forecast["asked_again"], os.environ["RBX_TZ"] = went[len(forecast["ahead"]):], "MSK-3"
 sh.web_search = slow_search
 searched["pages"] = [page["title"] for page in sh.station_pages("голос кореи")]
 run, mixer = sh.subprocess.run, []
@@ -385,6 +414,7 @@ report = {
     "sung": live.sung,
     "cried": live.cried,
     "searched": searched,
+    "forecast": forecast,
 }
 stand.close()
 # Колонку перезапустили: беседа новая, память та же.
@@ -533,6 +563,14 @@ def test_weather_is_asked_for_the_home_place(contract):
     assert contract["searched"] == {
         "query": "погода завтра", "place": "Самара", "answer": [True, {"results": [], "note": "пусто"}],
         "pages": ["голос кореи"]}  # и страницы станций ищет он же
+
+
+def test_forecast_of_the_home_place_is_always_at_hand(contract):
+    """Живой хост 27.12: прогноз приходил то за полсекунды, то за девять — и «какая погода» ждала его. Теперь его
+    спрашивают заранее, раз в пять минут, и на вопрос отвечает память."""
+    assert contract["forecast"] == {
+        "ahead": ["Москва", "прогноз", 300.0, "Самара", "прогноз", 300.0], "told": "Прогноз погоды: Самара, Россия",
+        "asked_again": []}
 
 
 def test_code_reads_the_forecast_before_the_model(contract):
@@ -705,7 +743,7 @@ def test_what_it_was_told_to_forget_is_gone(contract):
     dictated, changed, gone = (_turn(contract, name) for name in ("dictated", "changed", "forgotten"))
     assert dictated["executed"] == ["memory_save"] and "две кошки" in dictated["said"][0]
     assert changed["facts"] == ["На даче три кошки", "Код домофона — 38", "В доме живёт кот Батон"]
-    assert gone["executed"] == ["memory_forget"] and "На даче три кошки" in gone["said"][0]
+    assert gone["executed"] == ["forget_record"] and "На даче три кошки" in gone["said"][0]
     after = _turn(contract, "after_new_talk")["asked"]
     assert "Код домофона — 38" in after and "три кошки" not in after and "две кошки" not in after
 

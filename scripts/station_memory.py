@@ -1,7 +1,7 @@
 """Память дома: что колонку просили запомнить — показать и забыть.
 
-Записывает ядро (тул ``memory_save``), а стереть записанное ему нечем. На «забудь код домофона» колонка обещала больше
-не произносить его вслух, а на вопрос о коде записала ещё и это (27.12).
+Записывает ядро (тул ``memory_save``), стирает — колонка сама: ядру для этого нужен узнанный голос. Без своего тула на
+«забудь код домофона» она обещала больше не произносить его вслух, а на вопрос о коде записала ещё и это (27.12).
 """
 
 from __future__ import annotations
@@ -15,7 +15,9 @@ from typing import Callable
 from station_stand import HOME
 from station_words import plural, quoted, same, spelled, stem, words_of
 
-FORGET_TOOL = "memory_forget"
+#: Имя своё: ``memory_forget`` ядра (с v0.7.332) стирает записи того, чей голос узнали, и модель видит его только
+#: на «забудь», а у колонки запись ещё и устаревает: «кошек теперь три».
+FORGET_TOOL = "forget_record"
 #: Роботу велено записывать о человеке всё важное: предпочтения, привычки. На «что означает слово эмпатия?» колонка
 #: записала «интересуется значениями слов» — и не ответила (27.12).
 SAVE_TOOL_DESCRIPTION = (
@@ -23,9 +25,10 @@ SAVE_TOOL_DESCRIPTION = (
     "забудь…», «учти») or tells you a lasting fact about themselves or the home («меня зовут Саша», «у меня аллергия "
     "на орехи», «кота зовут Батон»). Never write down what they asked you about, what you answered or a passing "
     "remark: a question is answered, not recorded.")
-#: Поиск по памяти модели не показывают: все записи и так перед ней. С ним на «какой код домофона?» она сначала шла
-#: искать — лишний круг, полторы секунды, — а его описание стоило пятисот токенов в каждом вопросе.
-SEARCH_TOOLS = ("memory_search", "memory_context")
+#: Тулы памяти, которых модели не показывают. Поиск: все записи и так перед ней. С ним на «какой код домофона?» она
+#: сначала шла искать — лишний круг, полторы секунды, — а его описание стоило пятисот токенов в каждом вопросе.
+#: И роботское «забудь»: своё — :data:`FORGET_TOOL`.
+HIDDEN_TOOLS = ("memory_search", "memory_context", "memory_forget")
 MEMORY_FACTS = (
     "- All that this home asked you to remember is in `speaker_memory` of every turn: answer from it at once. The "
     "person can see and erase it on the settings page, «Память дома».\n")

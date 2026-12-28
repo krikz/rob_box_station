@@ -69,13 +69,13 @@ def test_two_alike_are_asked_about(home):
     """«Забудь код»: их два, и какой — знает человек. Ответа ждут без имени."""
     stand = types.SimpleNamespace(tools=types.SimpleNamespace(_t_memory_save=None), rbx_asked=False)
     sm.install_tool(stand, home.memory)
-    done, told = stand.tools._t_memory_forget({"record": "код"})
+    done, told = stand.tools._t_forget_record({"record": "код"})
 
     assert done and told["say"] == (
         "Про это у меня две записи: Код от гаража — 4512; Код домофона — тридцать восемь. Какую забыть?")
     assert stand.rbx_asked and len(home.store.facts) == 3
     stand.rbx_asked = False
-    assert "гаража" in stand.tools._t_memory_forget({"record": GARAGE})[1]["say"]
+    assert "гаража" in stand.tools._t_forget_record({"record": GARAGE})[1]["say"]
     assert not stand.rbx_asked and home.store.facts == [CATS, CODE]
 
 
