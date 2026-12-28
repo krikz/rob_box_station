@@ -48,6 +48,9 @@ _TRIED_MOST = 4
 FRESH_S = 600.0
 #: «Сделай её красной» — о картинке, если последним делом показали её, и о самой лампе, если её включили.
 _PICTURES, _ITSELF = ("draw", "effect", "next"), ("on", "off")
+#: Человек выбрал, что гореть: оно и горит, пока он не выберет другое, а сама колонка картинок больше не меняет.
+_CHOSEN = (*_PICTURES, "color", "text", "put", "exhibit", "cycle")
+_STAYS = "Сам картинки больше не меняю."
 #: На это лампа отвечает словами, а таймер сна у неё свой: в назначенный час исполнять тут нечего.
 _TOLD = ("now", "list", "climate", "studio", "sleep")
 
@@ -241,13 +244,24 @@ class Light:
             with self._lock:
                 lamp, seen = self._reach()
                 self._after_dawn(lamp, order.do)
+                before = self._ticket
                 said = getattr(self, f"_{order.do}")(lamp, seen, order.what.strip())
+                if order.do in _CHOSEN and self._ticket != before:
+                    said = self._stays(said)
         except Exception as exc:  # noqa: BLE001 — человек ждёт ответа, чем бы лампа ни удивила
             self.log(f"💡 {order.do}: {type(exc).__name__}: {exc}")
             lost = isinstance(exc, LampError) and exc.kind == "offline"
             return self._phrase("lamp_lost") if lost else "Лампа не послушалась. Попробуй ещё раз."
         self.log(f"💡 {order.do}: {quoted(said)}")
         return said
+
+    def _stays(self, said: str) -> str:
+        """Выбранное человеком — насовсем: 28.12 светомузыку через пять минут сменила картинка под то, что играет, а он
+        «думал, что она будет всегда». Песочные часы — на время таймера, ему и мешать незачем."""
+        if not (self.follower and self.follower.on) or self._on_loan():
+            return said
+        self.follower.every(0)
+        return f"{said} {_STAYS}"
 
     def answer(self, order: Order) -> str:
         """То же для тула модели: лампа задумалась — итог колонка скажет, когда он будет."""
@@ -261,11 +275,6 @@ class Light:
         except TimeoutError:
             job.add_done_callback(lambda done: self.tell(done.result()))
             return "Ищу лампу, сейчас скажу."
-
-    @property
-    def shown_at(self) -> float:
-        """Когда зажгли то, что горит сейчас."""
-        return self._since
 
     def paint(self, what: str, wake: bool) -> str:
         """Нарисовать молча: просит не человек, а :mod:`station_follow`. ``wake`` — можно и погашенную. Ждёт, пока
@@ -804,8 +813,6 @@ class Light:
 
     def _cycle(self, lamp: Lamp, _seen: dict, _what: str) -> str:
         """Картинки по очереди: список, который завёл хозяин лампы, а нет его — из её эффектов."""
-        if self.follower:
-            self.follower.every(0)
         lists = [playlist for playlist, _ in lamp.playlists() if playlist != _SHOW]
         if not lists:
             self._learn(lamp)

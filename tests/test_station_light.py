@@ -1133,7 +1133,7 @@ class _Follower:
 def test_paints_by_itself_without_a_word(home):
     home.answers = [GIRAFFE]
     assert home.light.paint("жираф ест листья", wake=False) == ""
-    assert "Жираф" in home.lamp.source and not home.told and home.light.shown_at == home.clock.now
+    assert "Жираф" in home.lamp.source and not home.told
     assert home.say("что на лампе") == (("now", ""), "На лампе — Жираф ест листья.")
 
 
@@ -1189,10 +1189,23 @@ def test_enough_is_for_the_lamp_only_while_it_draws(home):
     assert home.light.asked("хватит рисовать") == ("follow", "0", True)
 
 
-def test_pictures_in_turn_end_the_drawing(home):
-    home.light.follower = follower = _Follower()
-    home.do("cycle")
-    assert follower.asked == 0
+@pytest.mark.parametrize("deed, what", [
+    ("effect", "огонь"), ("draw", "жираф ест листья"), ("color", "зелёный"), ("text", "привет"), ("put", "привет"),
+    ("next", ""), ("cycle", "")])
+def test_what_a_person_has_chosen_stays(home, deed, what):
+    """28.12: светомузыку, включённую рукой, через пять минут сменила картинка под то, что играет."""
+    home.light.follower, home.answers = _Follower(), [GIRAFFE]
+    home.do("follow")
+    assert home.do(deed, what).endswith("Сам картинки больше не меняю.") and not home.light.follower.on
+    assert "больше не меняю" not in home.do(deed, what or "")  # сказано один раз
+
+
+@pytest.mark.parametrize("deed, what", [("brightness", "50"), ("now", ""), ("draw", "носорог на луне")])
+def test_what_is_not_a_choice_does_not_end_the_drawing(home, deed, what):
+    home.restarted(model=None).follower = _Follower()  # рисовать новое некому — и выбора не было
+    home.light.follower.on = True
+    home.do(deed, what)
+    assert home.light.follower.on
 
 
 def test_nobody_to_think_pictures_up(home):

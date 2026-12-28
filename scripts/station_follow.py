@@ -173,11 +173,7 @@ class Follow:
         return self._left()
 
     def _left(self) -> Optional[float]:
-        """Картинка, которую попросил человек, живёт столько же, сколько своя."""
-        if not self.on:
-            return None
-        due = self._due if self._first else max(self._due, self._light.shown_at + self._period)
-        return max(0.0, due - self._clock())
+        return max(0.0, self._due - self._clock()) if self.on else None
 
     def _draw(self) -> None:
         lines, alive = self._around.seen()
