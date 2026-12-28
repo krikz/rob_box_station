@@ -1900,7 +1900,7 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
     letter = mail.asked(rest) if mail else None
     if letter:  # «передай Кульману, что лампа погасла»: и лампа, и пылесос в нём — чужие слова
         live.earcon()
-        live.answer(rest, mail.do(letter))
+        live.answer(rest, mail.do(letter, getattr(live, "writer", "")))
         await live.drain()
         return True
     light = getattr(live, "light", None)
@@ -2841,6 +2841,11 @@ class LiveOut:
             yield self._letter
         finally:
             self._letter, self._aloud = None, True
+
+    @property
+    def writer(self) -> str:
+        """Кто пишет из чата, пока отвечаем на его письмо; голосом или со страницы — неизвестно кто."""
+        return self._writer if self._letter is not None else ""
 
     def from_page(self) -> None:
         """Просят на странице: что выяснится позже ответа, рассказать там же."""

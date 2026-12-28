@@ -182,6 +182,29 @@ def test_the_crew_does_not_see_what_they_write_each_other(home):
     assert home.lines[:2] == ["✉ письмо от «Папа»: 10 букв", "✉ письмо «папе»: «скучаю»"]  # имена — тоже в кавычках
 
 
+def test_the_crew_writes_to_the_owner_in_his_chat(home):
+    """Дело не к домашним, а к хозяину: вслух его не читают."""
+    home.mail.family = FAMILY
+    row = home.mail.arrive("Гром", "Колонку обновить сегодня?", to="папе")
+    home.say("который час")
+    assert home.due() == "" and home.say("есть письма?") == "Писем нет." and home.mail.shown() == []
+    assert home.mail.letters_to("Папа", 0) == [row] and home.mail.box()["sent"] == [row] and row["told"] == 0
+    home.now += 5
+    home.mail.delivered(row["id"])
+    assert home.again().box()["sent"][0]["told"] == 10_005 and home.mail.box()["letters"] == []
+    home.mail.write("Гром", "Давай", "Папа")
+    assert [(one["from"], one["text"]) for one in home.mail.box()["letters"]] == [("Папа", "Давай")]
+    for nobody in ("Кульман", "Петя"):
+        with pytest.raises(ValueError, match="Папа, Юля"):
+            home.mail.arrive("Гром", "Привет", to=nobody)
+
+
+def test_what_is_dictated_from_the_chat_is_signed(home):
+    order = home.mail.asked("передай Кульману, что всё работает")
+    assert home.mail.do(order, "Папа") == "Передал Кульману: всё работает"
+    assert home.mail.box()["letters"][0]["from"] == "Папа"
+
+
 def test_a_letter_to_the_one_without_a_chat_waits(home):
     home.mail.family, home.mail.reached = FAMILY, lambda name: name == "Папа"
     assert home.say("передай папе спасибо") == "Передал папе: спасибо"
@@ -330,6 +353,9 @@ def test_the_crew_takes_letters_and_leaves_its_own(site):
     assert _ask(site, "GET", "/mail", peer="127.0.0.1")[1]["sent"][0]["told"]
     letter = json.dumps({"from": "Кульман", "text": "Ну как?", "again": 10}).encode()
     assert _ask(site, "POST", "/mail", letter)[1]["again"] == 10
+    site.home.mail.family = FAMILY
+    letter = json.dumps({"from": "Кульман", "text": "Привет", "to": "Папа"}).encode()
+    assert _ask(site, "POST", "/mail", letter)[1]["to"] == "Папа" and site.home.due().startswith("Кульман передаёт: Ну")
 
 
 @pytest.mark.parametrize("peer", ["192.168.1.20", "10.1.1.9", "8.8.8.8", "", "не адрес", "100.128.0.1"])
@@ -344,7 +370,8 @@ def test_nobody_else_reads_the_letters(site, peer):
 @pytest.mark.parametrize("method, target, body", [
     ("GET", "/mail?after=x", b""), ("POST", "/mail", b"{"), ("POST", "/mail", b"[]"), ("POST", "/mail", b"{}"),
     ("POST", "/mail", '{"from": "Чужой", "text": "x"}'.encode()),
-    ("POST", "/mail", '{"from": "Кульман", "text": "x", "again": 90}'.encode())])
+    ("POST", "/mail", '{"from": "Кульман", "text": "x", "again": 90}'.encode()),
+    ("POST", "/mail", '{"from": "Кульман", "text": "x", "to": "Папа"}'.encode())])
 def test_a_bad_letter_is_refused(site, method, target, body):
     assert _ask(site, method, target, body)[0] == "400"
 

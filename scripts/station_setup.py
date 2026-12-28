@@ -952,8 +952,8 @@ class SettingsServer:
 
     def _mail(self, method: str, target: str, body: bytes, peer: str) -> tuple:
         """Почта бригады (:class:`station_mail.Mail`): ``GET /mail?after=номер`` — письма из дома, ``POST`` — письмо в
-        дом, ``{"from": …, "text": …, "urgent": …, "again": минут}``. Только с самой колонки и по Tailscale: письма —
-        личное."""
+        дом, ``{"from": …, "text": …, "urgent": …, "again": минут, "to": кому в чат}``. Только с самой колонки и по
+        Tailscale: письма — личное."""
         if not trusted(peer):
             return "403 Forbidden", "Почта — только для бригады."
         try:
@@ -963,7 +963,7 @@ class SettingsServer:
             else:
                 wish = json.loads(body)
                 said = self.mail.arrive(str(wish["from"]), str(wish["text"]), bool(wish.get("urgent")),
-                                        int(wish.get("again") or 0))
+                                        int(wish.get("again") or 0), str(wish.get("to") or ""))
         except (AttributeError, KeyError, TypeError, ValueError) as exc:
             return "400 Bad Request", f"письмо не разобрать: {exc}"
         return "200 OK", json.dumps(said, ensure_ascii=False), JSON

@@ -5,7 +5,8 @@
 :class:`station_setup.SettingsServer`).
 
 Свои тоже бывают не дома: «передай папе, что я поел» — письмо ему в чат с колонкой (:mod:`station_telegram`), а его
-ответ она скажет вслух. Кого так зовут и есть ли у него чат, решают на её странице.
+ответ она скажет вслух. Кого так зовут и есть ли у него чат, решают на её странице. Туда же пишет и бригада, если дело
+не к тем, кто дома, а к хозяину.
 
 Вслух чужое письмо звучит, только когда есть кому: днём, если с колонкой недавно говорили и она не занята. Иначе
 ждёт — и лежит карточкой на странице колонки. Письмо «до ответа» колонка повторяет и, прочитав, слушает: ответить
@@ -159,7 +160,8 @@ class Mail:
         #: Как зовут своих и читает ли этот человек чат с колонкой (:class:`station_telegram.Chat`).
         self.family: tuple = ()
         self.reached: Callable[[str], bool] = lambda name: True
-        self._out: list = []  # из дома: {id, at, to, text}
+        #: Из дома и из чата: {id, at, to, text}; известно, кто пишет, — ещё {from}, а бригада хозяину — {from, told}.
+        self._out: list = []
         #: В дом: {id, at, from, text, told, urgent}, а «до ответа» — ещё {again, times, answered}: через сколько минут
         #: повторять, сколько раз сказали и когда ответили.
         self._in: list = []
@@ -200,20 +202,22 @@ class Mail:
             self._listens = self._clock() + seconds if self._waiting() else 0.0
         return bool(self._listens)
 
-    def do(self, order: Order) -> str:
+    def do(self, order: Order, who: str = "") -> str:
+        """Исполнить просьбу; ``who`` — кто пишет её из чата."""
         if order.do == "read":
             return self._read()
         if not order.text:
             whom = _whom(order.to)
             return f"Что передать {whom}? Скажи одной фразой, например: «передай {whom}, что всё работает»."
-        return self._write(order.to, order.text)
+        return self.write(order.to, order.text, who)
 
-    def _write(self, to: str, text: str) -> str:
+    def write(self, to: str, text: str, who: str = "") -> str:
+        """Письмо бригаде или своему."""
         with self._lock:
             for row in self._in:
                 if row["from"] == to and row.get("again") and row["told"] and not row["answered"]:
                     row["answered"] = int(self._clock())
-            self._add(self._out, {"to": to, "text": text[:LETTERS_MOST]})
+            self._add(self._out, {"to": to, "text": text[:LETTERS_MOST], **({"from": who} if who else {})})
         whom = _whom(to)
         self._log(f"✉ письмо {whom if to in CREW_TO else quoted(whom)}: {quoted(text)}")
         if not self.reached(to):
@@ -264,16 +268,18 @@ class Mail:
                 row["answered"] = int(self._clock())  # прочли сами — повторять незачем
             if not row["told"] or row.get("again"):
                 self._mark([row])
-        return self._write(row["from"], answer) if answer else ""
+        return self.write(row["from"], answer) if answer else ""
 
     # ---------------------------------------------------------------- бригаде
 
-    def arrive(self, sender: str, text: str, urgent: bool = False, again: int = 0) -> dict:
+    def arrive(self, sender: str, text: str, urgent: bool = False, again: int = 0, to: str = "") -> dict:
         """Письмо в дом. Пустое или длинное — ``ValueError``: вслух длинное не слушают. ``again`` — повторять раз в
-        столько минут, пока не ответят; такое всегда срочное."""
+        столько минут, пока не ответят; такое всегда срочное. ``to`` — не вслух, а этому человеку в чат."""
         name, text = _member(sender, self.family), " ".join(text.split())
         if not name or not text or len(text) > LETTERS_MOST:
             raise ValueError(f"нужны from — кто из бригады или своих — и text, до {LETTERS_MOST} букв")
+        if to:
+            return self._to_chat(name, _member(to, self.family), text)
         if not 0 <= again <= AGAIN_MOST_MIN:
             raise ValueError(f"again — раз в сколько минут повторять, до {AGAIN_MOST_MIN}")
         waits = {"again": again, "times": 0, "answered": 0} if again else {}
@@ -282,12 +288,21 @@ class Mail:
         self._log(f"✉ письмо от {name if name in CREW_TO else quoted(name)}: {len(text)} букв")
         return row
 
-    def box(self, after: int = 0) -> dict:
-        """Письма бригаде новее ``after`` и что стало с её собственными: ``told`` — когда прозвучало, 0 — ещё ждёт.
-        Чужих писем — своим и от своих — бригада не видит."""
+    def _to_chat(self, sender: str, to: str, text: str) -> dict:
+        if not to or to in CREW_TO:
+            raise ValueError(f"to — кого завели на странице «Телеграм»: {', '.join(self.family) or 'пока никого'}")
         with self._lock:
+            row = self._add(self._out, {"to": to, "text": text, "from": sender, "told": 0})
+        self._log(f"✉ письмо от {sender} в чат {quoted(_whom(to))}: {len(text)} букв")
+        return row
+
+    def box(self, after: int = 0) -> dict:
+        """Письма бригаде новее ``after`` и что стало с её собственными: ``told`` — когда прозвучало или дошло в чат,
+        0 — ещё ждёт. Чужих писем — своим и от своих — бригада не видит."""
+        with self._lock:
+            sent = [row for row in self._in + self._out if row.get("from") in CREW_TO]
             return {"letters": [row for row in self._out if row["id"] > after and row["to"] in CREW_TO],
-                    "sent": [row for row in self._in if row["from"] in CREW_TO][-10:]}
+                    "sent": sorted(sent, key=lambda row: row["id"])[-10:]}
 
     # ---------------------------------------------------------------- своим
 
@@ -295,6 +310,11 @@ class Mail:
         """Письма ему новее ``after``."""
         with self._lock:
             return [row for row in self._out if row["id"] > after and row["to"] == name]
+
+    def delivered(self, number: int) -> None:
+        """Письмо бригады дошло в чат."""
+        with self._lock:
+            self._mark([row for row in self._out if row["id"] == number and "told" in row])
 
     def told(self, number: int) -> bool:
         """Прозвучало ли письмо."""
