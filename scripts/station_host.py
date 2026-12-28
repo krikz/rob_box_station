@@ -977,6 +977,8 @@ NAME_ALONE_S = 3.0
 DOUBT_S = 3.0
 #: Просили на странице — что выяснится в это время, рассказать там, а не вслух, с. Рисунок с раздумьем — до минуты.
 PAGED_S = 120.0
+#: Ночью о том, что выяснилось позже, — вслух, только если с колонкой говорили не раньше стольких секунд назад.
+AWAKE_S = 600.0
 #: «Секунду, думаю» — вслух, чтобы не молчать; в письме это лишнее.
 STALLING = frozenset(station_offline.PHRASES["thinking"] + station_offline.PHRASES["searching"])
 #: Облака нет, а будильник звонит: «стоп» и имя слышит своя модель.
@@ -2547,7 +2549,7 @@ class LiveOut:
     #: Страница колонки; что ответили на письмо с неё и отвечать ли на него ещё и вслух; когда с неё просили.
     page: "station_page.Page | None" = None
     _letter: "list | None" = None
-    _aloud, _paged = True, 0.0
+    _aloud, _paged, _called = True, 0.0, 0.0
 
     def __init__(self, stand, voice: Voice, mic: Mic | None, ring: "Ring | None" = None) -> None:
         import functools  # noqa: PLC0415
@@ -2618,7 +2620,7 @@ class LiveOut:
     def earcon(self) -> None:
         if self._letter is not None:  # письмо — не голос: щёлкать «услышал» незачем
             return
-        self._paged = 0.0
+        self._paged, self._called = 0.0, time.time()
         try:
             play_click()
             log(f"🔔 услышал, от конца фразы {time.time() - self._t1:.2f} с")
@@ -2733,9 +2735,10 @@ class LiveOut:
 
     @contextlib.contextmanager
     def letter(self, aloud: bool):
-        """Ответить на письмо со страницы: всё, что скажем за это время, — в список, который отдаём."""
+        """Ответить на письмо со страницы: всё, что скажем за это время, — в список, который отдаём. Просили вслух —
+        вслух и то, что выяснится позже."""
         self._letter, self._aloud = [], aloud
-        self.from_page()
+        self._paged = 0.0 if aloud else time.time()
         try:
             yield self._letter
         finally:
@@ -2746,8 +2749,11 @@ class LiveOut:
         self._paged = time.time()
 
     def later(self, line: str) -> None:
-        """Выяснилось уже после ответа («готово: кот на крыше»): тому, кто просил, — вслух или на страницу."""
-        if self.page and time.time() - self._paged < PAGED_S:
+        """Выяснилось уже после ответа («готово: кот на крыше»): тому, кто просил, — вслух или на страницу. Пылесос,
+        который закончил в четыре утра, никого не будит."""
+        now = time.time()
+        asleep = not NIGHT[1] <= time.localtime().tm_hour < NIGHT[0] and now - self._called > AWAKE_S
+        if self.page and (now - self._paged < PAGED_S or asleep):
             self.page.note(line)
         else:
             self.speak(line)
