@@ -75,6 +75,7 @@ for pkg in ("rob_box_core", "rob_box_dialog", "rob_box_dialog_host", "rob_box_ha
 import station_alarm  # noqa: E402  (таймеры, будильники и напоминания)
 import station_bell  # noqa: E402  (как они звонят)
 import station_chimera  # noqa: E402  (крики зверей)
+import station_door  # noqa: E402  (порт отладки — не для соседей по вайфаю)
 import station_ear  # noqa: E402  (своё ухо: имя и «стоп» без облака)
 import station_follow  # noqa: E402  (лампа под то, что играет)
 import station_hearing  # noqa: E402  (обработка микрофонов: эхо, шум, направление; заводские слова)
@@ -2375,6 +2376,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     if os.environ.get("RBX_NET_GUARD", "1") != "0":  # у пробы рядом с рабочей колонкой сторож не нужен
         await setup.bring_networks_back(log)
         threading.Thread(target=guard.run, daemon=True).start()
+        asyncio.ensure_future(asyncio.to_thread(station_door.shut, log))
     fifo = open_mic_fifo()  # None, пока нет явного RBX_MIC_FIFO: живой хост не меняется (#5027)
     announce_start(live, version)
     live.refresh_offline(delay=8.0)  # пока сеть есть — досинтезировать фразы на случай, когда её не будет
@@ -3340,6 +3342,7 @@ async def serve_setup_only() -> None:
     except OSError as exc:
         log(f"⚙ страница настроек не поднялась: {exc}")
         return
+    await asyncio.to_thread(station_door.shut, log)
     await asyncio.Event().wait()
 
 
