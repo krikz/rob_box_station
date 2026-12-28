@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
 from station_name import distance
-from station_words import quoted
+from station_words import quoted, words_of
 
 #: Кому пишут: имя без окончания → оно целиком и «кому».
 CREW = {"кульман": ("Кульман", "Кульману"), "гром": ("Гром", "Грому"), "лоцман": ("Лоцман", "Лоцману"),
@@ -34,20 +34,22 @@ _ENDINGS = ("", "у", "а", "ом", "е", "ь", "ю", "я", "ем", "ы", "ой"
 #: Имя, как его расслышало облако, — разберёт :func:`_member`. «Клод Вектор» — одно имя.
 _WHO = r"(?:кл\w{2,4} (?=вектор))?\w+"
 _SEND = re.compile(
-    r"(?:(?:а|и|ну|пожалуйста),? )*(?P<verb>передай|скажи|напиши|отправь|спроси|ответь)(?:те)?(?:,? пожалуйста)?,?"
-    rf"(?: (?:письмо|сообщение|записку))?(?: у)? (?P<to>{_WHO})[,.:]* (?:что )?(?P<text>.*\w.*)",
+    r"(?:(?:а|и|ну|пожалуйста),? )*(?P<verb>передай|скажи|сообщи|напиши|отправь|спросил?|ответь)(?:те)?"
+    rf"(?:,? пожалуйста)?,?(?: (?:письмо|сообщение|записку))?(?: (?:у|всей|нашей|ребятам из))? (?P<to>{_WHO})"
+    r"(?:[,.:]* (?:что )?(?P<text>.*\w.*))?\W*",
     re.IGNORECASE)
 #: «Ответь, что согласен»: кому, понятно без слов.
 _REPLY = re.compile(r"(?:(?:а|и|ну) )*ответь(?:те)?(?:[,.:]+ (?:что )?| что )(?P<text>.*\w.*)", re.IGNORECASE)
-_READ = re.compile(
-    r"(?:.*(?:есть|прочитай|прочти|почитай|повтори|какие|приш[её]?л\w*|был[ои]?|нет ли).*(?:пис[ье]м|сообщени)\w*.*"
-    r"|кто(?:-нибудь)? (?:мне )?(?:писал|написал))\W*", re.IGNORECASE)
-_WROTE = re.compile(rf"(?:что|чего) (?:там )?(?:мне )?(?:пиш|писал|написал|переда[лё])\w* (?P<who>{_WHO})\W*",
-                    re.IGNORECASE)
+#: О письмах спрашивают этими словами; чужое слово рядом — речь о другом: «сколько весит письмо».
+_LETTER, _WROTE = re.compile(r"пис[ье]м\w*|сообщени\w+"), re.compile(r"(?:на)?писал\w*|пиш[еу]т|прислал\w*")
+_SAID = re.compile(r"ответил\w*|переда(?:л\w*|ет|ют)|сказал\w*|говорит")
+_BESIDE = set("есть ли нет не у меня мне нам для от из что чего кто нибудь какие какое там тут новые новое новых "
+              "нового последнее последние еще раз прочитай прочти почитай читай повтори покажи пришло пришли "
+              "приходило приходили было были мои наши все вслух пожалуйста а и ну ка же".split())
 
 
 class Order(NamedTuple):
-    """``send`` — письмо ``to``; ``read`` — прочитать чужие."""
+    """``send`` — письмо ``to``, а без ``text`` — переспросить; ``read`` — прочитать чужие."""
 
     do: str
     to: str = ""
@@ -55,9 +57,9 @@ class Order(NamedTuple):
 
 
 def _member(said: str) -> str:
-    """Имя из бригады по тому, как его расслышали: «громму», «культману». Не из неё — пусто. Правку прощаем только
+    """Имя из бригады по тому, как его расслышали: «громму», «лотсману». Не из неё — пусто. Правку прощаем только
     длинному имени и не «Вектору»: рядом с ним живут лектор и ректор."""
-    word = re.sub(r"(\w)\1", r"\1", said.lower().split()[-1])
+    word = re.sub(r"(\w)\1", r"\1", said.lower().split()[-1].replace("тс", "ц"))
     for slips in (0, 1):
         for start, (name, _whom) in CREW.items():
             if slips and (len(start) < 6 or name == "Бригада"):
@@ -74,13 +76,23 @@ def asked(text: str, lately: str = "") -> Optional[Order]:
     him = send["to"].lower() if send else ""
     to = lately if him in ("ему", "ей", "им", "обратно") else him and _member(him)
     if to:
-        line = send["text"].strip()
-        return Order("send", to, f"Спрашивает: {line}" if send["verb"].lower() == "спроси" else line)
+        line = (send["text"] or "").strip()
+        line = "" if line.lower() in ("что", "чтобы") else line  # договорить не успели
+        return Order("send", to, f"Спрашивает: {line}" if line and send["verb"].lower().startswith("спроси") else line)
     reply = _REPLY.fullmatch(text) if lately else None
     if reply:
         return Order("send", lately, reply["text"].strip())
-    wrote = _WROTE.fullmatch(text)
-    return Order("read") if _READ.fullmatch(text) or wrote and _member(wrote["who"]) else None
+    return Order("read") if _reads(words_of(text)) else None
+
+
+def _reads(words: list) -> bool:
+    """«Есть письма?», «что мне написали?», «Кульман ответил?», «что нового от Грома?»."""
+    about = [word for word in words if word not in _BESIDE]
+    letters, wrote, said = ([word for word in about if kind.fullmatch(word)] for kind in (_LETTER, _WROTE, _SAID))
+    names = [word for word in about if _member(word)]
+    if len(letters) + len(wrote) + len(said) + len(names) < len(about):
+        return False
+    return bool(letters or wrote and "мне" in words or names and (wrote or said or {"от", "нового"} & {*words}))
 
 
 class Mail:
@@ -106,7 +118,12 @@ class Mail:
         return asked(text, last["from"] if last else "")
 
     def do(self, order: Order) -> str:
-        return self._read() if order.do == "read" else self._write(order.to, order.text)
+        if order.do == "read":
+            return self._read()
+        if not order.text:
+            whom = CREW_TO[order.to]
+            return f"Что передать {whom}? Скажи одной фразой, например: «передай {whom}, что всё работает»."
+        return self._write(order.to, order.text)
 
     def _write(self, to: str, text: str) -> str:
         with self._lock:
