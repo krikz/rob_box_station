@@ -23,6 +23,7 @@ from station_offline import PHRASES  # noqa: E402
 
 #: Лист режиссёра. А это — «пусть рисует художник», и его программа.
 GIRAFFE = '{"name": "Жираф ест листья", "who": "жираф", "does": "eat", "second": "клевер", "place": "field"}'
+JOY = '{"name": "Щенок с медалью", "who": "собака", "does": "jump", "weather": "fireworks"}'
 PATTERN = '{"name": "Круги на воде", "lux": true}'
 RINGS = 'effect "Круги на воде"\nlayer ring {\n  use fig_ring\n}'
 FAULT = {"line": 3, "column": 7, "message": "unknown function: tan"}
@@ -1227,6 +1228,39 @@ def test_nobody_to_think_pictures_up(home):
 
 
 # ------------------------------------------------------------------ страница колонки
+
+
+@pytest.mark.parametrize("asleep", [False, True])
+def test_picture_for_the_moment_comes_and_goes_silently(home, asleep):
+    """Радость: картинка погостит и уйдёт, а погашенная лампа погаснет снова и включится прежней."""
+    home.do("effect", "дождь")
+    if asleep:
+        home.do("off")
+    home.answers = [JOY]
+    seen = []
+    home.light._pause = lambda seconds: (seen.append((seconds, home.lamp.source)), home.clock.go(seconds))
+    home.light.moment("щенок с медалью", wake=True)
+    assert (station_light.MOMENT_S, True) in [(seconds, "Щенок" in str(source)) for seconds, source in seen]
+    assert not home.told
+    if asleep:
+        assert home.lamp.source == DARK and home.do("on") in PHRASES["lamp_on"]
+    assert home.lamp.now["activePresetId"] == "rain"
+
+
+def test_picture_for_the_moment_gives_way(home):
+    home.answers = [JOY]
+    home.light._pause = lambda seconds: seconds == station_light.MOMENT_S and home.do("color", "зелёный")
+    home.light.moment("щенок с медалью", wake=True)
+    assert home.lamp.source == lux.fill((0, 255, 0)).strip()  # попросили другое: возвращать нечего
+
+
+@pytest.mark.parametrize("trouble", ["ночь", "нет лампы", "модель молчит"])
+def test_picture_for_the_moment_may_not_come(home, trouble):
+    home.do("off")
+    before, home.answers = home.lamp.source, [OSError("нет сети")] if trouble == "модель молчит" else [JOY]
+    home.lamp.there = trouble != "нет лампы"
+    home.light.moment("щенок с медалью", wake=trouble != "ночь")
+    assert home.lamp.source == before and not home.told and "к случаю не" in home.log[-1]
 
 
 def _seen(home) -> dict:
