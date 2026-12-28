@@ -13,7 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from station_adb import _SHA1, message  # noqa: E402
-from station_tv import _AWAKE, _BOOT, _FRONT, _PINNED, _WHO  # noqa: E402
+from station_tv import _AWAKE, _BOOT, _CABLE, _FRONT, _PINNED, _WHO  # noqa: E402
 
 FOUND = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0">
 <node resource-id="com.vk.vkvideo:id/search" text="{query}" bounds="[84,16][1890,68]" />
@@ -38,6 +38,7 @@ class Box(threading.Thread):
         self.at = 0  # и на какой оно секунде
         self.pinned = ""  # кто висит маленьким окном поверх остального
         self.front = "com.google.android.apps.tv.launcherx"  # чьё окно на экране
+        self.lit = True  # горит ли сам телевизор: погашенный пультом пропадает с кабеля
         #: ``ready`` — загрузилась ли, ``free`` — отладочный ли у неё Android.
         self.ready, self.boot, self.free, self.root = "1", "boot-1", "1", False
         self._ear = socket.create_server(("127.0.0.1", 0))
@@ -129,6 +130,7 @@ class Box(threading.Thread):
                  "dumpsys power | grep mWakefulness=": f"  mWakefulness={'Awake' if self.awake else 'Asleep'}\n",
                  "pm list packages": "".join(f"package:{name}\n" for name in self.packages),
                  _FRONT: f"  mCurrentFocus=Window{{73c24ab u0 {self.front}/.MainActivity}}\n",
+                 _CABLE: f"HDMI-A-1:85:{'connected' if self.lit else 'disconnected'}\n",
                  _PINNED: f"  * Task{{1 #2 type=standard A=10069:{self.pinned} U=0 mode=pinned sz=1}}\n" * bool(
                      self.pinned),
                  "cmd media_session volume --stream 3 --get":

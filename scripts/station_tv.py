@@ -94,6 +94,16 @@ _ANEW = ("show", "open", "home", "close", "off")
 _FRONT = "dumpsys window | grep mCurrentFocus"
 #: Кто сейчас маленьким окном поверх остального: «картинка в картинке».
 _PINNED = "dumpsys activity activities | grep mode=pinned"
+#: Погашен ли сам телевизор. У приставок на Rockchip экран, который выключили пультом, пропадает с кабеля:
+#: ``HDMI-A-1:85:disconnected``. CEC дома выключен, и приставка тогда не засыпает: 28.12 ночью она стояла с фильмом на
+#: паузе перед тёмным телевизором, а колонка на «включи телевизор» ответила бы «уже включён». Не Rockchip — не знаем.
+_CABLE = "getprop vendor.hwc.device.display-0"
+#: Сколько ждать экрана после пробуждения приставки: кабель оживает не сразу.
+LIGHTS_S = 4.0
+DARK = "Только экран погашен — включи телевизор пультом."
+_DARK_ON = "Приставка работает, а экран погашен — включи телевизор пультом."
+#: После этих просьб смотрят на экран — погашен он, сказать, а не отвечать в тёмную комнату. Поиск говорит сам.
+_SHOWN = ("channel", "open", "play", "on")
 #: Кто отвечает: модель, серийный номер, версия Android.
 _WHO = "getprop ro.product.model; getprop ro.serialno; getprop ro.build.version.sdk"
 _TITLES = ", ".join(channel.title for channel in CHANNELS)
@@ -194,8 +204,21 @@ class Tv:
             said = getattr(self, f"_{order.do}")(order.what) if self.known() else _JOIN
         except Exception as exc:  # noqa: BLE001 — человек ждёт ответа, чем бы приставка ни удивила
             said = self._excuse(order, exc)
+        else:
+            if order.do in _SHOWN and self.known() and "пультом" not in said:
+                said = self._lit(said)
         self.log(f"📺 {order.do}: {quoted(said)}")
         return said
+
+    def _lit(self, said: str) -> str:
+        """Сделано, а экран погашен пультом — так и сказать. Только что проснувшейся приставке кабель оживает не сразу:
+        ждём его до :data:`LIGHTS_S`. Не дождались ответа приставки — промолчим об экране."""
+        try:
+            with self._box() as box:
+                lit = self._waited(LIGHTS_S, lambda: True, lambda: not _dark(box))
+        except (AdbError, OSError):
+            return said
+        return said if lit else f"{said} {DARK}"
 
     def _excuse(self, order: Order, exc: Exception) -> str:
         """Почему не вышло — словами; в журнал — как есть."""
@@ -451,10 +474,12 @@ class Tv:
 
     def _on(self, _what: str) -> str:
         with self._box() as box:
-            if self._awake(box):
-                return "Телевизор уже включён."
-            box.shell("input keyevent KEYCODE_WAKEUP")
-        return "Включаю телевизор."
+            if not self._awake(box):
+                box.shell("input keyevent KEYCODE_WAKEUP")
+                return "Включаю телевизор."
+            if _dark(box):
+                return _DARK_ON
+        return "Телевизор уже включён."
 
     def _off(self, _what: str) -> str:
         with self._box() as box:
@@ -694,6 +719,8 @@ class Tv:
                 line = "" if done or not wanted() else self._played(box, what, wanted)
                 if line == _NO_VIDEO and tube:
                     line = "YouTube сейчас не отвечает. Попробуй чуть позже."
+                if not line and wanted() and _dark(box):  # «видно и так» — только если экран горит
+                    line = "Включил, только экран погашен — включи телевизор пультом."
         except Exception as exc:  # noqa: BLE001 — обещали поискать: молча пропасть нельзя
             line = self._excuse(whole, exc) if wanted() else str(exc)
         finally:
@@ -789,6 +816,15 @@ def _front(box: Adb) -> str:
     """Чьё окно на экране."""
     found = re.search(r" (\S+)/", box.shell(_FRONT))
     return found.group(1) if found else ""
+
+
+def _dark(box: Adb) -> bool:
+    """Погашен ли телевизор: экран пропал с кабеля. Приставка этого не знает или уже не отвечает — считаем, что горит:
+    ссылка на видео у неё, и оправдываться не в чем."""
+    try:
+        return ":disconnected" in box.shell(_CABLE)
+    except (AdbError, OSError):
+        return False
 
 
 def _tube_of(packages: set) -> str:
