@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 from datetime import date, datetime, time, timedelta
 from typing import Iterator, NamedTuple, Optional
@@ -196,7 +197,9 @@ _DAYS = re.compile(
     r"|(?P<rest>(?:по|в|кажд\w+) выходн\w+(?: день| дни| дням)?)"
     r"|(?:на )?(?P<near>сегодня|завтра|послезавтра)"
     rf"|(?:в|во|на)(?: эт\w+| ближайш\w+)? (?P<week>{_WEEKDAY})"
-    rf"|(?:на )?#?(?P<number>\d+) (?P<month>{'|'.join(_MONTHS)})"
+    rf"|(?:на )?#?(?P<number>\d+) (?:(?P<month>{'|'.join(_MONTHS)})|числа)"
+    # «тридцать первого в девять»: до двенадцатого не угадать — «в десять минут девятого» тоже так говорят
+    r"|(?:на )?#(?P<alone>1[3-9]|2\d|3[01])"
     r"|(?:на )?(?P<part>утром|днем|вечером|ночью|утро|вечер))(?!\S)")
 
 
@@ -234,8 +237,8 @@ def moment(phrase: Phrase, now: datetime, waking: bool = False, free: bool = Fal
             day = now.date() + timedelta(days=ahead - (ahead > 0 and now.hour < 4))
         elif found["week"]:
             day, week = now.date() + timedelta(days=(_weekday(found["week"]) - now.weekday()) % 7), 7
-        elif found["number"]:
-            day = _dated(int(found["number"]), _MONTHS.index(found["month"]) + 1, now.date())
+        elif found["number"] or found["alone"]:
+            day = _dated(int(found["number"] or found["alone"]), found["month"], now.date())
         elif not found["part"]:  # «по утрам в будни»: и то и другое
             days = "".join(one for one in _repeats(found) if one in (days or _DAILY))
         part = part or _part_in(found[0])
@@ -332,15 +335,15 @@ def _part_in(words: str) -> str:
     return part[0] if part else ""
 
 
-def _dated(number: int, month: int, today: date) -> Optional[date]:
-    """Ближайшее такое число; тридцатого февраля не бывает — ``None``."""
-    for year in (today.year, today.year + 1):
-        try:
-            day = date(year, month, number)
-        except ValueError:
-            continue
-        if day >= today:
-            return day
+def _dated(number: int, month: Optional[str], today: date) -> Optional[date]:
+    """Ближайшее такое число, а месяца не назвали — какого придётся; тридцатого февраля не бывает — ``None``."""
+    for ahead in range(24):
+        years, place = divmod(today.month - 1 + ahead, 12)
+        if month in (None, _MONTHS[place]):
+            with contextlib.suppress(ValueError):
+                day = date(today.year + years, place + 1, number)
+                if day >= today:
+                    return day
     return None
 
 

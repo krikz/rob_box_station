@@ -136,9 +136,9 @@ def _reminder(phrase: Phrase, now: datetime) -> Optional[Order]:
     return Order("reminder", when, text.spoken()) if when and not ahead and not doubt else None
 
 
-#: С чего начинают срок. «Громкость на семь», «радио семь» — не о времени.
+#: С чего начинают срок: предлог, день или число — «тридцать первого в девять». «Громкость на семь» — не о времени.
 _WHEN = (r"в|во|к|ко|через|без|ровно|сегодня|завтра|послезавтра|утром|днем|вечером|ночью|кажд\w+|ежедневно|по|со?"
-         r"|час(?:а|ов|иков)")
+         r"|час(?:а|ов|иков)|#?\d+")
 
 
 def _deed(phrase: Phrase, now: datetime, can: Callable[[str, str], bool]) -> Optional[Order]:
