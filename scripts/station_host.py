@@ -79,6 +79,7 @@ import station_chimera  # noqa: E402  (крики зверей)
 import station_door  # noqa: E402  (порт отладки — не для соседей по вайфаю)
 import station_duck  # noqa: E402  (сводки из DuckSidian: голосом и в личный чат)
 import station_ear  # noqa: E402  (своё ухо: имя и «стоп» без облака)
+import station_face  # noqa: E402  (лицо в рамке: сценки и жизнь вместе с колонкой)
 import station_follow  # noqa: E402  (лампа под то, что играет)
 import station_frame  # noqa: E402  (настенная рамка Игортрет)
 import station_hearing  # noqa: E402  (обработка микрофонов: эхо, шум, направление; заводские слова)
@@ -224,6 +225,8 @@ class Mic:
     caught = False
     #: Играет подкаст, радио или книга (``station_player``): заглушён, как и на время своей речи.
     _media = False
+    #: Лицо в рамке (``station_face.Together``): пока оно говорит, ему нужна громкость своего голоса в каждом кадре.
+    face = None
 
     def __init__(self) -> None:
         # plughw:0,1 — PDM-микрофоны; ALSA сама отдаёт 16 кГц моно (канал 0). Резать 6 каналов и ресемплить на Питоне
@@ -330,6 +333,8 @@ class Mic:
     def _take(self, block: bytes, at: float) -> None:
         """Кадр — куда ему сейчас: собеседнику по телефону, уху поверх своего голоса или в очередь."""
         channels, tap = self._channels(), self.tap
+        if self.face and self.face.speaks:  # последний канал — сырой: из других свой голос вычтен
+            self.face.voice(audioop.rms(station_hearing.channel(block, channels - 1, channels), 2))
         frame = station_hearing.channel(block, 0, channels)
         if tap is not None:
             tap(frame)
@@ -2403,6 +2408,9 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     log("слушаю")
     mic = Mic()
     ring = Ring(mic)
+    if getattr(stand, "rbx_frame", None):
+        mic.face = station_face.Together(stand.rbx_frame, station_mood.awake)
+        ring.follower = mic.face.notice
     ring.idle()
     loop = asyncio.get_running_loop()
     ready = station_net.Ready([*voice.lines(), *stand.rbx_lines])
@@ -3191,6 +3199,8 @@ class Ring:
     #: Цвет состояния для экрана без анимации (один на всё кольцо) — первый цвет палитры.
     COLORS = {state: colors[0] for state, colors in PALETTES.items()}
     FPS = 12
+    #: Кому ещё знать о новом состоянии (``station_face.Together.notice``).
+    follower = None
 
     def __init__(self, mic: Mic | None) -> None:
         self._mic = mic
@@ -3286,6 +3296,8 @@ class Ring:
     def set(self, state: str) -> None:
         if state != self.state:
             self._since = time.monotonic()
+            if self.follower:
+                self.follower(state)
         self.state = state
         if self._task is None:
             rgb = self.COLORS.get(state, (0, 0, 0))

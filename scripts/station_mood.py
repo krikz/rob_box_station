@@ -29,6 +29,10 @@ _TEXT = (
 FEELINGS = ("joy", "trouble")
 
 
+def awake() -> bool:
+    return _DAY[0] <= time.localtime().tm_hour < _DAY[1]
+
+
 def tool_row() -> tuple:
     """Тул в каталог ядра, как в :func:`station_song.tool_table`. Говорит рядом с ним сама модель."""
     return MOOD_TOOL, _TEXT, {"type": "object", "required": ["feeling", "scene"], "properties": {
@@ -44,11 +48,10 @@ def install_tool(stand, light, frame) -> None:
 
     def mood(args: dict) -> tuple:
         scene = " ".join(str(args.get("scene") or "").split())[:_SCENE_CHARS]
-        awake = _DAY[0] <= time.localtime().tm_hour < _DAY[1]
         if scene and light and light.known():
-            threading.Thread(target=light.moment, args=(scene, awake), daemon=True).start()
+            threading.Thread(target=light.moment, args=(scene, awake()), daemon=True).start()
         if args.get("feeling") in FEELINGS and frame.known():
-            threading.Thread(target=frame.moment, args=(args["feeling"], awake), daemon=True).start()
+            threading.Thread(target=frame.moment, args=(args["feeling"], awake()), daemon=True).start()
         return True, {"status": "done"}
 
     setattr(stand.tools, f"_t_{MOOD_TOOL}", mood)
