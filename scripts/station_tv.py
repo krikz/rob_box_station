@@ -110,7 +110,8 @@ class Tv:
         self._more, self._more_till, self._linked = [], 0.0, ""
         self._path, self._book = base / "tv.json", {}
         self._hand, self._until, self._turn = ThreadPoolExecutor(1), 0.0, 0
-        self._sought = -SEEK_AGAIN_S
+        #: Когда искали её по всей сети и пропала ли она: о пропавшей журналу хватит одной строки.
+        self._sought, self._lost = -SEEK_AGAIN_S, False
         #: Что на телевизоре, для страницы: последний взгляд, до какой поры смотреть и с какой — снова пробовать.
         #: Взгляды считаем: после нажатия нужен тот, что начат позже него.
         self._glimpse: dict = {}
@@ -152,7 +153,7 @@ class Tv:
     def _excuse(self, deed: str, exc: Exception) -> str:
         """Почему не вышло — словами; в журнал — как есть."""
         self.log(f"📺 {deed}: {type(exc).__name__}: {exc}")
-        return {"offline": "Телевизор не отвечает. Похоже, приставка выключена или не в сети.",
+        return {"offline": "Приставка не отвечает: спит или выключена. Разбуди её пультом и повтори.",
                 "stranger": "Приставка меня больше не впускает. Подключи её заново на моей странице, раздел "
                             "«Телевизор»."}.get(getattr(exc, "kind", ""), "Телевизор не послушался. Попробуй ещё раз.")
 
@@ -219,7 +220,11 @@ class Tv:
                 if box:
                     box.__exit__(None, None, None)
             else:
+                self._lost = True
                 raise AdbError("offline", f"{self._book['host']} молчит, и рядом её нет")
+        if self._lost:
+            self._lost = False
+            self.log("📺 приставка снова отвечает")
         try:
             yield box
         finally:
@@ -234,13 +239,16 @@ class Tv:
 
     def _knock(self, host: str, key: Key, waits: tuple) -> Optional[Adb]:
         """Открытый разговор; не отвечает — ``None``."""
+        trouble = None
         for wait in waits:
             try:
                 return self._adb(host, key, port=self._port, wait=wait).__enter__()
             except AdbError as exc:
                 if exc.kind != "offline" and host == self._book["host"]:
                     raise
-                self.log(f"📺 {host}: {exc.kind}: {exc}")
+                trouble = exc
+        if trouble and not self._lost:
+            self.log(f"📺 {host}: {trouble.kind}: {trouble}")
         return None
 
     def near(self) -> list:
@@ -285,6 +293,7 @@ class Tv:
             self._eye.wait_for(lambda: self._ended > pressed or not self._looking, most)
 
     def _look(self) -> None:
+        lost = self._lost
         try:
             with self._box() as box:
                 while self._clock() < self._look_till:
@@ -299,7 +308,8 @@ class Tv:
                     self._poke.wait(GLANCE_S)
                     self._poke.clear()
         except Exception as exc:  # noqa: BLE001 — страница и так покажет «не отвечает»
-            self.log(f"📺 взгляд: {type(exc).__name__}: {exc}")
+            if not lost:
+                self.log(f"📺 взгляд: {type(exc).__name__}: {exc}")
             self._glimpse, self._look_from = {}, self._clock() + SILENT_S
         finally:
             with self._eye:
