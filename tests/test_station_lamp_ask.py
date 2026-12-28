@@ -120,6 +120,36 @@ def test_lamp_is_not_named(phrase, do, what):
     assert asked(phrase) == Order(do, what, guess=True)
 
 
+@pytest.mark.parametrize("phrase", [
+    "Хочу порисовать на лампе", "хочу порисовать", "я хочу сам рисовать на лампе", "можно порисовать?",
+    "можно мне порисовать на лампе, пожалуйста", "дай порисовать", "Давай порисуем", "дети хотят рисовать на лампе",
+    "как рисовать на лампе", "как самому нарисовать на лампе картинку", "где рисуют на лампе", "хочу нарисовать сама",
+    "открой рисовалку", "где рисовалка", "рисовалка",
+])
+@pytest.mark.parametrize("near", [False, True])
+def test_people_want_to_draw_by_hand(phrase, near):
+    assert asked(phrase, near) == Order("studio", guess=True)
+
+
+@pytest.mark.parametrize("phrase", [
+    "Покажи наши рисунки", "покажи мои рисунки на лампе", "покажи на лампе детские рисунки", "включи рисунки детей",
+    "Покажи, что мы нарисовали", "покажи на лампе, что дети нарисовали", "показывай наши рисунки по очереди",
+    "покажи бабушке все наши рисунки",
+])
+def test_people_want_to_see_what_they_drew(phrase):
+    assert asked(phrase) == Order("exhibit", guess=True)
+
+
+@pytest.mark.parametrize("phrase", [
+    "можешь нарисовать кота", "нарисуй сам", "можно нарисовать кота", "как нарисовать кота", "хватит рисовать",
+    "рисуй на лампе то, что играет", "покажи рисунки", "покажи рисунок кота", "покажи наш рисунок кота",
+    "что нарисовано на лампе", "хочу рисовать роман",
+])
+def test_not_every_word_about_drawing_is_about_ours(phrase):
+    order = asked(phrase)
+    assert order is None or order.do not in ("studio", "exhibit")
+
+
 @pytest.mark.parametrize("phrase, do, what", [
     ("выключи", "off", ""), ("другой", "next", ""), ("дальше", "next", ""), ("красный", "color", "красный"),
     ("прибавь", "brighter", ""), ("на половину", "brightness", "50"), ("потеплее", "color", "потеплее")])

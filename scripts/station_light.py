@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -19,7 +20,7 @@ import station_deepseek
 import station_lux as lux
 import station_scene as scene
 from station_lamp import BRIGHTNESS_MAX, DARK, SLEEP_MAX_MIN, Lamp, LampError, find_lamp, is_lamp, lan_transport
-from station_lamp_ask import Order, amends, asked, complains, redraws
+from station_lamp_ask import Order, amends, asked, complains, drawn_here, redraws
 from station_offline import PHRASES
 from station_when import MINUTE, span_words
 from station_words import alike, plural, quoted, words_of
@@ -69,6 +70,13 @@ _BUTTONS = ("Ёлочка", "Огонь", "Снегопад", "Северное 
             "Эквалайзер", "Лава-лампа", "Сердечко", "Часы")
 #: Список, который колонка заводит в лампе, если своего у неё нет, и сколько секунд горит каждый эффект.
 _CYCLE, _CYCLE_MOST, _CYCLE_S = "igor-cycle", 15, 60
+#: Нарисованное руками на странице самой лампы: так начинается id рисунка, так зовётся список из них, столько секунд
+#: горит каждый. Страница для рисования есть у прошивки не старше этой.
+_BY_HAND, _SHOW, _SHOW_S, _STUDIO_SINCE = "drawing-", "drawings", 20, (0, 3)
+_STUDIO = ("Рисуй на телефоне или планшете: открой мою страницу и нажми под лампой «Рисовать самим».",
+           "Давай! Открой мою страницу на телефоне или планшете, под лампой там кнопка «Рисовать самим».")
+#: Столько помним, какие картинки в лампе: рисунок мог появиться минуту назад, мимо колонки.
+_LEARNT_S, _WATCH_S = 30.0, 90.0
 
 
 def _named(name: str, **how: str) -> dict:
@@ -126,6 +134,12 @@ def _for_painter(job: _Job) -> str:
     return f"{order}\n\nСейчас на лампе твоя программа:\n{job.before['source']}\n{fix}"
 
 
+def _has_studio(seen: dict) -> bool:
+    """Умеет ли прошивка лампы рисовать на своей странице. Пробная сборка без номера — свежая."""
+    version = re.match(r"v?(\d+)\.(\d+)", str(seen.get("version", "")))
+    return bool(seen) and (version is None or (int(version[1]), int(version[2])) >= _STUDIO_SINCE)
+
+
 def _on_air(seen: dict) -> Optional[dict]:
     """Что горит, по словам самой лампы. О картинке, которую ей прислали, она не помнит — ``None``."""
     preset = seen.get("activePresetId")
@@ -166,6 +180,7 @@ class Light:
         self._painting, self._drawing = 0, ""  # номер просьбы, по которой сейчас рисуют, и что
         #: Что лампа и её яркость ответили странице, когда, и спрашиваем ли сейчас.
         self._seen, self._bright, self._glanced, self._glancing = {}, 0, -GLANCE_S, False
+        self._learnt = -_LEARNT_S
         #: Кто меняет картинки под то, что вокруг (``station_follow``). Даёт хост, когда начал слушать.
         self.follower = None
         self._hand = ThreadPoolExecutor(1)
@@ -258,6 +273,7 @@ class Light:
         return {"there": bool(self._seen), "on": bool(self._seen) and lit, "brightness": self._bright,
                 "name": (_on_air(seen) or shown).get("name") or shown.get("line", "").strip("."),
                 "off_in": power.get("offInSeconds", 0), "painting": self._drawing if self._painting else "",
+                "studio": f"{self._book['url']}/draw" if _has_studio(self._seen) else "",
                 "follow": bool(self.follower and self.follower.on), "pictures": self._offered()}
 
     def _glance(self) -> None:
@@ -265,15 +281,22 @@ class Light:
         try:
             lamp = Lamp(self._book["url"], self._transport, KNOWN_S)
             self._seen, self._bright = lamp.status(), round(100 * lamp.brightness() / BRIGHTNESS_MAX)
+            self._refresh(lamp)
         except LampError:
             self._seen = {}
         self._glanced, self._glancing = self._clock(), False
 
     def _offered(self) -> list:
-        """Имена на кнопках: что просили запомнить и готовые, что к месту и ко времени."""
-        kept = [picture.name for picture in self._kept][-6:]
-        ready = set(self.names()) - set(kept)
-        return [*reversed(kept), *(name for name in _BUTTONS if name in ready)]
+        """Имена на кнопках: что нарисовали руками, что просили запомнить и готовые, что к месту и ко времени."""
+        drawn = [name for _, name in self._by_hand()][-6:]
+        kept = [picture.name for picture in self._kept if picture.name not in drawn][-6:]
+        ready = set(self.names()) - {*drawn, *kept}
+        every = ["Наши рисунки"] if len(drawn) > 1 else []
+        return [*every, *reversed(drawn), *reversed(kept), *(name for name in _BUTTONS if name in ready)]
+
+    def _by_hand(self) -> list:
+        """Рисунки со страницы лампы: ``[id, имя]``, новые — в конце."""
+        return [effect for effect in self._book.get("effects") or () if effect[0].startswith(_BY_HAND)]
 
     def frame(self) -> bytes:
         """Кадр с диодов — странице; лампа погашена или не отвечает — пусто."""
@@ -348,11 +371,28 @@ class Light:
 
     def _learn(self, lamp: Lamp) -> bool:
         """Перечитать, какие эффекты лежат в лампе. ``True`` — есть новое."""
-        effects = lamp.presets()
+        effects, self._learnt = lamp.presets(), self._clock()
         if effects == self._book.get("effects"):
             return False
         self._keep(effects=effects)
         return True
+
+    def watch(self, going: Callable[[], bool] = lambda: True) -> None:
+        """Время от времени узнавать, что нового в лампе: рисунок, который ребёнок только что назвал, код должен узнать
+        по имени сразу, а не спрашивать модель. Свой поток, на всё время работы."""
+        while going():
+            self._pause(_WATCH_S)
+            if self.known() and self._clock() - self._learnt >= _WATCH_S:
+                with contextlib.suppress(LampError):  # погашена или унесли — не новость
+                    self._learn(Lamp(self._book["url"], self._transport, KNOWN_S))
+
+    def _refresh(self, lamp: Lamp) -> None:
+        """Вспомнить, что в лампе, если смотрели давно. Не вышло — хватит и того, что помним."""
+        if self._clock() - self._learnt >= _LEARNT_S:
+            try:
+                self._learn(lamp)
+            except LampError as exc:
+                self.log(f"💡 список картинок лампа не отдала: {exc}")
 
     def _phrase(self, key: str) -> str:
         return random.choice(PHRASES[key])
@@ -531,6 +571,7 @@ class Light:
         или нет."""
         if _NOT_WORDS.search(what):
             return self._draw(lamp, seen, what)
+        self._refresh(lamp)
         picture = self._ready(what, lamp) or self._spare(what)
         return self._show(lamp, picture) if picture else self._text(lamp, seen, what)
 
@@ -543,6 +584,9 @@ class Light:
 
     def _effect(self, lamp: Lamp, seen: dict, what: str) -> str:
         """«Включи огонь»: готовая картинка, а нет такой — нарисовать."""
+        if drawn_here(what):
+            return self._exhibit(lamp, seen, "")
+        self._refresh(lamp)  # «рыбка», которую ребёнок только что нарисовал, — раньше нашей
         ready = what and self._ready(what, lamp)
         return self._show(lamp, ready) if ready else self._draw(lamp, seen, what)
 
@@ -560,6 +604,23 @@ class Light:
         self._painting, self._drawing = self._ticket, what
         threading.Thread(target=self._paint, args=(lamp, what, self._ticket), daemon=True).start()
         return self._phrase("lamp_again" if self._before() and complains(what) else "lamp_draw")
+
+    def _studio(self, _lamp: Lamp, seen: dict, _what: str) -> str:
+        """«Хочу порисовать на лампе»: где это делают."""
+        return random.choice(_STUDIO) if _has_studio(seen) else "Чтобы рисовать руками, лампе нужна новая прошивка."
+
+    def _exhibit(self, lamp: Lamp, seen: dict, _what: str) -> str:
+        """«Покажи наши рисунки»: всё, что нарисовали руками, по очереди."""
+        self._learn(lamp)
+        drawings = self._by_hand()
+        if not drawings:
+            return f"На лампе ещё никто ничего не нарисовал. {self._studio(lamp, seen, '')}"
+        if len(drawings) == 1:
+            preset, name = drawings[0]
+            return self._show(lamp, _named(name, preset=preset))
+        lamp.save_playlist(_SHOW, "Наши рисунки", [preset for preset, _ in reversed(drawings)], _SHOW_S)
+        return self._show(lamp, {"name": "Наши рисунки", "playlist": _SHOW,
+                                 "line": f"Показываю ваши рисунки по очереди. Всего их {len(drawings)}."})
 
     def _follow(self, _lamp: Lamp, _seen: dict, what: str) -> str:
         """Раз в ``what`` минут — новая картинка под то, что играет и о чём говорят; «0» — больше не менять."""
@@ -599,7 +660,7 @@ class Light:
         """Картинки по очереди: список, который завёл хозяин лампы, а нет его — из её эффектов."""
         if self.follower:
             self.follower.every(0)
-        lists = [playlist for playlist, _ in lamp.playlists()]
+        lists = [playlist for playlist, _ in lamp.playlists() if playlist != _SHOW]
         if not lists:
             self._learn(lamp)
             effects = [preset for preset, _ in self._book["effects"][:_CYCLE_MOST]]
@@ -789,7 +850,7 @@ _DEEDS = {
     "follow": "in how many minutes to think up and draw a new picture by itself, again and again, after what is "
               "playing or talked about right now («обновляй лампу раз в десять минут», «рисуй под радио»); 0 — stop "
               "that; empty — every 5",
-    "next": "", "cycle": "", "list": "", "now": "", "climate": "",
+    "next": "", "cycle": "", "exhibit": "", "studio": "", "list": "", "now": "", "climate": "",
     "save": "the name to remember the present picture by; empty — what it was asked for with",
 }
 #: Чего нет в описании тула: как лампе попасть в домашнюю сеть. Имя и пароль её собственной сети — из её README.
@@ -809,7 +870,9 @@ def tool_row(light: Light) -> tuple:
         "лампой», «напиши на ней, как меня зовут»), and say nothing yourself: the speaker does it and answers. It acts "
         "at once; the only timer it has is `sleep`, to go out later. `draw` shows a ready picture by its name ("
         + ", ".join(light.names()) + ") and draws anything else anew in a few seconds: any creature, thing, scene "
-        "or pattern. `next` — the next ready picture, `cycle` — all of them in turn, `list` — which there are, `now` — "
+        "or pattern. `next` — the next ready picture, `cycle` — all of them in turn, `exhibit` — in turn those that "
+        "people of this home drew by hand on the lamp's own page («покажи, что дети нарисовали»), `studio` — tell how "
+        "to draw by hand there («хочу порисовать»), `list` — which there are, `now` — "
         "what is on the lamp, `save` — remember the present picture, to show it by its name later, `climate` — "
         "temperature and humidity in the room by its sensor.")
     what = "; ".join(f"`{do}` — {meaning}" for do, meaning in _DEEDS.items() if meaning)

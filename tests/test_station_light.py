@@ -1040,6 +1040,70 @@ def test_model_is_offered_only_what_the_lamp_can(home):
     assert "Комета, Огонь, Дождь, Часы, Дракон дышит огнём, Ёлочка" in text
 
 
+# ------------------------------------------------------------------ нарисованное руками
+
+
+def test_drawings_made_by_hand_go_in_turn(home):
+    home.lamp.effects += [["drawing-1", "Рыбка Маши"], ["drawing-2", "Ракета"]]
+    assert home.say("Покажи наши рисунки") == (None, None)  # лампы в этом доме ещё не видели
+    home.do("now")
+    order, said = home.say("Покажи наши рисунки")
+    assert order == ("exhibit", "") and said == "Показываю ваши рисунки по очереди. Всего их 2."
+    (key, shown), = home.lamp.lists
+    assert key == home.lamp.now["activePlaylistId"] == "drawings" and shown["name"] == "Наши рисунки"
+    assert [entry["presetId"] for entry in shown["entries"]] == ["drawing-2", "drawing-1"]
+    assert home.do("effect", "Наши рисунки") == said  # так их просит кнопка на странице
+
+
+def test_one_drawing_is_shown_by_itself_and_without_any_we_tell_how_to_draw(home):
+    assert "Рисовать самим" in home.do("exhibit")
+    home.lamp.effects.append(["drawing-1", "Рыбка Маши"])
+    assert home.do("exhibit") == "На лампе — Рыбка Маши."
+    assert home.lamp.now["activePresetId"] == "drawing-1"
+
+
+def test_drawing_made_a_minute_ago_goes_before_our_picture_of_that_name(home):
+    ours = home.do("effect", "ночник")
+    assert home.lamp.source and "Ночник" in ours
+    home.clock.go(60)
+    home.lamp.effects.append(["drawing-1", "Ночник"])
+    home.do("effect", "ночник")
+    assert home.lamp.now["activePresetId"] == "drawing-1"
+
+
+def test_name_of_a_new_drawing_is_known_before_anybody_asks_for_it(home):
+    home.do("now")
+    assert home.light.asked("покажи рыбку Маши") is None
+    home.lamp.effects.append(["drawing-1", "Рыбка Маши"])
+    home.light.watch(iter((True, False)).__next__)
+    order, said = home.say("Покажи рыбку Маши")
+    assert order == ("effect", "рыбку Маши") and said == "На лампе — Рыбка Маши."
+    home.lamp.there = False
+    home.light.watch(iter((True, False)).__next__)  # лампу выключили из розетки
+    assert not any("не отдала" in line for line in home.log)
+
+
+def test_pictures_in_turn_are_not_only_what_was_drawn_by_hand(home):
+    home.lamp.effects += [["drawing-1", "Рыбка"], ["drawing-2", "Ракета"]]
+    home.do("exhibit")
+    home.do("cycle")
+    assert home.lamp.now["activePlaylistId"] == "igor-cycle"
+
+
+def test_page_knows_where_to_draw_and_what_was_drawn(home):
+    home.lamp.effects += [["drawing-1", "Рыбка"], ["drawing-2", "Ракета"]]
+    home.do("now")
+    home.light.about()  # первый раз спрашивает лампу
+    about = home.light.about()
+    assert about["studio"] == "http://10.1.1.50/draw"
+    assert about["pictures"][:3] == ["Наши рисунки", "Ракета", "Рыбка"]
+    home.lamp.weather = {"version": "v0.2.1"}
+    home.clock.go(60)
+    home.light.about()
+    assert home.light.about()["studio"] == ""
+    assert home.do("studio") == "Чтобы рисовать руками, лампе нужна новая прошивка."
+
+
 def test_release_without_pictures_has_no_lamp(tmp_path):
     log = []
     assert open_light(tmp_path, log.append, lambda: "") is None and len(log) == 1

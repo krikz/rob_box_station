@@ -2312,6 +2312,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         live.light.follower = station_follow.open_follow(live.light, station_follow.Around(
             live.player, words, lambda: asyncio.run_coroutine_threadsafe(bt.track(), loop).result(5), recently_heard,
             log), log)
+        threading.Thread(target=live.light.watch, daemon=True).start()
 
     def on_bt(name: str, up: bool) -> None:
         """Телефон подключился — перезвон и «Телефон подключён»; отключился — две ноты вниз и «отключён»."""
