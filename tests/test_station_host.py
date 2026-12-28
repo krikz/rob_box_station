@@ -1140,20 +1140,24 @@ def test_not_needed_is_about_the_last_question(tmp_path, asks, said, timers):
 
 
 def test_words_of_a_person_do_not_leave_with_a_complaint(tmp_path):
-    """«Завести баг» уносит хвост журнала в открытый GitHub. Что делал будильник — видно, о чём напомнить — нет."""
+    """«Завести баг» уносит хвост журнала в открытый GitHub. Что делал будильник — видно, о чём напомнить и что за
+    сценарий — нет."""
     import station_setup
 
     log = []
     alarms = sh.station_alarm.Alarms(tmp_path, log.append)
     said = alarms.do(alarms.asked("напомни через час забрать анализы"))
-    stand = types.SimpleNamespace(rbx_alarms=alarms)
-    log += [f"ход 1.20 с: {sh.said_in_log(stand, [said])}", f"ход 1.10 с: {sh.said_in_log(stand, ['Полдень.'])}"]
+    routines = sh.station_routine.Routines(tmp_path, log.append)
+    learned = routines.save("я у врача", ["позвони маме"])
+    stand = types.SimpleNamespace(rbx_alarms=alarms, rbx_routines=routines)
+    log += [f"ход 1.20 с: {sh.said_in_log(stand, [said])}", f"ход 1.30 с: {sh.said_in_log(stand, [learned])}",
+            f"ход 1.10 с: {sh.said_in_log(stand, ['Полдень.'])}"]
     path = tmp_path / "station.log"
     path.write_text("\n".join(log), encoding="utf-8")
 
     assert "анализы" in path.read_text(encoding="utf-8")
     assert station_setup.bug_lines(path, everything=False) == [
-        "⏰ reminder: «…»", "ход 1.20 с: «…»", "ход 1.10 с: ['Полдень.']"]
+        "⏰ reminder: «…»", "🎬 save: «…»", "ход 1.20 с: «…»", "ход 1.30 с: «…»", "ход 1.10 с: ['Полдень.']"]
 
 
 @pytest.mark.parametrize("key", [sh.KEY_ACTION, sh.KEY_VOL_UP, sh.KEY_VOL_DOWN, sh.KEY_MUTE])

@@ -56,6 +56,8 @@ class Routines:
 
     def __init__(self, base: Path, log: Callable[[str], None]) -> None:
         self._path, self._log, self.running = base / "routines.json", log, False
+        #: Последний ответ: в нём слова человека, и журнал хода их прячет.
+        self.told = ""
         self.items: list = []
         try:
             rows = json.loads(self._path.read_text(encoding="utf-8"))
@@ -101,8 +103,11 @@ class Routines:
 
     def do(self, order: Order) -> str:
         """Выполнить и сказать, что вышло. Сам сценарий (``run``) исполняет хост."""
-        said = getattr(self, f"_{order.do}")(order.words)
-        self._log(f"🎬 {order.do}: {quoted(said)}")
+        return self._answered(order.do, getattr(self, f"_{order.do}")(order.words))
+
+    def _answered(self, do: str, said: str) -> str:
+        self.told = said
+        self._log(f"🎬 {do}: {quoted(said)}")
         return said
 
     def rows(self) -> list:
@@ -113,6 +118,9 @@ class Routines:
 
     def save(self, words: str, deeds: list, more: bool = False) -> str:
         """Запомнить; те же слова уже назначены — вместо прежнего, а с ``more`` — вдобавок к нему."""
+        return self._answered("add" if more else "save", self._save(words, deeds, more))
+
+    def _save(self, words: str, deeds: list, more: bool) -> str:
         words, deeds = _tidy(words), tuple(filter(None, map(_tidy, deeds)))
         key, old = _key(words), self.meant(words)
         if more and old:
@@ -213,7 +221,6 @@ def install_tool(stand, routines: Routines, unnamed: Callable[[str], str]) -> No
         do, words, deeds = args.get("do"), unnamed(str(args.get("words") or "")), args.get("deeds")
         if do in ("save", "add"):
             said = routines.save(words, deeds if isinstance(deeds, list) else [deeds] if deeds else [], do == "add")
-            routines._log(f"🎬 {do}: {quoted(said)}")  # noqa: SLF001
         elif do in ("list", "forget", "forget_all"):
             every = do == "forget_all"
             said = routines.do(Order("which" if do == "forget" and not words else do[:6], "" if every else words))
