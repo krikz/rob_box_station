@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from station_tv_ask import Order, asked, place  # noqa: E402
+from station_tv_ask import CHANNEL, Order, asked, place  # noqa: E402
 from station_tv_channels import CHANNELS, named, shelf  # noqa: E402
 
 DEEDS = {
@@ -137,6 +137,20 @@ def test_every_channel_of_the_app_has_its_number():
     "включи карусель", "найди на карте центр", "включи двадцатый выпуск"])
 def test_the_rest_is_not_a_channel(phrase):
     assert asked(phrase) is None
+
+
+@pytest.mark.parametrize("phrase, order", [
+    ("следующий канал", Order("next", CHANNEL)), ("переключи канал", Order("next", CHANNEL)),
+    ("включи, пожалуйста, другой телеканал", Order("next", CHANNEL)), ("предыдущий канал", Order("previous", CHANNEL)),
+    ("переключи канал обратно", Order("previous", CHANNEL)), ("верни предыдущий канал", Order("previous", CHANNEL)),
+    ("какой канал идёт?", Order("status")), ("что это за канал", Order("status")),
+    ("какой сейчас канал", Order("status")), ("на каком канале телевизор", Order("status")),
+    ("сделай канал погромче", Order("louder")),
+    ("верни НТВ", Order("channel", "НТВ")), ("включи канал", None), ("на каком канале футбол", None),
+    ("следующий канал на радио", None)])
+def test_channels_are_turned_over_without_the_tv(phrase, order):
+    """Каналы бывают только у телевизора, и листать их просят, не называя его."""
+    assert asked(phrase) == order
 
 
 def test_near_the_talk_a_channel_needs_no_tv():

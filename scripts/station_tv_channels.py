@@ -67,9 +67,10 @@ CHANNELS = (
     Channel("РУ ТВ", 45, ("ру",), ("ру тв",)),
     Channel("Новелла ТВ", 15576, ("новелла",), ("новелла тв",)),
 )
-_CALLED = re.compile(r"(?:теле)?канал\w{0,2}")
+CALLED = re.compile(r"(?:теле)?канал\w{0,2}")
 _TURN = frozenset("включи включите включить включай вруби покажи покажите поставь поставьте переключи переключите "
-                  "переключить переключай запусти открой найди хочу хотим смотреть посмотреть посмотрим".split())
+                  "переключить переключай верни верните запусти открой найди хочу хотим смотреть посмотреть "
+                  "посмотрим".split())
 _BESIDE = frozenset("а и ну ка же ты бы можешь можете давай сейчас теперь опять снова мне нам нас там тут пожалуйста "
                     "на по в во".split())
 
@@ -96,7 +97,7 @@ def _fits(said: list, names: tuple) -> bool:
 
 def _name(text: str) -> list:
     """Слова названия — без слова «канал»."""
-    return [word for word in re.findall(r"\w+", text.lower().replace("ё", "е")) if not _CALLED.fullmatch(word)]
+    return [word for word in re.findall(r"\w+", text.lower().replace("ё", "е")) if not CALLED.fullmatch(word)]
 
 
 def named(title: str, others: tuple = ()) -> Optional[Channel]:
@@ -105,6 +106,12 @@ def named(title: str, others: tuple = ()) -> Optional[Channel]:
     said = _name(title)
     return next((channel for form in (said, [word for word in said if word != "тв"]) for channel in (*CHANNELS, *others)
                  if _fits(form, channel.names + channel.sure)), None)
+
+
+def beside(title: str, step: int) -> Channel:
+    """Соседний канал двадцатки, по кругу. Был не из неё или неизвестно какой — первый."""
+    titles = [channel.title for channel in _FIRST]
+    return _FIRST[(titles.index(title) + step) % len(_FIRST) if title in titles else 0]
 
 
 def spelled(words: list, number: int) -> bool:
@@ -125,6 +132,6 @@ def asked(words: list, screen: bool, others: tuple = ()) -> Optional[Channel]:
     turned = [word for word in rest if word in _TURN]
     if not turned or rest[:len(turned)] != turned:
         return None
-    title, called = " ".join(rest[len(turned):]), any(_CALLED.fullmatch(word) for word in rest)
+    title, called = " ".join(rest[len(turned):]), any(map(CALLED.fullmatch, rest))
     channel, said = named(title, others if called else ()), _name(title)
     return channel if called or screen or "тв" in said or channel and _fits(said, channel.sure) else None

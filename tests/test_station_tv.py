@@ -370,6 +370,36 @@ def test_a_channel_is_opened_by_a_link(home):
     assert home.box.done[-1] == f"am start -a android.intent.action.VIEW -d '{link}' -p limehd.ru.ctv"
 
 
+def test_a_channel_on_the_screen_has_no_player(home):
+    """Приставка отвечает о видео, которое бросили в другом приложении: на паузу колонка ставила его."""
+    home.box.packages.append("limehd.ru.ctv")
+    home.box.sessions, home.box.front = session("ru.ivi.client", 2, about="Кот Басик, x, null"), "limehd.ru.ctv"
+    assert home.say("что идёт по телевизору?") == "Идёт телеканал. Какой, приставка не говорит."
+    home.say("включи НТВ")
+    assert home.say("какой это канал?") == "Идёт телеканал. Последним я включал НТВ."
+    assert home.say("пауза") == "Это телеканал: эфир на паузу не поставить. Могу выключить звук."
+    assert home.say("продолжай") == "Телеканал и так идёт." and "не перемотать" in home.say("перемотай на минуту назад")
+    assert len(home.box.done) == 1  # одно «включи НТВ»
+    home.tv.glance()
+    home.tv.settle(10)
+    seen = home.tv.glance()
+    assert (seen["title"], seen["playing"], seen["paused"]) == ("НТВ", True, False)
+
+
+def test_channels_are_turned_over(home):
+    home.box.packages.append("limehd.ru.ctv")
+    home.box.front = "limehd.ru.ctv"
+    assert home.say("телевизор, дальше") == "Включаю: Первый канал."  # какой шёл, не знаем
+    assert home.say("дальше") == "Включаю: Россия 1." and home.say("следующий канал") == "Включаю: Матч ТВ."
+    assert home.say("предыдущий") == "Включаю: Россия 1." and home.say("переключи канал") == "Включаю: Матч ТВ."
+    home.say("включи Первый канал")
+    assert home.say("предыдущий канал") == "Включаю: Муз-ТВ."  # по кругу
+    home.tubes = CATS
+    home.shown("включи на телевизоре котиков")
+    assert home.say("другой канал") == "Включаю: Первый канал."  # видео тут ни при чём
+    assert home.say("другой") == "Включаю: Россия 1."
+
+
 def test_why_a_channel_is_not_shown(home):
     assert "а на приставке его нет" in home.say("включи НТВ") and home.box.done == []
     assert home.tv.do(Order("channel", "Сто первый")).startswith("Такого канала я не знаю.")

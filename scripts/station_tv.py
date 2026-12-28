@@ -25,8 +25,8 @@ from typing import Callable, NamedTuple, Optional
 import station_youtube
 from station_adb import PORT, Adb, AdbError, Key
 from station_media import Offline
-from station_tv_ask import Order, asked, names_tv, place
-from station_tv_channels import APPS, CHANNELS, named, shelf
+from station_tv_ask import CHANNEL, Order, asked, names_tv, place
+from station_tv_channels import APPS, CHANNELS, beside, named, shelf
 from station_when import span_words
 from station_words import quoted, words_of
 from station_youtube import Video
@@ -86,11 +86,13 @@ _APPS = (
 _LETTERS = str.maketrans({one: other for one, other in zip("абвгдезийклмнопрстуфхыэ", "abvgdeziiklmnoprstufhye")} | {
     "ж": "zh", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "sh", "ю": "yu", "я": "ya", "ъ": "", "ь": "", "ё": "e", " ": ""})
 #: После этого телевизор зазвучит.
-LOUD = ("show", "channel", "open", "play", "on", "loud")
+LOUD = ("show", "channel", "open", "play", "next", "previous", "on", "loud")
 #: Поиску видео это не мешает: просят громче, пока он идёт, — а не другого. Остальное его отменяет.
 _BESIDE = ("on", "louder", "quieter", "volume", "mute", "loud", "status")
 #: А после этого «другое» — уже не о найденном.
-_ANEW = ("show", "channel", "open", "home", "close", "off")
+_ANEW = ("show", "open", "home", "close", "off")
+#: Чьё окно на экране.
+_FRONT = "dumpsys window | grep mCurrentFocus"
 #: Кто сейчас маленьким окном поверх остального: «картинка в картинке».
 _PINNED = "dumpsys activity activities | grep mode=pinned"
 #: Кто отвечает: модель, серийный номер, версия Android.
@@ -102,7 +104,7 @@ _JOIN = "Телевизор я ещё не знаю. Открой мою стр�
 
 class Playing(NamedTuple):
     """Что делает плеер приставки. ``title`` пусто — приложение названия не говорит. ``at`` — на какой секунде видео,
-    ``since`` — когда по её часам это было."""
+    ``since`` — когда по её часам это было. ``app`` из :data:`APPS` — это телеканал: :meth:`Tv._now`."""
 
     state: int = 0
     actions: int = 0
@@ -134,6 +136,7 @@ class Tv:
         #: Что ещё нашлось на YouTube — на «другое» сразу после поиска — и что включили по ссылке: сам плеер, как
         #: оно зовётся, не говорит.
         self._more, self._more_till, self._linked = [], 0.0, None
+        self._tuned = ""  # какой канал включали последним: сама приставка, какой на экране, не говорит
         self._path, self._book = base / "tv.json", {}
         self._others = shelf(base / "assets" / "tv" / "channels.txt")
         self._hand, self._until, self._turn = ThreadPoolExecutor(1), 0.0, 0
@@ -415,7 +418,7 @@ class Tv:
                 while self._clock() < self._look_till:
                     self._begun += 1
                     on = self._awake(box)
-                    now, (level, most) = (_playing(box), self._level(box)) if on else (Playing(), (0, 1))
+                    now, (level, most) = (self._now(box), self._level(box)) if on else (Playing(), (0, 1))
                     self._glimpse = {"on": on, "title": self._titled(now), "playing": now.state == PLAYS,
                                      "paused": now.state == PAUSED, "volume": round(100 * level / most)}
                     with self._eye:
@@ -451,14 +454,31 @@ class Tv:
     def _awake(self, box: Adb) -> bool:
         return "mWakefulness=Awake" in box.shell("dumpsys power | grep mWakefulness=")
 
+    def _now(self, box: Adb) -> Playing:
+        """Что на экране. Телеканал плеером не представляется, и приставка отвечает о видео, которое бросили в другом
+        приложении: поэтому сперва — чьё окно на экране."""
+        front = box.shell(_FRONT)
+        app = next((app for app in APPS if f" {app}/" in front), "")
+        return Playing(PLAYS, title=self._tuned, app=app) if app else _playing(box)
+
     def _press(self, do: str, said: str) -> str:
-        """Кнопка плеера: она действует на то, что играет, в каком бы приложении это ни было."""
+        """Кнопка плеера: она действует на то, что играет, в каком бы приложении это ни было. А каналы переключаем
+        сами."""
         with self._box() as box:
-            now = _playing(box)
+            now = self._now(box)
             if not now.state:
                 return "На телевизоре сейчас ничего не играет."
-            box.shell(f"cmd media_session dispatch {do}")
-        return said
+            if now.app not in APPS:
+                box.shell(f"cmd media_session dispatch {do}")
+                return said
+        if do in ("next", "previous"):
+            return self._flip(do)
+        return "Телеканал и так идёт." if do == "play" else (
+            "Это телеканал: эфир на паузу не поставить. Могу выключить звук.")
+
+    def _flip(self, do: str) -> str:
+        """Соседний канал."""
+        return self._channel(beside(self._tuned, 1 if do == "next" else -1).title)
 
     def _pause(self, _what: str) -> str:
         return self._press("pause", "Поставил на паузу.")
@@ -466,8 +486,11 @@ class Tv:
     def _play(self, _what: str) -> str:
         return self._press("play", "Продолжаю.")
 
-    def _next(self, _what: str) -> str:
-        """«Другое» сразу после поиска — следующее из найденного, а позже — то, что следующим считает плеер."""
+    def _next(self, what: str) -> str:
+        """«Другое» сразу после поиска — следующее из найденного, а позже — то, что следующим считает плеер. «Следующий
+        канал» — всегда канал."""
+        if what == CHANNEL:
+            return self._flip("next")
         if not self._more or self._clock() >= self._more_till:
             return self._press("next", "Включаю следующее.")
         self._more_till = self._clock() + NEAR_S
@@ -480,9 +503,11 @@ class Tv:
         нужной секунды, в остальных нажимаем кнопку."""
         step = int(what) if re.fullmatch(r"[+-]?\d+", what) else 0
         with self._box() as box:
-            now = _playing(box)
+            now = self._now(box)
             if not now.state:
                 return "На телевизоре сейчас ничего не играет."
+            if now.app in APPS:
+                return "Это телеканал: эфир не перемотать."
             place = max(0.0, now.at + (_uptime(box) - now.since) * (now.state == PLAYS))
             goal = max(0, round(place + step)) if step else 0
             if self._ours(now):
@@ -494,8 +519,8 @@ class Tv:
         way = "вперёд" if step > 0 else "назад"
         return f"Перемотал {way} на {span_words(abs(step))}." if step else "Включаю с начала."
 
-    def _previous(self, _what: str) -> str:
-        return self._press("previous", "Включаю предыдущее.")
+    def _previous(self, what: str) -> str:
+        return self._flip("previous") if what == CHANNEL else self._press("previous", "Включаю предыдущее.")
 
     def _back(self, _what: str) -> str:
         with self._box() as box:
@@ -536,7 +561,10 @@ class Tv:
         with self._box() as box:
             if not self._awake(box):
                 return "Приставка спит."
-            now = _playing(box)
+            now = self._now(box)
+        if now.app in APPS:  # с пульта могли переключить
+            return "Идёт телеканал. " + (
+                f"Последним я включал {now.title}." if now.title else "Какой, приставка не говорит.")
         if now.state in (PLAYS, PAUSED) and self._titled(now):
             title = _spoken(self._titled(now))
             return f"{'По телевизору идёт' if now.state == PLAYS else 'На телевизоре пауза'}: {title}."
@@ -615,6 +643,7 @@ class Tv:
             if "Error" in said:
                 self.log(f"📺 {app}: {said.strip()[-200:]}")
                 return "Приложение с каналами есть, а открывать их по просьбе не умеет. Обнови его на приставке."
+        self._tuned, self._more = channel.title, []
         return f"Включаю: {channel.title}."
 
     def _wake(self, box: Adb) -> None:
@@ -810,15 +839,16 @@ def tool_row() -> tuple:
         "yourself: the speaker does it and answers. `show` finds a video on YouTube and plays it: put a short search "
         "query in `what`; asked for «something good», choose what to search for yourself. `next` right after `show` "
         "plays another one it has found. `channel` turns on a live TV channel "
-        f"named in `what`: {_TITLES} or any other by its full name. `open` opens an app named in `what`, `close` "
-        "closes it, with its small window too. "
+        f"named in `what`: {_TITLES} or any other by its full name; `next` and `previous` with «{CHANNEL}» in `what` "
+        "turn to the one beside it. `open` opens an app named in `what`, `close` closes it, with its small window too. "
         "`wind` takes seconds in `what`: «+300» — forward, «-60» — back, «0» — from the beginning. "
         "`volume` takes percent in `what`. `loud` brings the sound back after `mute`. `on` wakes the box, `off` puts "
         "it to sleep. The speaker's own music, radio and stories are not the TV: use this only when the TV is meant.")
     return TV_TOOL, text, {"type": "object", "required": ["do"], "properties": {
         "do": {"type": "string", "enum": list(_DEEDS)},
         "what": {"type": "string", "description": "For `show` — what to search for, for `channel` — the channel, for "
-                 "`open` and `close` — the app, for `volume` — percent, for `wind` — seconds. Otherwise omit."}},
+                 "`open` and `close` — the app, for `volume` — percent, for `wind` — seconds, for `next` and "
+                 f"`previous` — «{CHANNEL}» if a TV channel is meant. Otherwise omit."}},
     }, "action.local", "say"
 
 
