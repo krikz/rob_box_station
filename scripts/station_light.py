@@ -203,6 +203,8 @@ class Light:
         self._learnt = -_LEARNT_S
         #: Просьба, по которой лампа отдана таймеру (:meth:`_lend`).
         self._lent = -1
+        #: Куда вернуться из цепочки временных картинок (номер последней, была ли погашена, что горело).
+        self._visit = (-1, False, None)
         #: Кто меняет картинки под то, что вокруг (``station_follow``). Даёт хост, когда начал слушать.
         self.follower = None
         self.fields = station_fields.Fields(base, log, clock=clock, pause=pause)
@@ -301,30 +303,68 @@ class Light:
         return "" if self._stage(job) else "failed"
 
     def moment(self, what: str, wake: bool) -> None:
-        """Картинка к случаю (:mod:`station_mood`): молча нарисовать, а через ``MOMENT_S`` вернуть прежнюю — если за это
-        время не попросили другую. ``wake`` — можно и погашенную: погаснет снова. Ждёт — звать из своего потока."""
+        """Временный рисунок (:mod:`station_mood`). Снимок и номер берём вместе: за время рисования могут попросить
+        другое. Две радости подряд — вернуться к тому, что было до обеих. Ждёт — звать из своего потока."""
         try:
             with self._lock:
-                lamp, seen = self._reach()
-                dark, was = self._dark(lamp, seen), self._burning(seen) or self._book.get("shown")
-            why = self.paint(what, wake)
-            with self._lock:
-                ticket = self._ticket if (self._book.get("shown") or {}).get("asked") == what else None
-            if why or ticket is None:
-                self.log(f"💡 к случаю не нарисовал: {why or 'попросили другое'}")
-                return
-            self.log(f"💡 к случаю: {quoted(what)}")
-            self._pause(MOMENT_S)
-            with self._lock:
-                if self._ticket != ticket:
+                if self._painting or self._on_loan() or self._book.get("dawned"):
                     return
-                if dark:
-                    self._off(lamp, lamp.status(), "")
-                    self._remember(was, dark=True)
-                elif was:
-                    self._show(lamp, was)
+                lamp, seen = self._reach()
+                dark = self._dark(lamp, seen)
+                if dark and not wake:
+                    self.log("💡 к случаю не нарисовал: ночь")
+                    return
+                was = self._burning(seen) or self._book.get("shown")
+                visiting = self._visit[0] == self._ticket and not dark and not _on_air(seen)
+                if visiting:
+                    _, dark, was = self._visit
+                self._ticket += 1
+                job = _Job(lamp, self._ticket, what, {"asked": what}, None, again=False, quiet=True)
+                self._visit = (job.ticket, dark, was)
+            shown = False
+            try:
+                shown = self._stage(job)
+                if shown and not self._stale(job):
+                    self.log(f"💡 к случаю: {quoted(what)}")
+                    self._pause(MOMENT_S)
+            finally:
+                if shown or visiting:
+                    self._end_visit(job, dark, was)
+                with self._lock:
+                    if self._visit[0] == job.ticket:
+                        self._visit = (-1, False, None)
         except Exception as exc:  # noqa: BLE001 — лампа, сеть, модель: слова уже прозвучали и без картинки
             self.log(f"💡 к случаю не вышло: {type(exc).__name__}: {exc}")
+
+    def _end_visit(self, job: _Job, dark: bool, was: Optional[dict]) -> None:
+        """За четыре минуты меняется и адрес. Связь пропала — дать ей вернуться, а человеку — передумать."""
+        for delay in (0, *SHOW_AGAIN_S):
+            if delay:
+                self._pause(delay)
+            try:
+                with self._lock:
+                    if self._stale(job) or self._book.get("dawned") or self._on_loan():
+                        return
+                    lamp, seen = self._reach()
+                    if self._dark(lamp, seen) or _on_air({**seen, "streaming": False}):
+                        return  # на самой лампе погасили или выбрали другое
+                    if seen.get("streaming") and not self.fields.on:
+                        return  # рисует кто-то другой
+                    if dark:
+                        lamp.turn_off()
+                        self.fields.stop()
+                        self._remember(was, dark=True, recall=True)
+                    elif was:
+                        # _show выдал бы новый номер ещё до ответа лампы, лишив нас повтора при таймауте.
+                        restored, _ = self._light(lamp, was, looks=0)
+                        self._remember(restored, dark=False)
+                        self._since = self._clock()
+                    self._ticket += 1
+                    return
+            except LampError as exc:
+                if exc.kind != "offline":
+                    raise
+                self.log(f"💡 не вернул картинку: {exc}")
 
     def about(self) -> Optional[dict]:
         """Что с лампой — странице колонки: по последнему ответу, а новый спрашиваем в своём потоке, чтобы не ждать
@@ -662,9 +702,9 @@ class Light:
             else:
                 self._with_music(lamp, shown)
 
-    def _remember(self, shown: Optional[dict], dark: bool) -> None:
+    def _remember(self, shown: Optional[dict], dark: bool, recall: bool = False) -> None:
         self._settled = self._clock() + SETTLE_S
-        self._keep(shown=shown, dark=dark)
+        self._keep(shown=shown, dark=dark, recall=recall)
 
     def _burning(self, seen: dict) -> Optional[dict]:
         """Что горит. Присланной картинки лампа не назовёт, но её помнит колонка; ``None`` — не узнать."""
@@ -684,7 +724,8 @@ class Light:
         if not self._dark(lamp, seen):
             return "Лампа уже горит."
         shown = self._book.get("shown") or {}
-        ours = "field" in shown  # живой картинки лампа не помнит, остальные — сама
+        # Живое лампа не помнит, а после временной картинки помнит как раз её, не прежнюю.
+        ours = "field" in shown or self._book.get("recall")
         if "power" in seen and not ours and not self._book.get("dawned") and lamp.switch(True):
             self._keep(dark=False)
             self._with_music(lamp, shown)

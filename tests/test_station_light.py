@@ -1263,6 +1263,103 @@ def test_picture_for_the_moment_may_not_come(home, trouble):
     assert home.lamp.source == before and not home.told and "к случаю не" in home.log[-1]
 
 
+@pytest.mark.parametrize("changed", ["адрес", "просьба", "пропала"])
+def test_return_from_a_moment_reaches_the_lamp_again(home, changed):
+    """Связь ушла ровно на возврате. Пока её нет, очередь не запираем, старую просьбу не навязываем."""
+    home.do("effect", "дождь")
+    home.answers = [JOY]
+    waits = []
+
+    def pause(seconds):
+        home.clock.go(seconds)
+        if seconds == station_light.MOMENT_S:
+            home.lamp.there = False
+        if seconds in station_light.SHOW_AGAIN_S:
+            waits.append(seconds)
+            if changed == "пропала":
+                return
+            home.lamp.url, home.lamp.there = "http://10.1.1.52", True
+            if changed == "просьба":
+                home.do("effect", "комета")
+
+    home.light._pause = pause
+    home.light.moment("щенок", wake=True)
+    if changed == "пропала":
+        assert waits == list(station_light.SHOW_AGAIN_S) and not home.told
+    else:
+        assert waits == [station_light.SHOW_AGAIN_S[0]]
+        assert home.lamp.now["activePresetId"] == ("comet" if changed == "просьба" else "rain")
+
+
+def test_return_retries_the_command_not_only_the_status(home):
+    home.answers = [JOY]
+    calls = []
+
+    def drop_once(method, url, *more):
+        if "/presets/noise-fire/" in url:
+            calls.append(url)
+            if len(calls) == 1:
+                raise TimeoutError
+        return home.lamp(method, url, *more)
+
+    home.light._transport = drop_once
+    home.light.moment("щенок", wake=True)
+    assert len(calls) == 2 and home.lamp.now["activePresetId"] == "noise-fire"
+
+
+@pytest.mark.parametrize("manual", ["off", "preset", "stream"])
+def test_return_respects_the_switch_on_the_lamp_itself(home, manual):
+    home.lamp.power = {"on": True}
+    home.answers = [JOY]
+
+    def pause(seconds):
+        if seconds == station_light.MOMENT_S:
+            if manual == "preset":
+                home.lamp.shows(preset="rain")
+            elif manual == "off":
+                home.lamp.power["on"] = False
+            else:
+                home.lamp.streaming = True
+        home.clock.go(seconds)
+
+    home.light._pause = pause
+    home.light.moment("щенок", wake=True)
+    assert home.lamp.now["activePresetId"] == ("rain" if manual == "preset" else None)
+    assert home.lamp.power["on"] == (manual != "off")
+    assert home.lamp.streaming == (manual == "stream")
+
+
+def test_moment_does_not_replace_the_remembered_picture_on_a_lamp_with_power(home):
+    home.lamp.power = {"on": True}
+    home.do("effect", "дождь")
+    home.do("off")
+    home.answers = [JOY]
+    home.light.moment("щенок", wake=True)
+    assert not home.lamp.power["on"]
+    home.restarted()
+    assert home.do("on") in PHRASES["lamp_on"] and home.lamp.now["activePresetId"] == "rain"
+
+
+@pytest.mark.parametrize("second", [GIRAFFE, OSError("модель не ответила")])
+def test_two_moments_remember_the_picture_before_both(home, second):
+    home.answers = [JOY, second]
+    visits = []
+
+    def pause(seconds):
+        home.clock.go(seconds)
+        if seconds == station_light.MOMENT_S:
+            visits.append(home.lamp.source)
+            if len(visits) == 1:
+                home.light.moment("жираф", wake=True)
+
+    home.light._pause = pause
+    home.light.moment("щенок", wake=True)
+    assert "Щенок" in visits[0]
+    if second == GIRAFFE:
+        assert "Жираф" in visits[1]
+    assert home.lamp.now["activePresetId"] == "noise-fire" and not home.told
+
+
 def _seen(home) -> dict:
     """Страница спросила, лампа ответила — и страница спросила снова."""
     home.clock.go(station_light.GLANCE_S + 1)
