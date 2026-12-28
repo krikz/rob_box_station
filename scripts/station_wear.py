@@ -71,4 +71,5 @@ def _dressed(drawing: lux.Drawing, hat: str) -> lux.Drawing:
         return ["".join(row) for row in canvas]
 
     colours = [*drawing.colours, *(_PAINTS[letter] for letter in used)]
-    return lux.Drawing(colours, put_on(drawing.rows), put_on(drawing.step) if drawing.step else [])
+    return drawing._replace(colours=colours, rows=put_on(drawing.rows),
+                            step=put_on(drawing.step) if drawing.step else [])

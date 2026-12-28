@@ -94,8 +94,8 @@ class Stage:
                    *map(spelled, lines), times=2 * number)
 
     def cast(self, actor: Actor, right: Optional[bool] = None) -> str:
-        """Рисунок того, кто выходит на сцену. Отдаёт имя спрайта. Флаги не зеркалим."""
-        right = (actor.right if right is None else right) and not actor.name.startswith("flag")
+        """Рисунок того, кто выходит на сцену. Отдаёт имя спрайта. Флаги и цифры не зеркалим."""
+        right = (actor.right if right is None else right) and not actor.drawing.upright
         name = actor.name + "_right" * right
         self.sprites.setdefault(name, lux.declared(name, actor.drawing, right, actor.paint))
         return name
