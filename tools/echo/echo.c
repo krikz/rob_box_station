@@ -4,12 +4,15 @@
  *
  * На входе каналы вперемешку: 0–3 — микрофоны, 4–5 — опорные, то, что играет динамик, уже после усилителя.
  * Каналы приводятся к 16 кГц, эхо вычитает адаптивный фильтр SpeexDSP (mdf.c): он сам узнаёт комнату и не портит речь
- * человека, когда говорят разом. Динамик молчит — звук проходит как есть. Сборка — build.sh.
+ * человека, когда говорят разом. Динамик молчит — звук проходит как есть. То, что играет динамик, уходит ещё и
+ * светомузыке (tools/fields): 16 кГц моно, пакетами на эту же машину. Сборка — build.sh.
  */
+#include <arpa/inet.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/socket.h>
 #include "speex/speex_echo.h"
 
 enum { RATE = 16000, STEP = 3, CHANNELS = 6, MIC = 0, PLAYED = 4 };
@@ -41,6 +44,17 @@ static void slower(const int16_t *in, int channel, float *past, int16_t *out) {
     memcpy(past, line + FRAME * STEP, TAPS * sizeof(float));
 }
 
+/* Никто не танцует — пакет пропадёт, и ладно: микрофон из-за этого не ждёт и не падает. */
+static void tell_dancer(const int16_t *sound) {
+    static int link = -1;
+    if (link == -1) {
+        struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons(4049), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+        link = socket(AF_INET, SOCK_DGRAM, 0);
+        if (link < 0 || connect(link, (struct sockaddr *)&to, sizeof to)) link = -2;
+    }
+    if (link >= 0 && send(link, sound, FRAME * sizeof *sound, MSG_DONTWAIT) < 0) return;
+}
+
 int main(void) {
     static int16_t in[FRAME * STEP * CHANNELS], heard[FRAME], played[FRAME], clean[FRAME];
     static float past[2][TAPS];
@@ -52,6 +66,7 @@ int main(void) {
     while (fread(in, sizeof(int16_t) * CHANNELS, FRAME * STEP, stdin) == FRAME * STEP) {
         slower(in, MIC, past[0], heard);
         slower(in, PLAYED, past[1], played);
+        tell_dancer(played);
         speex_echo_cancellation(echo, heard, played, clean);
         if (fwrite(clean, sizeof(int16_t), FRAME, stdout) != FRAME || fflush(stdout)) return 1;
     }

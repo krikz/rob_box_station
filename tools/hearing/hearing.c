@@ -5,17 +5,20 @@
  *   hearing check  →  код 0, если на этой прошивке всё это есть и работает
  *
  * На входе: 0–3 — микрофоны, 4–5 — то, что играет динамик. На выходе: обработанный (эхо вычтено, человек выбран по
- * направлению, шум тише), «без шума» (вычтено и то, что звучало последние секунды: телевизор, музыка) и сырой.
+ * направлению, шум тише), «без шума» (вычтено и то, что звучало последние секунды: телевизор, музыка) и сырой. То, что
+ * играет динамик, уходит ещё и светомузыке (tools/fields): 16 кГц моно, пакетами на эту же машину.
  *
  * Всё считает библиотека прошивки libyandex_evil.so; здесь только вызовы. К себе мы её не кладём и никуда не выносим:
  * нет её на этой колонке — программа кончается с кодом 2, и хост слушает по-старому. Как к ней обратиться, узнали из
  * YaJarvis (station/jarvis_vqe.c и spotcmd.c, MIT, Copyright (c) 2026 newfpv). Сборка — build.sh.
  */
+#include <arpa/inet.h>
 #include <dlfcn.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/socket.h>
 
 #define FIRMWARE "/system/vendor/quasar/"
 #define LIBS FIRMWARE "libs/"
@@ -107,9 +110,30 @@ static int hear(const int16_t *in, int16_t *out) {
     return (int)made;
 }
 
-static int listen(void) {
+/* Никто не танцует — пакет пропадёт, и ладно: микрофон из-за этого не ждёт и не падает. */
+static void tell_dancer(const int16_t *in) {
+    static int link = -1;
+    static int16_t sound[MOST / 3];
+    if (link == -1) {
+        struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons(4049), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+        link = socket(AF_INET, SOCK_DGRAM, 0);
+        if (link < 0 || connect(link, (struct sockaddr *)&to, sizeof to)) link = -2;
+    }
+    if (link < 0) return;
+    unsigned made = chunk / 3;
+    for (unsigned i = 0; i < made; i++) {
+        int sum = 0;
+        for (int k = 0; k < 3; k++)
+            for (int c = 0; c < PLAYED; c++) sum += in[(3 * i + k) * INPUTS + MICS + c];
+        sound[i] = (int16_t)(sum / (3 * PLAYED));
+    }
+    if (send(link, sound, made * sizeof *sound, MSG_DONTWAIT) < 0) return;
+}
+
+static int listen_on(void) {
     static int16_t in[MOST * INPUTS], out[MOST * OUTPUTS];
     while (fread(in, sizeof *in * INPUTS, chunk, stdin) == chunk) {
+        tell_dancer(in);
         int made = hear(in, out);
         if (made < 0) return 3;
         if (fwrite(out, sizeof *out * OUTPUTS, made, stdout) != (size_t)made || fflush(stdout)) return 1;
@@ -177,5 +201,5 @@ int main(int count, char **words) {
     if (open_firmware()) return 2;
     if (!strcmp(task, "words")) return spot();
     if (open_vqe()) return 2;
-    return strcmp(task, "check") ? listen() : check();
+    return strcmp(task, "check") ? listen_on() : check();
 }
