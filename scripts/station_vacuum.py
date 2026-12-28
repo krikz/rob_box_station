@@ -531,7 +531,7 @@ def tool_row() -> tuple:
         "`find` — make it give a sound, `where` — is it at the base, `status` — what it is doing and its charge, "
         "`wear` — what is left of the brushes and the filter. For one room or spot («на кухне», «под столом», «к "
         "дивану») pass its name in `what`: the speaker knows the places the person has shown it on the plan and says "
-        "so if this one is new. No schedule here: asked for a later time, say plainly that it can only start now.")
+        "so if this one is new. It acts now; asked to do it later or on some days, call `alarm` with `deed` instead.")
     return VACUUM_TOOL, text, {"type": "object", "required": ["do"], "properties": {
         "do": {"type": "string", "enum": list(_DEEDS)},
         "what": {"type": "string", "description": "For `start` and `goto`: the room or spot, in the person's own "

@@ -178,6 +178,8 @@ def _cancel(phrase: Phrase, now: datetime) -> Optional[Order]:
     """«отмени таймер», «убери будильник на семь», «удали все напоминания», «не буди меня»."""
     stop = _NOT.search(phrase.line)
     kinds = ["alarm" if "буди" in stop[0] else "reminder"] if stop else _kinds(phrase.line)
+    if not kinds and _has(phrase.line, "дел[оа]"):  # «отмени все дела» — так подсказывает сама колонка
+        kinds = ["deed"]
     if not kinds or not (stop or _has(phrase.line, _OFF)):
         return None
     if stop:

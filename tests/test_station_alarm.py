@@ -167,7 +167,10 @@ def test_deeds_are_called_deeds(maid):
     for words in ("какие дела запланированы?", "что там по расписанию?", "что у нас запланировано на сегодня"):
         assert maid.say(words) == told
     assert maid.say("как дела") == maid.say("что за дела") == maid.say("какие у тебя планы") == "модель"
-    assert maid.say("отмени все запланированные дела") == "Отменил: дело сегодня в час ноль пять дня: пропылесось."
+    gone = "Отменил: дело сегодня в час ноль пять дня: пропылесось."
+    for words in ("отмени все запланированные дела", "отмени все дела", "отмени дело"):
+        assert maid.say(words) == gone
+        maid.say("через час пропылесось")
 
 
 def test_a_deed_missed_while_off_is_told(maid):
