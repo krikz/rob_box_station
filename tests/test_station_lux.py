@@ -312,7 +312,7 @@ def test_eyes_are_lit_on_the_dark():
 
 
 def test_eyes_that_are_seen_anyway_stay():
-    assert _eyed("AAAAA", "AoAoA", "AAAAA", body=(255, 200, 0)) == ["AAAAA", "AoAoA", "AAAAA"]  # на светлом видно и тёмный
+    assert _eyed("AAAAA", "AoAoA", "AAAAA", body=(255, 200, 0)) == ["AAAAA", "AoAoA", "AAAAA"]  # на светлом видно
     assert _eyed("ABBBA", "ABoBA", "ABBBA") == ["ABBBA", "ABoBA", "ABBBA"]  # белок уже нарисован
     assert _eyed("AAAAAA", "oooooo", "AAAAAA") == ["AAAAAA", "oooooo", "AAAAAA"]  # это очки или маска
 
