@@ -1675,6 +1675,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     if singer:
         station_song.install_tools(stand, singer, log)
     station_chimera.install_tool(stand, cries, log)
+    station_chimera.install_tales(stand, cries, log)
     stand.rbx_light = light
     if light:
         station_light.install_tool(stand, light)
@@ -2824,6 +2825,10 @@ class LiveOut:
     def sound(self, pcm: bytes, what: str) -> None:
         """Готовый звук — в ту же очередь."""
         self._queue.put_nowait((what, None, pcm))
+
+    def wordy(self) -> bool:
+        """Рассказ — одни слова: его читают на странице или шепчут. Крикам зверей в нём не место."""
+        return self._voice.whispers() or self._letter is not None and not self._aloud
 
     def played(self):
         """Дождаться, пока доиграет всё, что в очереди."""

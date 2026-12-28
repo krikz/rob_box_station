@@ -1,8 +1,11 @@
-"""Крики зверей голосом Химеры: «изобрази слона», «порычи крокодилом».
+"""Крики зверей голосом Химеры: «помяукай», «изобрази слона» — и звери сказок.
 
 Просьбу узнаёт ядро (``rob_box_dialog.code_order``) и заказывает крик само — модели ждать незачем. Рядом просят что-то
-ещё («…погромче») — решает модель. У каждого зверя по три крика; который прозвучит, говорят слова человека («пошипи
+ещё («…погромче») — решает модель. У каждого зверя по два-три крика; который прозвучит, говорят слова человека («пошипи
 крокодилом» — шипение), а не сказали — любой, но не тот же, что в прошлый раз.
+
+Сказка назвала волка — за абзацем он воет. Кому и когда подать голос, решает ядро (``rob_box_dialog.plan.cries``): новых
+зверей — до шести, а в сказке на ночь — тишина.
 
 Крики и ``profile.json`` в ``assets/chimera`` — те же файлы, что у робота (``sound_pack/chimera`` в
 krikz/rob_box_project).
@@ -24,16 +27,17 @@ CRY_TOOL = "chimera_perform"
 #: Он же словами колонки: в каталоге ядра он описан для робота и его музыки.
 CRY_TOOL_DESCRIPTION = (
     "Play the cry of an animal, made by CHIMERA. Call it when the person asks you to imitate one of these («изобрази "
-    "слона», «как кричит тюлень»); any growl («порычи», «как медведь») is the alligator's. It sounds at once, no words "
-    "needed. For an animal that is not listed speak its cry yourself and nothing else: «Мяу! Мр-р-мяу!».")
+    "слона», «как кричит тюлень»); a lion, a tiger and a dragon roar like the bear. It sounds at once, no words "
+    "needed. For an animal that is not listed speak its cry yourself and nothing else: «И-а! И-а!».")
 #: С этих слов просят зверя подать голос. Без них тула у модели нет: на «чем отличается крокодил от аллигатора?» она
 #: рычала вместо ответа (27.12).
 CRY_WORDS = tuple(
     "изобраз покаж сделай издай издает издаёт передразн подражай побудь звук голос говорит говорят крич крик рыч рык "
     "порыч зарыч воет вой повой мяук лает лай полай гав пищ писк трещ стрекоч кряк хрюк мыч ржет ржёт карк щебе чирик "
     "жужж квак поет поёт труб шип пошип".split())
-#: Робот перекрикивает свои колёса: его крики на 10 дБ громче речи. Дома хватит четырёх.
-HOME_GAIN = 0.5
+#: Робот перекрикивает свои колёса: его крики на 10 дБ громче речи. Дома хватит четырёх, а в сказке зверь не громче
+#: рассказчика.
+HOME_GAIN, TALE_GAIN = 0.5, 0.35
 
 
 class Cry(NamedTuple):
@@ -44,11 +48,11 @@ class Cry(NamedTuple):
     path: Path
     words: tuple = ()
 
-    def pcm(self) -> bytes:
+    def pcm(self, gain: float = HOME_GAIN) -> bytes:
         """Звук крика — таким же потоком, как готовые фразы колонки."""
         with wave.open(str(self.path)) as wav:
             rate, frames = wav.getframerate(), wav.readframes(wav.getnframes())
-        return audioop.mul(audioop.ratecv(frames, 2, 1, rate, station_offline.RATE, None)[0], 2, HOME_GAIN)
+        return audioop.mul(audioop.ratecv(frames, 2, 1, rate, station_offline.RATE, None)[0], 2, gain)
 
 
 def load_cries(base: Path) -> tuple:
@@ -83,3 +87,25 @@ def install_tool(stand, cries: tuple, log: Callable[[str], None]) -> None:
         return True, {"status": "done", "call": chosen.name}
 
     setattr(stand.tools, f"_t_{CRY_TOOL}", cry)
+
+
+def install_tales(stand, cries: tuple, log: Callable[[str], None]) -> None:
+    """Звери сказки: ``stand.ports`` узнаёт, за какими абзацами кто кричит, и сам крик. Шёпотом и на письмо со страницы
+    (``live.wordy``) рассказ идёт без криков."""
+    from rob_box_dialog.plan import cries as tale  # noqa: PLC0415  (ядро — в пути только у хоста)
+
+    known, last = tuple(dict.fromkeys(cry.creature for cry in cries)), {}
+
+    def beasts(perf) -> dict:
+        live = getattr(stand, "rbx_live", None)
+        if live is None or live.wordy():
+            return {}
+        return tale.cues(perf.segments, tale.told_with(perf.kind, known))
+
+    def cry(beast) -> None:
+        chosen = pick(cries, beast.sound, beast.caption, last.get(beast.sound, ""))
+        last[beast.sound] = chosen.name
+        log(f"🐾 {beast.caption}: {chosen.name}")
+        stand.rbx_live.sound(chosen.pcm(TALE_GAIN), beast.caption)
+
+    stand.ports.beasts, stand.ports.cry = beasts, cry

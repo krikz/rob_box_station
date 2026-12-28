@@ -1791,6 +1791,9 @@ def test_letter_is_answered_with_letters(monkeypatch, aloud):
     class _Voice:
         proc, hushed, cut = None, False, False
 
+        def whispers(self):
+            return self.hushed
+
         async def say(self, line, mic, on_sound, voice):
             on_sound()
             told.append(line)
@@ -1812,6 +1815,7 @@ def test_letter_is_answered_with_letters(monkeypatch, aloud):
         monkeypatch.setattr(live.offline, "pcm", lambda key: None)
         live.page = types.SimpleNamespace(note=notes.append)
         with live.letter(aloud) as lines:
+            assert live.wordy() is not aloud  # зверям сказки на странице не место
             stand.ports.stage(1, 1, "addressed", "started")
             live.say_offline("thinking")
             stand.speech.say(1, 1, "Киты поют.", None)
@@ -1825,6 +1829,9 @@ def test_letter_is_answered_with_letters(monkeypatch, aloud):
         live.earcon()  # позвали голосом — и рассказывать снова вслух
         live.later("Готово: слон.")
         await live.drain()
+        assert not live.wordy()
+        live._voice.hushed = True
+        assert live.wordy()  # и сказке шёпотом
         live.close()
         return lines
 
