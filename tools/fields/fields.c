@@ -1,11 +1,14 @@
-/* fields — картинки, которым мало формулы: фракталы, странные аттракторы, жидкость, волны, колонии.
+/* fields — картинки, которым мало формулы: фракталы, странные аттракторы, жидкость, волны, колонии и светомузыка.
  *
  * Каждый кадр вырастает из прошлого, и на это у лампы нет ни памяти, ни процессора. Считает колонка, а лампа только
  * показывает: кадры 32×16 уходят ей по DDP двадцать пять раз в секунду, переходы между ними она рисует сама.
  *
  *   fields АДРЕС                  просьбы — строками на stdin: «имя зерно»; конец stdin — попрощаться и выйти
- *   fields - ИМЯ ЗЕРНО СЕКУНД     те же кадры в stdout, по 1536 байт: проверки и предпросмотр
+ *   fields - ИМЯ ЗЕРНО СЕКУНД     те же кадры в stdout, по 1536 байт: проверки и предпросмотр. Светомузыке звук — на stdin
  *   fields -                      имена
+ *
+ * Звук для светомузыки — то, что играет динамик самой колонки: s16le, 16 кГц, моно, пакетами на 127.0.0.1:4049. Шлют его
+ * те, через кого идёт микрофон: tools/hearing и tools/echo.
  *
  * Лампа — цилиндр: столбец 31 соседствует с нулевым, и всё здесь замкнуто по кругу. Сборка — build.sh.
  */
@@ -544,6 +547,8 @@ static void smoke_start(void) {
     memset(press, 0, sizeof press);
 }
 
+static void stir(float keep);
+
 static void smoke_step(float t) {
     for (int jet = 0; jet < 3; jet++) {
         float cx = GW * (0.02f * t * (jet == 1 ? -1.6f : 1) + (float)jet / 3) + 5 * sinf(0.7f * t + 2 * (float)jet);
@@ -557,6 +562,11 @@ static void smoke_step(float t) {
                 for (int c = 0; c < 3; c++) smoke[c][y][x] += (color[c] * 1.25f - smoke[c][y][x]) * 0.4f;
             }
     }
+    stir(0.980f);
+}
+
+/* Шаг жидкости; ``keep`` — сколько краски доживает до следующего кадра. */
+static void stir(float keep) {
     for (int y = 0; y < GH; y++)        /* завитки сетка съедает — вернуть им силу */
         for (int x = 0; x < GW; x++) {
             int up = y ? y - 1 : 0, down = y < GH - 1 ? y + 1 : y;
@@ -588,7 +598,7 @@ static void smoke_step(float t) {
             vy[y][x] -= 0.5f * (press[down][x] - press[up][x]);
         }
     for (int c = 0; c < 3; c++) {
-        carry(smoke[c], 0.980f);
+        carry(smoke[c], keep);
         for (int y = 0; y < GH; y++)
             for (int x = 0; x < GW; x++) cells[y][x][c] = smoke[c][y][x];
     }
@@ -850,6 +860,240 @@ static void nebula_step(float t) {
     if (places < 90) ahead += 0.5f;     /* скачет по кругу из нескольких точек — скорее дальше, к туманности */
 }
 
+/* ------------------------------------------------------------------ светомузыка */
+
+enum { HZ = 16000, HOP = HZ / FPS, LONG = 1024, BANDS = 16 };
+static float heard[LONG];               /* последние 64 мс звука */
+static float bands[BANDS], caps[BANDS], own[BANDS], usual[BANDS], loudest, bass_usual, kick, quiet;
+static float story[2 * H][BANDS], risen;    /* водопаду: что было слышно раньше */
+static long kicks;
+
+static void listen_to(const int16_t *sound, int count) {
+    if (count > LONG) sound += count - LONG, count = LONG;
+    memmove(heard, heard + count, sizeof *heard * (size_t)(LONG - count));
+    for (int i = 0; i < count; i++) heard[LONG - count + i] = (float)sound[i] / 32768.0f;
+}
+
+static void fourier(float *re, float *im) {
+    for (int i = 1, j = 0; i < LONG; i++) {
+        int bit = LONG >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) {
+            float a = re[i], b = im[i];
+            re[i] = re[j], im[i] = im[j];
+            re[j] = a, im[j] = b;
+        }
+    }
+    for (int size = 2; size <= LONG; size <<= 1)
+        for (int k = 0; k < size / 2; k++) {
+            float cosine = cosf((float)TURN * (float)k / (float)size), sine = -sinf((float)TURN * (float)k / (float)size);
+            for (int i = k; i < LONG; i += size) {
+                int j = i + size / 2;
+                float a = re[j] * cosine - im[j] * sine, b = re[j] * sine + im[j] * cosine;
+                re[j] = re[i] - a, im[j] = im[i] - b;
+                re[i] += a, im[i] += b;
+            }
+        }
+}
+
+/* Что слышно в этом кадре: шестнадцать полос от баса до тарелок, каждая — от нуля до единицы, и удар ли это. Громкость
+ * подстраивается сама: тихая песня танцует так же, как громкая, а тишина — не танцует. */
+static void attend(void) {
+    static float re[LONG], im[LONG];
+    for (int i = 0; i < LONG; i++) re[i] = heard[i] * (0.5f - 0.5f * cosf((float)TURN * (float)i / LONG)), im[i] = 0;
+    fourier(re, im);
+    float now[BANDS], most = 0;
+    for (int b = 0; b < BANDS; b++) {
+        float low = 60 * powf(6500.0f / 60, (float)b / BANDS), high = 60 * powf(6500.0f / 60, (float)(b + 1) / BANDS);
+        int from = (int)(low * LONG / HZ), to = (int)(high * LONG / HZ) + 1;
+        float power = 0;
+        for (int i = from; i < to; i++) power = fmaxf(power, re[i] * re[i] + im[i] * im[i]);
+        now[b] = powf(sqrtf(power) * powf(low / 60, 0.45f), 0.65f);     /* верхи слабее, а глазу они так же важны */
+        most = fmaxf(most, now[b]);
+    }
+    loudest = most > loudest ? loudest + 0.35f * (most - loudest) : loudest * 0.9965f;
+    float scale = 1 / fmaxf(loudest, 0.20f);
+    quiet = most < 0.08f ? quiet + 1.0f / FPS : 0;
+    for (int b = 0; b < BANDS; b++) {   /* наполовину — против самой громкой полосы, наполовину — против себя же обычной */
+        own[b] = now[b] > own[b] ? own[b] + 0.3f * (now[b] - own[b]) : own[b] * 0.996f;
+        float value = clamp((0.55f * now[b] * scale + 0.55f * now[b] / fmaxf(own[b], 0.25f * fmaxf(loudest, 0.20f))) * 1.15f - 0.22f);
+        bands[b] += (value > bands[b] ? 0.70f : 0.22f) * (value - bands[b]);
+        caps[b] = fmaxf(caps[b] - 0.022f, bands[b]);
+        usual[b] += 0.03f * (bands[b] - usual[b]);
+    }
+    float bass = fmaxf(now[0], fmaxf(now[1], now[2])) * scale;
+    kick *= 0.80f;
+    if (bass > 0.5f && bass > bass_usual * 1.28f && kick < 0.35f) kick = 1, kicks++;
+    bass_usual += (bass > bass_usual ? 0.18f : 0.06f) * (bass - bass_usual);
+}
+
+/* Полоса столбца: лампа круглая, поэтому бас — в середине каждой стороны, а верхи сходятся у краёв. */
+static int band_of(int x) {
+    int at = around(x, W / 2);
+    return at < W / 4 ? BANDS - 1 - 2 * at : 2 * (at - W / 4);
+}
+
+/* Тишина: не темнота, а медленное дыхание — видно, что лампа ждёт музыку. */
+static void breathe(float t) {
+    float power = clamp((quiet - 1.5f) / 2) * 0.10f;
+    if (power <= 0) return;
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            float wave = 0.5f + 0.5f * sinf((float)TURN * ((float)x / W + (float)y / 24) + 0.8f * t) * sinf(0.5f * t + 0.3f * (float)y);
+            const float *color = paint(palette, (float)x / W + 0.03f * t);
+            for (int c = 0; c < 3; c++) canvas[y][x][c] = fmaxf(canvas[y][x][c], color[c] * wave * power);
+        }
+}
+
+static void music_start(void) {
+    memset(bands, 0, sizeof bands);
+    memset(caps, 0, sizeof caps);
+    memset(story, 0, sizeof story);
+    kick = 0;
+    palette = (int[]){RAINBOW, CANDY, EMBER, LAGOON, AURORA}[(int)(chance() * 5)];
+}
+
+/* Столбики: выше — громче, над каждым висит и медленно падает огонёк. */
+static void spectrum_step(float t) {
+    attend();
+    memset(canvas, 0, sizeof canvas);
+    for (int x = 0; x < W; x++) {
+        int band = band_of(x);
+        float high = bands[band] * H, cap = caps[band] * (H - 1);
+        for (int y = 0; y < H; y++) {
+            float up = (float)(H - 1 - y), full = clamp(high - up);
+            const float *color = paint(palette, 0.10f + 0.040f * up + 0.012f * (float)band + 0.02f * t);
+            for (int c = 0; c < 3; c++) canvas[y][x][c] = color[c] * full * (0.42f + 0.40f * kick);
+        }
+        if (caps[band] > 0.04f) spark((float)x, (float)(H - 1) - cap, (float[]){1, 0.95f, 0.85f}, 0.55f);
+    }
+    breathe(t);
+}
+
+/* Водопад: каждый миг — строка, строки уходят вверх. */
+static void waterfall_step(float t) {
+    attend();
+    for (risen += 0.55f; risen >= 1; risen -= 1) {
+        memmove(story[1], story[0], sizeof story - sizeof *story);
+        memset(story[0], 0, sizeof *story);
+    }
+    for (int b = 0; b < BANDS; b++) /* видно то, что меняется: тянущаяся нота гаснет до полоски */
+        story[0][b] = fmaxf(story[0][b], clamp(1.5f * bands[b] - 0.75f * usual[b]));
+    for (int y = 0; y < H; y++) {
+        float back = (float)(H - 1 - y) + risen;
+        int row = (int)back;
+        for (int x = 0; x < W; x++) {
+            int band = band_of(x);
+            float value = story[row][band] + (story[row + 1][band] - story[row][band]) * (back - (float)row);
+            const float *color = paint(palette, 0.55f * value + 0.03f * (float)band + 0.02f * t);
+            float full = value * value * (1 - 0.55f * back / H) * 1.6f;
+            for (int c = 0; c < 3; c++) canvas[y][x][c] = color[c] * full;
+        }
+    }
+    breathe(t);
+}
+
+/* Волна: сам звук, строкой вокруг лампы. */
+static void scope_step(float t) {
+    attend();
+    dim(0.62f);
+    int start = LONG / 4;
+    while (start < LONG / 2 && !(heard[start - 1] < 0 && heard[start] >= 0)) start++;   /* с одного места, чтобы не дрожала */
+    float most = 0.02f;
+    for (int i = 0; i < LONG; i++) most = fmaxf(most, fabsf(heard[i]));
+    float last = 0, bright = 1 - 0.8f * clamp(2 * quiet - 0.5f);    /* в тишине — бледная черта */
+    for (int i = 0; i <= 4 * W; i++) {          /* туда и обратно: концы сходятся */
+        int at = i <= 2 * W ? i : 4 * W - i;
+        float value = quiet > 0.3f ? 0 : heard[start + at * 4] / most;
+        float row = (H - 1) / 2.0f - value * (H - 2) / 2.0f;
+        if (i == 0) last = row;
+        int strokes = 1 + (int)(fabsf(row - last) * 1.5f);
+        const float *color = paint(palette, 0.35f * fabsf(value) + 0.25f * (float)i / (4 * W) + 0.05f * t);
+        for (int k = 1; k <= strokes; k++)
+            spark((float)i / 4, last + (row - last) * (float)k / (float)strokes, color,
+                  bright * (0.30f / (float)strokes + 0.03f + 0.10f * kick));
+        last = row;
+    }
+    breathe(t);
+}
+
+/* Брызги: на каждый удар — вспышка, искры разлетаются и падают. */
+enum { DROPS = 260 };
+static struct { float x, y, vx, vy, life, tint; } drops[DROPS];
+
+static void bursts_start(void) {
+    music_start();
+    memset(drops, 0, sizeof drops);
+}
+
+static void burst(float x, float y, float force, int count) {
+    float tint = chance();
+    for (int n = 0; n < DROPS && count > 0; n++) {
+        if (drops[n].life > 0) continue;
+        float way = chance() * (float)TURN, fast = force * between(0.35f, 1);
+        drops[n].x = x, drops[n].y = y;
+        drops[n].vx = fast * cosf(way), drops[n].vy = fast * sinf(way);
+        drops[n].life = between(0.7f, 1);
+        drops[n].tint = tint + between(-0.05f, 0.05f);
+        count--;
+    }
+}
+
+static void bursts_step(float t) {
+    static long seen;
+    attend();
+    dim(0.80f);
+    if (kicks != seen) {
+        seen = kicks;
+        float x = chance() * W, y = between(3, H - 5);
+        burst(x, y, 13, 34);
+        burst(x + W / 2.0f, y, 13, 34);
+    }
+    float high = (bands[11] + bands[12] + bands[13] + bands[14]) / 4;
+    if (chance() < high * 1.3f) burst(chance() * W, between(0, H - 1), 3, 4);     /* тарелки — мелкие искры */
+    for (int n = 0; n < DROPS; n++) {
+        if (drops[n].life <= 0) continue;
+        drops[n].x += drops[n].vx / FPS;
+        drops[n].y += drops[n].vy / FPS;
+        drops[n].vx *= 0.94f;
+        drops[n].vy = drops[n].vy * 0.94f + 7.0f / FPS;
+        drops[n].life -= 1.1f / FPS;
+        spark(drops[n].x, drops[n].y, paint(palette, drops[n].tint + 0.01f * t), 0.55f * clamp(drops[n].life));
+    }
+    breathe(t);
+}
+
+/* Краски: три струи — бас, голос и верхи. */
+static void liquid_start(void) {
+    int kept;
+    smoke_start();
+    kept = palette;
+    music_start();
+    palette = kept;
+}
+
+static void liquid_step(float t) {
+    attend();
+    for (int jet = 0; jet < 6; jet++) {         /* по три на каждую сторону */
+        int voice = jet % 3;
+        float power = voice == 0 ? fmaxf(bands[0], fmaxf(bands[1], bands[2])) : voice == 1
+            ? (bands[5] + bands[6] + bands[7] + bands[8]) / 4 : (bands[11] + bands[12] + bands[13]) / 3;
+        float cx = GW * ((float)jet / 6 + 0.015f * t) + 4 * sinf(0.8f * t + 2 * (float)jet);
+        const float *color = paint(palette, 0.03f * t + (float)voice / 3);
+        float push = 70 * power * power + (voice ? 0 : 40 * kick), lean = 36 * power * sinf(1.3f * t + 2.1f * (float)jet);
+        for (int y = GH - 5; y < GH; y++)
+            for (int dx = -2; dx <= 2; dx++) {
+                int x = around((int)cx + dx, GW);
+                vx[y][x] += (lean - vx[y][x]) * 0.4f;
+                vy[y][x] += (-push - vy[y][x]) * 0.4f;
+                for (int c = 0; c < 3; c++) smoke[c][y][x] += (color[c] * 2.6f * power - smoke[c][y][x]) * 0.5f;
+            }
+    }
+    stir(0.972f);
+    breathe(t);
+}
+
 /* ------------------------------------------------------------------ показ */
 
 static const struct { const char *name; void (*start)(void); void (*step)(float); } fields[] = {
@@ -862,8 +1106,11 @@ static const struct { const char *name; void (*start)(void); void (*step)(float)
     {"life", life_start, life_step},              {"fireflies", fireflies_start, fireflies_step},
     {"flock", flock_start, flock_step},           {"sand", sand_start, sand_step},
     {"nebula", nebula_start, nebula_step},
+    {"spectrum", music_start, spectrum_step},  {"waterfall", music_start, waterfall_step},
+    {"scope", music_start, scope_step},        {"bursts", bursts_start, bursts_step},
+    {"liquid", liquid_start, liquid_step},
 };
-enum { FIELDS = sizeof fields / sizeof *fields };
+enum { FIELDS = sizeof fields / sizeof *fields, HEARING = 5 };     /* столько последних танцуют под звук */
 
 static int shown = -1, melting;
 static long frames;
@@ -919,6 +1166,7 @@ static void render(uint8_t *out) {
 enum { FRAME = W * H * 3 };
 
 #ifndef FIELDS_ONLY_FILES
+#include <arpa/inet.h>
 #include <netdb.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -940,6 +1188,14 @@ static double now(void) {
     return (double)moment.tv_sec + (double)moment.tv_nsec * 1e-9;
 }
 
+/* Звук динамика: его шлют те, через кого идёт микрофон. Порт занят — светомузыка промолчит, остальное покажем. */
+static int open_ear(void) {
+    struct sockaddr_in here = {.sin_family = AF_INET, .sin_port = htons(4049), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    int ear = socket(AF_INET, SOCK_DGRAM, 0);
+    if (ear >= 0 && bind(ear, (struct sockaddr *)&here, sizeof here)) close(ear), ear = -1;
+    return ear;
+}
+
 static int perform(const char *host) {
     struct addrinfo wanted = {.ai_family = AF_INET, .ai_socktype = SOCK_DGRAM}, *found = NULL;
     if (getaddrinfo(host, "4048", &wanted, &found) || !found) return 3;
@@ -947,13 +1203,20 @@ static int perform(const char *host) {
     if (link < 0 || connect(link, found->ai_addr, found->ai_addrlen)) return 3;
     freeaddrinfo(found);
     static uint8_t light[FRAME];
+    static int16_t sound[2048];
     char line[80];
     size_t length = 0;
     double due = now();
+    int ear = open_ear();
     for (;;) {
         double left = shown < 0 ? 1 : due - now();
-        struct pollfd ask = {.fd = 0, .events = POLLIN};
-        if (poll(&ask, 1, left > 0 ? (int)(left * 1000) + 1 : 0) > 0) {
+        struct pollfd ask[2] = {{.fd = 0, .events = POLLIN}, {.fd = ear, .events = POLLIN}};
+        int ready = poll(ask, 2, left > 0 ? (int)(left * 1000) + 1 : 0);
+        if (ready > 0 && ask[1].revents) {
+            ssize_t size = recv(ear, sound, sizeof sound, MSG_DONTWAIT);
+            if (size > 0) listen_to(sound, (int)(size / (ssize_t)sizeof *sound));
+        }
+        if (ready > 0 && ask[0].revents) {
             char letter;
             if (read(0, &letter, 1) != 1) break;
             if (letter != '\n') {
@@ -998,10 +1261,17 @@ int main(int count, char **words) {
     }
     if (count != 5 || !choose(words[2], (unsigned)atoi(words[3]))) return 2;
 #ifdef FIELDS_ONLY_FILES
+    _setmode(0, _O_BINARY);
     _setmode(1, _O_BINARY);
 #endif
     static uint8_t light[FRAME];
+    static int16_t sound[HOP];
     for (long left = lround(atof(words[4]) * FPS); left > 0; left--) {
+        if (shown >= FIELDS - HEARING) {
+            size_t got = fread(sound, sizeof *sound, HOP, stdin);
+            memset(sound + got, 0, (HOP - got) * sizeof *sound);
+            listen_to(sound, HOP);
+        }
         render(light);
         if (fwrite(light, FRAME, 1, stdout) != 1) return 1;
     }
