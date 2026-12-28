@@ -15,6 +15,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import station_face  # noqa: E402
+import station_face_ask  # noqa: E402
 import station_frame as sf  # noqa: E402
 from station_lamp import LampError  # noqa: E402
 from station_lamp_ask import Order  # noqa: E402
@@ -29,7 +30,8 @@ class _Wall:
         self.host, self.product = host, product
         self.revision, self.presented, self.showing, self.on_screen = 7, 7, "face", True
         self.late, self.never, self.taken_by, self.refuse, self.lost_answer = 0, False, None, None, False
-        self.lit, self.here, self.playing, self.wear, self.morph = True, True, False, [], "mask"
+        self.lit, self.here, self.playing, self.wear, self.morph, self.mood = True, True, False, [], "mask", "calm"
+        self.deaf = False
         self.posted: list = []
         self.played: list = []
         self.polls = 0
@@ -42,7 +44,7 @@ class _Wall:
     def screen(self) -> dict:
         return {"revision": self.revision, "presented": self.presented, "showing": self.showing,
                 "onScreen": self.on_screen, "here": self.here, "playing": self.playing, "checking": False,
-                "wear": self.wear, "morph": self.morph}
+                "wear": self.wear, "morph": self.morph, "mood": self.mood}
 
     def __call__(self, method, url, body, headers, timeout) -> tuple:
         if not url.startswith(f"http://{self.host}/"):
@@ -73,6 +75,9 @@ class _Wall:
             if self.refuse:
                 return self.refuse, json.dumps({"error": "busy"}).encode()
             self.played.append(json.loads(body))
+            for name in ("wear", "morph", "mood"):
+                if not self.deaf and name in self.played[-1]:
+                    setattr(self, name, self.played[-1][name])
             if "acts" in self.played[-1]:
                 self.showing, self.playing = "face", True
             return 200, json.dumps(self.screen()).encode()
@@ -219,7 +224,9 @@ def test_tool_answers_with_what_really_happened(tmp_path):
     sf.install_tool(stand, frame)
     done, result = stand.tools._t_frame({"do": "text", "what": "Привет"})
     assert not done and result["status"] == "unconfirmed" and result["say"] in sf._UNSEEN
-    assert stand.tools._t_frame({"do": "wear", "what": "hat"})[0] is False
+    done, result = stand.tools._t_frame({"do": "wear", "what": "crown"})
+    assert done and result["say"] in [line.format("корону") for line in station_face_ask._ON]
+    assert stand.tools._t_frame({"do": "sing", "what": "hat"})[0] is False
 
 
 def test_slow_frame_does_not_hold_the_speaker(tmp_path, monkeypatch):
@@ -236,7 +243,7 @@ def test_slow_frame_does_not_hold_the_speaker(tmp_path, monkeypatch):
 def test_tool_row_offers_only_what_the_frame_can():
     name, _, parameters, kind, say = sf.tool_row()
     assert (name, kind, say) == ("frame", "action.local", "say")
-    assert parameters["properties"]["do"]["enum"] == ["text", "draw", "face"]
+    assert parameters["properties"]["do"]["enum"] == ["text", "draw", "face", "wear", "morph", "mood", "gesture"]
 
 
 def test_status_of_the_frame_never_raises_out_of_do(tmp_path):
@@ -353,8 +360,8 @@ class _Lips:
         self.sent.append((words.decode(), where))
 
 
-def _together(tmp_path, awake=True, **about) -> tuple:
-    frame, wall, _, _ = _frame(tmp_path, **about)
+def _together(tmp_path, awake=True, frame=None, **about) -> tuple:
+    frame, wall = frame or _frame(tmp_path, **about)[:2]
     now = [1000.0]
     face = station_face.Together(frame, lambda: awake, clock=lambda: now[0], lips=_Lips())
 
@@ -443,3 +450,83 @@ def test_without_a_frame_nothing_starts(tmp_path):
     face, wall, notice, _ = _together(tmp_path, host="")
     notice("listen", "speak", "неизвестное")
     assert not wall.played and not face.speaks
+
+
+# ------------------------------------------------------------------ «надень корону», «подмигни»
+
+
+@pytest.mark.parametrize("text, order", [
+    ("надень корону", ("wear", "+crown")), ("Надень, пожалуйста, шляпу и очки!", ("wear", "+hat glasses")),
+    ("одень бабочку", ("wear", "+bowtie")), ("а теперь сними очки", ("wear", "-glasses")),
+    ("сними с себя всё", ("wear", "")), ("превратись в мальчика", ("morph", "boy")),
+    ("стань мальчишкой", ("morph", "boy")),
+    ("превратись обратно в маску", ("morph", "mask")), ("верни маску", ("morph", "mask")),
+    ("улыбнись", ("mood", "happy")), ("ну-ка, засмейся", ("mood", "laughing")),
+    ("удивись ещё раз", ("mood", "surprised")),
+    ("подмигни мне", ("gesture", "wink")), ("кивни головой", ("gesture", "nod")),
+    ("покачай головой", ("gesture", "shake")), ("попрыгай", ("gesture", "jump"))])
+def test_what_the_face_is_asked_for(tmp_path, text, order):
+    """Лицо у колонки одно — рамку можно и не называть. Но если рамки в доме нет, просьба уходит модели."""
+    frame, _, _, _ = _frame(tmp_path)
+    assert frame.asked(text) == Order(*order) == frame.asked(f"{text} на рамке")
+    (tmp_path / "frame.json").unlink()
+    assert _frame(tmp_path, host="", figures=False)[0].asked(text) is None
+
+
+@pytest.mark.parametrize("text", [
+    "надень на кота шляпу", "сними квартиру", "сними видео", "улыбнись и спой", "стань тише", "покачай", "голову",
+    "надень корону и улыбнись", "кто надел корону", "спой про шляпу", "все", "маска", "надень", "включи лампу", ""])
+def test_the_rest_is_not_for_the_face(tmp_path, text):
+    assert _frame(tmp_path)[0].asked(text) is None
+
+
+@pytest.mark.parametrize("before, order, sent, said", [
+    ([], ("wear", "+crown"), ["crown"], "корону"),
+    (["hat", "glasses"], ("wear", "+crown"), ["crown", "glasses"], "корону"),
+    (["hat", "glasses"], ("wear", "-glasses"), ["hat"], "очки"), (["hat", "bowtie"], ("wear", ""), [], ""),
+    # модель называет наряд целиком
+    (["hat"], ("wear", "glasses, bowtie"), ["glasses", "bowtie"], "очки и бабочку"),
+    ([], ("wear", "hat, crown, glasses"), ["crown", "glasses"], "и очки")])
+def test_face_dresses_and_says_so(tmp_path, before, order, sent, said):
+    frame, wall, _, log = _frame(tmp_path)
+    wall.wear = before
+    answer = frame.do(Order(*order))
+    assert wall.played[0]["wear"] == sent and wall.played[0]["show"] is True
+    assert answer.status == "done" and said in answer.say and log[-1] == "🖼 wear: done"
+
+
+@pytest.mark.parametrize("order, key", [(("morph", "boy"), "morph"), (("mood", "sad"), "mood"),
+                                        (("gesture", "wink"), "gesture")])
+def test_face_changes_and_moves(tmp_path, order, key):
+    frame, wall, _, _ = _frame(tmp_path)
+    answer = frame.do(Order(*order))
+    assert wall.played[0][key] == order[1] and answer.say in station_face_ask._SAID[order[1]]
+
+
+@pytest.mark.parametrize("trouble, status", [({"deaf": True}, "unconfirmed"), ({"here": False}, "unconfirmed"),
+                                             ({"refuse": 400}, "rejected"), ({"host": "10.1.1.90"}, "offline")])
+def test_what_the_frame_has_not_done_is_not_called_done(tmp_path, trouble, status):
+    frame, wall, _, _ = _frame(tmp_path)
+    vars(wall).update(trouble)
+    assert frame.do(Order("wear", "+crown")).status == status
+
+
+@pytest.mark.parametrize("order", [("wear", "+плащ cloak"), ("mood", "hungry"), ("morph", ""), ("gesture", "nod jump")])
+def test_what_the_face_cannot_do_is_said(tmp_path, order):
+    frame, wall, _, _ = _frame(tmp_path)
+    answer = frame.do(Order(*order))
+    assert answer.status == "invalid" and answer.say in sf._CANNOT and not wall.played
+
+
+def test_smile_that_was_asked_for_outlasts_the_talk(tmp_path):
+    """На «улыбнись» колонка отвечает вслух — а говорит она со спокойным лицом. Микрофон выключили — спит всё равно."""
+    frame, wall, _, _ = _frame(tmp_path)
+    face, _, notice, _ = _together(tmp_path, frame=(frame, wall))
+    frame.do(Order("mood", "happy"))
+    notice("speak")
+    assert wall.mood == "happy" and face.speaks
+    notice("muted")
+    assert wall.mood == "asleep"
+    frame._posed_until = 0.0
+    notice("listen")
+    assert wall.mood == "listening"
