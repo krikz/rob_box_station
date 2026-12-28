@@ -79,6 +79,57 @@ def test_two_alike_are_asked_about(home):
     assert not stand.rbx_asked and home.store.facts == [CATS, CODE]
 
 
+ALL = "Стереть всё, что я помню? Это три записи. Скажи: да, сотри всё."
+
+
+@pytest.mark.parametrize("asked", ["сотри всё, что ты обо мне знаешь", "забудь меня", "Очисти память!", "удали все записи",
+                                   "можешь забыть всё обо мне", "забудь всё, что помнишь о нас, пожалуйста"])
+def test_everything_is_erased_after_a_yes(home, asked):
+    """До v0.9.1 на это отвечало ядро: «Ок, забыл всё!» — и начинало новый разговор, а записи оставались."""
+    assert home.memory.asked(asked) == "offer" and home.memory.do("offer") == ALL
+    assert home.memory.asking() and not home.memory.asking() and len(home.store.facts) == 3
+    assert home.memory.asked("да") == "wipe"
+    assert home.memory.do("wipe") in [phrase.format("три записи") for phrase in sm._WIPED] and home.store.facts == []
+    assert home.memory.do("offer") in sm._EMPTY and not home.memory.asking()
+
+
+@pytest.mark.parametrize("answer, meant", [
+    ("да, сотри всё", "wipe"), ("ага", "wipe"), ("сотри всё, что ты обо мне знаешь", "wipe"), ("уверен, стирай", "wipe"),
+    ("нет", "keep"), ("не надо", "keep"), ("ой нет, помни всё", ""), ("нет, помни всё", "keep"), ("какая погода", ""),
+    ("не включай свет", ""), ("сотри пыль", "")])
+def test_what_is_an_answer(home, answer, meant):
+    home.memory.do("offer")
+    assert home.memory.asked(answer) == meant
+    assert home.memory.asked("да") == ""  # спросили один раз — и ответили один раз
+
+
+@pytest.mark.parametrize("text", ["забудь всё", "да", "сотри", "не забудь меня разбудить", "забудь код домофона",
+                                  "забудь, что я говорил", "удали всё", "очисти экран", "что ты обо мне знаешь", ""])
+def test_what_is_not_about_the_whole_memory(home, text):
+    """«Забудь всё» — это про разговор: его начинает заново ядро."""
+    assert home.memory.asked(text) == ""
+
+
+def test_late_yes_is_not_an_answer():
+    now = [100.0]
+    memory = sm.Memory(Store(CODE), print, clock=lambda: now[0])
+    assert "одна запись" in memory.do("offer")
+    now[0] += sm.OFFER_S
+    assert memory.asked("да") == ""
+
+
+@pytest.mark.parametrize("record", ["всё", "Всё обо мне", "вся память", "все записи"])
+def test_model_cannot_erase_everything_itself(home, record):
+    """Тулом стирают по одной записи: на «всё» колонка спросит человека, сколько бы раз модель его ни позвала."""
+    for _ in range(2):
+        assert home.memory.forget(record) == (ALL, True)
+    assert len(home.store.facts) == 3 and home.memory.asked("да") == "wipe"
+
+
+def test_all_about_one_thing_is_still_one_record(home):
+    assert CATS in home.memory.forget("всё про кошек")[0] and home.store.facts == [GARAGE, CODE]
+
+
 def test_the_same_record_is_kept_once(home):
     """Одно и то же просят запомнить снова — запись одна, свежая."""
     stand = types.SimpleNamespace(tools=types.SimpleNamespace(), rbx_asked=False)

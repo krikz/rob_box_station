@@ -105,6 +105,14 @@ def test_what_is_a_request_to_be_quiet(text, hush):
     assert station_over.told_to_hush(text) is hush
 
 
+@pytest.mark.parametrize("text, off", [
+    ("выключись", True), ("Выключайся!", True), ("ну всё, отключись, пожалуйста", True), ("выключи себя", True),
+    ("выключи лампу", False), ("выключи", False), ("себя", False), ("выключись через час", False),
+    ("отключи пылесос", False), ("хватит", False), ("", False)])
+def test_what_is_a_request_to_turn_off(text, off):
+    assert station_over.told_to_turn_off(text) is off
+
+
 @pytest.fixture
 def mic() -> sh.Mic:
     """Микрофон без ``arecord``: кадры даёт тест."""

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import html
 import random
+import time
 from datetime import date
 from functools import lru_cache
 from typing import Callable
@@ -39,7 +40,22 @@ FACT_CHARS = 300
 _GONE = ("Забыл: {}.", "Стёр: {}.")
 _NONE = ("Такого в моей памяти нет.", "Этого я и не помнил.")
 #: Короткие слова, по которым запись не узнать.
-_FILLERS = frozenset("что про это как для мой моя мое мои наш наша наше нас мне меня".split())
+_FILLERS = frozenset("что про это как для мой моя мое мои наш наша наше нас мне меня все".split())
+
+#: «Сотри всё, что ты обо мне знаешь», «забудь меня», «очисти память». «Забудь всё» — о разговоре: его начнёт заново ядро.
+_ERASE = frozenset("забудь забудьте забыть сотри сотрите стереть удали удалите удалить очисти очистить".split())
+_OURS = frozenset("меня мне мной нас нам нами знаешь помнишь запомнил записал записи память памяти".split())
+_BESIDE = frozenset("все всю вся что чего ты о об обо про из свою своей и а ну пожалуйста целиком полностью совсем можешь "
+                    "давай".split())
+#: Ответ на «стереть?» — и слова, которые бывают рядом с «нет».
+_SURE = frozenset("да ага угу конечно точно уверен уверена давай стирай удаляй забывай".split())
+_KEEP = frozenset("нет не неа отмена передумал передумала оставь стой стоп".split())
+_KEEP_BESIDE = frozenset("надо нужно ну ладно спасибо пока все пусть помни".split())
+#: Столько ждём ответа.
+OFFER_S = 60.0
+_EMPTY = ("Я ничего и не записывал.", "Записей у меня нет.")
+_WIPED = ("Стёр всё: {}.", "Забыл всё: {}.")
+_KEPT = ("Хорошо, помню всё как было.", "Ладно, ничего не стираю.")
 
 
 def weighty(text: str) -> list:
@@ -65,11 +81,18 @@ def meant(said: str, facts: list) -> list:
     return [fact for fact, words in zip(facts, found) if words == best] if best * 2 > len(asked) else []
 
 
+def _all_of_them(said: str) -> bool:
+    """Модель просит стереть не запись, а всё сразу: «всё», «всё обо мне», «вся память»."""
+    words = set(words_of(said))
+    return bool(words & ({"все", "всю", "вся"} | _OURS)) and words <= _ERASE | _OURS | _BESIDE
+
+
 class Memory:
     """Записи дома. ``store`` — память ядра (``VoiceMemory``)."""
 
-    def __init__(self, store, log: Callable[[str], None]) -> None:
-        self._store, self._log = store, log
+    def __init__(self, store, log: Callable[[str], None], clock: Callable[[], float] = time.monotonic) -> None:
+        self._store, self._log, self._clock = store, log, clock
+        self._offered, self._asks = float("-inf"), False
 
     def facts(self) -> list:
         """Все записи, свежие — первыми."""
@@ -81,8 +104,43 @@ class Memory:
             if words_of(fact["fact"]) == words_of(said):
                 self._store.delete_fact(fact["id"])
 
+    def asked(self, text: str) -> str:
+        """Просят стереть всё (``offer``) или отвечают, стирать ли (``wipe``, ``keep``); фраза о другом — пусто."""
+        words, offered = set(words_of(text)), self._clock() < self._offered + OFFER_S
+        self._offered = float("-inf")
+        if offered and words & _KEEP and words <= _KEEP | _KEEP_BESIDE:
+            return "keep"
+        if offered and words & (_SURE | _ERASE) and words <= _SURE | _ERASE | _OURS | _BESIDE:
+            return "wipe"
+        return "offer" if words & _ERASE and words & _OURS and words <= _ERASE | _OURS | _BESIDE else ""
+
+    def asking(self) -> bool:
+        """Спросили ли только что, стирать ли: ответ человек скажет без имени. Второй раз — уже нет."""
+        asks, self._asks = self._asks, False
+        return asks
+
+    def do(self, what: str) -> str:
+        """Стирает всё сразу только код и только после «да»: ошибётся модель или «сотри всё» скажут в телевизоре —
+        память дома не вернуть."""
+        facts = self.facts()
+        count = (f"{spelled(len(facts), 'одна', 'две') if len(facts) < 100 else len(facts)} "
+                 f"{plural(len(facts), 'запись', 'записи', 'записей')}")
+        if what == "keep":
+            return random.choice(_KEPT)
+        if not facts:
+            return random.choice(_EMPTY)
+        if what == "offer":
+            self._offered, self._asks = self._clock(), True
+            return f"Стереть всё, что я помню? Это {count}. Скажи: да, сотри всё."
+        for fact in facts:
+            self._store.delete_fact(fact["id"])
+        self._log(f"🧠 стёрто всё: {len(facts)}")
+        return random.choice(_WIPED).format(count)
+
     def forget(self, said: str) -> tuple:
         """Стереть запись, о которой просят, и назвать её: ошибку услышат сразу. Второе — спрашивает ли колонка."""
+        if _all_of_them(said):
+            return self.do("offer"), self.asking()
         found = meant(said, self.facts())
         texts = list(dict.fromkeys(fact["fact"].rstrip(".") for fact in found))
         if len(texts) > 1:
@@ -128,8 +186,9 @@ def tool_row() -> tuple:
     text = (
         "Erase one record from what you were told to remember. Call it when the person asks to forget something "
         "(«забудь код домофона», «про кошек больше не помни») and when a record has gone out of date: «код домофона "
-        "теперь сорок пять» — forget the old record and save the new one with `memory_save` in the same answer. Say "
-        "nothing yourself: the speaker erases it and names what it has forgotten.")
+        "теперь сорок пять» — forget the old record and save the new one with `memory_save` in the same answer. For "
+        "everything you remember at once pass «всё»: the speaker asks whether to erase it all. Say nothing yourself: the "
+        "speaker erases it and names what it has forgotten.")
     return FORGET_TOOL, text, {"type": "object", "required": ["record"], "properties": {
         "record": {"type": "string", "description": "The record word for word, as you see it in your memory."},
     }}, "action.local", "say"

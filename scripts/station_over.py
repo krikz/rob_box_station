@@ -25,12 +25,22 @@ STOPPED_RINGING, STOPPED = 0.5, 0.8
 _HUSH = set("стоп стой остановись хватит довольно достаточно замолчи помолчи молчи тихо тишина умолкни заткнись "
             "перестань прекрати отстань".split())
 _NEAR = set("а ну да и все уже же пожалуйста надоело говорить болтать петь рассказывать читать слушать".split())
+#: «Выключись»: погасить себя колонка не может, а замолчать — да.
+_OFF = set("выключись выключайся отключись отключайся вырубись вырубайся".split())
+_OFF_SELF = set("выключи отключи выруби себя".split())
 
 
 def told_to_hush(text: str) -> bool:
     """«Хватит», «ну всё, замолчи»: слова эти — колонке, и ответ на них — тишина."""
     words = set(words_of(text))
     return bool(words & _HUSH) and words <= _HUSH | _NEAR
+
+
+def told_to_turn_off(text: str) -> bool:
+    """«Выключись», «отключи себя». Без кода модель в ответ на «выключайся» погасила лампу (28.12)."""
+    words = set(words_of(text))
+    itself = "себя" in words and len(words & _OFF_SELF) > 1
+    return bool(words & _OFF or itself) and words <= _OFF | _OFF_SELF | _NEAR
 
 
 def word_for_me(answers: list, wake_words: Iterable[str], ringing: bool) -> str:
