@@ -104,6 +104,20 @@ class _Home:
             await self.pause(step)
         self.left = 0.0
 
+    async def play_party(self, over, *clips) -> None:
+        for line, key in clips:
+            if isinstance(key, bytes):
+                self.sound(key, line, whole=True)
+            elif key is None:
+                self.speak(line)
+            else:
+                self.hold(line, key)
+        while self.left > 0 and not over():
+            step = min(self.left, 0.25)
+            self.left -= step
+            await self.pause(step)
+        self.left = 0.0
+
     def stop(self, asked: bool = True) -> None:
         self.hushes += asked
         self.left = 0.0
@@ -140,7 +154,7 @@ def test_silence_around_a_shout_is_cut():
 @pytest.mark.parametrize("ask", ["стоп", "радио", "звонок"])
 def test_asked_for_quiet_is_quiet(ask):
     home = _Home()
-    home.events[60] = {"стоп": home.stop, "радио": lambda: setattr(home.player, "sounding", True),
+    home.events[60] = {"стоп": home.stop, "радио": lambda: setattr(home.player, "playing", True),
                        "звонок": lambda: setattr(home, "call", True)}[ask]
     home.live(3600)
     assert home.sounds[-1][0] <= 60 and sm._LAST not in [line for _, line, _, _ in home.sounds]
@@ -221,6 +235,15 @@ def test_what_was_playing_waits_and_goes_on():
     assert not home.live(3600).player.playing  # просили тишины
 
 
+def test_the_tail_of_what_it_paused_itself_does_not_cancel_the_count():
+    """Проигрыватель снимает звук в своём потоке и может ещё ждать сеть: это не человек включил музыку."""
+    home = _Home()
+    home.player.playing = home.player.sounding = True
+    home.events[20] = lambda: setattr(home.player, "sounding", False)
+    home.live(3600)
+    assert home.sounds[0][:2] == (-10.15, " ".join([*sm._NUMBERS, sm._CHEER])) and home.sounds[-1][1] == sm._LAST
+
+
 def test_can_be_asked_for_in_the_last_hour_and_happens_once():
     home = _Home(mode=sm.OFF)
     home.events[-600] = lambda: setattr(home, "mode", sm.LOUD)
@@ -228,11 +251,75 @@ def test_can_be_asked_for_in_the_last_hour_and_happens_once():
     assert [line for _, line, _, _ in home.sounds].count(sm._LAST) == 1 and len(home.lit) == 1
 
 
-def test_a_broken_party_does_not_break_the_speaker():
+def test_a_broken_lamp_does_not_cancel_the_greeting():
     home = _Home()
     home.light.do = lambda order: 1 / 0
     home.live(3600)
-    assert "🎆 праздник сорвался: ZeroDivisionError: division by zero" in home.log
+    assert any("без лампы" in line for line in home.log) and home.sounds[-1][1] == sm._LAST
+
+
+@pytest.mark.parametrize("pcm", [True, False])
+def test_stop_just_before_the_first_sound_is_silent(pcm):
+    home = _Home()
+    home.net = pcm
+    home.events[-10.9] = home.stop if pcm else lambda: setattr(home, "whisper", True)
+    home.live(3600)
+    assert not home.sounds and not home.said and home.volume == [True, False]
+
+
+@pytest.mark.parametrize("how", ["шёпот", "лампа", "выключено", "радио"])
+def test_user_can_take_the_speaker_back_even_while_a_long_sound_is_in_the_queue(how):
+    home = _Home()
+    released = []
+
+    def volume(up):
+        if not up:
+            released.append(home.at)
+
+    home.party._loud = volume
+    home.events[-4] = {"шёпот": lambda: setattr(home, "whisper", True),
+                       "лампа": lambda: setattr(home, "mode", sm.LAMP),
+                       "выключено": lambda: setattr(home, "mode", sm.OFF),
+                       "радио": lambda: setattr(home.player, "playing", True)}[how]
+    home.live(3600)
+    assert len(released) == 1 and -4 <= released[0] < -3
+    assert not home.said and len(home.sounds) == 1 and not home.partying
+
+
+def test_stop_waiting_for_the_last_words_does_not_play_them():
+    home = _Home(0)
+    home.events[2] = home.stop
+    asyncio.run(home.party._rejoice(MIDNIGHT + 10, []))
+    assert not home.said and not home.sounds and 2 <= home.at < 3
+
+
+def test_cancel_while_the_song_is_being_prepared_releases_the_render():
+    home = _Home()
+    released = []
+
+    def sing(*args):
+        home.stop()
+        return "Хор", types.SimpleNamespace(stop=lambda: released.append(True))
+
+    home.singer.sing = sing
+    asyncio.run(home.party._sing())
+    assert not home.sung and released == [True]
+
+
+@pytest.mark.parametrize("failure", [True, False])
+def test_the_speaker_is_not_left_busy_if_the_mixer_fails(failure):
+    home = _Home(-12)
+    calls = []
+
+    def volume(up):
+        calls.append(up)
+        if up == failure:
+            raise OSError("нет регулятора громкости")
+
+    home.party._loud = volume
+    with pytest.raises(OSError):
+        asyncio.run(home.party._celebrate(MIDNIGHT, []))
+    assert not home.partying and calls == [True, False]
 
 
 @pytest.mark.parametrize("year, words", [
@@ -248,6 +335,7 @@ def test_year_in_words(year, words):
     ("когда наступит Новый год, кричи ура", sm.LOUD),
     ("тридцать первого покричи нам про Новый год", sm.LOUD),
     ("не кричи на Новый год", sm.LAMP),
+    ("в Новый год не поздравь нас громко", sm.LAMP),
     ("в новогоднюю ночь не надо нас поздравлять", sm.LAMP),
     ("на Новый год только салют на лампе", sm.LAMP),
     ("отмени новогоднее поздравление", sm.LAMP),
