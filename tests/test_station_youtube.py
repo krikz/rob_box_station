@@ -1,0 +1,61 @@
+"""Поиск на YouTube: что из ответа берём и в каком порядке."""
+
+import io
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import station_youtube  # noqa: E402
+from station_media import Offline  # noqa: E402
+from station_youtube import Video, search  # noqa: E402
+
+
+def _card(key: str, title: str, length: str = "", **more) -> dict:
+    card = {"videoId": key, "title": {"runs": [{"text": part} for part in title.partition(" ")]}, **more}
+    return {"videoRenderer": {**card, "lengthText": {"simpleText": length}} if length else card}
+
+
+@pytest.fixture
+def net(monkeypatch):
+    """YouTube, который отвечает карточками из ``net.cards``, — на той же глубине, что и настоящий."""
+
+    class Net:
+        cards, asked, broken = [], [], None
+
+        def fetch(self, url, headers=None, data=None):
+            self.asked.append((url, headers, json.loads(data)))
+            sections = [{"itemSectionRenderer": {"contents": [card]}} for card in self.cards]
+            tree = {"contents": {"twoColumnSearchResultsRenderer": {"primaryContents": sections}}}
+            return io.BytesIO(self.broken if self.broken is not None else json.dumps(tree).encode())
+
+    made = Net()
+    made.asked = []
+    monkeypatch.setattr(station_youtube, "fetch", made.fetch)
+    return made
+
+
+def test_videos_come_in_the_order_of_youtube(net):
+    net.cards = [{"channelRenderer": {"channelId": "x"}}, _card("a", "Кот Басик", "1:42:56"), _card("b", "Эфир"),
+                 _card("c", "Скоро премьера", upcomingEventData={"startTime": "1"}), _card("d", "Три кота", "5:00")]
+    assert search("котики") == [Video("a", "Кот Басик", 6176), Video("b", "Эфир", 0), Video("d", "Три кота", 300)]
+    (url, headers, body), = net.asked
+    assert "//www.youtube.com" not in url and headers["Content-Type"] == "application/json"
+    assert body["query"] == "котики" and search("котики")[0].link == "https://www.youtube.com/watch?v=a"
+
+
+@pytest.mark.parametrize("wish, order", [
+    ("мультик про кота", "bca"), ("фильм Один дома", "cab"), ("включи кино Брат", "cab"), ("кинотеатр", "bca")])
+def test_too_short_ones_are_the_last(net, wish, order):
+    """Заставка на полминуты — не мультик, а трейлер — не фильм."""
+    net.cards = [_card("a", "Заставка", "0:31"), _card("b", "Серия", "12:27"), _card("c", "Целиком", "1:36:46")]
+    assert [video.key for video in search(wish)] == list(order)
+
+
+@pytest.mark.parametrize("broken", [b"<html>", b"", b"[1, 2"])
+def test_a_strange_answer_is_no_answer(net, broken):
+    net.broken = broken
+    with pytest.raises(Offline):
+        search("котики")

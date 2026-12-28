@@ -153,6 +153,22 @@ nav a{color:var(--text);text-decoration:none;border:1px solid var(--line);border
   <p class="sub" id="vac-only" style="margin-top:14px">Убрать только здесь:</p>
   <div class="chips" id="vac-chips"></div>
 </section>
+
+<section id="tv" hidden aria-labelledby="h-tv">
+  <h2 id="h-tv">Телевизор <button class="switch right" id="t-on" role="switch" aria-checked="false" aria-label="Телевизор"></button></h2>
+  <p class="what" id="t-title"></p>
+  <div id="t-body">
+    <div class="keys" id="t-keys">
+      <button data-tv="previous" aria-label="Предыдущее"><svg viewBox="0 0 24 24"><path d="M6 5h2.5v14H6zM20 5v14L9.5 12z"/></svg></button>
+      <button class="go" id="t-go" aria-label="Играть"></button>
+      <button data-tv="next" aria-label="Следующее"><svg viewBox="0 0 24 24"><path d="M15.5 5H18v14h-2.5zM4 5v14l10.5-7z"/></svg></button>
+    </div>
+    <form class="row" id="t-find" style="margin-top:12px"><input type="text" id="t-what" placeholder="Мультики про котиков" autocomplete="off" maxlength="200" aria-label="Что показать"><button class="main">Показать</button></form>
+    <div class="chips" id="t-chips"></div>
+    <div class="line"><span>Громкость <b id="t-now"></b></span></div>
+    <input type="range" id="t-volume" min="0" max="100" step="5" aria-label="Громкость телевизора">
+  </div>
+</section>
 </div>
 
 <nav id="more"></nav>
@@ -307,6 +323,16 @@ function show(state) {
     $("vac-only").hidden = !places.length;
     chips($("vac-chips"), places, name => press({what: "vacuum", do: "start", place: name}));
   }
+  const tv = state.tv;
+  $("tv").hidden = !tv;
+  if (tv) {
+    check($("t-on"), tv.on); $("t-body").hidden = !tv.on;
+    $("t-title").textContent = tv.on ? tv.title || (tv.playing ? "Что-то идёт" : "Ничего не играет") : tv.on === false ? "Спит" : tv.asking ? "Спрашиваю…" : "Не отвечает: выключен из розетки или не в сети";
+    $("t-keys").hidden = !tv.playing && !tv.paused;
+    $("t-go").innerHTML = tv.playing ? PAUSE : PLAY; $("t-go").setAttribute("aria-label", tv.playing ? "Пауза" : "Играть");
+    slide($("t-volume"), tv.volume, $("t-now"));
+    chips($("t-chips"), tv.channels || [], name => press({what: "tv", do: "channel", text: name}));
+  }
   $("spent").textContent = state.spent || "";
   $("more").replaceChildren(...state.links.map(([href, title]) => {
     const link = document.createElement("a");
@@ -430,7 +456,11 @@ $("a-stop").onclick = () => press({what: "alarm", say: "стоп"});
 $("p-go").onclick = () => press({what: "player", do: now && now.player && now.player.playing ? "pause" : "resume"}, true);
 for (const key of document.querySelectorAll("#p-keys [data-do]")) key.onclick = () => press({what: "player", do: key.dataset.do, seconds: 30});
 for (const key of document.querySelectorAll("[data-vac]")) key.onclick = () => press({what: "vacuum", do: key.dataset.vac});
-for (const [id, label, act] of [["volume", "v-now", value => ({what: "volume", percent: value})], ["bright", "b-now", value => ({what: "lamp", do: "brightness", text: `${value}`})]]) {
+for (const key of document.querySelectorAll("[data-tv]")) key.onclick = () => press({what: "tv", do: key.dataset.tv});
+$("t-go").onclick = () => press({what: "tv", do: now && now.tv && now.tv.playing ? "pause" : "play"}, true);
+flip($("t-on"), on => press({what: "tv", do: on ? "on" : "off"}));
+form("t-find", "t-what", text => press({what: "tv", do: "show", text}));
+for (const [id, label, act] of [["volume", "v-now", value => ({what: "volume", percent: value})], ["t-volume", "t-now", value => ({what: "tv", do: "volume", text: `${value}`})], ["bright", "b-now", value => ({what: "lamp", do: "brightness", text: `${value}`})]]) {
   const input = $(id);
   input.oninput = () => { held[id] = true; paintSlide(input, $(label)); };
   input.onchange = async () => { await press(act(+input.value), true); held[id] = false; };

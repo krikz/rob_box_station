@@ -4,6 +4,7 @@
 «Пылесос» ключ :data:`TOKEN`. Что его просили сделать, он печатает."""
 
 import base64
+import contextlib
 import json
 import socket
 import sys
@@ -46,7 +47,8 @@ class Robot(threading.Thread):
                 return
             answer = self._answer(packet)
             if answer and self.deaf <= 0:
-                self._link.sendto(answer, who)
+                with contextlib.suppress(OSError):  # закрыли, пока отвечал
+                    self._link.sendto(answer, who)
             self.deaf -= 1
 
     def close(self) -> None:

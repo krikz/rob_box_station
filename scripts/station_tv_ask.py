@@ -1,0 +1,146 @@
+"""Просьба к телевизору словами: то, что понятно без модели (ADR-0148). Остальное решает модель — у неё есть тул."""
+
+from __future__ import annotations
+
+import re
+from typing import NamedTuple, Optional
+
+import station_tv_channels
+
+
+class Order(NamedTuple):
+    """Что сделать. ``what`` — что искать, какое приложение или какой канал открыть, сколько процентов громкости."""
+
+    do: str
+    what: str = ""
+
+
+_TV = re.compile(r"телевизор\w{0,2}|телек\w{0,2}|телик\w{0,2}|тв|твбокс\w{0,2}|приставк\w{1,2}")
+_TUBE = r"ют(?:у|ю|ью)б(?:е|а|у|ом|ик\w{0,2}|чик\w{0,2})?|youtube"
+#: Где искать видео: «Простоквашино на ютубе», «в ВК видео».
+_PLACE = re.compile(rf"(?:\b(?:на|в|во|из|с|по)\s+)?\b(?:(?P<youtube>{_TUBE})|(?P<vk>(?:вк|vk)(?:\s+(?:видео|video))?|"
+                    r"вконтакте))\b", re.IGNORECASE)
+#: За этими именами — приложение, а не то, что в нём искать: «включи ютуб», «запусти Кинопоиск».
+_APP = re.compile(rf"{_TUBE}|(?:вк|vk)(?: (?:видео|video))?|вконтакте|кинопоиск\w?|иви|окко|кион\w?|винк\w?|wink|"
+                  r"рутуб\w?|rutube|нетфликс\w?|netflix|тик ?ток\w?|tiktok|премьер|амедиатек\w|коди|kodi|браузер\w?")
+#: Стоят перед «телевизором» и уходят вместе с ним: «на телевизоре», «по телику».
+_AT = frozenset("на по у в с к из о про".split())
+#: Слово → его смысл. Незнакомое слово, кроме :data:`_FILLERS`, — это уже то, что показать.
+_SENSE = re.compile("|".join(f"(?P<{sense}>{words})" for sense, words in {
+    "on": "включи(?:те|ть)?|включай|разбуди(?:те)?|вруби(?:те)?",
+    "off": "выключи(?:те|ть|сь)?|выключай|отключи(?:те)?|выруби(?:те)?|вырубай|погаси(?:те)?|усыпи",
+    "pause": "пауз[ауеы]|приостанови(?:те)?|останови(?:те)?|стоп|стой|замри|хватит",
+    "go": "продолжи(?:те|ть)?|продолжай(?:те)?|продолжено|играй|запускай",
+    "next": r"следующ\w+|дальше|другой|другое|другую|переключи(?:те)?",
+    "previous": r"предыдущ\w+|прошл\w+",
+    "back": "назад|обратно|вернись|верни(?:те)?",
+    "home": r"домой|главн\w+|меню",
+    "close": "закро(?:й|йте)|закрыть|закрывай|сверни(?:те)?|выйди(?:те)?|выход",
+    "louder": "(?:по)?громче|прибавь(?:те)?",
+    "quieter": "(?:по)?тише|убавь(?:те)?",
+    "sound": r"звук\w*|громкост\w*",
+    "without": "без",
+    "hush": "заглуши(?:те)?",
+    "number": r"\d{1,3}",
+    "most": "максимум|полную",
+    "least": "минимум",
+    "put": "поставь(?:те)?|сними(?:те)?|сделай(?:те)?|нажми(?:те)?",
+    "thing": rf"видео|ролик\w*|фильм\w*|кино|мультик\w*|мультфильм\w*|сери[яию]|серий|передач\w+|канал\w*|экран\w*|"
+             rf"приложени\w+|{_TUBE}",
+    "what": "что|какой|какая|какое|чего",
+    "runs": r"идет|показыва\w+|играет|включен\w*|работает|крутят|смотрим|там",
+}.items()))
+_FILLERS = frozenset("а и ну ка же да ли на во в по за у к с со до из мне нам наш это этот эту его ее ты он сейчас "
+                     "теперь давай можешь можете нужно надо немного немножко чуть еще опять снова уже пожалуйста пусть "
+                     "пускай все всю свой процент процента процентов".split())
+#: Смыслы, без которых это не просьба; те, что рядом ничего не меняют; что сделать.
+_RULES = [(set(needed.split()), set((needed + " " + beside).split()), order) for needed, beside, order in (
+    ("off sound", "", Order("mute")), ("without sound", "put on", Order("mute")), ("hush", "sound", Order("mute")),
+    ("on sound", "", Order("loud")), ("back sound", "", Order("loud")),
+    ("sound number", "put", Order("volume")), ("sound most", "put on", Order("volume", "100")),
+    ("sound least", "put on", Order("volume", "10")),
+    ("louder", "put sound thing", Order("louder")), ("quieter", "put sound thing", Order("quieter")),
+    ("pause", "put thing on", Order("pause")), ("go", "thing", Order("play")),
+    ("next", "thing on put", Order("next")), ("previous", "thing on put", Order("previous")),
+    ("back", "thing", Order("back")), ("home", "thing back close", Order("home")), ("close", "thing", Order("home")),
+    ("what runs", "thing", Order("status")), ("runs", "", Order("status")),
+    ("off", "thing", Order("off")), ("on", "", Order("on")),
+)]
+#: С чего начинается просьба показать. Дальше — то, что искать, как человек и сказал.
+_SHOW = frozenset("включи включите включить включай вруби покажи покажите показать показывай найди найдите найти поищи "
+                  "отыщи поставь поставьте поставить запусти запустите запустить запускай хочу хотим посмотреть "
+                  "смотреть посмотрим глянуть открой откройте открыть".split())
+#: Бывают между глаголами: «ты можешь мне включить и найти». Название с таких слов тоже начинается: «Ну, погоди!».
+_LEAD = frozenset("а и ну ка же ты бы можешь можете давай сейчас теперь еще опять снова".split())
+_MINE = frozenset("мне нам нас там тут пожалуйста".split())
+#: «Что-нибудь» — это не то, что искать: выберет модель.
+_ANY = frozenset("что-нибудь что-то чего-нибудь что нибудь какое-нибудь какой-нибудь какую-нибудь интересное хорошее "
+                 "веселое".split())
+
+
+def _said(text: str) -> tuple:
+    """Слова как есть, они же для сравнения и на каких местах из них телевизор. «Матч ТВ» — название, а не он."""
+    said = re.findall(r"\w+(?:-\w+)*", text)
+    words = [word.lower().replace("ё", "е") for word in said]
+    return said, words, [number for number, word in enumerate(words) if _TV.fullmatch(word) and not (
+        word == "тв" and number and station_tv_channels.named(words[number - 1]))]
+
+
+def names_tv(text: str) -> bool:
+    """Телевизор назвали прямо."""
+    return bool(_said(text)[2])
+
+
+def place(wish: str) -> tuple:
+    """«Простоквашино на ютубе» → где искать, ``youtube`` или ``vk``, и что. Места не назвали — пусто."""
+    found = _PLACE.search(wish)
+    if not found:
+        return "", wish
+    return found.lastgroup, " ".join(f"{wish[:found.start()]} {wish[found.end():]}".split())
+
+
+def asked(text: str, near: bool = False) -> Optional[Order]:
+    """Фраза без имени колонки → просьба или ``None``: решит модель. ``near`` — только что говорили о телевизоре. О нём
+    же и «включи ютуб»: у самой колонки экрана нет."""
+    said, words, named = _said(text)
+    gone = {*named, *(number - 1 for number in named if number and words[number - 1] in _AT)}
+    rest = [(word, own) for number, (word, own) in enumerate(zip(words, said)) if number not in gone]
+    channel = station_tv_channels.asked([word for word, _own in rest], bool(named or near))
+    if channel:
+        return Order("channel", channel.title)
+    tube = any(re.fullmatch(_TUBE, word) for word in words)
+    if not (named or near or tube):
+        return None
+    return _deed([word for word, _own in rest], bool(named)) or (_wish(rest) if named or tube else None)
+
+
+def _deed(words: list, named: bool) -> Optional[Order]:
+    """Пульт: каждое слово понятно, искать нечего."""
+    found = [_SENSE.fullmatch(word) for word in words if word not in _FILLERS]
+    if not found or not all(found):
+        return None
+    senses = {match.lastgroup for match in found}
+    if named and senses == {"what"}:  # «что сейчас по телевизору»
+        return Order("status")
+    order = next((order for needed, allowed, order in _RULES if needed <= senses <= allowed), None)
+    number = next((match.group() for match in found if match.lastgroup == "number"), "")
+    return order._replace(what=number) if order and number else order
+
+
+def _wish(rest: list) -> Optional[Order]:
+    """«Включи», «покажи», «найди» — и то, что показать, или имя приложения. Открыть просят приложение."""
+    lead = next((at for at, (word, _own) in enumerate(rest) if word not in _SHOW | _LEAD | _MINE), len(rest))
+    verbs = [at for at in range(lead) if rest[at][0] in _SHOW]
+    if not verbs:
+        return None
+    wish = rest[verbs[-1] + 1:]
+    while wish and wish[0][0] in _MINE:
+        wish = wish[1:]
+    while wish and wish[-1][0] in _MINE:
+        wish = wish[:-1]
+    if all(word in _ANY | _FILLERS for word, _own in wish):
+        return None
+    opens = any(rest[at][0] in ("открой", "откройте", "открыть") for at in verbs) or _APP.fullmatch(
+        " ".join(word for word, _own in wish))
+    what = re.sub(r"\b1 дома\b", "Один дома", " ".join(own for _word, own in wish))  # Яндекс пишет цифрой
+    return Order("open" if opens else "show", what)

@@ -816,10 +816,13 @@ class SettingsServer:
                  on_prompt: Optional[Callable[[], None]] = None,
                  on_wifi: Optional[Callable[[str], None]] = None,
                  base: Optional[Path] = None, log_path: Optional[Path] = None,
-                 token: Optional[Callable[[], str]] = None, page=None, memory=None, vacuum=None, mail=None,
+                 token: Optional[Callable[[], str]] = None, page=None, memory=None, vacuum=None, tv=None, mail=None,
                  voices: Optional[Dict[str, str]] = None) -> None:
         self.settings_path, self.env_path, self.auth = settings_path, env_path, auth
-        self.page, self.memory, self.vacuum, self.mail = page, memory, vacuum, mail
+        self.page, self.memory, self.mail = page, memory, mail
+        #: Страницы, на которых подключают устройства: адрес → заголовок и сама страница.
+        self.devices = {path: (title, sheet) for path, title, sheet in (
+            ("/vacuum", "Пылесос", vacuum), ("/tv", "Телевизор", tv)) if sheet}
         self.voices = {**VOICES, **(voices or {})}
         self.on_saved, self.log = on_saved, log
         self.prompts, self.on_prompt, self.on_wifi = prompts, on_prompt, on_wifi
@@ -884,7 +887,7 @@ class SettingsServer:
     def _links(self) -> List[List[str]]:
         """Другие страницы — внизу главной."""
         return [["/settings", "Настройки"], *([["/memory", "Память дома"]] if self.memory else []),
-                *([["/vacuum", "Пылесос"]] if self.vacuum else []), ["/log", "Журнал"]]
+                *([path, title] for path, (title, _sheet) in self.devices.items()), ["/log", "Журнал"]]
 
     async def _main(self, method: str, path: str, body: bytes) -> tuple:
         """Главная страница: сама она, что показать, что нажали и что написали."""
@@ -930,8 +933,8 @@ class SettingsServer:
             return "200 OK", self._memory(form_of(body) if method == "POST" else {})
         if self.mail and path == "/mail":
             return self._mail(method, target, body, (headers or {}).get("peer", ""))
-        if self.vacuum and target == "/vacuum":
-            return "200 OK", await self._vacuum(form_of(body) if method == "POST" else {})
+        if target in self.devices:
+            return "200 OK", await self._device(target, form_of(body) if method == "POST" else {})
         if method != "POST" or target not in ("/save", "/prompt", "/wifi"):
             return "404 Not Found", "not found"
         form = form_of(body)
@@ -962,10 +965,11 @@ class SettingsServer:
             return "400 Bad Request", f"письмо не разобрать: {exc}"
         return "200 OK", json.dumps(said, ensure_ascii=False), JSON
 
-    async def _vacuum(self, form: Dict[str, str]) -> str:
+    async def _device(self, path: str, form: Dict[str, str]) -> str:
         """Ждут сети — в потоке: цикл событий держит кольцо, очередь речи и кнопки."""
-        await asyncio.to_thread(self.vacuum.press, form, self.auth.ok())
-        return render_sheet("Пылесос", self.vacuum.body(), "/vacuum" if self.vacuum.waits() else "")
+        title, sheet = self.devices[path]
+        await asyncio.to_thread(sheet.press, form, self.auth.ok())
+        return render_sheet(title, sheet.body(), path if sheet.waits() else "")
 
     def _bug_pause(self) -> str:
         """Фраза отказа, если со страницы только что завели баг: пауза та же, что между голосовыми жалобами.

@@ -1102,6 +1102,37 @@ def test_a_letter_from_the_crew_waits_for_a_free_moment(tmp_path, monkeypatch, s
     assert asyncio.run(run()) == [] and live.said == ["Кульман передаёт: Приставка готова."]
 
 
+class _Tv:
+    """Телевизор: понимает «телевизор», а включать его или нет — по слову."""
+
+    def __init__(self, joined: bool = True) -> None:
+        self.aside: list = []
+        self.known = lambda: joined
+
+    def asked(self, rest, aside):
+        self.aside.append(aside)
+        do = "show" if "мультики" in rest else "pause"
+        return sh.station_tv.Order(do, "мультики" * (do == "show")) if "телевизор" in rest else None
+
+    def do(self, order):
+        return "Ищу." if order.do == "show" else "Пауза."
+
+
+@pytest.mark.parametrize("phrase, playing, said, hushed", [
+    ("включи на телевизоре мультики", True, "Ищу.", ["pause"]), ("включи на телевизоре мультики", False, "Ищу.", []),
+    ("телевизор, пауза", True, "Пауза.", [])])
+def test_the_tv_and_the_station_do_not_play_together(phrase, playing, said, hushed):
+    """Телевизор сейчас зазвучит — своё радио колонка ставит на паузу; а «телевизор, пауза» радио не касается."""
+    live, orders = _Live(), []
+    live.tv, live._ring = _Tv(), _Ring()
+    live.player = types.SimpleNamespace(playing=playing, do=lambda order: orders.append(order.do),
+                                        asked=lambda _rest: pytest.fail("просьба ушла проигрывателю"))
+    assert asyncio.run(sh.code_command(f"Игорёк, {phrase}", live, None, None, None, None))
+    assert live.said == [said] and orders == hushed and live.tv.aside == [playing]
+    assert live.done[0][1:] == ("tv", {"do": "show" if said == "Ищу." else "pause",
+                                       "what": "мультики" if said == "Ищу." else ""}, said, "")
+
+
 class _Alarms:
     """Будильник: понимает «таймер» и «стоп», остальное — не к нему."""
 

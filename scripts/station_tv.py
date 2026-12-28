@@ -1,0 +1,641 @@
+"""Телевизор с приставкой на Android: просьба словами или от модели → что нажать → что ответить (ADR-0148).
+
+Слова разбирает :mod:`station_tv_ask`, с приставкой говорит :mod:`station_adb`, подключают её на странице «Телевизор»
+(:mod:`station_tv_page`). Ставить на приставку ничего не нужно: всё это умеет сам Android, если в нём включена отладка.
+
+Видео колонка ищет на YouTube сама (:mod:`station_youtube`) и даёт приставке ссылку. Не вышло или просили «в ВК» — ищет
+в приложении «VK Видео» и включает первое найденное: искать в нём тоже можно ссылкой, а что нашлось, видно из разметки
+экрана."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import re
+import socket
+import threading
+import time
+import urllib.parse
+import xml.etree.ElementTree
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Callable, NamedTuple, Optional
+
+import station_youtube
+from station_adb import PORT, Adb, AdbError, Key
+from station_media import Offline
+from station_tv_ask import Order, asked, names_tv, place
+from station_tv_channels import APPS, CHANNELS, named
+from station_words import quoted, words_of
+
+#: Столько секунд после разговора о телевизоре «пауза» и «громче» — о нём.
+NEAR_S = 120.0
+#: Сколько ждать ответа с каждой попытки: задремавшая приставка первые пакеты пропускает.
+WAITS = (3.0, 5.0, 8.0)
+#: Раз во столько секунд искать пропавшую приставку по всей сети.
+SEEK_AGAIN_S = 600.0
+#: Столько ждёт тул модели: он держит всю колонку.
+PATIENCE_S = 1.5
+#: На столько шагов из пятнадцати — «громче» и «тише».
+STEP = 2
+#: Сколько ждать, пока поиск покажет найденное, и пока видео начнётся: перед ним бывает реклама. По ссылке — быстрее:
+#: 5 с, а если приложение не открыто — 13.
+FOUND_S, STARTS_S, LOOK_S, LINK_S = 30.0, 90.0, 1.5, 30.0
+#: Страница открыта: раз во столько секунд смотреть, что на телевизоре; закрыли — перестать через столько; не ответил —
+#: столько не беспокоить.
+GLANCE_S, GLANCED_S, SILENT_S = 5.0, 15.0, 30.0
+#: Кто открывает ссылки YouTube, от лучшего: у SmartTube нет рекламы, и сделан он для телевизора.
+TUBES = ("org.smarttube.stable", "org.smarttube.beta", "com.liskovsoft.smarttubetv.beta",
+         "com.teamsmart.videomanager.tv", "com.google.android.youtube.tv", "com.google.android.youtube")
+_VIDEO = "com.vk.vkvideo"
+_SEARCH = "https://vk.com/video?q="
+#: Где на экране середина плеера и кнопка «на весь экран» — долями ширины и высоты: она видна секунды, а разметку экран
+#: отдаёт дольше.
+_PLAYER, _FULL = (0.375, 0.375), (0.7313, 0.6778)
+#: Состояния и возможности плеера: https://developer.android.com/reference/android/media/session/PlaybackState. У
+#: рекламы перемотки нет.
+PLAYS, PAUSED, _SEEKS = 3, 2, 1 << 8
+#: Приложения, чьё имя в названии пакета не узнать, и какой из пакетов лучше: для телевизора — первый.
+_APPS = (
+    (r"вк видео|вк|вконтакте|vk video|vk", ("com.vk.vkvideo", "com.vkontakte.android")),
+    (r"ют\w{1,3}б\w*|youtube", TUBES),
+    (r"нетфликс\w*|netflix", ("com.netflix.ninja", "com.netflix.mediaclient")),
+    (r"тик ?ток\w*|tiktok", ("com.tiktok.tv", "com.zhiliaoapp.musically")),
+    (r"телеканалы|каналы|эфир|тв каналы|цтв", ("limehd.ru.ctv", "limehd.ru.lite", "com.andevapps.ontv")),
+    (r"винк\w*|wink", ("ru.rt.video.app.tv",)),
+    (r"премьер\w*|premier", ("gpm.tnt_premier",)),
+    (r"браузер\w*|интернет", ("org.mozilla.tv.firefox", "com.android.chrome")),
+)
+_LETTERS = str.maketrans({one: other for one, other in zip("абвгдезийклмнопрстуфхыэ", "abvgdeziiklmnoprstufhye")} | {
+    "ж": "zh", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "sh", "ю": "yu", "я": "ya", "ъ": "", "ь": "", "ё": "e", " ": ""})
+#: После этого телевизор зазвучит.
+LOUD = ("show", "channel", "open", "play", "on", "loud")
+#: Поиску видео это не мешает: просят громче, пока он идёт, — а не другого. Остальное его отменяет.
+_BESIDE = ("on", "louder", "quieter", "volume", "mute", "loud", "status")
+#: А после этого «другое» — уже не о найденном.
+_ANEW = ("show", "channel", "open", "home", "off")
+#: Кто отвечает: модель, серийный номер, версия Android.
+_WHO = "getprop ro.product.model; getprop ro.serialno; getprop ro.build.version.sdk"
+_TITLES = ", ".join(channel.title for channel in CHANNELS)
+_NO_VIDEO = "Видео я ищу в приложении «ВК Видео», а на приставке его нет. Поставь его из магазина."
+_JOIN = "Телевизор я ещё не знаю. Открой мою страницу, раздел «Телевизор»: там нужно один раз подключить приставку."
+
+
+class Playing(NamedTuple):
+    """Что делает плеер приставки. ``title`` пусто — приложение названия не говорит. ``since`` — с какой секунды по её
+    часам."""
+
+    state: int = 0
+    actions: int = 0
+    title: str = ""
+    app: str = ""
+    since: float = 0.0
+
+
+class Tv:
+    """Одна приставка. Адрес и ключ, по которому она впускает, — в ``tv.json``: ни перезапуск колонки, ни обновление их
+    не теряют."""
+
+    def __init__(self, base: Path, log: Callable[[str], None], own_ip: Callable[[], str] = lambda: "", *, adb=Adb,
+                 port: int = PORT, waits=WAITS, clock=time.monotonic, pause=time.sleep,
+                 tube=station_youtube.search) -> None:
+        self.log = log
+        #: Сказать человеку то, что выяснилось уже после ответа. Динамик подставляет свою очередь.
+        self.tell: Callable[[str], object] = log
+        self._own_ip, self._adb, self._port, self._waits = own_ip, adb, port, waits
+        self._clock, self._rest, self._tube = clock, pause, tube
+        #: Что ещё нашлось на YouTube — на «другое» сразу после поиска — и как назвать то, что включили по ссылке: сам
+        #: плеер этого не говорит.
+        self._more, self._more_till, self._linked = [], 0.0, ""
+        self._path, self._book = base / "tv.json", {}
+        self._hand, self._until, self._turn = ThreadPoolExecutor(1), 0.0, 0
+        self._sought = -SEEK_AGAIN_S
+        #: Что на телевизоре, для страницы: последний взгляд, до какой поры смотреть и с какой — снова пробовать.
+        #: Взгляды считаем: после нажатия нужен тот, что начат позже него.
+        self._glimpse: dict = {}
+        self._looking, self._look_till, self._look_from = False, 0.0, 0.0
+        self._eye, self._poke, self._begun, self._ended = threading.Condition(), threading.Event(), 0, 0
+        try:
+            book = json.loads(self._path.read_text(encoding="utf-8"))
+            self._book = book if isinstance(book, dict) and len(book.get("key") or ()) == 2 else {}
+        except (OSError, ValueError):
+            pass
+
+    # ---------------------------------------------------------------- просьба
+
+    def asked(self, text: str, aside: bool = False) -> Optional[Order]:
+        """Фраза человека → просьба или ``None``: решит модель. ``aside`` — играет сама колонка: «пауза» — ей."""
+        order = asked(text, not aside and self._clock() < self._until)
+        if order and not self.known() and not names_tv(text):
+            return None  # «включи НТВ», «включи песню с ютуба» в доме без приставки
+        self._until = self._clock() + NEAR_S if order and self.known() else 0.0
+        return order
+
+    def can(self, deed: str, _whole: str) -> bool:
+        """Исполнит ли он такую просьбу, когда придёт её час: «через час выключи телевизор»."""
+        order = asked(deed) if self.known() else None
+        return bool(order) and order.do != "status"
+
+    def do(self, order: Order) -> str:
+        """Выполнить и сказать, что вышло. Ждёт приставку — звать не из цикла событий."""
+        self._turn += order.do not in _BESIDE
+        if order.do in _ANEW:
+            self._more = []
+        try:
+            said = getattr(self, f"_{order.do}")(order.what) if self.known() else _JOIN
+        except Exception as exc:  # noqa: BLE001 — человек ждёт ответа, чем бы приставка ни удивила
+            said = self._excuse(order.do, exc)
+        self.log(f"📺 {order.do}: {quoted(said)}")
+        return said
+
+    def _excuse(self, deed: str, exc: Exception) -> str:
+        """Почему не вышло — словами; в журнал — как есть."""
+        self.log(f"📺 {deed}: {type(exc).__name__}: {exc}")
+        return {"offline": "Телевизор не отвечает. Похоже, приставка выключена или не в сети.",
+                "stranger": "Приставка меня больше не впускает. Подключи её заново на моей странице, раздел "
+                            "«Телевизор»."}.get(getattr(exc, "kind", ""), "Телевизор не послушался. Попробуй ещё раз.")
+
+    def answer(self, order: Order) -> str:
+        """То же для тула модели: приставка задумалась — итог колонка скажет, когда он будет."""
+        self._until = self._clock() + NEAR_S
+        job = self._hand.submit(self.do, order)
+        try:
+            return job.result(PATIENCE_S)
+        except TimeoutError:
+            job.add_done_callback(lambda done: self.tell(done.result()))
+            return "Сейчас, телевизор просыпается."
+
+    # ---------------------------------------------------------------- кто она
+
+    def known(self) -> bool:
+        return bool(self._book.get("host"))
+
+    def about(self) -> dict:
+        """Кто подключён, без ключа: ``name`` и ``host``."""
+        return {"name": self._book.get("name") or "Приставка", "host": self._book["host"]} if self.known() else {}
+
+    def join(self, host: str) -> dict:
+        """Познакомиться. Ключ незнаком — приставка спросит на экране, впустить ли, и ждёт ответа с пульта."""
+        key = Key(*(int(part, 16) for part in self._book["key"])) if self._book.get("key") else Key.make()
+        self._keep({**self._book, "key": [f"{key.n:x}", f"{key.d:x}"]})  # не впустила сразу — спросит о том же ключе
+        with self._adb(host, key, port=self._port, wait=max(self._waits), ask=True) as box:
+            who = _who(box)
+        self._keep({**self._book, "host": host, **who})
+        self.log(f"📺 приставка подключена: {who['name'] or 'без имени'}")
+        return self.about()
+
+    def forget(self) -> None:
+        """Забыть приставку. Ключ остаётся: подключат снова — спрашивать на экране ей не придётся."""
+        self._turn += 1
+        self._keep({field: value for field, value in self._book.items() if field == "key"})
+        self.log("📺 приставка забыта")
+
+    def _keep(self, book: dict) -> None:
+        """В книге лежит ключ, поэтому файл — только хозяину."""
+        fresh = self._path.with_suffix(".new")
+        fresh.unlink(missing_ok=True)
+        with os.fdopen(os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as file:
+            json.dump(book, file, ensure_ascii=False)
+        os.replace(fresh, self._path)
+        self._book = book
+
+    # ---------------------------------------------------------------- связь
+
+    @contextlib.contextmanager
+    def _box(self):
+        """Разговор с приставкой. Молчит — стучимся ещё, потом ищем: роутер мог дать ей другой адрес. Но не каждый раз:
+        чаще она просто выключена. А отладку слушает не она одна, поэтому найденную узнаём по серийному номеру."""
+        key = Key(*(int(part, 16) for part in self._book["key"]))
+        box = self._knock(self._book["host"], key, self._waits)
+        if box is None:
+            lately, self._sought = self._clock() < self._sought + SEEK_AGAIN_S, self._clock()
+            for host in [] if lately or not self._book.get("serial") else self.near():
+                box = host != self._book["host"] and self._knock(host, key, self._waits[:1])
+                if box and self._mine(box):
+                    self.log(f"📺 приставка нашлась: {host}")
+                    self._keep({**self._book, "host": host})
+                    break
+                if box:
+                    box.__exit__(None, None, None)
+            else:
+                raise AdbError("offline", f"{self._book['host']} молчит, и рядом её нет")
+        try:
+            yield box
+        finally:
+            box.__exit__(None, None, None)
+
+    def _mine(self, box: Adb) -> bool:
+        """Та ли это приставка. Чужая впустит тоже, если отладка у неё без спроса."""
+        try:
+            return _who(box)["serial"] == self._book["serial"]
+        except AdbError:
+            return False
+
+    def _knock(self, host: str, key: Key, waits: tuple) -> Optional[Adb]:
+        """Открытый разговор; не отвечает — ``None``."""
+        for wait in waits:
+            try:
+                return self._adb(host, key, port=self._port, wait=wait).__enter__()
+            except AdbError as exc:
+                if exc.kind != "offline" and host == self._book["host"]:
+                    raise
+                self.log(f"📺 {host}: {exc.kind}: {exc}")
+        return None
+
+    def near(self) -> list:
+        """Адреса в домашней сети, где слушают отладку Android. Кроме своего: она открыта и на самой колонке."""
+        own = self._own_ip()
+        if not own:
+            return []
+
+        def open_at(host: str) -> str:
+            try:
+                with socket.create_connection((host, self._port), 1.5):
+                    return host
+            except OSError:
+                return ""
+
+        home = own.rpartition(".")[0]
+        with ThreadPoolExecutor(64) as crowd:
+            return [host for host in crowd.map(open_at, (
+                f"{home}.{number}" for number in range(1, 255) if f"{home}.{number}" != own)) if host]
+
+    # ---------------------------------------------------------------- странице
+
+    def glance(self) -> dict:
+        """Что на телевизоре: ``on`` (``None`` — не отвечает, а с ``asking`` — ещё не ответил), ``title``, ``playing``,
+        ``paused``, ``volume``, ``channels``. Страница спрашивает каждые несколько секунд, и ждать приставку ей незачем:
+        отвечаем прошлым взглядом, а смотрим в своём потоке. Разговор на все взгляды один: вход стоит трети секунды
+        работы процессора."""
+        now = self._clock()
+        with self._eye:  # страницу открыли двое — разговор всё равно один
+            self._look_till = now + GLANCED_S
+            if not self._looking and now >= self._look_from:
+                self._looking = True
+                threading.Thread(target=self._look, daemon=True).start()
+        return {**self.about(), "on": None, "asking": self._looking, "title": "", "playing": False, "paused": False,
+                "volume": 0, "channels": [channel.title for channel in CHANNELS], **self._glimpse}
+
+    def settle(self, most: float = 1.5) -> None:
+        """Нажали на странице: дождаться взгляда, на котором это уже видно."""
+        with self._eye:
+            pressed = self._begun
+            self._poke.set()
+            self._eye.wait_for(lambda: self._ended > pressed or not self._looking, most)
+
+    def _look(self) -> None:
+        try:
+            with self._box() as box:
+                while self._clock() < self._look_till:
+                    self._begun += 1
+                    on = self._awake(box)
+                    now, (level, most) = (_playing(box), self._level(box)) if on else (Playing(), (0, 1))
+                    self._glimpse = {"on": on, "title": self._titled(now), "playing": now.state == PLAYS,
+                                     "paused": now.state == PAUSED, "volume": round(100 * level / most)}
+                    with self._eye:
+                        self._ended = self._begun
+                        self._eye.notify_all()
+                    self._poke.wait(GLANCE_S)
+                    self._poke.clear()
+        except Exception as exc:  # noqa: BLE001 — страница и так покажет «не отвечает»
+            self.log(f"📺 взгляд: {type(exc).__name__}: {exc}")
+            self._glimpse, self._look_from = {}, self._clock() + SILENT_S
+        finally:
+            with self._eye:
+                self._looking = False
+                self._eye.notify_all()
+
+    # ---------------------------------------------------------------- пульт: слова → ответ
+
+    def _on(self, _what: str) -> str:
+        with self._box() as box:
+            if self._awake(box):
+                return "Телевизор уже включён."
+            box.shell("input keyevent KEYCODE_WAKEUP")
+        return "Включаю телевизор."
+
+    def _off(self, _what: str) -> str:
+        with self._box() as box:
+            if not self._awake(box):
+                return "Приставка и так спит."
+            box.shell("input keyevent KEYCODE_SLEEP")
+        return "Выключаю."
+
+    def _awake(self, box: Adb) -> bool:
+        return "mWakefulness=Awake" in box.shell("dumpsys power | grep mWakefulness=")
+
+    def _press(self, do: str, said: str) -> str:
+        """Кнопка плеера: она действует на то, что играет, в каком бы приложении это ни было."""
+        with self._box() as box:
+            now = _playing(box)
+            if not now.state:
+                return "На телевизоре сейчас ничего не играет."
+            box.shell(f"cmd media_session dispatch {do}")
+        return said
+
+    def _pause(self, _what: str) -> str:
+        return self._press("pause", "Поставил на паузу.")
+
+    def _play(self, _what: str) -> str:
+        return self._press("play", "Продолжаю.")
+
+    def _next(self, _what: str) -> str:
+        """«Другое» сразу после поиска — следующее из найденного, а позже — то, что следующим считает плеер."""
+        if not self._more or self._clock() >= self._more_till:
+            return self._press("next", "Включаю следующее.")
+        with self._box() as box:
+            self._link(box, _tube_of(_packages(box)), self._more)
+        return "Включаю другое."
+
+    def _previous(self, _what: str) -> str:
+        return self._press("previous", "Включаю предыдущее.")
+
+    def _back(self, _what: str) -> str:
+        with self._box() as box:
+            box.shell("input keyevent KEYCODE_BACK")
+        return "Вернулся."
+
+    def _home(self, _what: str) -> str:
+        with self._box() as box:
+            box.shell("input keyevent KEYCODE_HOME")
+        return "Главный экран."
+
+    def _titled(self, now: Playing) -> str:
+        return now.title or (self._linked if now.app in TUBES else "")
+
+    def _status(self, _what: str) -> str:
+        with self._box() as box:
+            if not self._awake(box):
+                return "Приставка спит."
+            now = _playing(box)
+        if now.state in (PLAYS, PAUSED) and self._titled(now):
+            title = _spoken(self._titled(now))
+            return f"{'По телевизору идёт' if now.state == PLAYS else 'На телевизоре пауза'}: {title}."
+        return {PLAYS: "По телевизору что-то идёт, а названия приставка не говорит.",
+                PAUSED: "На телевизоре пауза."}.get(now.state, "Телевизор включён, но ничего не играет.")
+
+    # ---------------------------------------------------------------- громкость
+
+    def _level(self, box: Adb) -> tuple:
+        """Громкость сейчас и самая большая. Без звука — ноль."""
+        said = box.shell("cmd media_session volume --stream 3 --get")
+        found = re.search(r"volume is (\d+) in range \[\d+\.\.(\d+)\]", said)
+        if not found:
+            raise AdbError("broken", "громкости не сказала")
+        return int(found.group(1)), int(found.group(2))
+
+    def _turned(self, to: Callable[[int, int], int]) -> str:
+        """Новая громкость: ``to(сейчас, самая большая)``. Был без звука — сперва вернуть его."""
+        with self._box() as box:
+            now, most = self._level(box)
+            if not now:
+                box.shell("input keyevent KEYCODE_VOLUME_MUTE")
+                now, most = self._level(box)
+            level = max(0, min(most, to(now, most)))
+            box.shell(f"cmd media_session volume --stream 3 --set {level}")
+        return f"Громкость телевизора {round(100 * level / most)} из ста."
+
+    def _louder(self, _what: str) -> str:
+        return self._turned(lambda now, _most: now + STEP)
+
+    def _quieter(self, _what: str) -> str:
+        return self._turned(lambda now, _most: now - STEP)
+
+    def _volume(self, what: str) -> str:
+        percent = min(100, int(what)) if what.isdigit() else 50
+        return self._turned(lambda _now, most: round(most * percent / 100))
+
+    def _mute(self, _what: str) -> str:
+        with self._box() as box:
+            if self._level(box)[0]:
+                box.shell("input keyevent KEYCODE_VOLUME_MUTE")
+        return "Выключил звук у телевизора."
+
+    def _loud(self, _what: str) -> str:
+        return self._turned(lambda now, _most: now)
+
+    # ---------------------------------------------------------------- что показать
+
+    def _open(self, what: str) -> str:
+        with self._box() as box:
+            package = app_of(what, _packages(box))
+            if not package:
+                return f"Приложения «{what}» на телевизоре нет."
+            self._wake(box)
+            for shelf in ("LEANBACK_LAUNCHER", "LAUNCHER"):  # для телевизора у приложения бывает свой вход
+                door = box.shell("cmd package resolve-activity --brief -a android.intent.action.MAIN -c "
+                                 f"android.intent.category.{shelf} {package}").split()
+                if door and "/" in door[-1]:
+                    box.shell(f"am start -n {door[-1]}")
+                    return "Открываю."
+        return "Приложение есть, а открываться не хочет."
+
+    def _channel(self, what: str) -> str:
+        """Канал — ссылкой в «Цифровом ТВ»: оно открывает его сразу, искать по экрану не нужно."""
+        channel = named(what)
+        if not channel:
+            return f"Такого канала я включать не умею. Умею: {_TITLES}."
+        with self._box() as box:
+            packages = _packages(box)
+            app = next((package for package in APPS if package in packages), "")
+            if not app:
+                return "Каналы я включаю в приложении «Цифровое ТВ», а на приставке его нет. Поставь его из магазина."
+            self._wake(box)
+            said = box.shell(f"am start -a android.intent.action.VIEW -d 'lhd://{app}.video/{channel.number}' -p {app}")
+            if "Error" in said:
+                self.log(f"📺 {app}: {said.strip()[-200:]}")
+                return "Приложение с каналами есть, а открывать их по просьбе не умеет. Обнови его на приставке."
+        return f"Включаю: {channel.title}."
+
+    def _wake(self, box: Adb) -> None:
+        if not self._awake(box):
+            box.shell("input keyevent KEYCODE_WAKEUP")
+            self._rest(2.0)
+
+    def _show(self, what: str) -> str:
+        """Найти видео и включить. Это от пяти секунд до минуты, поэтому — в своём потоке, а человеку отвечаем сразу.
+        Назвали одно место, «включи ютуб», — открыть его."""
+        where, what = place(what)
+        if where and not what:
+            return self._open(where)
+        if not what:
+            return "Что показать? Скажи, например: «включи на телевизоре мультик про кота»."
+        threading.Thread(target=self._seek, args=(what, where, self._turn), daemon=True).start()
+        return f"Ищу на телевизоре: {what}."
+
+    def _seek(self, what: str, where: str, turn: int) -> None:
+        """Включилось — молчим: видно и так. Попросили другое — бросаем на полпути."""
+        def wanted() -> bool:
+            return turn == self._turn
+
+        try:
+            with self._box() as box:
+                self._wake(box)
+                tube = "" if where == "vk" else _tube_of(_packages(box))
+                done = tube and self._tubed(box, tube, what, wanted)
+                line = "" if done or not wanted() else self._played(box, what, wanted)
+                if line == _NO_VIDEO and tube:
+                    line = "YouTube сейчас не отвечает. Попробуй чуть позже."
+        except Exception as exc:  # noqa: BLE001 — обещали поискать: молча пропасть нельзя
+            line = self._excuse("поиск", exc)
+        self.log(f"📺 поиск {quoted(what)}: {quoted(line) if line else 'играет'}")
+        if line and turn == self._turn:
+            self.tell(line)
+
+    def _tubed(self, box: Adb, tube: str, what: str, wanted: Callable[[], bool]) -> bool:
+        """Найти на YouTube и включить. Не вышло — ``False``: поищет «ВК Видео»."""
+        try:
+            found = self._tube(what)
+        except Offline as exc:
+            self.log(f"📺 {exc}")
+            return False
+        if not found or not wanted():
+            return False
+        begun = float(box.shell("cut -d' ' -f1 /proc/uptime"))  # что играло до ссылки, играет дольше
+        if not self._link(box, tube, found):
+            return False
+        try:
+            return bool(self._waited(LINK_S, wanted, lambda: (
+                now := _playing(box)).state == PLAYS and now.app == tube and now.since > begun))
+        except AdbError as exc:  # пропала из сети, а ссылка уже у неё: покажет и без нас
+            self.log(f"📺 {exc.kind}: {exc}")
+            return exc.kind == "offline"
+
+    def _link(self, box: Adb, tube: str, found: list) -> bool:
+        """Включить первое из найденного, остальное придержать на «другое»."""
+        self._linked, self._more, self._more_till = found[0].title, found[1:], self._clock() + NEAR_S
+        self.log(f"📺 {found[0].link} {quoted(found[0].title)}")
+        said = box.shell(f"am start -a android.intent.action.VIEW -d '{found[0].link}' -p {tube}")
+        return "Error" not in said
+
+    def _played(self, box: Adb, what: str, wanted: Callable[[], bool]) -> str:
+        """Чем кончился поиск в «ВК Видео», если не видео на весь экран. ``-S`` — начать приложение заново: от прошлого
+        поиска на экране остаётся прежнее."""
+        link = f"{_SEARCH}{urllib.parse.quote(what, safe='')}"
+        said = box.shell(f"am start -S -a android.intent.action.VIEW -d '{link}' -p {_VIDEO}")
+        if "Error" in said:
+            self.log(f"📺 {_VIDEO}: {said.strip()[-200:]}")
+            return _NO_VIDEO
+        spot = self._waited(FOUND_S, wanted, lambda: _first(box.shell(
+            "uiautomator dump /sdcard/igorek.xml >/dev/null 2>&1; cat /sdcard/igorek.xml; rm -f /sdcard/igorek.xml")))
+        if not spot:
+            return f"По запросу «{what}» ничего не нашлось."
+        box.shell("input tap {} {}".format(*spot))
+        begun = self._waited(STARTS_S, wanted, lambda: (now := _playing(box)).state == PLAYS and now.actions & _SEEKS)
+        if not begun:
+            return "Видео я открыл, а оно не заиграло."
+        width, height = (int(side) for side in re.findall(r"(\d+)x(\d+)", box.shell("wm size"))[-1])
+        for across, down in (_PLAYER, _FULL):  # первое нажатие показывает кнопки, второе — на весь экран
+            box.shell(f"input tap {round(across * width)} {round(down * height)}")
+            self._rest(0.5)
+        return ""
+
+    def _waited(self, most: float, wanted: Callable[[], bool], look: Callable[[], object]):
+        """Смотреть, пока не увидим. Не увидели или уже не нужно — ``None``."""
+        until = self._clock() + most
+        while wanted() and self._clock() < until:
+            seen = look()
+            if seen:
+                return seen
+            self._rest(LOOK_S)
+        return None
+
+
+def _who(box: Adb) -> dict:
+    """Имя и серийный номер. Не Android — ``broken``."""
+    model, serial, sdk = (line.strip() for line in (box.shell(_WHO).split("\n") + [""] * 3)[:3])
+    if not sdk.isdigit():
+        raise AdbError("broken", "отвечает не Android")
+    return {"name": model, "serial": serial or model}
+
+
+def _packages(box: Adb) -> set:
+    return set(re.findall(r"package:(\S+)", box.shell("pm list packages")))
+
+
+def _tube_of(packages: set) -> str:
+    """Чем на приставке смотреть YouTube; нечем — пусто."""
+    return next((package for package in TUBES if package in packages), "")
+
+
+def _playing(box: Adb) -> Playing:
+    """Что делает плеер. Их на приставке бывает несколько: главный — тот, что играет, за ним — тот, что на паузе."""
+    found = [Playing()]
+    for block in box.shell("dumpsys media_session").split("package=")[1:]:
+        state = re.search(r"state=(?:PlaybackState \{state=)?(?:\w+\()?(\d+)", block)
+        actions, since = re.search(r"actions=(\d+)", block), re.search(r"updated=(\d+)", block)
+        about = re.search(r"metadata:.*?description=(.*)", block)
+        title = about.group(1).rsplit(", ", 2)[0].strip() if about else ""
+        found.append(Playing(int(state.group(1)) if state else 0, int(actions.group(1)) if actions else 0,
+                             "" if title == "null" else title, block.split()[0],
+                             int(since.group(1)) / 1000 if since else 0.0))
+    return max(found, key=lambda now: {PLAYS: 2, PAUSED: 1}.get(now.state, 0))
+
+
+def _spoken(title: str) -> str:
+    """Название для голоса: «Один дома 🎄 Фильм целиком | Чёткая картинка» → «Один дома»."""
+    parts = re.split(r"[^\w\s.,!?:;()«»\"'’&+%№/—–-]+", title)
+    return next((part.strip(" .,:—–-") for part in parts if re.search(r"\w", part)), title)
+
+
+def _first(screen: str) -> Optional[tuple]:
+    """Середина первого найденного видео в разметке экрана; его ещё нет — ``None``."""
+    try:
+        nodes = xml.etree.ElementTree.fromstring(screen[screen.index("<?xml"):]).iter("node")
+    except (ValueError, xml.etree.ElementTree.ParseError):
+        return None
+    for node in nodes:
+        if node.get("resource-id", "").endswith("/video_item_list_root"):
+            left, top, right, bottom = map(int, re.findall(r"\d+", node.get("bounds", "")))
+            return (left + right) // 2, (top + bottom) // 2
+    return None
+
+
+def app_of(name: str, packages: set) -> str:
+    """Пакет приложения по его имени; такого нет — пусто."""
+    said = " ".join(words_of(name))
+    for pattern, wanted in _APPS:
+        if re.fullmatch(pattern, said):
+            return next((package for package in wanted if package in packages), "")
+    latin = said.translate(_LETTERS)
+    return next((package for package in sorted(packages) if len(latin) > 2 and any(
+        part.startswith(latin) for part in package.split("."))), "")
+
+
+# ------------------------------------------------------------------ тул модели
+
+TV_TOOL = "tv"
+_DEEDS = ("show", "channel", "open", "pause", "play", "next", "previous", "louder", "quieter", "volume", "mute", "loud",
+          "on", "off", "home", "back", "status")
+TV_FACTS = f"- The TV at this home is yours to control: the `{TV_TOOL}` tool; never say you cannot.\n"
+
+
+def tool_row() -> tuple:
+    """Тул в каталог ядра, как в :func:`station_song.tool_table`."""
+    text = (
+        "The TV at this home, an Android box. Call it whenever the person wants something on the TV, however they put "
+        "it («хочу мультики на большом экране», «на телеке что-то громко», «что там показывают»), and say nothing "
+        "yourself: the speaker does it and answers. `show` finds a video on YouTube and plays it: put a short search "
+        "query in `what`; asked for «something good», choose what to search for yourself. `next` right after `show` "
+        "plays another one it has found. `channel` turns on a live TV channel "
+        f"named in `what`: {_TITLES}. `open` opens an app named in `what`. "
+        "`volume` takes percent in `what`. `loud` brings the sound back after `mute`. `on` wakes the box, `off` puts "
+        "it to sleep. The speaker's own music, radio and stories are not the TV: use this only when the TV is meant.")
+    return TV_TOOL, text, {"type": "object", "required": ["do"], "properties": {
+        "do": {"type": "string", "enum": list(_DEEDS)},
+        "what": {"type": "string", "description": "For `show` — what to search for, for `channel` — the channel, for "
+                 "`open` — the app, for `volume` — percent. Otherwise omit."}},
+    }, "action.local", "say"
+
+
+def install_tool(stand, tv: Tv) -> None:
+    """Обработчик тула: отвечает человеку сама колонка (``say``), а не модель."""
+
+    def tool(args: dict) -> tuple:
+        do = str(args.get("do") or "")
+        if do not in _DEEDS:
+            return False, {"status": "rejected", "detail": f"телевизор не умеет «{do}»"}
+        return True, {"status": "done", "say": tv.answer(Order(do, str(args.get("what") or "")))}
+
+    setattr(stand.tools, f"_t_{TV_TOOL}", tool)
