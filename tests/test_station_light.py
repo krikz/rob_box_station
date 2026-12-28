@@ -579,6 +579,13 @@ def test_model_draws_what_is_not_ready(home):
     assert home.do("now") == "На лампе — Жираф ест листья."
 
 
+@pytest.mark.parametrize("what, name", [
+    ("колобка", "Колобок катится по лесу"),  # 28.12: «включи колобка» — а на лампе смайлик
+    ("улыбку", "Смайлик"), ("смайлика", "Смайлик")])
+def test_ready_picture_by_any_of_its_names(home, what, name):
+    assert home.light._ready(what)["name"] == name
+
+
 def test_colour_that_is_not_a_colour_is_a_drawing(home):
     home.answers = [GIRAFFE]
     assert home.do("color", "красный с синим") in PHRASES["lamp_draw"]
