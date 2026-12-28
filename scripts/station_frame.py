@@ -129,15 +129,23 @@ class Answer(NamedTuple):
     say: str
 
 
-def _free(seen: dict, awake: bool, ours: Optional[int] = None) -> bool:
-    """На экране лицо или наша открытка (``ours`` — её номер): надпись, картинку и чужую сценку выбрал человек. Лицо,
-    которое само ушло из тёмной комнаты, ночью не зовём: рядом спят."""
-    guest, power = seen["guest"], seen.get("power") or {}
-    if power.get("on") is False or guest.get("onScreen") is not True or guest.get("playing") or guest.get("checking"):
-        return False
-    if ours is not None:
-        return guest.get("revision") == ours
-    return guest.get("showing") == "face" and (awake or guest.get("here") is True)
+class Wall(Lamp):
+    """Рамка по её HTTP-API: движок у неё ламповый, а лицо и открытки — свои."""
+
+    def show(self, **request) -> dict:
+        return self._send("POST", "/api/display", request)
+
+    def face(self, **request) -> dict:
+        return self._send("POST", "/api/face", request)
+
+    def feel(self, mood: str, seconds: int) -> None:
+        """Настроение без ``show``: ни картинку, ни надпись оно не перебьёт."""
+        self.face(mood=mood, **{"for": seconds})
+
+
+def _is_frame(seen: dict) -> bool:
+    return (seen.get("product") == "igortret" and isinstance(seen.get("guest"), dict)
+            and (seen.get("canvasWidth"), seen.get("canvasHeight")) == (64, 64))
 
 
 def _ip(host) -> str:
@@ -162,11 +170,11 @@ class Frame:
             book = json.loads(self._path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             book = {}
-        self._host = _ip(book.get("host")) if isinstance(book, dict) else ""
+        self.host = _ip(book.get("host")) if isinstance(book, dict) else ""
 
     def known(self) -> bool:
         """Хотя бы раз видели ответ именно этой модели. Это не гарантия, что она сейчас в сети."""
-        return bool(self._host)
+        return bool(self.host)
 
     def answer(self, order: Order) -> Answer:
         """То же для тула модели: рамка думает дольше — итог колонка скажет сама, когда он будет."""
@@ -178,26 +186,30 @@ class Frame:
             return Answer("pending", "Проверяю рамку, подтверждения пока нет.")
 
     def _candidates(self):
-        if self._host:
-            yield self._host
+        if self.host:
+            yield self.host
         own = _ip(self._own_ip())
-        if own and (named := _ip(self._resolve(own, NAME))) and named != self._host:
+        if own and (named := _ip(self._resolve(own, NAME))) and named != self.host:
             yield named
+
+    def glance(self, host: str = "") -> tuple:
+        """Рамка по этому адресу, а без него по прежнему, и её состояние; не она или молчит — ``(None, {})``."""
+        device = Wall(f"http://{host or self.host}", self._transport, timeout=1.5)
+        try:
+            seen = device.status()
+        except LampError:
+            return None, {}
+        return (device, seen) if _is_frame(seen) else (None, {})
 
     def _reach(self) -> tuple:
         """Рамка и её состояние; нет её в сети — ``(None, {})``."""
         # Адрес мог перейти лампе. Даже после разрешения имени до первого POST обязательно проверить продукт.
         for host in self._candidates():
-            device = Lamp(f"http://{host}", self._transport, timeout=1.5)
-            try:
-                seen = device.status()
-            except LampError:
+            device, seen = self.glance(host)
+            if not device:
                 continue
-            if not (seen.get("product") == "igortret" and isinstance(seen.get("guest"), dict)
-                    and (seen.get("canvasWidth"), seen.get("canvasHeight")) == (64, 64)):
-                continue
-            if host != self._host:
-                self._host = host
+            if host != self.host:
+                self.host = host
                 try:
                     spare = self._path.with_suffix(".tmp")
                     spare.write_text(json.dumps({"host": host}), encoding="utf-8")
@@ -213,19 +225,19 @@ class Frame:
         try:
             with self._lock:
                 device, seen = self._reach()
-                if not device or not _free(seen, awake):
+                if not device or not station_face.free(seen, awake):
                     self._log("🖼 к случаю не показал: " + ("рамка занята или погашена" if device else "рамки нет"))
                     return
-                card = {"scene": {"theme": CARDS[feeling], "seed": random.getrandbits(31)}, "seconds": CARD_S}
-                ours = device._send("POST", "/api/display", card)["revision"]  # noqa: SLF001
+                card = {"theme": CARDS[feeling], "seed": random.getrandbits(31)}
+                ours = device.show(scene=card, seconds=CARD_S)["revision"]
             self._pause(CARD_S - 1)  # открытка ещё на экране: из неё лицо и проступит
             with self._lock:
                 seen = device.status()
-                if not _free(seen, awake, ours):
-                    return  # за это время рамку заняли
                 guest = seen["guest"]
+                if guest["revision"] != ours or guest["playing"] or not station_face.lit(seen, True):
+                    return  # за это время рамку заняли
                 self._scene, acts = station_face.scene(feeling, guest["wear"], guest["morph"], self._scene)
-                device._send("POST", "/api/face", {"show": True, "acts": acts})  # noqa: SLF001
+                device.face(show=True, acts=acts)
             self._log(f"🖼 к случаю: {feeling}, сценка {self._scene + 1}")
         except Exception as exc:  # noqa: BLE001 — рамка и сеть: слова уже прозвучали и без неё
             self._log(f"🖼 к случаю не вышло: {type(exc).__name__}: {exc}")

@@ -184,6 +184,16 @@ def test_each_channel_goes_to_its_own_listener(mic):
     assert _queued(mic) == [(1.0, NAME)] and len(words) == 1
 
 
+@pytest.mark.parametrize("speaks, loud", [(True, [300]), (False, [])])
+def test_face_on_the_wall_gets_the_loudness_of_the_raw_channel(mic, speaks, loud):
+    """В обработанном канале своего голоса уже нет, а губам нужен он."""
+    heard: list = []
+    mic.fronts, mic.muted = [HEARING], True
+    mic.face = types.SimpleNamespace(speaks=speaks, voice=heard.append)
+    mic._take(_three(1, 2, 300), 0.0)
+    assert heard == loud
+
+
 @pytest.mark.skipif(os.name == "nt", reason="программы — скрипты с #!")
 def test_microphone_reads_through_the_program_and_falls_back_without_it(monkeypatch, tmp_path):
     """Звук идёт через ``hearing``, а без неё — через ``echo``. Не открылся опорный канал — колонка слышит и без них."""

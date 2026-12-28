@@ -541,6 +541,15 @@ def test_play_click_remembers_when_it_sounded(monkeypatch, tmp_path):
     assert sh.own_click(begin - 0.05, 1.11) is True and sh.own_click(begin + 5, 1.11) is False
 
 
+def test_ring_tells_of_a_change_once():
+    ring, told = sh.Ring(None), []
+    ring.follower = told.append
+    for state in ("listen", "listen", "think"):
+        ring.set(state)
+    ring.idle()
+    assert told == ["listen", "think", "off"]
+
+
 def test_ring_leds_get_different_colors(monkeypatch):
     """Шифу 09.11: «три светодиода, а горят одним цветом». Стиль color — у диодов разные цвета, alice — один."""
     shown = []

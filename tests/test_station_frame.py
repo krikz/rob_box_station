@@ -6,6 +6,7 @@
 import base64
 import json
 import sys
+import threading
 import types
 from pathlib import Path
 
@@ -69,8 +70,11 @@ class _Wall:
             return 200, json.dumps(self.screen()).encode()
         if path == "/api/face" and method == "POST":
             assert headers["Content-Type"] == "application/json" and len(body) <= 3072
+            if self.refuse:
+                return self.refuse, json.dumps({"error": "busy"}).encode()
             self.played.append(json.loads(body))
-            self.showing, self.playing = "face", True
+            if "acts" in self.played[-1]:
+                self.showing, self.playing = "face", True
             return 200, json.dumps(self.screen()).encode()
         raise AssertionError(f"рамке не шлют {method} {path}")
 
@@ -336,3 +340,106 @@ def test_the_same_scene_is_not_played_twice_running(feeling):
     (["glasses"], ("hat", "bowtie"), ["hat", "glasses", "bowtie"])])
 def test_hat_and_crown_share_one_place(now, on, then):
     assert station_face.dressed(now, on) == then
+
+
+# ------------------------------------------------------------------ вместе с колонкой
+
+
+class _Lips:
+    def __init__(self) -> None:
+        self.sent: list = []
+
+    def sendto(self, words, where) -> None:
+        self.sent.append((words.decode(), where))
+
+
+def _together(tmp_path, awake=True, **about) -> tuple:
+    frame, wall, _, _ = _frame(tmp_path, **about)
+    now = [1000.0]
+    face = station_face.Together(frame, lambda: awake, clock=lambda: now[0], lips=_Lips())
+
+    def notice(*states) -> None:
+        for state in states:
+            face.notice(state)
+        face._hand.submit(lambda: None).result(5)  # рамке отвечает свой поток — дождаться
+
+    return face, wall, notice, now
+
+
+@pytest.mark.parametrize("state, mood", [("listen", "listening"), ("think", "thinking"), ("off", "calm"),
+                                         ("speak", "calm"), ("muted", "asleep"), ("error", "sad")])
+def test_face_feels_what_the_station_does(tmp_path, state, mood):
+    face, wall, notice, _ = _together(tmp_path)
+    notice(state)
+    assert wall.played == [{"mood": mood, "for": station_face.MIEN[state][1]}]  # без show: чужого не перебьёт
+    assert face.speaks is (state == "speak")
+
+
+def test_every_state_of_the_ring_has_its_mien():
+    import station_host as sh
+
+    assert set(station_face.MIEN) == set(sh.Ring.PALETTES)
+
+
+@pytest.mark.parametrize("busy", [{"showing": "text"}, {"playing": True}, {"lit": False}, {"on_screen": False}])
+def test_face_does_not_interrupt_what_is_shown(tmp_path, busy):
+    _, wall, notice, _ = _together(tmp_path)
+    vars(wall).update(busy)
+    notice("listen")
+    assert not wall.played
+
+
+@pytest.mark.parametrize("here, played", [(True, 1), (False, 0)])
+def test_dark_room_stays_dark_at_night(tmp_path, here, played):
+    face, wall, notice, _ = _together(tmp_path, awake=False)
+    wall.here = here
+    notice("speak")
+    assert len(wall.played) == played and face.speaks is here
+
+
+def test_only_the_last_of_quick_changes_matters(tmp_path):
+    face, wall, notice, _ = _together(tmp_path)
+    held = threading.Event()
+    face._hand.submit(held.wait)
+    for state in ("listen", "think", "speak"):
+        face.notice(state)
+    held.set()
+    notice()
+    assert [sent["mood"] for sent in wall.played] == ["calm"] and face.speaks
+
+
+def test_frame_that_does_not_answer_is_left_alone_for_a_while(tmp_path):
+    face, wall, notice, now = _together(tmp_path, wall=_Wall(host="10.1.1.90"))
+    notice("speak")
+    wall.host = HOME
+    notice("listen")
+    assert not wall.played and not face.speaks
+    now[0] += station_face.AWAY_S
+    notice("think")
+    assert [sent["mood"] for sent in wall.played] == ["thinking"]
+
+
+def test_refusal_does_not_silence_the_face_for_good(tmp_path):
+    _, wall, notice, now = _together(tmp_path)
+    wall.refuse = 503
+    notice("listen")
+    wall.refuse, now[0] = None, now[0] + station_face.AWAY_S
+    notice("think")
+    assert [sent["mood"] for sent in wall.played] == ["thinking"]
+
+
+def test_lips_follow_the_loudness_of_the_voice(tmp_path):
+    face, _, notice, _ = _together(tmp_path)
+    notice("speak")
+    for loud in (40, 100, 600, 300, 50):  # комната, начало слова, само громкое, тише, пауза
+        face.voice(loud)
+    assert [words for words, _ in face._lips.sent] == ["say 0.00", "say 0.50", "say 1.00", "say 0.50", "say 0.00"]
+    assert {where for _, where in face._lips.sent} == {(HOME, station_face.VOICE_PORT)}
+    notice("off")
+    assert not face.speaks
+
+
+def test_without_a_frame_nothing_starts(tmp_path):
+    face, wall, notice, _ = _together(tmp_path, host="")
+    notice("listen", "speak", "неизвестное")
+    assert not wall.played and not face.speaks
