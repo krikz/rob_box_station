@@ -3,9 +3,11 @@
 import asyncio
 import json
 import os
+import struct
 import sys
 import time
 import types
+import zlib
 from pathlib import Path
 
 import pytest
@@ -18,8 +20,11 @@ from station_telegram import HOME, STRANGER, Chat, TelegramError, spoken  # noqa
 from station_telegram_page import TelegramPage  # noqa: E402
 
 TOKEN = "12345:AAsecret"
-#: Полдень и полночь по часам машины, на которой идут тесты.
-NOON, NIGHT = (time.mktime((2026, 12, 28, hour, 0, 0, 0, 0, -1)) for hour in (12, 23))
+
+
+def _at(hour: int) -> float:
+    """Час 28.12.2026 по часам машины. Считать при каждом тесте: соседние меняют часовой пояс."""
+    return time.mktime((2026, 12, 28, hour, 0, 0, 0, 0, -1))
 
 
 class _Telegram:
@@ -27,7 +32,7 @@ class _Telegram:
 
     def __init__(self) -> None:
         self.news, self.sent, self.reactions, self.down, self.via = [], [], [], None, None
-        self.number = 0
+        self.number, self.photos = 0, []
 
     def __call__(self, token: str, via: str = ""):
         self.via = via
@@ -51,6 +56,10 @@ class _Telegram:
         self.sent.append((chat_id, text))
         return {}
 
+    def sendPhoto(self, chat_id: int, photo: bytes, caption: str) -> dict:  # noqa: N802
+        self.photos.append(photo)
+        return self.sendMessage(chat_id, caption)
+
     def setMessageReaction(self, chat_id: int, message_id: int, reaction: list) -> bool:  # noqa: N802
         self.reactions.append((chat_id, message_id, reaction[0]["emoji"]))
         return True
@@ -58,14 +67,23 @@ class _Telegram:
 
 class _Home:
     def __init__(self, base: Path) -> None:
-        self.base, self.lines, self.now, self.telegram, self.asked = base, [], NOON, _Telegram(), []
+        self.base, self.lines, self.now, self.telegram, self.asked = base, [], _at(12), _Telegram(), []
         self.start_again()
 
     def start_again(self) -> None:
         """Колонку перезапустили."""
         self.mail = Mail(self.base, self.lines.append, clock=lambda: self.now)
-        self.chat = Chat(self.base, self.lines.append, self.mail, dial=self.telegram, clock=lambda: self.now)
-        self.chat.ask = lambda words: self.asked.append(words) or f"ответ на «{words}»"
+        self.chat = Chat(self.base, self.lines.append, self.mail, dial=self.telegram, clock=lambda: self.now,
+                         pause=lambda seconds: None)
+        self.chat.ask, self.chat.frame = self._ask, lambda: self.lit
+
+    #: Кадр с лампы; темно.
+    lit = b""
+
+    def _ask(self, words: str, aloud: bool, who: str) -> str:
+        self.asked.append(words)
+        self.heard = aloud, who
+        return f"ответ на «{words}»"
 
     def writes(self, chat: int, words: str, reply: str = "", kind: str = "private") -> list:
         """Человек пишет боту; ответ — что бот ему сказал."""
@@ -228,7 +246,7 @@ def test_what_is_for_the_home_and_what_for_the_speaker(words, aloud):
 
 def test_at_night_it_waits_for_the_morning(home):
     home.invite("Папа", 9)
-    home.now = NIGHT
+    home.now = _at(23)
     assert home.writes(9, "скажи всем: я приехал") == ["Скажу в 8 утра: сейчас дома, может быть, спят."]
     assert home.aloud() == ""
     home.now += 10 * 3600
@@ -240,10 +258,58 @@ def test_what_cannot_be_said_is_answered(home):
     assert home.writes(9, "") == ["Я понимаю только слова."]  # картинка или голосовое
     assert home.writes(9, "скажи всем: " + "а" * (LETTERS_MOST + 1)) == [
         f"Вслух длинное не слушают: уложись в {LETTERS_MOST} букв."]
-    home.chat.ask = lambda words: ""
+    home.chat.ask = lambda *_: ""
     assert home.writes(9, "погаси лампу") == ["Готово."]
-    home.chat.ask = lambda words: 1 / 0
+    home.chat.ask = lambda *_: 1 / 0
     assert home.writes(9, "погаси лампу") == ["Думаю слишком долго. Спроси ещё раз."]
+
+
+@pytest.mark.parametrize("words, aloud", [
+    ("произнеси колонкой на китайском, как дела", True), ("Расскажи вслух сказку", True), ("озвучь погоду", True),
+    ("как дела", False), ("говори голосом Весельчак", False)])
+def test_what_it_should_say_itself_it_says_at_home(home, words, aloud):
+    """28.12: «произнеси колонкой на китайском» — а ответ пришёл текстом, и дома тишина."""
+    home.invite("Папа", 9)
+    assert home.writes(9, words) == [f"ответ на «{words}»"] and home.heard == (aloud, "Папа")
+    home.now = _at(23)
+    said = home.writes(9, words)[0]
+    assert home.heard == (False, "Папа") and said.startswith("Ночью вслух не говорю") is aloud
+
+
+def test_the_lamp_is_shown(home):
+    home.invite("Папа", 9)
+    home.writes(9, "что горит на лампе?")
+    assert home.telegram.photos == []  # погашена — и снимать нечего
+    home.lit = bytes([255, 0, 0]) + bytes(1533)
+    assert home.writes(9, "что горит на лампе?") == ["ответ на «что горит на лампе?»"]
+    home.writes(9, "какая погода")
+    (shot,) = home.telegram.photos
+    wide, high, rows = _read(shot)
+    assert (wide, high) == (512, 256) and rows[0][:4] == [(255, 0, 0)] * 4 and rows[0][15] == rows[15][0] == (0, 0, 0)
+    home.chat.frame = lambda: 1 / 0
+    assert home.writes(9, "что горит на лампе?") == ["ответ на «что горит на лампе?»"]
+    assert len(home.telegram.photos) == 1
+
+
+def _read(png: bytes) -> tuple:
+    """Ширина, высота и точки PNG без фильтров."""
+    wide, high = struct.unpack("!2I", png[16:24])
+    size = struct.unpack("!I", png[33:37])[0]
+    raw = zlib.decompress(png[41:41 + size])
+    rows = [raw[at + 1:at + 1 + wide * 3] for at in range(0, len(raw), wide * 3 + 1)]
+    assert png.startswith(b"\x89PNG") and png.endswith(b"IEND\xaeB`\x82") and len(rows) == high
+    return wide, high, [[tuple(row[at:at + 3]) for at in range(0, len(row), 3)] for row in rows]
+
+
+def test_what_turned_out_later_comes_too(home):
+    """«Беру кисти» — и через десять секунд рисунок."""
+    home.invite("Папа", 9)
+    home.lit = b"\1" * 1536
+    home.chat.later("Папа", "Получилось: кот.", True)
+    home.chat.later("Юля", "Чужое.", False)
+    assert home.carried() == [(9, "Получилось: кот.")] and len(home.telegram.photos) == 1
+    home.chat.later("Папа", "Ищу на телевизоре: не нашёл.", False)
+    assert home.carried() == [(9, "Ищу на телевизоре: не нашёл.")] and len(home.telegram.photos) == 1
 
 
 def test_names_and_words_do_not_leave_with_the_journal(home):
@@ -263,7 +329,7 @@ def test_it_listens_and_carries_by_itself(home):
     home.chat._pause = lambda seconds: time.sleep(0.01)
     quick = home.telegram.getUpdates
     home.telegram.getUpdates = lambda **fields: time.sleep(0.01) or quick(**fields)
-    home.chat.start(lambda words: f"слышу: {words}")
+    home.chat.start(lambda words, aloud, who: f"слышу: {words}")
     home.says("передай маме, что я поел")
     home.telegram.news.append({"update_id": 50, "message": {
         "message_id": 1, "chat": {"id": 5, "type": "private"}, "text": "что играет?"}})
@@ -295,6 +361,11 @@ def test_the_way_through_is_only_a_way(monkeypatch, via, where):
     with pytest.raises(TelegramError) as refused:
         call("getMe")
     assert refused.value.code == 401
+    answers.append({"ok": True, "result": {}})
+    call("sendPhoto", chat_id=5, photo=b"PNG", caption="кот")
+    how = asked[-1][1]
+    assert how["files"] == {"photo": ("photo.png", b"PNG")} and how["data"] == {"chat_id": 5, "caption": "кот"}
+    assert "json" not in how
     client.post = lambda url, **how: (_ for _ in ()).throw(OSError(url))
     with pytest.raises(TelegramError) as lost:
         call("getMe")

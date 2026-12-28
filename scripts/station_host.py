@@ -1203,7 +1203,7 @@ def keep_forecast(sleep=time.sleep) -> None:
 
 def web_search(args: dict) -> tuple:
     """Поиск в интернете — общий с роботом (``rob_box_core.web_search``): погода — из прогноза, новости — из ленты, курсы —
-    от банка, остальное — поиск DeepSeek по ключу ``DEEPSEEK_API_KEY``."""
+    от банка, остальное — поиск из подписки MiniMax, а молчит она — DeepSeek."""
     _tell_the_home()
     found = _searcher().find(str(args.get("query") or ""), int(args.get("max_results") or 3))
     return found.success, {**found.data, **({"note": found.note} if found.note else {})}
@@ -1714,10 +1714,11 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     return stand
 
 
-async def take_turn(stand, text: str, ended: float = 0.0, seconds: float = 0.0) -> "station_stand.Turn":
-    """Ход ядра над фразой, которая кончилась в ``ended`` и звучала ``seconds``; без них — только что пришла текстом."""
+async def take_turn(stand, text: str, ended: float = 0.0, seconds: float = 0.0, **writer) -> "station_stand.Turn":
+    """Ход ядра над фразой, которая кончилась в ``ended`` и звучала ``seconds``; без них — только что пришла текстом.
+    ``writer`` — кто написал её в чат (``who``) и ответить ли ему вслух (``aloud``)."""
     ended = ended or time.time()
-    return await stand.hear(station_routine.bare(text), ended - seconds, ended)
+    return await stand.hear(station_routine.bare(text), ended - seconds, ended, **writer)
 
 
 async def say_again(stand, voice: Voice, before: list) -> None:
@@ -2175,21 +2176,22 @@ async def fifo_phrase(fd, buttons, live, updater, reporter, bt, mic, hfp, stand)
 async def answer_letter(letter: "station_page.Letter", live, updater, reporter, bt, mic, hfp, stand) -> None:
     """Фраза, написанная на странице: ответ на неё — туда же, текстом, а вслух — только если просили."""
     text = station_page.addressed(answer_to_bell(live, letter.text), WAKE_WORDS)
-    log(f"⌨ со страницы{' вслух' * letter.aloud}: «{text}»")
+    log(f"⌨ {'из чата' if letter.who else 'со страницы'}{' вслух' * letter.aloud}: «{text}»")
     live.begin(time.time())
-    with live.letter(letter.aloud) as lines:
-        await typed_phrase(text, live, updater, reporter, bt, mic, hfp, stand)
+    with live.letter(letter.aloud, letter.who) as lines:
+        await typed_phrase(text, live, updater, reporter, bt, mic, hfp, stand,
+                           **({"who": letter.who, "aloud": letter.aloud} if letter.who else {}))
     if not letter.answer.done():  # страница могла и не дождаться
         letter.answer.set_result(station_page.told(lines) or "Готово.")
 
 
-async def typed_phrase(text: str, live, updater, reporter, bt, mic, hfp, stand) -> None:
-    """Фраза текстом: команда кода, а нет — ход модели. Сбой хода хост не роняет."""
+async def typed_phrase(text: str, live, updater, reporter, bt, mic, hfp, stand, **writer) -> None:
+    """Фраза текстом: команда кода, а нет — ход модели. Сбой хода хост не роняет. ``writer`` — для :func:`take_turn`."""
     if await safe_code_command(text, live, updater, reporter, bt, mic, hfp):
         return
     remember_heard(text)
     try:
-        result = await asyncio.wait_for(take_turn(stand, text), TURN_TIMEOUT_S)
+        result = await asyncio.wait_for(take_turn(stand, text, **writer), TURN_TIMEOUT_S)
     except asyncio.TimeoutError:
         log(f"ход дольше {TURN_TIMEOUT_S:.0f} с — прерван")
         await live.trouble(await asyncio.to_thread(net_trouble) or "llm_fail")
@@ -2471,9 +2473,11 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         volume=lambda percent: ring.level(set_volume(volume_at(percent))), mute=buttons.mute,
         wifi=lambda: wifi_now()["ssid"], version=version, path=BASE / "assets" / "page" / "index.html")
     await start_setup(stand, mic, ring, buttons, live.page)
-    if getattr(stand, "rbx_chat", None):
-        stand.rbx_chat.start(lambda text: asyncio.run_coroutine_threadsafe(live.page.say(text, False), loop).result(
-            station_page.LETTER_S + 5))
+    chat = getattr(stand, "rbx_chat", None)
+    if chat:
+        live.page.chat = chat.later
+        chat.start(lambda text, aloud, who: asyncio.run_coroutine_threadsafe(
+            live.page.say(text, aloud, who), loop).result(station_page.LETTER_S + 5), live.page.shot)
     asyncio.ensure_future(deaf_watchdog(mic, live, lambda: bool(hfp and hfp.in_call)))
     asyncio.ensure_future(log_keeper(setup.LOG_PATH))  # лог в /tmp (ОЗУ) не растёт без предела
     asyncio.ensure_future(mail_carrier(live, lambda: bool(hfp and hfp.in_call),
@@ -2637,11 +2641,12 @@ class LiveOut:
     #: Что сейчас звучит и с какого времени; фраза, на которой своё имя уже послышалось.
     _now: "tuple | None" = None
     _since, _deaf_to = 0.0, ""
-    #: Страница колонки; что ответили на письмо с неё и отвечать ли на него ещё и вслух; когда с неё просили.
+    #: Страница колонки; что ответили на письмо с неё и отвечать ли на него ещё и вслух; когда с неё просили и кто,
+    #: если просили из чата.
     page: "station_page.Page | None" = None
     routines: "station_routine.Routines | None" = None
     _letter: "list | None" = None
-    _aloud, _paged, _called = True, 0.0, 0.0
+    _aloud, _paged, _called, _writer = True, 0.0, 0.0, ""
 
     def __init__(self, stand, voice: Voice, mic: Mic | None, ring: "Ring | None" = None) -> None:
         import functools  # noqa: PLC0415
@@ -2656,7 +2661,7 @@ class LiveOut:
         self.player = getattr(stand, "rbx_player", None)
         loop = asyncio.get_running_loop()
         for device in filter(None, (self.light, self.vacuum, self.tv)):  # «рисунок готов» — позже и из своего потока
-            device.tell = lambda line: loop.call_soon_threadsafe(self.later, line)
+            device.tell = lambda line, lamp=device is self.light: loop.call_soon_threadsafe(self.later, line, lamp)
         #: (текст, голос, офлайн-ключ | Render песни | готовый звук)
         self._queue: asyncio.Queue = asyncio.Queue()
         self.unsaid = station_unsaid.Unsaid()
@@ -2827,10 +2832,10 @@ class LiveOut:
         self._queue.put_nowait((line, voice, key))
 
     @contextlib.contextmanager
-    def letter(self, aloud: bool):
-        """Ответить на письмо со страницы: всё, что скажем за это время, — в список, который отдаём. Просили вслух —
-        вслух и то, что выяснится позже."""
-        self._letter, self._aloud = [], aloud
+    def letter(self, aloud: bool, who: str = ""):
+        """Ответить на письмо со страницы или из чата (``who``): всё, что скажем за это время, — в список, который
+        отдаём. Просили вслух — вслух и то, что выяснится позже."""
+        self._letter, self._aloud, self._writer = [], aloud, who
         self._paged = 0.0 if aloud else time.time()
         try:
             yield self._letter
@@ -2839,14 +2844,17 @@ class LiveOut:
 
     def from_page(self) -> None:
         """Просят на странице: что выяснится позже ответа, рассказать там же."""
-        self._paged = time.time()
+        self._paged, self._writer = time.time(), ""
 
-    def later(self, line: str) -> None:
-        """Выяснилось уже после ответа («готово: кот на крыше»): тому, кто просил, — вслух или на страницу. Пылесос,
-        который закончил в четыре утра, никого не будит."""
+    def later(self, line: str, lamp: bool = False) -> None:
+        """Выяснилось уже после ответа («готово: кот на крыше»): тому, кто просил, — вслух, на страницу или в чат.
+        Пылесос, который закончил в четыре утра, никого не будит. ``lamp`` — речь о лампе: в чат её можно и показать."""
         now = time.time()
         asleep = not NIGHT[1] <= time.localtime().tm_hour < NIGHT[0] and now - self._called > AWAKE_S
-        if self.page and (now - self._paged < PAGED_S or asleep):
+        paged = self.page and now - self._paged < PAGED_S
+        if paged and self._writer:
+            self.page.chat(self._writer, line, lamp)
+        elif paged or self.page and asleep:
             self.page.note(line)
         else:
             self.speak(line)

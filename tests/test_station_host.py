@@ -6,6 +6,7 @@
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import subprocess
@@ -1933,6 +1934,56 @@ def test_letter_is_answered_with_letters(monkeypatch, aloud):
     assert words == [*(lines if aloud else []), "песня", *(late if aloud else []), "Дальше вслух.", "щелчок",
                      "Готово: слон."]
     assert notes == ([] if aloud else late)
+
+
+def test_late_news_goes_where_it_was_asked_from():
+    """Рисунок просили из чата — «готово» туда же и снимком; со страницы — на страницу."""
+    told = []
+    live = types.SimpleNamespace(_aloud=True, speak=lambda line: told.append(("вслух", line)), _called=0.0,
+                                 page=types.SimpleNamespace(note=lambda line: told.append(("страница", line)),
+                                                            chat=lambda *news: told.append(news)))
+    for who, aloud in (("Папа", False), ("Папа", True), ("", False)):
+        with sh.LiveOut.letter(live, aloud, who):
+            pass
+        sh.LiveOut.later(live, "Готово: кот.", True)
+    with sh.LiveOut.letter(live, False, "Папа"):
+        pass
+    sh.LiveOut.from_page(live)
+    sh.LiveOut.later(live, "Готово: кит.")
+    assert told == [("Папа", "Готово: кот.", True), ("вслух", "Готово: кот."), ("страница", "Готово: кот."),
+                    ("страница", "Готово: кит.")]
+
+
+def test_a_letter_from_the_chat_is_told_apart(monkeypatch):
+    """Модель знает, кто пишет и что он не дома: 28.12 «Кек» она приняла за продолжение разговора с детьми."""
+    heard, lines = [], []
+
+    class _Stand:
+        async def hear(self, text, began, ended, **writer):
+            heard.append((text, writer))
+            return types.SimpleNamespace(addressed=True, said=["Привет!"], acted=False, log="")
+
+    async def no_code(*_args) -> bool:
+        return False
+
+    async def drained() -> None:
+        pass
+
+    live = types.SimpleNamespace(begin=lambda at: None, letter=lambda aloud, who="": contextlib.nullcontext(["Привет!"]),
+                                 drain=drained, alarms=None)
+    monkeypatch.setattr(sh, "log", lines.append)
+    monkeypatch.setattr(sh, "safe_code_command", no_code)
+    monkeypatch.setattr(sh, "said_in_log", lambda stand, said: "«…»")
+    monkeypatch.setattr(sh, "WAKE_WORDS", ["игорёк"])
+
+    async def write(who: str, aloud: bool) -> str:
+        letter = sh.station_page.Letter("как дела", aloud, asyncio.get_running_loop().create_future(), who)
+        await sh.answer_letter(letter, live, None, None, None, None, None, _Stand())
+        return letter.answer.result()
+
+    assert asyncio.run(write("Папа", True)) == asyncio.run(write("", False)) == "Привет!"
+    assert [writer for _text, writer in heard] == [{"who": "Папа", "aloud": True}, {}]
+    assert "из чата вслух" in lines[0] and "со страницы:" in "\n".join(lines)
 
 
 @pytest.mark.parametrize("hour, called, aloud", [(4, 3600, False), (23, 60, True), (12, 3600, True)])

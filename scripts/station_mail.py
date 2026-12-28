@@ -48,6 +48,10 @@ _SEND = re.compile(
     rf"(?:,? пожалуйста)?,?(?: (?:письмо|сообщение|записку))?(?: (?:у|всей|нашей|ребятам из))? (?P<to>{_WHO})"
     r"(?:[,.:]* (?:(?:то,? )?что )?(?P<text>.*\w.*))?\W*",
     re.IGNORECASE)
+#: Так начинается письмо с вопросом.
+_ASKED = "Спрашивает: "
+#: Договорить не успели: «скажи папе то, что…».
+_UNSAID = re.compile(r"(?:(?:то|о том|про то)[, ]*)?(?:что|чтобы|чтоб|как|когда)?", re.IGNORECASE)
 #: «Скажи папе спокойной ночи»: с этим не пишут — он рядом, и сказать надо вслух.
 _FACE_TO_FACE = re.compile(r"спокойной|доброй|сладких|доброе|добрый|приятно|привет|пока|с дн|с нов|с праздн", re.I)
 #: «Ответь, что согласен»: кому, понятно без слов.
@@ -128,8 +132,8 @@ def asked(text: str, lately: str = "", family: Iterable[str] = ()) -> Optional[O
         to = ""
     if to:
         line = (send["text"] or "").strip()
-        line = "" if line.lower() in ("что", "чтобы") else line  # договорить не успели
-        return Order("send", to, f"Спрашивает: {line}" if line and send["verb"].lower().startswith("спроси") else line)
+        line = "" if _UNSAID.fullmatch(line) else line
+        return Order("send", to, _ASKED + line if line and send["verb"].lower().startswith("спроси") else line)
     reply = _REPLY.fullmatch(text) if lately else None
     if reply:
         return Order("send", lately, reply["text"].strip())
@@ -214,7 +218,7 @@ class Mail:
         self._log(f"✉ письмо {whom if to in CREW_TO else quoted(whom)}: {quoted(text)}")
         if not self.reached(to):
             return f"Записал. {to} прочтёт это, когда откроет чат со мной."
-        return f"Передал {whom}: {text}"
+        return f"Спросил: {text[len(_ASKED):].rstrip('?. ')}?" if text.startswith(_ASKED) else f"Передал {whom}: {text}"
 
     def _read(self) -> str:
         """Непрочитанное, а нет его — последнее ещё раз."""

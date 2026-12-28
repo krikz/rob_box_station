@@ -30,6 +30,9 @@ AGENT = "personality"
 MICROPHONE = "respeaker"
 #: Чья память. Голосов колонка не различает, поэтому всё, что ей велели запомнить, — память дома.
 HOME = "home"
+#: Фразу не сказали, а написали в чат: что об этом знать модели. Второе — просили ответить вслух.
+WRITES = ("in the Telegram chat, most likely away from home: reads your answer there, nobody at home hears it",
+          "in the Telegram chat, away from home; your answer to this one is said aloud at home")
 #: Сколько свежих записей модель видит в каждом вопросе. Больше дому не набрать, а сотня — это полторы тысячи токенов.
 FACTS_SHOWN = 100
 #: Скорость речи, знаков в секунду: столько времени занял ответ.
@@ -276,7 +279,7 @@ class Stand:
         self.journal, self.speech, self.backlog = Journal(), Speech(), Backlog()
         #: Часы беседы: когда звучала фраза, знает микрофон. Сами они не идут — между фразами спрашивать их некому.
         self.now = time.time()
-        self._phrases = 0
+        self._phrases, self._writes = 0, ""
         # поиска по смыслу на колонке нет: порт закрыт, отказ мгновенный, ищет по словам
         self.memory = VoiceMemory(str(memory), ollama_base_url="http://127.0.0.1:9", ollama_timeout=0.2)
         self.session = Session(AGENT, clock=self._clock, wake_words=self.wake, owners=tuple(owners))
@@ -320,21 +323,26 @@ class Stand:
         стирает: код домофона спросят и после него."""
         from rob_box_dialog.clock_ask import moment_told  # noqa: PLC0415
         from rob_box_dialog.speaker_adapter import speaker_block  # noqa: PLC0415
+        from rob_box_dialog_host import tts_voice_registry as voices  # noqa: PLC0415
 
         now = datetime.now()
         facts = [row["fact"] for row in self.memory.get_facts(limit=FACTS_SHOWN, speaker_id=HOME)]
-        return {"now": moment_told(now) if now.year >= YEAR else "", "speaker": speaker_block(snapshot.speaker),
+        speaker = {**speaker_block(snapshot.speaker), **({"writes": self._writes} if self._writes else {})}
+        return {"now": moment_told(now) if now.year >= YEAR else "", "speaker": speaker,
                 **({"speaker_memory": {"facts": facts}} if facts else {}),
-                **({"tts_context": station_whisper.TOLD} if station_whisper.on() else {})}
+                "tts_context": {"languages": voices.spoken_languages(self.voice_provider, self.voice_now()),
+                                **(station_whisper.TOLD if station_whisper.on() else {})}}
 
-    async def hear(self, text: str, began: float, ended: float) -> Turn:
-        """Фраза, которая звучала с ``began`` до ``ended``: ответ — или запись о том, что говорили рядом."""
+    async def hear(self, text: str, began: float, ended: float, who: str = "", aloud: bool = False) -> Turn:
+        """Фраза, которая звучала с ``began`` до ``ended``: ответ — или запись о том, что говорили рядом. ``who`` — её
+        написали в чат, и кто; ``aloud`` — просил ответить дома вслух."""
         from rob_box_dialog.address import NotAddressed, decide_in_session, heard_from  # noqa: PLC0415
         from rob_box_dialog.speaker_adapter import speaker_ref, voice_tag  # noqa: PLC0415
 
         self.journal.lines.clear()
         self.now, self._phrases = ended, self._phrases + 1
-        voice = {"is_known": True, "speaker_id": HOME, "name": None, "confidence": 0.0}
+        self._writes = WRITES[aloud] if who else ""
+        voice = {"is_known": True, "speaker_id": HOME, "name": who or None, "confidence": float(bool(who))}
         phrase = SimpleNamespace(text=text, source=MICROPHONE, started_at=_stamp(began), ended_at=_stamp(ended),
                                  utterance_id=f"u{self._phrases}", chat_id=0)
         heard = heard_from(phrase, now=ended, person_ref=HOME)

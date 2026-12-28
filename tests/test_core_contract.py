@@ -152,14 +152,14 @@ stand.rbx_vacuum.do = lambda order: f"{order.do}?"  # и пылесос
 stand.rbx_tv.do = lambda order: f"{order.do}: {order.what}"  # и телевизор
 
 
-async def turn(text, steps, ended=0.0):
+async def turn(text, steps, ended=0.0, **writer):
     # Одна реплика человека (кончилась в ``ended``) и ответы модели по шагам; возвращает то, что видно снаружи.
     script[:] = steps
     del asked[:]
     before, cried, stand.rbx_asked = len(lines), len(live.cried), False
     del stand.tools.calls[:]  # журнал исполненных тулов — с чистого листа, чтобы видеть только этот ход
     sh.remember_heard(text)  # как цикл serve перед ходом
-    result = await sh.take_turn(stand, text, ended, 1.0)
+    result = await sh.take_turn(stand, text, ended, 1.0, **writer)
     await asyncio.sleep(0.05)  # фоновая задача звонка
     return {"addressed": bool(result.addressed), "said": list(result.said or ()), "model_calls": len(asked),
             "asks": stand.rbx_asked or stand.rbx_alarms.asking(),
@@ -361,6 +361,10 @@ async def turns():
         ToolCall("c1", "command", {"speech": "Меня просили шёпотом."})])
     out["whisper_ends"] = await turn("Игорёк, говори нормально", [])
     out["whisper_ends"]["manner"] = [whispered, heard_as()]
+    for name, aloud in (("from_chat", False), ("aloud_from_chat", True)):
+        out[name] = await turn("Игорёк, скажи по-китайски «как дела»", [
+            ToolCall("c1", "command", {"speech": "你好吗?"})], who="Папа", aloud=aloud)
+    out["voice_after_chat"] = await turn("Игорёк, как у тебя дела?", [ToolCall("c1", "command", {"speech": "Хорошо."})])
     out["music_volume"] = await turn("Игорёк, сделай музыку потише", [])
     ticks = asyncio.ensure_future(count_ticks())
     out["search"] = await turn("Игорёк, найди, кто открыл пенициллин", [
@@ -854,6 +858,16 @@ def test_it_whispers_until_asked_to_speak_as_usual(contract):
     assert how["emotion"] == "whisper" and how["model"] == "speech-2.6-turbo" and voice == "Russian_ReliableMan"
     assert ended["model_calls"] == 0 and aloud == [{"speed": 1.0, "pitch": 0}, "Russian_ReliableMan"]
     assert "Шёпот" not in contract["voice_choice"]["voice"]["enum"] and "говори шёпотом" in contract["facts"]
+
+
+def test_who_writes_from_the_chat_and_what_languages_it_speaks(contract):
+    """28.12 хозяин из чата: «скажи на китайском» — «этот голос говорит только по-русски и по-английски». Языки ядро
+    советует смотреть в ``tts_context``, а его у модели не было."""
+    asked, aloud = (_turn(contract, name)["asked"] for name in ("from_chat", "aloud_from_chat"))
+    assert '"name":"Папа"' in asked and "nobody at home hears it" in asked and "said aloud at home" in aloud
+    assert '"languages":"any"' in asked and _turn(contract, "from_chat")["said"] == ["你好吗?"]
+    after = _turn(contract, "voice_after_chat")["asked"]
+    assert '"writes"' not in after and '"name":null' in after and '"languages":"any"' in after
 
 
 def test_music_is_turned_down_with_the_same_knob(contract):

@@ -116,14 +116,17 @@ def home(tmp_path):
 def test_a_letter_waits_for_the_crew(home):
     assert home.say("передай Кульману, что пылесос застрял") == "Передал Кульману: пылесос застрял"
     assert home.say("передай бригаде спасибо") == "Передал бригаде: спасибо"
-    first, second = home.again().box()["letters"]
+    assert home.say("спроси у Грома, когда будет готово?") == "Спросил: когда будет готово?"
+    first, second, asks = home.again().box()["letters"]
+    assert asks["text"] == "Спрашивает: когда будет готово?"
     assert (first["to"], first["text"], first["at"]) == ("Кульман", "пылесос застрял", 10_000)
-    assert home.mail.box(first["id"])["letters"] == [second]
+    assert home.mail.box(first["id"])["letters"] == [second, asks]
     assert "«пылесос застрял»" in home.lines[0]  # кавычки: из журнала с жалобой слова вырежут
     assert os.name == "nt" or (home.base / "mail.json").stat().st_mode & 0o777 == 0o600
 
 
-@pytest.mark.parametrize("phrase", ["передай Кульману", "напиши письмо Кульману.", "передай Кульману, что"])
+@pytest.mark.parametrize("phrase", ["передай Кульману", "напиши письмо Кульману.", "передай Кульману, что",
+                                    "скажи Кульману то что", "передай Кульману чтобы", "спроси у Кульмана, когда"])
 def test_a_letter_without_words_is_asked_about(home, phrase):
     assert home.say(phrase).startswith("Что передать Кульману?") and home.mail.box()["letters"] == []
 
