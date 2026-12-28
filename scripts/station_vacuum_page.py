@@ -7,11 +7,14 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import html
 import http.client
+import os
 import re
 import threading
 import time
+from pathlib import Path
 from typing import Callable, Optional
 
 from station_floor import read, room_of
@@ -24,6 +27,8 @@ from station_xiaomi import Account, Ticket, XiaomiError
 _PRESS = "Нажми любую кнопку на колонке и повтори: так видно, что ты рядом с ней."
 #: Карту пылесос выкладывает не сразу: столько раз и через столько секунд за ней зайти.
 PLAN_TRIES, PLAN_S = 5, 3.0
+#: Карта, которую разобрать не вышло, ждёт обновления здесь. Это план дома: он в памяти колонки, а не на диске.
+KEPT = Path("/tmp/vacuum_map.raw")
 #: Чего стоит в сети ждать.
 _LOST = (OSError, http.client.HTTPException, XiaomiError)
 
@@ -47,12 +52,16 @@ class VacuumPage:
     """Вход и план идут в своём потоке: их ждут минуты. ``joined`` — пылесос подключился."""
 
     def __init__(self, vacuum: Vacuum, log: Callable[[str], None], joined: Callable[[], None] = lambda: None, *,
-                 account=Account, pause=time.sleep) -> None:
+                 account=Account, pause=time.sleep, kept: Path = KEPT) -> None:
         self._vacuum, self._log, self._joined, self._account = vacuum, log, joined, account
         self._pause, self._ticket, self._entered, self._drawing = pause, None, None, False
-        self._note, self._turn = "", 0
+        self._note, self._turn, self._kept = "", 0, kept
         #: Куда ткнули на плане: место без имени.
         self._aim: Optional[Place] = None
+        if vacuum.known() and not vacuum.places.floor:
+            with contextlib.suppress(OSError, ValueError):  # в прошлый раз не разобрали, а обновление научило
+                self._learn(kept.read_bytes())
+                kept.unlink()
 
     # ---------------------------------------------------------------- что нажали
 
@@ -115,6 +124,7 @@ class VacuumPage:
     def _plan(self, account: Account) -> str:
         """Свежий план: попросить пылесос выложить его и забрать из облака."""
         trouble: Exception = XiaomiError("карты в облаке нет")
+        raw = b""
         try:
             self._vacuum.chart()
         except MiioError as exc:  # спит — возьмём, что лежит с прошлого раза
@@ -123,14 +133,28 @@ class VacuumPage:
             if attempt:
                 self._pause(PLAN_S)
             try:
-                floor = read(account.plan(self._vacuum.number()))
-                self._vacuum.places.learn(floor)
-                self._log(f"🧹 план дома: {floor.width} на {floor.height}, комнат {len(floor.rooms())}")
+                raw = account.plan(self._vacuum.number())
+                self._learn(raw)
                 return "План на месте. Нажми на нём комнату или место и дай имя."
             except (*_LOST, ValueError) as exc:
                 trouble = exc
         self._log(f"🧹 план не вышел: {type(trouble).__name__}: {trouble}")
+        if isinstance(trouble, ValueError):
+            return self._keep(raw)
         return f"План взять не вышло: {trouble}. Открой пылесос в Mi Home, чтобы там появилась карта, и повтори."
+
+    def _learn(self, raw: bytes) -> None:
+        floor = read(raw)
+        self._vacuum.places.learn(floor)
+        self._log(f"🧹 план дома: {floor.width} на {floor.height}, комнат {len(floor.rooms())}")
+
+    def _keep(self, raw: bytes) -> str:
+        """Карта пришла незнакомого вида: оставить её до обновления, чтобы не звать хозяина входить ещё раз."""
+        with os.fdopen(os.open(self._kept, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as file:
+            file.write(raw)
+        self._log(f"🧹 карта осталась в {self._kept}: {len(raw)} байт")
+        return ("План пришёл, но карт такого вида я ещё не знаю. Скажи разработчикам: карту я сохранил, входить ещё "
+                "раз не придётся.")
 
     def _by_token(self, token: str) -> str:
         if not re.fullmatch(r"[0-9a-f]{32}", token):
@@ -162,6 +186,7 @@ class VacuumPage:
 
     def _forget(self) -> str:
         self._vacuum.forget()
+        self._kept.unlink(missing_ok=True)
         return "Забыл его вместе с ключом и планом."
 
     # ---------------------------------------------------------------- места
