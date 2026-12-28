@@ -1544,11 +1544,12 @@ def llm_chain() -> list:
 
 
 def said_in_log(stand, said) -> str:
-    """Ответ хода для журнала. О чём напомнить и что запомнено — слова человека, а журнал уходит с жалобой в открытый
-    GitHub: такой ответ — в кавычках, их содержимое оттуда вырезают."""
-    alarms, memory = getattr(stand, "rbx_alarms", None), getattr(stand, "rbx_memory", None)
-    reminds = bool(alarms and alarms.told) and any(alarms.told in line for line in said)
-    return quoted(" ".join(said)) if reminds or memory and memory.tells(said) else str(said)
+    """Ответ хода для журнала. О чём напомнить, что запомнено и что за сценарии — слова человека, а журнал уходит с
+    жалобой в открытый GitHub: такой ответ — в кавычках, их содержимое оттуда вырезают."""
+    told = [book.told for name in ("rbx_alarms", "rbx_routines") if (book := getattr(stand, name, None)) and book.told]
+    memory = getattr(stand, "rbx_memory", None)
+    his = any(words in line for words in told for line in said)
+    return quoted(" ".join(said)) if his or memory and memory.tells(said) else str(said)
 
 
 def remember_answer(stand, asked: str, said: str) -> None:
