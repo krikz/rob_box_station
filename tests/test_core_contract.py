@@ -597,7 +597,8 @@ def test_time_and_date_are_told_without_the_model(contract):
     """Отвечает код ядра по часам колонки: словами, какими она называет час («семь тридцать три утра»)."""
     clock, date = _turn(contract, "clock"), _turn(contract, "date")
     assert clock["model_calls"] == date["model_calls"] == 0 and clock["executed"] == ["get_current_time"]
-    assert clock["said"][0].startswith("Сейчас ") and clock["said"][0].endswith((" утра.", " дня.", " вечера.", " ночи."))
+    assert clock["said"][0].startswith("Сейчас ")
+    assert clock["said"][0].endswith((" утра.", " дня.", " вечера.", " ночи.", " полночь.", " полдень."))
     assert date["said"][0].startswith("Завтра ") and "," in date["said"][0]
 
 
