@@ -1777,7 +1777,8 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
         if singer:
             singer.plays = True
     stand.rbx_jokes = station_jokes.Jokes(BASE, log)
-    stand.rbx_games = station_games.Games(log, riddles=station_book.Book(BASE, "riddles", log))
+    stand.rbx_games = station_games.Games(log, riddles=station_book.Book(BASE, "riddles", log),
+                                          cities=BASE / "assets" / "cities.txt")
     stand.rbx_lists = station_list.Lists(BASE, log)
     station_list.install_tool(stand, stand.rbx_lists)
     stand.rbx_routines = station_routine.Routines(BASE, log)

@@ -1,5 +1,5 @@
-"""Кубик и монетка на лампе: катятся, подпрыгивают и ложатся тем, что выпало. Картинки — на языке лампы
-(``station_lux``)."""
+"""Картинки к играм: кубик и монетка катятся, подпрыгивают и ложатся тем, что выпало; буква, на которую нужен город.
+Язык — лампы (``station_lux``)."""
 from __future__ import annotations
 
 import station_lux as lux
@@ -18,6 +18,11 @@ _EAGLE = ("...BB...", "B..BB..B", "BB.BB.BB", "BBBBBBBB", "B.BBBB.B", "...BB..."
 _ONE = ("...BB...", "..BBB...", ".BBBB...", "...BB...", "...BB...", "...BB...", "...BB...", ".BBBBBB.")
 _NARROW = ("...AAAAAA...", "..AACCCCAA..", *["..ACAAAACA.."] * 8, "..AACCCCAA..", "...AAAAAA...")
 _EDGE = (".....CC.....", *[".....CA....."] * 10, ".....CC.....")
+#: Буквы 5×7: ряд — цифра по основанию 32. «Й», «Ъ», «Ы» и «Ь» город не начинают — или начинают вместо «И».
+_LETTERS = {row[0]: row[1:] for row in (
+    "АEHHVHHH БVGGUHHU ВUHHUHHU ГVGGGGGG Д6AAAAVH ЕVGGUGGV ЖLLLELLL ЗEH161HE ИHHJLPHH КHIKOKIH Л799999H МHRLLHHH "
+    "НHHHVHHH ОEHHHHHE ПVHHHHHH РUHHUGGG СEHGGGHE ТV444444 УHHHF1HE Ф4ELLLE4 ХHHA4AHH ЦIIIIIV1 ЧHHHF111 ШLLLLLLV "
+    "ЩLLLLLV1 ЭEH171HE ЮILLTLLI ЯFHHF59H").split()}
 
 
 def die_rows(number: int, small: bool = False) -> list:
@@ -79,9 +84,22 @@ def coin(eagle: bool) -> str:
                     [("coin", 2, 2, f"step(t, {ROLL_S}) * floor(fmod(t * 16, 8))")])
 
 
+def letter_rows(letter: str) -> list:
+    return [f"{int(row, 32):05b}".replace("1", "A").replace("0", ".") for row in _LETTERS[letter]]
+
+
+def letter(which: str) -> str:
+    """Буква во всю высоту лампы, с обеих сторон."""
+    drawn = _sprite("letter", {"A": (255, 120, 0)}, [letter_rows(which)])
+    layer = lux.layer("part0", "letter", "scale = 2", "x = k + 3", "y = 1 + sin(t * 2) * 0.6", "z = 2")
+    return f'effect "Буква"\n\n{lux.NO_CLOCK}\n{drawn}\nfor k = 0; k < 32; k = k + 16 {{\n{layer}}}\n'
+
+
 def picture(show: str) -> str:
-    """``dice 3 5``, ``coin 1`` — программа для лампы; незнакомое — пусто."""
+    """``dice 3 5``, ``coin 1``, ``letter А`` — программа для лампы; незнакомое — пусто."""
     what, *numbers = show.split()
     if what == "dice":
         return dice(*map(int, numbers))
+    if what == "letter" and numbers[0] in _LETTERS:
+        return letter(numbers[0])
     return coin(numbers == ["1"]) if what == "coin" else ""

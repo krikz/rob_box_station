@@ -1407,7 +1407,8 @@ def test_picture_for_the_moment_comes_and_goes_silently(home, asleep):
 
 
 @pytest.mark.parametrize("show, title", [
-    ("dice 5", "Кубик"), ("coin 1", "Монетка"), ("won", "Победа"), ("figure заяц", "Заяц"), ("figure эхо", "Победа")])
+    ("dice 5", "Кубик"), ("coin 1", "Монетка"), ("won", "Победа"), ("figure заяц", "Заяц"), ("figure эхо", "Победа"),
+    ("letter Щ", "Буква")])
 @pytest.mark.parametrize("asleep", [False, True])
 def test_throw_visits_the_lamp_without_the_model(home, asleep, show, title):
     """Кубик покатился, полежал — и на лампе опять то, что было."""
@@ -1417,7 +1418,8 @@ def test_throw_visits_the_lamp_without_the_model(home, asleep, show, title):
     home.answers, seen = [], []
     home.light._pause = lambda seconds: (seen.append((seconds, str(home.lamp.source))), home.clock.go(seconds))
     home.light.glimpse(show, wake=True)
-    assert [f'effect "{title}"' in source for seconds, source in seen if seconds == station_light.GLIMPSE_S] == [True]
+    stays = station_light.GLIMPSE_S * (4 if show.startswith("letter") else 1)
+    assert [f'effect "{title}"' in source for seconds, source in seen if seconds == stays] == [True]
     assert not home.told
     if asleep:
         assert home.lamp.source == DARK and home.do("on") in PHRASES["lamp_on"]
