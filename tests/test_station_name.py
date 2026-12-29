@@ -51,6 +51,18 @@ def test_station_was_called(text, name, asked):
     assert _called(text, name) == asked
 
 
+@pytest.mark.parametrize("text, name, asked", [
+    # 29.12: позвали поверх шума моря, и начало имени осталось там
+    ("Игра включи шум моря", 0.79, "игорёчек, включи шум моря"),
+    ("Сбер включи шум гор", 0.89, "игорёчек, включи шум гор"),
+    ("Теперь включи шум моря", 0.1, "Теперь включи шум моря"),  # имени и не было
+    ("Давай покажи", 0.8, "Давай покажи"), ("Анапа", 0.6, "Анапа"),
+])
+def test_name_cut_short_when_the_station_is_already_listening(text, name, asked):
+    assert sn.called(text, WAKE, name, lambda line: None, awaited=True) == asked
+    assert sn.called(text, WAKE, min(name, 0.89), lambda line: None) == text
+
+
 @pytest.mark.parametrize("text, name", [
     ("Игорь, иди сюда", 0.0), ("Егорка пришёл", 0.0),  # обычные имена
     ("Кошелёк лежит на столе", 0.3), ("Чек где?", 0.0),  # слово похоже концом, но имя не звучало

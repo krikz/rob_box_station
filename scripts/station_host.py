@@ -2811,7 +2811,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 elif ring.state == "think":
                     ring.idle()
                 continue  # очередь не чистим: после своего «Слушаю» её очистила озвучка, после шума в ней — человек
-            text = station_name.called(text, WAKE_WORDS, name, log)
+            text = station_name.called(text, WAKE_WORDS, name, log, awaited=armed)
             live.called = station_name.in_text(text, WAKE_WORDS) == "start"  # назвал человек, а не код — ниже
             if live.called:
                 tries = kws.promote_misses(now=t1)
