@@ -32,7 +32,7 @@ from typing import Callable, Iterator, NamedTuple, Optional
 
 from station_words import akin, alike, same, words_of
 
-PODCAST, RADIO, BOOK, TALE, SONG = "podcast", "radio", "book", "tale", "song"
+PODCAST, RADIO, BOOK, TALE, SONG, NOISE = "podcast", "radio", "book", "tale", "song", "noise"
 AGENT = "rob_box_station (+https://github.com/krikz/rob_box_station)"
 #: Сеть у колонки домашняя: имя сервера находится не с первого раза, ответ иногда теряется. Ждём одного ответа столько,
 #: а повторяем, пока не прошло столько: человек ждёт. Но второй раз пробуем всегда.

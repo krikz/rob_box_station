@@ -18,7 +18,7 @@ from typing import Callable, Optional
 
 import station_deepseek
 from station_lamp import LampError
-from station_media import BOOK, PODCAST, RADIO, SONG, TALE
+from station_media import BOOK, NOISE, PODCAST, RADIO, SONG, TALE
 from station_player import RATE
 from station_stand import PARTS_OF_DAY
 from station_when import HOUR, MINUTE, date_words, span_words
@@ -36,7 +36,7 @@ REMEMBER = 8
 BLOCKS, FEW, STT_RATE = 250, 50, 16000
 #: Сколько знаков услышанного показать модели, сколько прошлых кусков той же передачи и сколько фраз, сказанных рядом.
 SAID_MOST, EARLIER, TALK = 700, 2, 5
-_KINDS = {RADIO: "радио", PODCAST: "подкаст", BOOK: "книга", TALE: "сказка", SONG: "песня"}
+_KINDS = {RADIO: "радио", PODCAST: "подкаст", BOOK: "книга", TALE: "сказка", SONG: "песня", NOISE: "шум"}
 
 RULES = """Ты придумываешь картинки для лампы: светящейся трубки 32×16 точек. Она стоит рядом с человеком и сама меняет
 картинку под то, что он слушает или о чём говорит. Тебе присылают, что сейчас вокруг. Ответь одной строкой: что

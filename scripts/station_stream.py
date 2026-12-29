@@ -88,22 +88,55 @@ class Titles:
         return b"".join(out)
 
 
-class Stream:
+class Blocks:
+    """Звук от программы кусками: место в потоке и 0,1 с."""
+
+    #: Сколько байт во всём выпуске; 0 — сервер не сказал.
+    size = 0
+    #: Чем кончилось: «» — доиграно, «offline» — нет сети, «format» — звука там нет или он не для нас.
+    trouble = ""
+    #: Что сейчас в эфире, по словам самой станции: обычно «Исполнитель - Песня».
+    title = ""
+    #: До какого времени ждать первого звука, 0 — сколько угодно; кончился ли файл раньше места, с которого просили.
+    _until, _past, _closed = 0.0, False, False
+
+    def __init__(self, proc: "subprocess.Popen") -> None:
+        self._proc, self._part = proc, b""
+
+    def read(self, wait: float = 0.25) -> Optional[bytes]:
+        """Кусок звука с местом впереди. ``None`` — ещё не готов, пусто — кончилось, и почему — в ``trouble``."""
+        while len(self._part) < BLOCK:
+            if not select.select([self._proc.stdout], [], [], wait)[0]:
+                if not self._until or time.monotonic() < self._until:
+                    return None
+                self.trouble = "offline"
+                self.close()
+                return b""
+            piece = self._proc.stdout.read(BLOCK - len(self._part))
+            if not piece:
+                if self._proc.wait() == 3 and not (self.trouble or self._past):
+                    self.trouble = "format"
+                return b""
+            self._part += piece
+        block, self._part, self._until = self._part, b"", 0.0
+        return block
+
+    def close(self) -> None:
+        self._closed = True
+        self._proc.kill()  # тот, кто сейчас читает, получит конец
+        self._proc.wait()
+
+
+class Stream(Blocks):
     """Один выпуск от байта ``start`` или радио (``endless``): у него ни места, ни конца."""
 
     def __init__(self, program: str, url: str, start: int, endless: bool, log: Callable[[str], None],
                  fetch=media.fetch) -> None:
+        super().__init__(subprocess.Popen([program], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0))
         self.url, self.start, self.endless, self.log, self._fetch = url, start, endless, log, fetch
-        #: Сколько байт во всём выпуске; 0 — сервер не сказал.
-        self.size = 0
-        #: Чем кончилось: «» — доиграно, «offline» — нет сети, «format» — звука там нет или он не для нас.
-        self.trouble = ""
-        #: Что сейчас в эфире, по словам самой станции: обычно «Исполнитель - Песня».
-        self.title = ""
-        self._at, self._part, self._closed, self._past = start, b"", False, False
+        self._at = start
         self._hls: Optional[Hls] = None
-        self._until = time.monotonic() + SILENT_S if endless else 0.0  # до первого звука
-        self._proc = subprocess.Popen([program], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+        self._until = time.monotonic() + SILENT_S if endless else 0.0
         pipe_size(self._proc.stdin, AHEAD_BYTES)
         threading.Thread(target=self._feed, daemon=True).start()
 
@@ -202,29 +235,6 @@ class Stream:
             time.sleep(min(0.5, seconds))
             seconds -= 0.5
 
-    def read(self, wait: float = 0.25) -> Optional[bytes]:
-        """Кусок звука с местом впереди. ``None`` — ещё не готов, пусто — кончилось, и почему — в ``trouble``."""
-        while len(self._part) < BLOCK:
-            if not select.select([self._proc.stdout], [], [], wait)[0]:
-                if not self._until or time.monotonic() < self._until:
-                    return None
-                self.trouble = "offline"
-                self.close()
-                return b""
-            piece = self._proc.stdout.read(BLOCK - len(self._part))
-            if not piece:
-                if self._proc.wait() == 3 and not (self.trouble or self._past):
-                    self.trouble = "format"
-                return b""
-            self._part += piece
-        block, self._part, self._until = self._part, b"", 0.0
-        return block
-
     def place(self, block: bytes) -> int:
         """Байт потока, до которого этот кусок доигрывает."""
         return self.start + int.from_bytes(block[:HEAD], "little")
-
-    def close(self) -> None:
-        self._closed = True
-        self._proc.kill()  # тот, кто сейчас читает, получит конец
-        self._proc.wait()
