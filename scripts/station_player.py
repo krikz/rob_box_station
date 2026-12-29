@@ -678,7 +678,7 @@ def tool_row() -> tuple:
         "what": {"type": "string", "description": (
             "for `start`: the name the person said, in Russian, or the subject in one or two words («космос», "
             "«нейросети»); for the radio — a station, a genre («джаз», «спокойная»), a country or a language "
-            "(«Японии», «на испанском»); for a song — its artist and title as they are spelled in a shop, whether it was "
+            "(«Японии», «на испанском»); for a song — its artist and title as a shop spells them, whether it was "
             "misheard («коффин дернс» — «Coffin Dance») or only described («про коня» — «Любэ Конь»); empty — whatever "
             "was on last")},
         "about": {"type": "boolean", "description": "`what` is a subject, not a name"},
