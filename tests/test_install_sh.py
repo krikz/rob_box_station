@@ -47,8 +47,13 @@ def test_host_start_detached_from_ssh_session():
 
 @pytest.mark.skipif(shutil.which("sh") is None, reason="нужен sh (на Windows без Git Bash в PATH его нет)")
 def test_shell_syntax():
-    for f in ("install.sh", "scripts/S99zzyandexoff", "scripts/S99zzzrbxhost"):
-        assert subprocess.run(["sh", "-n", str(ROOT / f)]).returncode == 0, f
+    tools = sorted(path.relative_to(ROOT).as_posix() for path in (ROOT / "tools").glob("*/*.sh"))
+    assert "tools/tailscale/install.sh" in tools
+    for f in ("install.sh", "scripts/S99zzyandexoff", "scripts/S99zzzrbxhost", "tools/tailscale/S99ztailscale",
+              *tools):
+        first = (ROOT / f).read_text(encoding="utf-8").splitlines()[0]
+        shell = "bash" if "bash" in first else "sh"
+        assert subprocess.run([shell, "-n", str(ROOT / f)]).returncode == 0, f
 
 
 RBXHOST = (ROOT / "scripts" / "S99zzzrbxhost").read_text(encoding="utf-8")
