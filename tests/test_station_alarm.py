@@ -68,7 +68,7 @@ def test_alarm_on_workdays_rings_again_and_again(home):
     monday = datetime(2026, 12, 28, 7, 30).timestamp()
     assert home.rings(monday - home.now - 1) == []
     assert home.rings(1) == ["Семь тридцать утра, подъём!"]
-    assert home.say("стоп") == "Доброе утро!"
+    assert home.say("стоп") in PHRASES["woken"]
     assert home.rings(86400) == ["Семь тридцать утра, просыпайся!"]  # вторник: каждый день другими словами
 
 
@@ -621,4 +621,4 @@ def test_page_answers_what_it_did_not_understand(home):
 def test_page_stops_the_ringing(home):
     home.say("разбуди меня завтра в семь")
     home.rings(datetime(2026, 12, 26, 7).timestamp() - home.now)
-    assert home.alarms.typed("стоп") == "Доброе утро!" and not home.alarms.ringing
+    assert home.alarms.typed("стоп") in PHRASES["woken"] and not home.alarms.ringing
