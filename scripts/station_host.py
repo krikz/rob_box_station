@@ -3715,6 +3715,7 @@ def main() -> int:
 
 def run_host(args: argparse.Namespace) -> int:
     station_net.remember_names(log)
+    station_net.mind_dead_lines()
     os.makedirs(args.workdir, exist_ok=True)
     os.chdir(CORE)
     load_env()
