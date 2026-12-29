@@ -84,6 +84,7 @@ import station_face  # noqa: E402  (лицо в рамке: сценки и жи
 import station_follow  # noqa: E402  (лампа под то, что играет)
 import station_frame  # noqa: E402  (настенная рамка Игортрет)
 import station_hearing  # noqa: E402  (обработка микрофонов: эхо, шум, направление; заводские слова)
+import station_jokes  # noqa: E402  (анекдоты из книжки)
 import station_kws  # noqa: E402  (записи обращений — учить свою модель)
 import station_light  # noqa: E402  (лампа mylamp в домашней сети)
 import station_media_ask  # noqa: E402  (просьба к проигрывателю)
@@ -1737,6 +1738,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
         player.screen = tv.known
         if singer:
             singer.plays = True
+    stand.rbx_jokes = station_jokes.Jokes(BASE, log)
     stand.rbx_routines = station_routine.Routines(BASE, log)
     station_routine.install_tool(stand, stand.rbx_routines, lambda words: without_wake(words) or words)
     devices = [device for device in (light, vacuum, tv, player, stand.rbx_routines) if device]
@@ -2059,6 +2061,13 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         if station_update.should_restart(installed):
             updater.arm_watchdog()  # окно сторожа начинается здесь: озвучка уже позади (08.11: откат)
             restart_self(mic, "обновление", announce=False)
+        return True
+    jokes = getattr(live, "jokes", None)
+    joke = jokes.asked(rest) if jokes else ""
+    if joke:  # «расскажи анекдот», «ещё один»: у модели их десяток, а выдуманные не смешны
+        live.earcon()
+        live.answer(rest, joke)
+        await live.drain()
         return True
     singer = getattr(live, "singer", None)
     ordered = singer.asked(rest) if singer else None
@@ -2789,7 +2798,7 @@ class LiveOut:
         self.memory, self.tv = getattr(stand, "rbx_memory", None), getattr(stand, "rbx_tv", None)
         self.routines, self.spent = getattr(stand, "rbx_routines", None), getattr(voice, "spent", None)
         self.player, self.offer = getattr(stand, "rbx_player", None), station_offer.Offer()
-        self.countdown = station_midnight.Countdown()
+        self.countdown, self.jokes = station_midnight.Countdown(), getattr(stand, "rbx_jokes", None)
         if self.player:
             self.player.offer = self.offer.make
         loop = asyncio.get_running_loop()
