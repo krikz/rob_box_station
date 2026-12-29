@@ -7,7 +7,7 @@ from __future__ import annotations
 import random
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
 from station_name import distance
 from station_words import ORDERS, numeral, plural, words_of
