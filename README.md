@@ -75,6 +75,12 @@ curl -sL https://raw.githubusercontent.com/krikz/rob_box_station/main/install.sh
 ключом. Не поднялся ssh — не закрывает: другого входа нет. Нужен adb по вайфаю — `RBX_ADB=open` в файле ключей
 (`scripts/station_door.py`).
 
+**Из любой точки — Tailscale.** С ним колонка видна в своей сети Tailscale, где бы она ни стояла: вход, страница, письма
+бригаде. Готовый файл весит 60 МБ, а свободного места у колонки — единицы, поэтому свой собирает
+`tools/tailscale/build.sh` (нужен docker): 18 МБ на диске, до 30 в памяти. `tools/tailscale/install.sh 10.1.1.13` ставит его
+и печатает команду входа: Tailscale пришлёт ссылку, открыть её один раз. Не нужен —
+`rm /data/opt/tailscale/on && /etc/init.d/S99ztailscale stop` на колонке.
+
 ## Кнопки и кольцо
 
 | Кнопка | Что делает |

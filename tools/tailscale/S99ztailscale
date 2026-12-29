@@ -1,0 +1,45 @@
+#!/bin/sh
+# Tailscale: колонка видна в своей сети Tailscale, где бы она ни стояла. Идёт после S99zdropbear.
+# Выключить:   rm /data/opt/tailscale/on && /etc/init.d/S99ztailscale stop
+# Убрать:      ещё rm -rf /data/opt/tailscale /data/opt/bin/tailscale и этот файл (корень только для чтения:
+#              mount -o remount,rw /, а потом обратно ro).
+# Вошла ли:    /data/opt/bin/tailscale status      журнал: /tmp/tailscale.log
+DIR=/data/opt/tailscale
+LOG=/tmp/tailscale.log
+PIDF=/tmp/tailscale_loop.pid
+
+loop() {
+  echo $$ > "$PIDF"
+  while [ -f "$DIR/on" ] && [ "$(cat "$PIDF" 2>/dev/null)" = "$$" ]; do
+    mkdir -p /var/run/tailscale
+    echo "$(date) старт" >> "$LOG"
+    # Памяти у колонки 238 МБ: сборщик мусора работает чаще, куча — не больше 32 МБ.
+    HOME="$DIR" GOGC=30 GOMEMLIMIT=32MiB "$DIR/tailscaled" --statedir="$DIR/state" --port=41641 \
+      >> "$LOG" 2>&1 < /dev/null &
+    child=$!
+    while kill -0 "$child" 2>/dev/null; do
+      sleep 20
+      # Журнал лежит в ОЗУ: длиннее 200 КБ — оставить хвост.
+      [ "$(wc -c < "$LOG")" -gt 200000 ] && { tail -c 60000 "$LOG" > "$LOG.1"; : > "$LOG"; }
+    done
+    echo "$(date) вышел" >> "$LOG"
+    sleep 10
+  done
+  [ "$(cat "$PIDF" 2>/dev/null)" = "$$" ] && rm -f "$PIDF"
+}
+
+case "$1" in
+  start)
+    [ -x "$DIR/tailscaled" ] && [ -f "$DIR/on" ] || exit 0
+    pidof tailscaled >/dev/null 2>&1 && exit 0
+    setsid "$0" loop > /dev/null 2>&1 < /dev/null &
+    ;;
+  loop) loop; exit 0 ;;   # дочитывать файл уже нельзя: его могли заменить новым
+  stop)
+    loop=$(cat "$PIDF" 2>/dev/null)
+    rm -f "$PIDF"
+    [ -n "$loop" ] && kill "$loop" 2>/dev/null
+    killall tailscaled 2>/dev/null ;;
+  restart) "$0" stop; sleep 3; "$0" start ;;
+esac
+exit 0
