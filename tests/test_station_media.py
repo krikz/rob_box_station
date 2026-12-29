@@ -189,6 +189,16 @@ def test_book_not_in_the_list_is_looked_for_among_shows_that_read_aloud(served):
     assert [show.title for show in media.books(FOLDER, "дюна")] == ["Фрэнк Герберт. Аудиокнига «Дюна»"]
 
 
+def test_book_is_the_one_that_was_named_and_not_one_with_the_same_words(served):
+    """29.12 на «аудиокнигу Война и мир» включился подкаст «Война, мир и книги»."""
+    served[media.SEARCH] = _found(("Война, мир и книги", 90, "2026-12-01", "Книги"),
+                                  ("Лев Толстой. Война и мир. Аудиокнига", 40, "2020-12-01", "Книги"))
+    assert [show.title for show in media.books(FOLDER, "война и мир")] == ["Лев Толстой. Война и мир. Аудиокнига"]
+    served[media.SEARCH] = _found(
+        ("Аркадий и Борис Стругацкие. Аудиокнига «Пикник на обочине»", 9, "2020-12-01", "Книги"))
+    assert media.books(FOLDER, "стругацкие пикник на обочине") and media.books(FOLDER, "пикник на обочине стругацких")
+
+
 def test_feed_is_read_in_order_without_what_cannot_be_played(served):
     served["https://feed"] = FEED.format(kind="")
     items = list(media.items(media.Show("podcast", "Передача", "https://feed")))
@@ -217,6 +227,14 @@ def test_tale_is_found_by_the_title_of_an_episode(served):
         (links[3], "Золушка"), (links[1], "Золушка (Новая версия)")]  # остальные ленты молчат, и это не беда
     assert media.tales(FOLDER, "колобок") == []
     assert [show.kind for show, item in media.tales(FOLDER, "")] == ["tale"] * len(links)
+
+
+@pytest.mark.parametrize("words, title", [
+    ("на ночь", "Сказка на ночь"), ("перед сном", "Сказка на ночь"), ("папину", "Папины сказки"),
+    ("русскую народную", "Русские народные сказки"), ("русская народная сказка", "Русские народные сказки")])
+def test_tale_by_the_name_of_the_show(served, words, title):
+    """29.12 на «сказку на ночь» нашлась «Перу. Как на земле появилась ночь»."""
+    assert [(show.title, item) for show, item in media.tales(FOLDER, words)] == [(title, None)] and not served["asked"]
 
 
 def test_chapters_of_a_book(served):
