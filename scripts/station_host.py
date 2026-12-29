@@ -2016,9 +2016,11 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         said = await reply_of(live, light.do, wish)
         live.did(rest, station_light.LAMP_TOOL, {"do": wish.do, "what": wish.what}, said)
         return True
-    known = f"Громкость {volume_percent(STATION_STATE['volume'])} из ста." if volume_question(rest) else (
-        live.spent.told() if getattr(live, "spent", None) and station_spent.asked(rest) else "")
-    if known:  # «какая у тебя громкость», «сколько ты потратил»: числа знает код, модель их выдумала бы
+    countdown = getattr(live, "countdown", None)
+    known = countdown.asked(rest) if countdown else ""
+    known = known or (f"Громкость {volume_percent(STATION_STATE['volume'])} из ста." if volume_question(rest) else (
+        live.spent.told() if getattr(live, "spent", None) and station_spent.asked(rest) else ""))
+    if known:  # «сколько до Нового года», «какая у тебя громкость»: числа знает код, модель их выдумала бы
         live.earcon()
         live.answer(rest, known)
         await live.drain()
@@ -2787,6 +2789,7 @@ class LiveOut:
         self.memory, self.tv = getattr(stand, "rbx_memory", None), getattr(stand, "rbx_tv", None)
         self.routines, self.spent = getattr(stand, "rbx_routines", None), getattr(voice, "spent", None)
         self.player, self.offer = getattr(stand, "rbx_player", None), station_offer.Offer()
+        self.countdown = station_midnight.Countdown()
         if self.player:
             self.player.offer = self.offer.make
         loop = asyncio.get_running_loop()

@@ -9,6 +9,7 @@ from os.path import commonprefix
 UNITS = ("ноль один два три четыре пять шесть семь восемь девять десять одиннадцать двенадцать тринадцать "
          "четырнадцать пятнадцать шестнадцать семнадцать восемнадцать девятнадцать").split()
 TENS = "двадцать тридцать сорок пятьдесят шестьдесят семьдесят восемьдесят девяносто".split()
+HUNDREDS = "сто двести триста четыреста пятьсот шестьсот семьсот восемьсот девятьсот".split()
 
 
 def spelled(number: int, one: str = "один", two: str = "два") -> str:
@@ -28,6 +29,17 @@ def plural(number: int, one: str, few: str, many: str) -> str:
     """Слово при числе: «21 градус», «22 градуса», «25 градусов»."""
     last, tens = abs(number) % 10, abs(number) % 100
     return many if 10 < tens < 20 or last > 4 or not last else one if last == 1 else few
+
+
+def numeral(number: int, she: bool = False) -> str:
+    """Число до миллиона словами: «двести десять тысяч пятьсот один»; ``she`` — «пятьсот одна»."""
+    thousands, (hundreds, rest) = number // 1000, divmod(number % 1000, 100)
+    words = [numeral(thousands, she=True)] if thousands > 1 else []
+    words += [plural(thousands, "тысяча", "тысячи", "тысяч")] * bool(thousands) + (
+        [HUNDREDS[hundreds - 1]] if hundreds else [])
+    if rest or not number:
+        words.append(spelled(rest, *(("одна", "две") if she else ())))
+    return " ".join(words)
 
 
 def words_of(text: str) -> list:

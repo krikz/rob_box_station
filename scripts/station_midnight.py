@@ -18,8 +18,8 @@ from typing import Awaitable, Callable
 import station_fields
 import station_light
 import station_media_ask
-from station_when import TENS
-from station_words import words_of
+from station_when import DAY, HOUR, MINUTE, TENS, span_words
+from station_words import numeral, plural, words_of
 
 #: Настройка: как колонка встречает Новый год. Не просили — никак.
 SETTING, LOUD, LAMP, OFF = "RBX_NEW_YEAR", "loud", "lamp", "off"
@@ -82,6 +82,7 @@ _QUIETER = {
            "Понял, радуюсь молча: в полночь — салют на лампе, а голосом ни звука."),
     False: ("Хорошо, в новогоднюю ночь промолчу.", "Понял, в полночь буду радоваться молча."),
 }
+_SMALL_UNITS = {MINUTE: ("минута", "минуты", "минут"), 1: ("секунда", "секунды", "секунд")}
 _FACTS = (
     "- New Year's Eve: at midnight your code (not you) can count the last ten seconds aloud{salute} and cheer at full "
     "volume for five minutes. People switch it with the words «Игорёк, на Новый год поздравь нас громко» and «Игорёк, "
@@ -103,6 +104,64 @@ def asked(text: str) -> str:
     if _HUSH.search(said):
         return LAMP
     return LOUD if _NIGHT.search(said) and _CRY.search(said) else ""
+
+
+#: «Сколько осталось до Нового года?» — и ни слова больше: «…во Владивостоке», «…на лампе» — уже не сюда.
+_HOW_LONG = frozenset("сколько когда скоро".split())
+_UNITS_ASKED = {"дн": DAY, "сут": DAY, "час": HOUR, "минут": MINUTE, "секунд": 1}
+_ROUND = frozenset("а и ну ка же ли до через как еще уже нам у нас там ровно точно полных осталось остается времени "
+                   "ждать наступит наступает придет будет начнется самого наступления в во это если скажи посчитай "
+                   "сказать мне интересно примерно".split())
+#: Столько после ответа «а в часах?» — ещё о нём.
+AFTER_S = 180.0
+_LEFT = "До Нового года — {left}.", "Ещё {left} — и Новый год."
+
+
+def _unit(words: list) -> int:
+    """В чём считать, если сказали: день, час, минута, секунда."""
+    return next((size for word in words for start, size in _UNITS_ASKED.items() if word.startswith(start)), 0)
+
+
+def left_words(seconds: int, unit: int = 0) -> str:
+    """Сколько осталось. Крупно — дни с часами, часы с минутами; спросили «в минутах» — в них."""
+    if unit in _SMALL_UNITS and seconds >= unit:
+        number, (one, few, many) = seconds // unit, _SMALL_UNITS[unit]
+        if number >= 10 ** 6:
+            millions = number // 10 ** 6
+            return f"примерно {numeral(millions)} {plural(millions, 'миллион', 'миллиона', 'миллионов')} {many}"
+        if number > 9999:
+            return f"примерно {numeral(number // 1000 * 1000)} {many}"
+        return f"{numeral(number, she=True)} {plural(number, one, few, many)}"
+    big = unit if unit == HOUR and seconds >= HOUR else next((one for one in (DAY, HOUR, MINUTE) if seconds >= one), 1)
+    small = {DAY: HOUR, HOUR: MINUTE}.get(big, 1)
+    number, rest = seconds // big, seconds % big // small * small
+    forms = {DAY: ("день", "дня", "дней"), HOUR: ("час", "часа", "часов"), **_SMALL_UNITS}[big]
+    told = f"{numeral(number, she=big < HOUR)} {plural(number, *forms)}"
+    return told + (f" и {span_words(rest, left=True)}" if rest else "")
+
+
+class Countdown:
+    """«Сколько осталось до Нового года?» — и следом «а в часах?». Считает код: 29.12 за два с половиной дня модель
+    ответила «десять часов двадцать семь минут»."""
+
+    def __init__(self, clock: Callable[[], float] = time.time) -> None:
+        self._clock, self._told = clock, float("-inf")
+
+    def asked(self, text: str) -> str:
+        """Ответ на такой вопрос или пусто: фраза о другом."""
+        words, now = words_of(text), self._clock()
+        rest, unit, again = [word for word in words if word not in _ROUND], _unit(words), now - self._told < AFTER_S
+        self._told = float("-inf")
+        rest = [word for word in rest if not _unit([word])]
+        named = rest[-2:] in (["нового", "года"], ["новый", "год"], ["новым", "годом"]) and (
+            len(rest) == 3 and rest[0] in _HOW_LONG)
+        if not named and not (again and unit and rest in ([], ["сколько"])):
+            return ""
+        self._told, midnight = now, station_fields.new_year(now)[0]
+        if now >= midnight:
+            return "Новый год уже наступил! С праздником!"
+        said = random.choice(_LEFT).format(left=left_words(int(midnight - now), unit))
+        return said[0].upper() + said[1:]
 
 
 def agreed(mode: str, lamp: bool) -> str:

@@ -21,7 +21,7 @@ from pathlib import Path
 
 from station_library import Library, open_library
 from station_tune import MAX_S, VOICES, Song, load_songs
-from station_words import TENS, UNITS, akin, alike, words_of
+from station_words import UNITS, akin, alike, numeral, words_of
 
 #: Частота звука программы.
 RATE = 16000
@@ -76,26 +76,9 @@ def _related(one: str, other: str) -> bool:
     return any(akin(word, near) for word in words_of(one) for near in words_of(other))
 
 
-_HUNDREDS = "сто двести триста четыреста пятьсот шестьсот семьсот восемьсот девятьсот".split()
-_THOUSANDS = ("тысяча, две тысячи, три тысячи, четыре тысячи, пять тысяч, шесть тысяч, семь тысяч, восемь тысяч, "
-              "девять тысяч").split(", ")
-
-
 def _in_words(number: str) -> str:
     """«1999» → «тысяча девятьсот девяносто девять». Длиннее четырёх цифр — по одной."""
-    if len(number) > 4:
-        return " ".join(UNITS[int(digit)] for digit in number)
-    left, words = int(number), []
-    for size, names in ((1000, _THOUSANDS), (100, _HUNDREDS)):
-        if left >= size:
-            words.append(names[left // size - 1])
-            left %= size
-    if left >= 20:
-        words.append(TENS[left // 10 - 2])
-        left %= 10
-    if left or not words:
-        words.append(UNITS[left])
-    return " ".join(words)
+    return " ".join(UNITS[int(digit)] for digit in number) if len(number) > 4 else numeral(int(number))
 
 
 def _spelled(line: str) -> str:
