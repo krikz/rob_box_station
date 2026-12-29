@@ -37,8 +37,8 @@ REQUIRED_TOOLS = {"get_current_time", "search_web", "memory_save", "set_volume",
                   "get_battery_level"}
 #: Тулы хоста: будильник, лампа, жалоба и звонок — всегда, пылесос и телевизор — если подключены, пение — если комплект
 #: цел (на Windows подмена программы не запускается).
-HOST_TOOLS = ["alarm", "chimera_perform", "forget_record", "lamp", "mood", "phone_call", "play", "report_issue",
-              "routine", "tv", "vacuum"]
+HOST_TOOLS = ["alarm", "chimera_perform", "forget_record", "home_list", "lamp", "mood", "phone_call", "play",
+              "report_issue", "routine", "tv", "vacuum"]
 if os.name != "nt":
     HOST_TOOLS = sorted([*HOST_TOOLS, "chimera_say", "sing"])
 #: Движение, лицо, камера, музыка — владельцев у колонки нет (ADR-0160 §8 К3): модель этих тулов видеть не должна.
@@ -424,7 +424,7 @@ offered = sorted(sh.offered_tools(owners))
 host_tools = (sh.REPORT_TOOL, sh.PHONE_TOOL, sh.station_alarm.ALARM_TOOL, sh.station_light.LAMP_TOOL,
               sh.station_memory.FORGET_TOOL, sh.station_player.PLAY_TOOL, sh.station_chimera.CRY_TOOL,
               sh.station_tv.TV_TOOL, sh.station_vacuum.VACUUM_TOOL, sh.station_routine.ROUTINE_TOOL,
-              sh.station_mood.MOOD_TOOL, *sh.station_song.TOOLS)
+              sh.station_mood.MOOD_TOOL, sh.station_list.LIST_TOOL, *sh.station_song.TOOLS)
 source = dict(line.split(" ", 1) for line in (base / "core" / "SOURCE").read_text(encoding="utf-8").splitlines())
 words = yaml.safe_load(
     (base / "core/src/rob_box_dialog/rob_box_dialog/phrases/ru.yaml").read_text(encoding="utf-8"))
