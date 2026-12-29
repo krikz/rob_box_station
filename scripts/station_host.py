@@ -1120,7 +1120,8 @@ def device_facts(offered=()) -> str:
             "обновление» (tells what is new), «Игорёк, обновись» (installs it), «Игорёк, перезагрузись» (restarts "
             "you), «Игорёк, чему ты научился?» (your version and its news), «Игорёк, включи блютуз» (music from a "
             "phone), «Игорёк, говори шёпотом» (you really whisper, until morning or «говори нормально»), «расскажи "
-            "сказку шёпотом» (this answer only).\n"
+            "сказку шёпотом» (this answer only), «Игорёк, что ты делал без меня?» (your deeds of the day: pictures, "
+            "songs, games).\n"
             + (HUSH_FACT if hears else BUTTON_FACT) + known + report + station_mail.MAIL_FACTS + phone + not_here
             + alarms + station_midnight.facts(time.time(), bool(lamp)) + lamp + vacuum
             + station_tv.TV_FACTS * shows + listening + singing + station_games.GAME_FACTS + station_guest.FACTS
