@@ -1031,10 +1031,13 @@ def tool_row() -> tuple:
         "turn to the one beside it. `open` opens an app named in `what`, `close` closes it, with its small window too. "
         "`wind` takes seconds in `what`: «+300» — forward, «-60» — back, «0» — from the beginning. "
         "`volume` takes percent in `what`. `loud` brings the sound back after `mute`. `on` wakes the box, `off` puts "
-        "it to sleep. `note` writes the words in `what` in a corner of the screen for 15 seconds over whatever is on, "
-        "without pausing it: when asked to write words, a message or a reminder on the TV («напиши на телевизоре, что "
-        "ужин готов» → «Ужин готов!»), never to find a video. The speaker's own music, radio and stories are not the "
-        "TV: use this only when the TV is meant.")
+        "it to sleep. `status` tells what is on this screen right now («что это за фильм?», «что там показывают?»). "
+        "A question about the TV programme — «что сегодня по телевизору?», «что идёт по Первому каналу?», «во сколько "
+        "«Ирония судьбы»?» — is not for this tool: answer it with `search_web`, and never switch the channel or wake "
+        "the box for it. `note` writes the words in `what` in a corner of the screen for 15 seconds over whatever is "
+        "on, without pausing it: when asked to write words, a message or a reminder on the TV («напиши на телевизоре, "
+        "что ужин готов» → «Ужин готов!»), never to find a video. The speaker's own music, radio and stories are not "
+        "the TV: use this only when the TV is meant.")
     return TV_TOOL, text, {"type": "object", "required": ["do"], "properties": {
         "do": {"type": "string", "enum": list(_DEEDS)},
         "what": {"type": "string", "description": "For `show` — what to search for, for `channel` — the channel, for "

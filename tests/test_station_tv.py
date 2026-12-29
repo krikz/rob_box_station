@@ -816,6 +816,10 @@ def test_a_note_is_bounded(home):
 def test_tool_describes_what_it_can(home):
     name, text, schema, *_ = tool_row()
     assert name == "tv" and "say nothing yourself" in text
+    # 29.12, копия колонки с настоящей моделью: «что сегодня по телевизору?» — `status`, а «что идёт по Первому
+    # каналу?» — `channel`: включилось другое. Это вопрос о программе передач — поиску, а не телевизору.
+    assert "`status` tells what is on this screen right now" in text
+    assert "«что идёт по Первому каналу?»" in text and "answer it with `search_web`" in text
     for do in schema["properties"]["do"]["enum"]:
         assert callable(getattr(home.tv, f"_{do}"))
 
