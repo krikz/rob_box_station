@@ -1277,10 +1277,10 @@ def test_page_knows_where_to_draw_and_what_was_drawn(home):
 
 
 def test_the_address_is_told_by_its_numbers(home):
-    assert home.do("address") == ("Адрес лампы — четыре числа через точку: 10, 1, 1, 50. А проще — с моей страницы: "
+    assert home.do("address") == ("Адрес лампы: 10, 1, 1, 50 — четыре числа через точку. А проще — с моей страницы: "
                                   "под лампой там кнопка «Рисовать самим».")
     home.lamp.weather = {"version": "v0.2.1"}
-    assert home.do("address") == "Адрес лампы — четыре числа через точку: 10, 1, 1, 50."
+    assert home.do("address") == "Адрес лампы: 10, 1, 1, 50 — четыре числа через точку."
 
 
 def test_release_without_pictures_has_no_lamp(tmp_path):
