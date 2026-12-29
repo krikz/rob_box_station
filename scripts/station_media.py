@@ -167,10 +167,31 @@ def _json(url: str, **query):
 # ------------------------------------------------------------------ подкасты
 
 
+#: Маленькие слова держат соседей вместе.
+_SMALL = frozenset("и а в во на о об обо с со к ко у по из от до за над под при для без не".split())
+
+
+def _pieces(asked: list) -> list:
+    """Просьба по кускам: «Стругацкие Пикник на обочине» — «Стругацкие» и «Пикник на обочине»."""
+    pieces: list = []
+    for word in asked:
+        if pieces and (word in _SMALL or pieces[-1][-1] in _SMALL):
+            pieces[-1].append(word)
+        else:
+            pieces.append([word])
+    return pieces
+
+
 def _named(asked: list, title: str) -> int:
-    """Насколько передача — та, что назвали: 2 — имя целиком, 1 — все слова просьбы в нём есть."""
+    """Насколько передача — та, что назвали: 3 — имя целиком, 2 — просьба в нём есть, кусок за куском, 1 — есть все её
+    слова, но врозь: «Война, мир и книги» — не «Война и мир»."""
     words = words_of(title)
-    return 2 if alike(asked, words) else int(all(any(akin(one, word) for word in words) for one in asked))
+    if alike(asked, words):
+        return 3
+    if not all(any(akin(one, word) for word in words) for one in asked):
+        return 0
+    return 1 + all(any(all(map(akin, piece, words[at:])) for at in range(len(words) - len(piece) + 1))
+                   for piece in _pieces(asked))
 
 
 def _rows(path: Path) -> list:
@@ -207,7 +228,7 @@ def podcasts(words: str, topic: bool = False, only: Optional[set] = None, today:
             continue
         alive = (item.get("releaseDate") or "") >= since and (item.get("trackCount") or 0) >= ENOUGH
         name = 0 if topic else _named(asked, title)
-        if only and not name:
+        if only and name < 2:
             continue
         show = Show(PODCAST, title.strip(), link, (item.get("artistName") or "").strip())
         about = (f"«{show.title[:90]}», {show.by[:40]}; {item.get('primaryGenreName')}; выпусков "
@@ -317,12 +338,17 @@ def books(folder: Path, words: str) -> list:
 
 
 def tales(folder: Path, words: str) -> list:
-    """Сказка по названию: ``(передача, выпуск)`` — во всех детских передачах сразу. Без слов — сами передачи."""
-    asked = words_of(words)
-    shows = [Show(TALE, names.split(",")[0], link) for names, link, known in _rows(folder / "shows.txt")
-             if known == "сказки"]
-    if not asked:
-        return [(show, None) for show in shows]
+    """Сказка по названию: ``(передача, выпуск)`` — во всех детских передачах сразу. Без слов — сами передачи, а назвали
+    одну из них («сказку на ночь» — это «Сказка на ночь») — она: выпуск «Как на земле появилась ночь» просили не так."""
+    asked, shows, called = [word for word in words_of(words) if not word.startswith("сказк")], [], []
+    for names, link, known in _rows(folder / "shows.txt"):
+        if known == "сказки":
+            shows.append(Show(TALE, names.split(",")[0], link))
+            if any(alike(asked, [word for word in words_of(name) if not word.startswith("сказк")])
+                   for name in names.split(",")):
+                called.append(shows[-1])
+    if called or not asked:
+        return [(show, None) for show in called or shows]
 
     def look(show: Show) -> list:
         try:

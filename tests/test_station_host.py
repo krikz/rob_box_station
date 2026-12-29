@@ -1535,13 +1535,14 @@ def test_what_the_lamp_says_later_is_said_in_the_event_loop(monkeypatch):
 
 
 def test_what_the_code_asked_is_asked_once():
-    """Спросил будильник, пылесос, память или почта — ответ без имени; второй раз его не ждём, даже если спросили
-    разом."""
-    asks = [True, True, True, True]
+    """Спросил будильник, пылесос, память, почта или проигрыватель — ответ без имени; второй раз его не ждём, даже
+    если спросили разом."""
+    asks = [True] * 5
     device = types.SimpleNamespace(asking=lambda: asks.pop() if asks else False)
-    live = types.SimpleNamespace(alarms=device, vacuum=device, memory=device, mail=device)
+    live = types.SimpleNamespace(alarms=device, vacuum=device, memory=device, mail=device, offer=device)
     assert sh.LiveOut.asking(live) and not sh.LiveOut.asking(live)
-    assert not sh.LiveOut.asking(types.SimpleNamespace(alarms=None, vacuum=None, memory=None, mail=None))
+    assert not sh.LiveOut.asking(types.SimpleNamespace(
+        alarms=None, vacuum=None, memory=None, mail=None, offer=None))
 
 
 class _Proc:

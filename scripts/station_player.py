@@ -56,8 +56,11 @@ USUAL_PACE = 16000.0
 PATIENCE_S = 3.0
 
 _WHAT = {PODCAST: "подкаст", BOOK: "книгу", TALE: "сказку"}
-_NONE = {PODCAST: "Такого подкаста я не нашёл.", RADIO: "Такого радио я не нашёл.", BOOK: "Такой книги я не нашёл.",
+_NONE = {PODCAST: "Такого подкаста я не нашёл.", RADIO: "Такого радио я не нашёл.", BOOK: "Такой книги у меня нет.",
          TALE: "Такой сказки я не нашёл.", SONG: "Такой песни я не нашёл."}
+#: Чего нет здесь, то есть у телевизора, а сказку расскажет модель: чем предложить и какая это была бы просьба.
+_ON_TV = " Поискать на телевизоре?", " Могу поискать на телевизоре. Поискать?"
+_BY_HEART = " Хочешь, расскажу своими словами?", " А своими словами — рассказать?"
 #: Отрывок песни: что включили и, если дома есть телевизор, где её можно послушать всю.
 _PIECE = "Включаю отрывок: «{title}», {by}.", "«{title}», {by}. У меня — полминуты."
 _WHOLE = " Целиком могу на телевизоре.", " А целиком — на телевизоре, только скажи."
@@ -77,6 +80,8 @@ class Player:
     quiet: Callable[[], bool] = staticmethod(lambda: True)
     screen: Callable[[], bool] = staticmethod(lambda: False)
     tell: Callable[[str], object] = staticmethod(lambda said: None)
+    #: Колонка предлагает сделать и другое: просьба словами и ждать ли ответа сразу (``station_offer``).
+    offer: Callable[..., object] = staticmethod(lambda phrase, asks=False: None)
 
     def __init__(self, base: Path, log: Callable[[str], None], command: list, finder=None, judge=None, *,
                  catalogue=media, stream=Stream, online=station_net.online, clock=time.monotonic,
@@ -221,11 +226,24 @@ class Player:
             return self._go_on(kind)
         found = self._find(kind, order.what, order.topic)
         if not found:
-            return _NONE[kind]
+            return self._instead(kind, order.what)
         self._others = found
         said = self._open(*found[0])
         nearby = found[0][0].by == station_radio.NEARBY
         return f"Такой станции я не нашёл, но есть другая оттуда же. {said}" if nearby else said
+
+    def _instead(self, kind: str, what: str) -> str:
+        """Такого нет — и что можно вместо."""
+        if kind == TALE and what:
+            self.offer(f"расскажи сказку {what}", True)
+            return _NONE[kind] + random.choice(_BY_HEART)
+        if kind in (BOOK, SONG) and what and self.screen():
+            self.offer(f"включи на телевизоре {'аудиокнига' if kind == BOOK else 'песня'} {what}", True)
+            return _NONE[kind] + random.choice(_ON_TV)
+        if kind == BOOK:
+            two = random.sample(self._catalogue.books(self._folder, ""), 2)
+            return f"{_NONE[kind]} Мои — старая классика: «{two[0].title}», «{two[1].title}»."
+        return _NONE[kind]
 
     def _find(self, kind: str, what: str, topic: bool) -> list:
         """``[(передача, выпуск или None)]``, лучшая — первой."""
@@ -240,6 +258,8 @@ class Player:
             found = look.songs(what)
         else:
             found = look.books(self._folder, what)
+            if not found:  # «книгу Винни-Пух» читают в детской передаче
+                return look.tales(self._folder, what)
         return [(show, None) for show in found]
 
     def _open(self, show: Show, item: Optional[Item] = None) -> str:
@@ -255,7 +275,10 @@ class Player:
         self._begin(show, item, place)
         if show.kind == SONG:
             said = random.choice(_PIECE).format(title=spoken(show.title), by=spoken(show.by) or "исполнителя не знаю")
-            return said + random.choice(_WHOLE) * self.screen()
+            if self.screen():
+                self.offer(f"включи на телевизоре {show.by} {show.title}")
+                said += random.choice(_WHOLE)
+            return said
         begin = "Продолжаю" if place else "Включаю"
         if show.kind == RADIO:
             return f"{begin} {'' if 'радио' in show.title.lower() else 'радио '}«{show.title}»."

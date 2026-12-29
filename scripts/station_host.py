@@ -94,6 +94,7 @@ import station_mail  # noqa: E402  (письма бригаде и от неё)
 import station_memory  # noqa: E402  (что просили запомнить: показать и забыть)
 import station_midnight  # noqa: E402  (новогодняя полночь вслух)
 import station_mood  # noqa: E402  (радость и беда: картинка к словам)
+import station_offer  # noqa: E402  («поискать на телевизоре?» — «давай»)
 import station_offline  # noqa: E402  (фразы заранее — звучат без сети)
 import station_opus  # noqa: E402  (голосовые сообщения)
 import station_over  # noqa: E402  (имя поверх своего голоса)
@@ -1149,11 +1150,11 @@ NOT_HERE = (
     "the phrases written in these facts, never make up another one for your code.\n")
 #: То же, когда проигрыватель есть: радио и подкасты — его, а песни по названию — нет.
 NO_SONGS = (
-    f"- What this speaker does NOT have, neither you nor your code: songs on demand by title or artist, {ALARMS}"
+    f"- What this speaker does NOT have, neither you nor your code: a whole song on demand, {ALARMS}"
     f"control of {OTHER_DEVICES}. Asked for any of these, say plainly that you cannot; never say «включаю» or "
-    "«ставлю» without calling a tool. A song by its name comes only from the person's phone: tell them to say «Игорёк, "
-    "включи блютуз» and start it on the phone, or offer the radio. Quote only the phrases written in these facts, "
-    "never make up another one for your code.\n")
+    "«ставлю» without calling a tool. Half a minute of a song you do have; the whole of it comes from the person's "
+    "phone: tell them to say «Игорёк, включи блютуз» and start it on the phone. Quote only the phrases written in "
+    "these facts, never make up another one for your code.\n")
 
 
 #: Анекдоты (Шифу 09.11: «Игорёк рассказывает не смешные анекдоты»). Живут в коде, а не в промпте колонки: промпт
@@ -2100,6 +2101,15 @@ def answer_to_bell(live: "LiveOut", text: str) -> str:
     return f"{WAKE_WORDS[0]}, {text}" if alarms and not named and alarms.answered(text) else text
 
 
+def agreed(live: "LiveOut", text: str) -> str:
+    """«Поискать на телевизоре?» — «давай»: просьбу целиком договаривает код (:mod:`station_offer`)."""
+    offer, rest = getattr(live, "offer", None), without_wake(text)
+    wish = offer.taken(rest) if offer and rest is not None else ""
+    if wish:
+        log(f"🎤 согласились на предложенное: {quoted(wish)}")
+    return f"{WAKE_WORDS[0]}, {wish}" if wish else text
+
+
 async def safe_code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: Mic, hfp=None) -> bool:
     """:func:`code_command`, но сбой команды не роняет хост: строка в лог, тон ошибки, слушаем дальше.
 
@@ -2258,6 +2268,7 @@ async def answer_letter(letter: "station_page.Letter", live, updater, reporter, 
 
 async def typed_phrase(text: str, live, updater, reporter, bt, mic, hfp, stand, **writer) -> None:
     """Фраза текстом: команда кода, а нет — ход модели. Сбой хода хост не роняет. ``writer`` — для :func:`take_turn`."""
+    text = agreed(live, text)
     if await safe_code_command(text, live, updater, reporter, bt, mic, hfp):
         return
     remember_heard(text)
@@ -2667,7 +2678,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 tries = kws.promote_misses(now=t1)
                 if tries:
                     log(f"🔑 вейк с {tries + 1}-й попытки: до этого {tries} фраз(ы) без имени — в kws_real/miss")
-            text = live.hush(buttons.address(text))
+            text = agreed(live, live.hush(buttons.address(text)))
             if await safe_code_command(answer_to_bell(live, text), live, updater, reporter, bt, mic, hfp):
                 mic.flush()
                 if live.asking():
@@ -2774,7 +2785,9 @@ class LiveOut:
         self.vacuum, self.mail = getattr(stand, "rbx_vacuum", None), getattr(stand, "rbx_mail", None)
         self.memory, self.tv = getattr(stand, "rbx_memory", None), getattr(stand, "rbx_tv", None)
         self.routines, self.spent = getattr(stand, "rbx_routines", None), getattr(voice, "spent", None)
-        self.player = getattr(stand, "rbx_player", None)
+        self.player, self.offer = getattr(stand, "rbx_player", None), station_offer.Offer()
+        if self.player:
+            self.player.offer = self.offer.make
         loop = asyncio.get_running_loop()
         for device in filter(None, (self.light, self.frame, self.vacuum, self.tv)):
             device.tell = lambda line, lamp=device is self.light: loop.call_soon_threadsafe(self.later, line, lamp)
@@ -3083,7 +3096,7 @@ class LiveOut:
 
     def asking(self) -> bool:
         """Спросила ли колонка сама, а не моделью: «на когда поставить?», «запустить пылесос?». Второй раз — уже нет."""
-        return any([device.asking() for device in (self.alarms, self.vacuum, self.memory, self.mail) if device])
+        return any([one.asking() for one in (self.alarms, self.vacuum, self.memory, self.mail, self.offer) if one])
 
     @property
     def doing(self) -> str:

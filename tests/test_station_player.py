@@ -20,6 +20,7 @@ BYTES = 1600  # столько байт потока в куске: 128 кбит
 SHOW, OTHER = Show(PODCAST, "Запуск завтра", "https://feed/1"), Show(PODCAST, "Синтетик", "https://feed/2")
 FM, JAZZ = Show(RADIO, "Наше Радио", "http://nashe"), Show(RADIO, "Джаз", "http://jazz")
 NUTS, TALES = Show(BOOK, "Щелкунчик", "nuts"), Show(TALE, "Папины сказки", "https://feed/3")
+NIGHTS = Show(BOOK, "Белые ночи", "nights")
 KOREA, PYONGYANG = Show(RADIO, "Voice of Korea", "http://vok"), Show(RADIO, "Pyongyang FM Radio", "http://pfm")
 FIRE = Show(SONG, "Firestarter", "https://apple/1.m4a", "The Prodigy")
 LIVE = Show(SONG, "Firestarter (Live)", "https://apple/2.m4a", "The Prodigy")
@@ -53,9 +54,11 @@ class _Catalogue:
         return {"": [FM, JAZZ], "джаз": [JAZZ]}.get(words, [])
 
     def books(self, folder, words):
-        return [NUTS]
+        return [NUTS, NIGHTS] if words != "дюна" else []
 
     def tales(self, folder, words):
+        if words == "дюна":
+            return []
         return [(TALES, self.shows[TALES.link][1])] if words else [(TALES, None)]
 
     def songs(self, words):
@@ -159,6 +162,8 @@ class _Stand:
                                             online=lambda: not self.catalogue.down,
                                             nap=lambda seconds: time.sleep(0.001))
         self.player.mic, self.player.quiet, self.player.tell = self.mic, lambda: self.quiet, self.told.append
+        self.offered = []
+        self.player.offer = lambda phrase, asks=False: self.offered.append((phrase, asks))
 
     def finds(self, *shows) -> _Finder:
         self.finder = _Finder(*shows)
@@ -323,11 +328,31 @@ def test_whole_song_is_for_the_tv(stand):
     stand.player.screen = lambda: True
     said = {stand.do("start", SONG, "Firestarter") for _ in range(40)}
     assert len(said) == 4 and all("телевизоре" in line for line in said)
+    assert set(stand.offered) == {("включи на телевизоре The Prodigy Firestarter", False)}  # на «давай» — туда
 
 
 def test_song_that_is_not_there_or_was_not_named(stand):
     assert stand.do("start", SONG, "квадратура круга") == "Такой песни я не нашёл."
-    assert stand.do("start", SONG) == "Какую песню включить?"
+    assert stand.do("start", SONG) == "Какую песню включить?" and not stand.offered
+    stand.player.screen = lambda: True
+    assert {stand.do("start", SONG, "квадратура круга")[-10:] for _ in range(40)} == {"телевизоре?"[-10:], " Поискать?"}
+    assert set(stand.offered) == {("включи на телевизоре песня квадратура круга", True)}
+
+
+def test_book_that_is_not_here_is_looked_for_elsewhere(stand):
+    """29.12: «Такой книги я не нашёл» — и всё."""
+    said = stand.do("start", BOOK, "дюна")
+    assert said.startswith("Такой книги у меня нет.") and "«Щелкунчик»" in said and "«Белые ночи»" in said
+    assert not stand.offered, "телевизора дома нет"
+    stand.player.screen = lambda: True
+    assert "телевизоре" in stand.do("start", BOOK, "дюна")
+    assert stand.offered == [("включи на телевизоре аудиокнига дюна", True)]
+    stand.catalogue.books = lambda folder, words: []
+    assert stand.do("start", BOOK, "винни пух").startswith("Включаю сказку «Папины сказки, часть 2»")
+
+
+def test_tale_that_is_not_here_can_be_told(stand):
+    assert "своими словами" in stand.do("start", TALE, "дюна") and stand.offered == [("расскажи сказку дюна", True)]
 
 
 def test_next_previous_and_other(stand):
