@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import json
 import math
@@ -45,6 +46,9 @@ TRIES, _SHEET_S = 3, 20
 SHOW_AGAIN_S = (2.0, 5.0)
 #: Сколько неудачных листов и поправок помнить о картинке и скольких нарисованных дома героев назвать режиссёру.
 _TRIED_MOST, _OWN_MOST = 4, 40
+#: Сколько новых героев в сутки колонка заказывает по своей воле, под музыку: каждый — десятая доля процента недельного
+#: запаса подписки.
+_BY_ITSELF, _DAY_S = 20, 24 * 60 * MINUTE
 #: Столько секунд картинку ещё можно поправить: «добавь луну», «пусть прыгает выше».
 FRESH_S = 600.0
 #: Столько секунд гостит картинка к случаю (:meth:`Light.moment`).
@@ -144,6 +148,7 @@ class _Job(NamedTuple):
     before: Optional[dict]
     again: bool
     quiet: bool = False  # рисует колонка по своей воле: говорить об этом незачем
+    new: bool = True  # можно ли заказать художнику нового героя
 
 
 def _for_painter(job: _Job) -> str:
@@ -204,6 +209,7 @@ class Light:
         self._since, self._pictured, self._heard = -FRESH_S, False, ""
         self._painting, self._drawing = 0, ""  # номер просьбы, по которой сейчас рисуют, и что
         self._pencil = 0  # и та, по которой на лампе карандаш
+        self._ordered: collections.deque = collections.deque()  # когда заказывали новых героев по своей воле
         #: Что лампа и её яркость ответили странице, когда, и спрашиваем ли сейчас.
         self._seen, self._bright, self._glanced, self._glancing = {}, 0, -GLANCE_S, False
         self._learnt = -_LEARNT_S
@@ -305,7 +311,10 @@ class Light:
             if self._book.get("dawned") or not wake and self._dark(lamp, seen):
                 return "off"
             self._ticket += 1
-            job = _Job(lamp, self._ticket, what, {"asked": what}, None, again=False, quiet=True)
+            while self._ordered and self._clock() - self._ordered[0] > _DAY_S:
+                self._ordered.popleft()
+            job = _Job(lamp, self._ticket, what, {"asked": what}, None, again=False, quiet=True,
+                       new=len(self._ordered) < _BY_ITSELF)
         return "" if self._stage(job) else "failed"
 
     def moment(self, what: str, wake: bool) -> None:
@@ -325,7 +334,8 @@ class Light:
                 if visiting:
                     _, dark, was = self._visit
                 self._ticket += 1
-                job = _Job(lamp, self._ticket, what, {"asked": what}, None, again=False, quiet=True)
+                # к радости и к беде картинка нужна сразу, а не через полминуты: новых героев не ждём
+                job = _Job(lamp, self._ticket, what, {"asked": what}, None, again=False, quiet=True, new=False)
                 self._visit = (job.ticket, dark, was)
             shown = False
             try:
@@ -1021,7 +1031,7 @@ class Light:
         if job.again and self._thinker and len(job.wish["tried"]) % 2 == 0 and not (
                 self._artist and job.wish["tried"][-1].get("draw")):  # второй раз не то: пусть рисует другой
             return self._program(job, {"name": job.wish["asked"], "lux": True})
-        own, artist = self._artist.names()[-_OWN_MOST:] if self._artist else (), self._artist
+        own, artist = self._artist.names()[-_OWN_MOST:] if self._artist else (), self._artist if job.new else None
         order = question = scene.again_for(job.before) if job.again else scene.order_for(job.what, job.before, own)
         for _ in range(TRIES):
             answer = self._director(question)
@@ -1043,17 +1053,20 @@ class Light:
 
     def _cast(self, job: _Job, sheet: dict, artist: Optional[Artist]) -> dict:
         """Герои, которых нет в наборе: кого-то здесь уже рисовали, остальных нарисует ``artist``. Картинка не
-        понравилась или просят поправить самого героя — и его рисуют заново. Колонка по своей воле новых не заводит."""
+        понравилась или просят поправить самого героя — и его рисуют заново."""
         looks = scene.strangers(sheet, self._figures) if self._artist else {}
         before = scene.strangers((job.before or {}).get("sheet") or {}, self._figures) if looks else {}
         anew = {name for name, look in looks.items() if name in before and (job.again or before[name] != look)}
         cast = {name: self._artist.known(name) for name in looks if name not in anew}
         wanted = {name: look for name, look in looks.items() if not cast.get(name)}
-        if not wanted or artist is None or job.quiet:
+        if not wanted or artist is None:
             return cast
         if untold := [name for name, look in wanted.items() if not look]:
             raise scene.SheetError(f"Фигурки «{untold[0]}» нет. Опиши её в draw.")
-        self._sketch(job, random.choice(_ANEW if anew else _NEW))
+        if job.quiet:
+            self._ordered.extend([self._clock()] * len(wanted))
+        else:
+            self._sketch(job, random.choice(_ANEW if anew else _NEW))
         with ThreadPoolExecutor(len(wanted)) as hands:
             return {**cast, **dict(zip(wanted, hands.map(artist.draw, wanted, wanted.values())))}
 

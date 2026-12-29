@@ -974,14 +974,25 @@ def test_model_forgot_to_describe_the_hero(studio):
     assert _iron(studio, "0, 80, 255")
 
 
-def test_by_itself_the_speaker_orders_no_new_heroes(studio):
-    """Картинки под музыку колонка меняет каждые пять минут: запаса подписки на это не хватило бы."""
-    studio.answers = [IRON, GIRAFFE]
-    assert studio.light.paint("что-нибудь к песне", wake=True) == ""
-    assert studio.artist.orders == [] and studio.told == [] and "Жираф" in studio.lamp.source
-    studio.artist.draw("утюг", "steam iron")
-    studio.answers = [IRON]
+def test_by_itself_the_speaker_orders_few_new_heroes(studio, monkeypatch):
+    """Картинки под музыку колонка меняет каждые пять минут: на всех новых запаса подписки не хватило бы."""
+    monkeypatch.setattr(station_light, "_BY_ITSELF", 1)
+    studio.answers = [IRON, IRON.replace("утюг", "самовар"), GIRAFFE]
     assert studio.light.paint("что-нибудь к песне", wake=True) == "" and _iron(studio, "0, 80, 255")
+    assert studio.told == [] and studio.artist.orders == ["steam iron, side view, blue body"], "молча"
+    assert studio.light.paint("что-нибудь к песне", wake=True) == "" and "Жираф" in studio.lamp.source
+    assert len(studio.artist.orders) == 1 and "«самовар» нет" in studio.questions[2]
+    studio.clock.go(station_light._DAY_S + 1)
+    studio.answers = [IRON.replace("утюг", "самовар")]
+    assert studio.light.paint("что-нибудь к песне", wake=True) == ""
+    assert len(studio.artist.orders) == 2, "назавтра — снова"
+
+
+def test_joy_does_not_wait_for_the_artist(studio):
+    """«Я получила пятёрку» — картинка к случаю нужна сейчас, а не через полминуты."""
+    studio.answers = [IRON, JOY]
+    studio.light.moment("щенок радуется", wake=True)
+    assert studio.artist.orders == [] and len(studio.questions) == 2
 
 
 def test_drawn_hero_is_shown_without_the_model(studio):
