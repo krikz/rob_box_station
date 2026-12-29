@@ -216,7 +216,8 @@ class Light:
         self.shown: Callable[[str], object] = lambda name: None
         #: Режиссёр придумывает сценку, художник пишет программу для того, чего в сценках нет, а думающий художник
         #: берётся за неё, когда первая не понравилась. Героев, которых нет в наборе, рисует :mod:`station_artist`.
-        self._director, self._painter, self._thinker, self._artist = model, painter, thinker, artist
+        #: Режиссёра зовёт и рамка: он понимает, что просят движение (:mod:`station_frame`).
+        self.director, self._painter, self._thinker, self._artist = model, painter, thinker, artist
         #: Движения, которых нет в наборе, ставит :mod:`station_moves`.
         self._choreographer = choreographer
         self._own_ip, self._transport, self._find = own_ip, transport, find
@@ -924,10 +925,10 @@ class Light:
         if not what:
             now = (self._burning(seen) or {}).get("name")
             return self._show(lamp, random.choice([picture for names, picture in self._all() if names[0] != now]))
-        ready = self._ready(what, lamp, kept=True) if self._director else self._spare(what)
+        ready = self._ready(what, lamp, kept=True) if self.director else self._spare(what)
         if ready:
             return self._show(lamp, ready)
-        if self._director is None:
+        if self.director is None:
             return "Такой картинки у меня нет, а чтобы рисовать новые, нужен ключ MiniMax или DeepSeek."
         self._ticket += 1
         self._painting, self._drawing = self._ticket, what
@@ -1061,7 +1062,7 @@ class Light:
         """Картинка, которую ещё можно поправить: горит она, показали её недавно, и есть кому рисовать."""
         shown = self._book.get("shown") or {}
         fresh = self._clock() - self._since < FRESH_S and not self._book.get("dark")
-        return shown if fresh and self._director and shown.get("name") else None
+        return shown if fresh and self.director and shown.get("name") else None
 
     def _paint(self, lamp: Lamp, what: str, ticket: int) -> None:
         """Нарисовать новое и рассказать, что вышло. Свой поток: модель думает секунды, а лампа тем временем нужна."""
@@ -1116,7 +1117,7 @@ class Light:
         own, artist = self._artist.names()[-_OWN_MOST:] if self._artist else (), self._artist if job.new else None
         order = question = scene.again_for(job.before) if job.again else scene.order_for(job.what, job.before, own)
         for _ in range(TRIES):
-            answer = self._director(question)
+            answer = self.director(question)
             try:
                 sheet = (scene.fresh if job.again else scene.kept)(scene.read(answer), job.before)
                 if sheet.get("lux") and self._painter:

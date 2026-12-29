@@ -2,6 +2,8 @@
 а к радости и к беде в доме — открытка и сценка.
 
 Картину пишет :mod:`station_artist`, с полминуты; пока её нет, на рамке — фигурка из набора лампы, если такая там есть.
+А просят о движении — «как Дед Мороз пляшет» — это танец: ставит его :mod:`station_moves`, показывает
+:mod:`station_wall`.
 
 Контракт: GOODWORKRINKZ/igortret, README (96e8372). Колонка посылает RGB, а не программу для исполнения на плате.
 POST означает «команда принята»; только последующий GET может подтвердить, что именно её кадр передан на панели.
@@ -14,6 +16,8 @@ import ipaddress
 import json
 import random
 import re
+import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as Late
@@ -23,10 +27,14 @@ from typing import Callable, NamedTuple, Optional
 import station_face
 import station_face_ask
 import station_lux as lux
+import station_scene as scene
+import station_wall
 from station_artist import Artist, Painting
+from station_dots import epx
 from station_keep import keep_json
 from station_lamp import JSON, Lamp, LampError, address_by_name, lan_transport
 from station_lamp_ask import Order, asked as lamp_order
+from station_moves import Choreographer, Staged
 from station_words import quoted, words_of
 
 FRAME_TOOL, NAME = "frame", "igortret.local"
@@ -37,6 +45,8 @@ SIDE, TEXT_MAX, BODY_MAX = 32, 120, 6144
 #: Картина 64×64 в JSON не помещается: её шлют файлом. Прошивка постарше такого не умеет — ей вдвое мельче.
 PICTURE, _EDGE = "/api/display/picture?width=64&height=64&seconds={}", "igorek-picture"
 SHOW_S = 600
+#: Танец — номер, а не картина: столько он идёт, с. Кадры он шлёт всё это время. И каким снимать его для лампы.
+DANCE_S, _LAMP = 180, {"tall": 16, "rim": False}
 #: Открытка к случаю: рисунок и слово («УРА!», «Я РЯДОМ») придумывает сама рамка по номеру.
 CARD_S, CARDS = 10, {"joy": "victory", "trouble": "support"}
 # Через переход между картинками; только чтение, POST никогда не повторяется.
@@ -97,33 +107,6 @@ def _printable(sign: str) -> bool:
     return (" " <= sign <= "~" or "А" <= sign <= "я" or sign in "ёЁ" + _TEXT_SIGNS or sign.isspace())
 
 
-def epx(rows: list) -> list:
-    """EPX: точка делится на четыре; угол берёт цвет соседей, если они одинаковы."""
-    high, wide = len(rows), len(rows[0])
-
-    def at(y: int, x: int) -> str:
-        return rows[y][x] if 0 <= y < high and 0 <= x < wide else "."
-
-    doubled = []
-    for y in range(high):
-        upper, lower = [], []
-        for x in range(wide):
-            up, right, left, down = at(y - 1, x), at(y, x + 1), at(y, x - 1), at(y + 1, x)
-            corners = [rows[y][x]] * 4
-            if left == up and left != down and up != right:
-                corners[0] = up
-            if up == right and up != left and right != down:
-                corners[1] = right
-            if down == left and down != right and left != up:
-                corners[2] = left
-            if right == down and right != up and down != left:
-                corners[3] = down
-            upper += corners[:2]
-            lower += corners[2:]
-        doubled += ["".join(upper), "".join(lower)]
-    return doubled
-
-
 def picture(figure: lux.Figure) -> dict:
     """Сглаженный портрет из фигурки художника лампы. Рамка сама увеличивает RGB целым числом раз и центрирует его."""
     drawing = lux.bright_eyed(lux.fitting(figure, SIDE - 1, SIDE))
@@ -152,6 +135,10 @@ def halved(rgb: bytes) -> dict:
 class Answer(NamedTuple):
     status: str
     say: str
+
+
+class _NoCinema(RuntimeError):
+    """Рамка кадров из сети не берёт: прошивка постарше. Танца не будет — будет картина."""
 
 
 class Wall(Lamp):
@@ -192,9 +179,13 @@ class Frame:
     """Рамка дома. Её адрес — в ``frame.json``. Соседей по сети не перебирает: прежний адрес или имя
     ``igortret.local``, и прежде чем что-то прислать — проверить, что отвечает именно рамка."""
 
-    def __init__(self, base: Path, log, own_ip, artist: Optional[Artist] = None, *, transport=lan_transport,
-                 resolve=address_by_name, pause=time.sleep):
-        self._artist = artist
+    def __init__(self, base: Path, log, own_ip, artist: Optional[Artist] = None,
+                 director: Optional[Callable[[str], str]] = None, choreographer: Optional[Choreographer] = None, *,
+                 transport=lan_transport, resolve=address_by_name, pause=time.sleep, run=subprocess.Popen):
+        """``director`` — режиссёр лампы: он понимает, что просят движение, и заказывает его ``choreographer``."""
+        self._artist, self._director, self._choreographer = artist, director, choreographer
+        #: Танец, который идёт на рамке сейчас: отдельная программа.
+        self._run, self._show = run, None
         #: Номер просьбы: пока картину пишут, могли попросить другое.
         self._ticket = 0
         self._path, self._figures = base / "frame.json", base / "assets" / "lamp" / "figures.txt"
@@ -288,8 +279,9 @@ class Frame:
     def do(self, order: Order) -> Answer:
         """Показать и сказать, что вышло на самом деле. Ждёт рамку — звать не из цикла событий."""
         self._ticket += 1
+        self._curtain()
         try:
-            if order.do == "draw" and order.what.strip() and self._artist:
+            if order.do == "draw" and order.what.strip() and (self._artist or self._choreographer):
                 said = self._commission(order.what.strip(), self._ticket)
             else:
                 said = self._pose(order) if order.do in station_face_ask.DEEDS else self._do(order)
@@ -310,25 +302,115 @@ class Frame:
                 return Answer("offline", random.choice(_LOST))
             ours = seen["guest"].get("revision")
             figure = lux.figure_called(self._figures, what) if self._figures.is_file() else None
-            if figure := figure or self._artist.known(what):
+            if figure := figure or self._artist and self._artist.known(what):
                 with contextlib.suppress(LampError, ValueError, KeyError, IndexError):
                     ours = device.show(picture=picture(figure), seconds=SHOW_S)["revision"]
         threading.Thread(target=self._hang, args=(what, ticket, ours), daemon=True).start()
         return Answer("pending", random.choice(_PAINTING))
 
     def _hang(self, what: str, ticket: int, ours) -> None:
-        """Дождаться картины и повесить её — если за это время рамку не попросили о другом и сами на ней ничего не
-        выбрали. Свой поток."""
-        painting = self._artist.paint(what)
-        if ticket != self._ticket:
-            return
+        """Дождаться танца или картины и показать — если за это время рамку не попросили о другом и сами на ней ничего
+        не выбрали. Свой поток."""
         try:
-            said = self._hung(painting, ours) if painting else random.choice(_FAILED)
+            said = self._danced(what, ticket, ours)
+            if not said and ticket == self._ticket:
+                said = self._painted(what, ticket, ours) if self._artist else self._do(Order("draw", what)).say
         except Exception as exc:  # noqa: BLE001 — рамку могли и выключить, пока картину писали
             self._log(f"🖼 картину не повесил: {type(exc).__name__}: {exc}")
             said = random.choice(_UNSEEN)
-        self._log(f"🖼 картина: {quoted(said)}")
-        self.tell(said)
+        if ticket == self._ticket:
+            self._log(f"🖼 картина: {quoted(said)}")
+            self.tell(said)
+
+    def _painted(self, what: str, ticket: int, ours) -> str:
+        painting = self._artist.paint(what)
+        if ticket != self._ticket:
+            return ""
+        return self._hung(painting, ours) if painting else random.choice(_FAILED)
+
+    def _danced(self, what: str, ticket: int, ours) -> str:
+        """Просят о движении — поставить его и станцевать; что сказать человеку. Не о движении или не вышло — пусто:
+        пусть пишут картину. Первый вариант виден, пока его смотрят со стороны и правят."""
+        sheet = self._movement(what)
+        order = scene.ordered(sheet)
+        if not order:
+            return ""
+        played, troubles = [], []
+
+        def show(staged: Staged) -> None:
+            if staged.act in played or troubles:  # поправлять было нечего, или не пустили уже с наброском
+                return
+            trouble = self._perform(staged.act, sheet, ticket, None if played else ours)
+            played.append(staged.act)
+            troubles.extend([trouble] if trouble else [])
+
+        staged = self._choreographer.known(order, _LAMP) or self._choreographer.stage(order, what, _LAMP, draft=show)
+        if not staged:  # не вышло или не показать даже наброска
+            return ""
+        try:
+            show(staged)
+        except _NoCinema as exc:
+            self._log(f"🖼 танца не будет: {exc}")
+            return ""
+        done = random.choice(_DONE["draw"]).format(lux.titled(str(sheet.get("name") or what)))
+        return troubles[0] if troubles else done
+
+    def _movement(self, what: str) -> dict:
+        """Лист режиссёра, если есть кому ставить движение. Модель молчит — тогда это картина."""
+        if not self._director or not self._choreographer:
+            return {}
+        try:
+            return scene.read(self._director(scene.order_for(what)))
+        except Exception as exc:  # noqa: BLE001 — у провайдера модели их десяток: сеть, ключ, лимит
+            self._log(f"🖼 движения не понял: {type(exc).__name__}: {exc}")
+            return {}
+
+    def _perform(self, act: dict, sheet: dict, ticket: int, ours) -> str:
+        """Начать танец. Пусто — идёт, иначе — почему нет. ``ours`` — что должно быть на рамке до него; без этого он
+        сменяет набросок, и тот уходит, только когда пошли новые кадры."""
+        with self._lock:
+            device, seen = self._reach()
+            if not device:
+                return random.choice(_LOST)
+            free = seen["guest"].get("revision") == ours if ours is not None else (
+                self._show is not None and self._show.poll() is None)
+            if not free:
+                return "На рамке уже выбрали другое. Танцевать не буду."
+            order = {"act": act, "host": self.host, "seconds": DANCE_S,
+                     **{key: str(sheet.get(key) or "") for key in ("place", "weather")}}
+        show = self._run(["nice", "-n", "10", sys.executable, "-X", "utf8", station_wall.__file__],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        show.stdin.write(json.dumps(order).encode())
+        show.stdin.close()
+        if not show.stdout.readline():  # программа упала; почему, она написала в журнал
+            return random.choice(_FAILED)
+        with self._lock:
+            if ticket != self._ticket:
+                show.terminate()
+                return random.choice(_FAILED)
+            before, self._show = self._show, show
+        if before:
+            before.kill()  # без прощания: лицо между двумя танцами не мелькнёт
+        elif not self._streams(device):
+            self._curtain()
+            raise _NoCinema("рамка не берёт кадры из сети")
+        return ""
+
+    def _streams(self, device: Lamp) -> bool:
+        """Рамка подтвердила, что показывает кадры из сети."""
+        for delay in POLL_S:
+            self._pause(delay)
+            with contextlib.suppress(LampError):
+                if device.status().get("streaming"):
+                    return True
+        return False
+
+    def _curtain(self) -> None:
+        """Рамку попросили о другом: танец окончен, и лицо возвращается сразу."""
+        with self._lock:
+            show, self._show = self._show, None
+        if show and show.poll() is None:
+            show.terminate()
 
     def _hung(self, painting: Painting, ours) -> str:
         with self._lock:
