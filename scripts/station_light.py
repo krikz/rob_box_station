@@ -328,14 +328,27 @@ class Light:
         self._visitor(what, wake, self._stage, MOMENT_S)
 
     def glimpse(self, show: str, wake: bool) -> None:
-        """К игре (:mod:`station_games`): кубик, монетка, отгадка или салют победителю — на несколько секунд."""
+        """К игре (:mod:`station_games`): кубик, монетка, отгадка или салют победителю — на несколько секунд; флаг и
+        буква ждут, пока думает человек."""
         answer = lux.figure_called(self._figures, show.removeprefix("figure ")) if show.startswith("figure ") else None
+        flag = [flag for flag in flags.flags(self._flags) if f"flag {flag.code}" == show] if (
+            show.startswith("flag ")) else []
         sheet = {"name": lux.titled(answer.names[0]), "who": answer.names[0], "does": "jump"} if answer else {
             "name": "Победа", "show": "fireworks"}
         picture = {"name": "Игра", "line": "На лампе — игра.",
-                   "source": station_dice.picture(show) or scene.compose(sheet, self._figures)}
-        stays = GLIMPSE_S * (4 if show.startswith("letter") else 1)  # буква ждёт, пока вспоминают город
+                   "source": flags.show(flag) if flag else station_dice.picture(show) or scene.compose(
+                       sheet, self._figures)}
+        stays = GLIMPSE_S * (4 if show.startswith(("letter", "flag")) else 1)
         self._visitor(show, wake, lambda job: not self._put_up(job, picture), stays)
+
+    def near(self) -> bool:
+        """Можно ли показать что-нибудь прямо сейчас: лампа отвечает и не занята. Искать её по сети некогда."""
+        if not self.known() or self._painting or self._on_loan() or self._book.get("dawned"):
+            return False
+        try:
+            return is_lamp(Lamp(self._book["url"], self._transport, KNOWN_S).status())
+        except LampError:
+            return False
 
     def guest(self, sheet: dict, wake: bool, stays: Callable[[], bool]) -> None:
         """Тот, кому позвонили (:mod:`station_guest`): стоит на лампе, пока у трубки, — ``stays``."""
@@ -1216,7 +1229,8 @@ def tool_row(light: Light) -> tuple:
         "лампой», «напиши на ней, как меня зовут»), and say nothing yourself: the speaker does it and answers. It acts "
         "at once; the only timer it has is `sleep`, to go out later. `draw` shows a ready picture by its name ("
         + ", ".join(light.names()) + ") and draws anything else anew: any creature, person, thing, scene or "
-        "pattern; «Песочные часы» shows how much is left of the timer set with `alarm`. "
+        "pattern; the real flag of any country is ready, too («флаг Японии», «флаги России и Китая» — one on each "
+        "side); «Песочные часы» shows how much is left of the timer set with `alarm`. "
         "`next` — the next ready picture, `cycle` — all of them in turn, `exhibit` — in turn those that "
         "people of this home drew by hand on the lamp's own page («покажи, что дети нарисовали»), `studio` — tell how "
         "to draw by hand there («хочу порисовать»), `address` — its address in the home network, to open its page "
