@@ -5,15 +5,13 @@
 народных (``assets/jokes.txt``), каждый — один раз, пока не кончатся. О чём в книжке нет — как прежде, модель."""
 from __future__ import annotations
 
-import hashlib
-import json
-import random
 import re
 import time
 from pathlib import Path
-from typing import Callable, NamedTuple, Optional
+from typing import Callable
 
-from station_words import same, words_of
+from station_book import Book
+from station_words import words_of
 
 #: Столько после анекдота «ещё один» — о нём.
 NEAR_S = 600.0
@@ -33,38 +31,11 @@ _MORE = re.compile(r"(?:(?:а|и|ну|ка|да|давай|теперь|не с�
 _ANOTHER = {"еще", "другой", "другую", "следующий"}
 
 
-class Joke(NamedTuple):
-    text: str
-    about: tuple  # темы и слова из него самого
-    key: str
-
-
-def load(path: Path) -> list:
-    """Книжка: анекдоты через пустую строку, первая строка каждого — «@ темы»."""
-    jokes = []
-    for block in path.read_text(encoding="utf-8").split("\n\n"):
-        about, _, text = block.strip().partition("\n")
-        if about.startswith("@") and text:
-            words = dict.fromkeys(words_of(f"{about} {text}"))
-            jokes.append(Joke(text, tuple(words), hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]))
-    return jokes
-
-
 class Jokes:
-    """Книжка и память о рассказанном: ``jokes.json`` рядом с настройками."""
+    """Что просят рассказать и о чём был прошлый."""
 
     def __init__(self, base: Path, log: Callable[[str], None], clock: Callable[[], float] = time.monotonic) -> None:
-        self._log, self._clock, self._path = log, clock, base / "jokes.json"
-        try:
-            self.jokes = load(base / "assets" / "jokes.txt")
-        except OSError as exc:  # выпуск постарше: шутит модель
-            log(f"😄 книжки анекдотов нет: {exc}")
-            self.jokes = []
-        try:
-            told = json.loads(self._path.read_text(encoding="utf-8"))
-            self._told = [str(key) for key in told] if isinstance(told, list) else []
-        except (OSError, ValueError):
-            self._told = []
+        self._clock, self.book = clock, Book(base, "jokes", log)
         self._near, self._topic = float("-inf"), ""
 
     def asked(self, text: str) -> str:
@@ -77,27 +48,8 @@ class Jokes:
         topic = (match.groupdict().get("about") or "") if match else ""
         if near and not topic and (not match or _ANOTHER & set(said.split())):
             topic = self._topic  # «ещё один» — о том же, «расскажи анекдот» — о чём угодно
-        joke = self._pick(topic)
+        joke = self.book.pick(topic)
         if joke is None:
             return ""
         self._near, self._topic = self._clock(), topic
-        self._remember(joke)
         return joke.text
-
-    def _pick(self, topic: str) -> Optional[Joke]:
-        """Любой на эту тему, который ещё не рассказывали; рассказали все — самый давний."""
-        words = words_of(topic)
-        fits = [joke for joke in self.jokes if all(any(same(word, one) for one in joke.about) for word in words)]
-        fresh = [joke for joke in fits if joke.key not in self._told]
-        if fresh or not fits:
-            return random.choice(fresh) if fresh else None
-        return min(fits, key=lambda joke: self._told.index(joke.key))
-
-    def _remember(self, joke: Joke) -> None:
-        self._told = [key for key in self._told if key != joke.key] + [joke.key]
-        spare = self._path.with_suffix(".tmp")
-        try:
-            spare.write_text(json.dumps(self._told[-len(self.jokes):]), encoding="utf-8")
-            spare.replace(self._path)
-        except OSError as exc:  # не записалось — повторится после перезапуска
-            self._log(f"😄 jokes.json не записан: {exc}")

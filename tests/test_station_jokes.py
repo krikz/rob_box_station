@@ -10,10 +10,12 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+import station_book  # noqa: E402
 import station_host as sh  # noqa: E402
 import station_jokes as sj  # noqa: E402
+from station_words import same  # noqa: E402
 
-BOOK = sj.load(ROOT / "assets" / "jokes.txt")
+BOOK = station_book.load(ROOT / "assets" / "jokes.txt")
 
 
 @pytest.fixture
@@ -82,7 +84,7 @@ def test_joke_about(jokes, about, word):
     told = jokes.asked(f"расскажи анекдот про {about}")
     assert told
     joke = next(joke for joke in BOOK if joke.text == told)
-    assert any(sj.same(word, one) for one in joke.about)
+    assert any(same(word, one) for one in joke.about)
 
 
 # ------------------------------------------------------------------ не по второму разу
@@ -121,7 +123,7 @@ def test_one_more_on_the_same_subject(jokes, text):
     first = jokes.asked("анекдот про Вовочку")
     more = jokes.asked(text)
     assert more and more != first and jokes.asked(text) not in ("", first, more)
-    assert any(sj.same("вовочка", word) for word in sj.words_of(next(
+    assert any(same("вовочка", word) for word in sj.words_of(next(
         " ".join(joke.about) for joke in BOOK if joke.text == more)))
 
 
