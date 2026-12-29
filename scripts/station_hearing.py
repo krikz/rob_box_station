@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import threading
 import time
@@ -20,6 +21,9 @@ from station_words import words_of
 HEARING, ECHO = "assets/hearing/hearing", "assets/echo/echo"
 #: Заводские слова, которые колонке нужны, пока она звучит. Модель знает и другие: «дальше», «включи свет», «лайк».
 ENOUGH, LOUDER, QUIETER = ("стоп", "хватит", "пауза"), "громче", "тише"
+#: Числа, которые вслух начинаются со «сто»: 28.12 колонка услышала «стоп» (0,84) в своём «сто девяносто два, сто
+#: шестьдесят восемь…» и осеклась на адресе лампы.
+_HUNDRED = re.compile(r"(?<!\d)\d*1\d\d(?:\d{3})*(?!\d)")
 #: Слушатель слов упал — поднять снова не раньше, чем через столько секунд.
 REVIVE_S = 30.0
 
@@ -75,8 +79,9 @@ def channel(block: bytes, number: int, channels: int) -> bytes:
 
 
 def names_a_word(line: str) -> bool:
-    """Есть ли среди слов колонки такое, на которое она сама и откликнется."""
-    return not {*ENOUGH, LOUDER, QUIETER}.isdisjoint(words_of(line))
+    """Есть ли среди слов колонки такое, на которое она сама и откликнется. «Сто» её ухо принимает за «стоп», а в строке
+    оно часто стоит числом."""
+    return not {*ENOUGH, LOUDER, QUIETER, "сто"}.isdisjoint(words_of(line)) or bool(_HUNDRED.search(line))
 
 
 class Words:
