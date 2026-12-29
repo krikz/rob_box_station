@@ -1958,3 +1958,21 @@ def test_flag_nobody_knows_is_drawn_by_the_model(home):
     home.answers = ['{"name": "Флаг Хогвартса", "show": "stripes", "paints": ["red", "gold"]}']
     home.say("нарисуй на лампе флаг Хогвартса")
     assert len(home.questions) == 1 and "cloth0_0" not in home.lamp.source
+
+
+def test_flag_to_guess_does_not_tell_its_name(home):
+    """«Угадай флаг»: на лампе флаг, а «что на лампе?» ответа не выдаёт. Потом возвращается прежняя картинка."""
+    home.say("включи на лампе ёлочку")
+    seen = []
+    home.light._pause = lambda seconds: seen.append((home.lamp.source, home.light.do(station_light.Order("now"))))
+    home.light.glimpse("flag jp", wake=False)
+    source, told = next((source, told) for source, told in seen if "cloth0_0" in (source or ""))
+    assert "Япон" not in told and "cloth0_0" not in home.lamp.source
+
+
+def test_lamp_is_near_when_it_answers_and_is_free(home):
+    assert not home.light.near()  # ни разу не отзывалась
+    home.say("включи на лампе ёлочку")
+    assert home.light.near()
+    home.lamp.there = False
+    assert not home.light.near()

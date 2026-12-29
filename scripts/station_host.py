@@ -1778,7 +1778,9 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
             singer.plays = True
     stand.rbx_jokes = station_jokes.Jokes(BASE, log)
     stand.rbx_games = station_games.Games(log, riddles=station_book.Book(BASE, "riddles", log),
-                                          cities=BASE / "assets" / "cities.txt")
+                                          cities=BASE / "assets" / "cities.txt",
+                                          flags=BASE / "assets" / "lamp" / "flags.txt",
+                                          lamp=lambda: bool(light and light.known()))
     stand.rbx_lists = station_list.Lists(BASE, log)
     station_list.install_tool(stand, stand.rbx_lists)
     stand.rbx_routines = station_routine.Routines(BASE, log)
@@ -1892,13 +1894,23 @@ async def sing_now(live: "LiveOut", order: tuple, asked: str) -> None:
     await live.drain()
 
 
+#: Флаг показать не на чем.
+NO_FLAGS = ("Флаги я показываю на лампе, а она сейчас не отвечает.", "Во флаги играем с лампой, а её в сети не видно.")
+
+
 async def play_move(live: "LiveOut", asked: str, move: "station_games.Reply") -> bool:
-    """Ход игры: слова — сразу, а кубик, монетка или салют — на лампу, если она есть."""
+    """Ход игры: слова — сразу, а кубик, монетка или салют — на лампу, если она есть. Флаг — только на ней: не
+    отвечает лампа — нет и игры."""
     live.earcon()
+    light, flag = getattr(live, "light", None), move.show.startswith("flag ")
+    if flag and not (light and await asyncio.to_thread(light.near)):
+        live.games.drop()
+        live.answer(asked, random.choice(NO_FLAGS))
+        await live.drain()
+        return True
     live.answer(asked, move.say)
-    light = getattr(live, "light", None)
     if move.show and light and light.known():
-        threading.Thread(target=light.glimpse, args=(move.show, station_mood.awake()), daemon=True).start()
+        threading.Thread(target=light.glimpse, args=(move.show, flag or station_mood.awake()), daemon=True).start()
     await live.drain()
     return True
 

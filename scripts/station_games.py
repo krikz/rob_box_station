@@ -1,5 +1,5 @@
-"""Игры голосом: загадки (``station_riddles``), города (``station_cities``), угадай число (и наоборот),
-камень-ножницы-бумага, кубик и монетка.
+"""Игры голосом: загадки (``station_riddles``), города (``station_cities``), угадай флаг (``station_flag_game``), угадай
+число (и наоборот), камень-ножницы-бумага, кубик и монетка.
 
 Правила держит код (ADR-0148): модель, загадав число, тут же называла его вслух («Пусть будет сорок семь. Загадал!»,
 29.12), а «случайное» у неё всякий раз одно и то же. Ответа колонка ждёт без имени, а к броску и к победе на лампе —
@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
 import station_cities
+import station_flag_game
 import station_riddles
 from station_when import Phrase
 from station_words import numeral, words_of
@@ -62,14 +63,14 @@ _ENDS = {0: "нуля", 1: "одного", 5: "пяти", 9: "девяти", 10:
 GAME_FACTS = (
     "- GAMES: words, quizzes and riddles the person sets you play yourself, gladly and by the rules. Those with a "
     "secret, a chance or a judge in them are your code's: «давай играть в города», «загадай загадку», «загадай число» "
-    "(they guess), «угадай моё число» (you guess), «камень, ножницы, бумага», «брось кубик», «подбрось монетку». Asked "
-    "for one of these seven in other words, tell the person these exact words, and never make up a riddle, think of a "
-    "number or throw a die yourself: all you say is heard.\n")
+    "(they guess), «угадай моё число» (you guess), «камень, ножницы, бумага», «брось кубик», «подбрось монетку», and, "
+    "with a lamp at home, «угадай флаг». Asked for one of these in other words, tell the person these exact words, "
+    "and never make up a riddle, think of a number or throw a die yourself: all you say is heard.\n")
 
 
 class Reply(NamedTuple):
-    """Что сказать, что показать на лампе (``dice 3 5``, ``coin 1``, ``won``, ``figure заяц``, ``letter А``) и ждать ли
-    ответа без имени."""
+    """Что сказать, что показать на лампе (``dice 3 5``, ``coin 1``, ``won``, ``figure заяц``, ``letter А``,
+    ``flag jp``) и ждать ли ответа без имени."""
 
     say: str
     show: str = ""
@@ -203,9 +204,13 @@ class Menu:
 
     over = False
 
+    def __init__(self, lamp: bool = False) -> None:
+        self._lamp = lamp
+
     def begin(self) -> Reply:
-        return Reply("Давай! Могу загадать число или загадку, сыграть в города или в камень-ножницы-бумагу, бросить "
-                     "кубик или монетку. Во что?", asks=True)
+        shown = ", показать флаг на лампе" * self._lamp
+        return Reply(f"Давай! Могу загадать число или загадку{shown}, сыграть в города или в камень-ножницы-бумагу, "
+                     "бросить кубик или монетку. Во что?", asks=True)
 
     def take(self, said: Said) -> Optional[Reply]:
         return None
@@ -215,6 +220,9 @@ class Menu:
 _CHOSEN = (("мое", "я загадал число"), ("твое", "загадай число"), ("числ", "загадай число"), ("угад", "загадай число"),
            ("камен", "камень ножницы бумага"), ("ножниц", "камень ножницы бумага"), ("кубик", "брось кубик"),
            ("монет", "брось монетку"), ("загадк", "загадай загадку"), ("город", "играем в города"))
+#: А «флаг Бразилии» после «во что?» — не игра, а просьба к лампе.
+_FLAG_CHOSEN = re.compile(rf"{_FILL}(?:(?:во?|про|на) )?(?:(?:показать|покажи|угадай|угадывать|угадаем) )?флаг[иа]?"
+                          r"(?: на лампе)?")
 
 
 class Games:
@@ -222,10 +230,13 @@ class Games:
     новая игра или бросок."""
 
     def __init__(self, log: Callable[[str], None], clock: Callable[[], float] = time.monotonic,
-                 luck: Optional[random.Random] = None, riddles=None, cities: Optional[Path] = None) -> None:
-        """``riddles`` — книжка загадок (``station_book.Book``), ``cities`` — список городов; нет их — играет модель."""
+                 luck: Optional[random.Random] = None, riddles=None, cities: Optional[Path] = None,
+                 flags: Optional[Path] = None, lamp: Callable[[], bool] = lambda: False) -> None:
+        """``riddles`` — книжка загадок (``station_book.Book``), ``cities`` — список городов; нет их — играет модель.
+        ``flags`` — флаги лампы, ``lamp`` — есть ли она дома."""
         self._log, self._clock, self._luck, self._riddles = log, clock, luck or random.SystemRandom(), riddles
         self._cities = cities if cities and cities.exists() else None
+        self._flags, self._lamp = flags if flags and flags.exists() else None, lamp
         #: Идёт ли игра и как начать такую же — «ещё раз»: после партии или броска.
         self._game, self._again, self._at = None, None, float("-inf")
         self._asks = self._aside = False
@@ -254,7 +265,8 @@ class Games:
         if near and again and self._game is None and _AGAIN.fullmatch(said):
             return self._start(again)
         if near and isinstance(self._game, Menu) and len(said.split()) < 5:
-            said = next((order for word, order in _CHOSEN if word in said), said)
+            flag = "угадай флаг" if _FLAG_CHOSEN.fullmatch(said) else ""
+            said = flag or next((order for word, order in _CHOSEN if word in said), said)
         dice = _DICE.fullmatch(Phrase(said).line)
         if dice and (dice["throw"] or dice["what"].startswith("кубик")):
             sides = _SIDES.get(dice["sides"] or "шести", 6)
@@ -275,11 +287,19 @@ class Games:
             return self._start(lambda: self._deal(Hands(self._luck.choice)))
         if self._cities and station_cities.asked(said):
             return self._start(lambda: self._deal(station_cities.Cities(self._cities, Reply, self._luck.choice)))
+        if self._flags and station_flag_game.asked(said):
+            return self._start(lambda: self._deal(station_flag_game.Flags(self._flags, Reply, self._luck.choice)))
         topic = station_riddles.topic_of(said) if self._riddles and self._riddles.entries else None
         if topic is not None:
             self._again, self._game = None, station_riddles.Riddles(self._riddles, topic, Reply)
             return self._told(self._game.begin())
-        return self._start(lambda: self._deal(Menu())) if _MENU.fullmatch(said) else None
+        flags = bool(self._flags and self._lamp())
+        return self._start(lambda: self._deal(Menu(flags))) if _MENU.fullmatch(said) else None
+
+    def drop(self) -> None:
+        """Играть дальше нечем: лампа, на которой флаги, не отвечает."""
+        self._game = self._again = None
+        self._asks = False
 
     def _near(self) -> bool:
         return self._clock() - self._at < FRESH_S
