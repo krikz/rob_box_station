@@ -12,8 +12,8 @@ from pathlib import Path
 from typing import Iterable, Optional, Union
 
 import station_lux as lux
-from station_stage import (AIRY, AROUND, CALLED, LAYERS, LIGHTS, PACE, PLACES, ROUND, SENSORS, SHOWS, SKY, TALL,
-                           WEATHER, WIDE, Actor, Stage, big_sun, heaven, sky)
+from station_stage import (AIRY, AROUND, CALLED, FOR_A_HERO, LAYERS, LIGHTS, PACE, PLACES, ROUND, SENSORS, SHOWS, SKY,
+                           SOLID, TALL, WEATHER, WIDE, Actor, Stage, behind, big_sun, heaven, sky)
 from station_wear import HATS, worn
 from station_words import alike, words_of
 
@@ -212,14 +212,18 @@ def compose(sheet: dict, book: Path, drawn: Optional[dict] = None) -> str:
     stage = Stage(book, SPEEDS.get(_word(sheet, "speed", SPEEDS), 1))
     name = lux.titled(str(sheet.get("name") or ""))
     who, second, words = (str(sheet.get(key) or "").strip() for key in ("who", "second", "text"))
+    does, place, weather, light, above = (_word(sheet, key, known) for key, known in (
+        ("does", DOES), ("place", PLACES), ("weather", WEATHER), ("light", LIGHTS), ("sky", SKY)))
     show = _word(sheet, "show", SHOWS)
-    if show and not who:
+    if show and not (who or place or weather or above):
         SHOWS[show](stage, _paints(sheet.get("paints")))
         _write(stage, words)
         return stage.program(name)
-    does, place, weather, light = (_word(sheet, key, known) for key, known in (
-        ("does", DOES), ("place", PLACES), ("weather", WEATHER), ("light", LIGHTS)))
-    if not (who or place or weather or words):
+    if FOR_A_HERO.get(show) == "weather" and not weather:
+        weather, show = show, ""
+    elif FOR_A_HERO.get(show) == "place" and not place:
+        place, show = show, ""
+    if not (who or place or weather or words or show):
         raise SheetError("Лист пустой: нет ни героя, ни места, ни show.")
     art = sheet.get("art")
     hero = _drawn(art) if _by_letters(sheet) else _cast(
@@ -240,13 +244,16 @@ def compose(sheet: dict, book: Path, drawn: Optional[dict] = None) -> str:
         place = "floor"
     if place == "city" and seen[0] == _TOWER:  # среди чужих окон башни не видно
         place = ""
-    if place != "clouds" or light:
+    if show and place in SOLID:
+        raise SheetError(f"За place {place} фона show не видно: она во весь экран. Оставь что-то одно.")
+    ground = behind(stage, show, _paints(sheet.get("paints")), bool(hero)) if show else TALL
+    if not show and (place != "clouds" or light):
         sky(stage, light)
-    ground = PLACES[place](stage, PACE.get(does, 0) if hero else 0, right, light) if place else TALL
+    if place:
+        ground = PLACES[place](stage, PACE.get(does, 0) if hero else 0, right, light)
     if does == "flip":
         _ramps(stage, right)
-    view = not hero and (light == "sunset" or place == "sea" and light)
-    above = _word(sheet, "sky", SKY)
+    view = not (hero or show) and (light == "sunset" or place == "sea" and light)
     if other and above and other.slug == SKY[above]:  # единорог уже едет по радуге — второй в небе не нужно
         above = ""
     heaven(stage, "" if view and above == "sun" else above, right)
@@ -259,9 +266,12 @@ def compose(sheet: dict, book: Path, drawn: Optional[dict] = None) -> str:
         _circle(stage, hero, other or lux.figure_by_slug(book, _TREE), (right, min(ground, 15), sheet))
     elif turns or does == "grow":
         floor = min(ground, _WORDS_TOP - 1) if words else ground
-        _turns(stage, [hero, *turns], (does, right, floor, place in AIRY, _word(sheet, "paint", lux.PAINTS)))
+        _turns(stage, [hero, *turns], (does, right, floor, (place or show) in AIRY, _word(sheet, "paint", lux.PAINTS)))
     elif hero:  # последним: искрам и дыму достаются слои, которые остались
-        _heroes(stage, sheet, hero, other, (does or "stand", right, ground, place, bool(words), 4 * bool(above)))
+        scenery = place or show
+        _heroes(stage, sheet, hero, other, (does or "stand", right, ground, scenery, bool(words), 4 * bool(above)))
+    if stage.count > LAYERS:
+        raise SheetError("Столько сразу на лампе не поместится. Убери weather, sky или second.")
     return stage.program(name)
 
 

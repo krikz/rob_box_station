@@ -65,9 +65,15 @@ class Stage:
         self.count = 0
         #: Куда едет то, что рисуется с двух сторон: добавка к столбцу. Декорации ставят раньше, они на месте.
         self.going = ""
+        #: На сколько глубже обычного ложатся слои и на сколько точек в сторону от героя отходит середина света: так
+        #: свет без героя становится фоном за ним (:func:`behind`).
+        self.depth = self.aside = 0
 
     def layer(self, use: str, *lines: str, times: int = 1, step: int = 1) -> None:
         """Слой; ``times`` — столько раз, с ``k`` от нуля через ``step``."""
+        if self.depth:
+            own = next((float(line[4:]) for line in lines if line.startswith("z = ")), 0)
+            lines = (*(line for line in lines if not line.startswith("z = ")), f"z = {own - self.depth:g}")
         body = lux.layer(f"part{len(self.parts)}", use, *lines)
         if self.tempo != 1 and use != "words":
             body = re.sub(r"\bt\b", f"(t * {self.tempo:g})", body)
@@ -557,7 +563,8 @@ def _show_explosion(stage: Stage, paints: list) -> None:
 
     То, что зависит только от столбца или только от строки, сложено отдельно: это движок считает раз на столбец или
     строку, и лампа успевает рисовать двадцать пять кадров в секунду, а не десять."""
-    age, aside, swirl = "fmod(t, 9)", "abs(x % 16 - 7.5)", "noise(x * 0.62, y * 0.62 + t * 1.1, t * 0.5)"
+    column = f"(x + {WIDE - stage.aside:g})" if stage.aside else "x"
+    age, aside, swirl = "fmod(t, 9)", f"abs({column} % 16 - 7.5)", "noise(x * 0.62, y * 0.62 + t * 1.1, t * 0.5)"
     top, grown = f"(13.5 - 9 * smoothstep(0.2, 3.6, {age}))", f"sqrt(clamp({age} / 4.2, 0, 1))"
     ball = f"0.6 + 1.9 * smoothstep(0, 0.35, {age})"
     across, up = f"({aside} / ({ball} + 4.4 * {grown}))", f"((y - {top}) / ({ball} + 1.5 * {grown}))"
@@ -576,10 +583,11 @@ def _show_explosion(stage: Stage, paints: list) -> None:
     stage.field(fire, f"clamp(max({cap}, {stem}) + 1.98 * {swirl}, 0, 1)"
                       f" * ((1 - smoothstep(7.2, 8.8, {age})) * step(y, 14.5))", z=1)
     for far, bright in ((9, 1), (7.5, 0.55)):
-        stage.layer("dot", "scale = 2", f"x = floor(k / 2) * 16 + 7 + (k % 2 * 2 - 1) * {far:g} * "
+        stage.layer("dot", "scale = 2", f"x = floor(k / 2) * 16 + {7 + stage.aside:g} + (k % 2 * 2 - 1) * {far:g} * "
                     f"sqrt(clamp({age} / 1.5, 0, 1))", "y = 13", "color rgb(255, 150, 50)",
                     f"alpha = {bright:g} * (1 - smoothstep(0.7, 1.6, {age}))", "smooth = 1", "z = 2", times=4)
-    stage.motes(5, "7.5 + 8.5 * sin({n} * 2.4) * (0.5 + 0.5 * {p})", "3 + 12 * {p}", "color rgb(255, 110, 20)",
+    stage.motes(5, f"{7.5 + stage.aside:g}" + " + 8.5 * sin({n} * 2.4) * (0.5 + 0.5 * {p})", "3 + 12 * {p}",
+                "color rgb(255, 110, 20)",
                 f"alpha = (1 - {{p}}) * smoothstep(1.2, 2.4, {age}) * (1 - smoothstep(5.5, 7.5, {age}))", "smooth = 1",
                 "z = 4", speed=0.45)
 
@@ -598,6 +606,24 @@ SHOWS: dict[str, Callable] = {
         "rgb(80, 95, 125)", "step(14 + sin(nx * 2 * pi * 2), y)")),
     "confetti": lambda stage, _paints: (_confetti(stage), _confetti(stage)),
 }
+
+#: Свет, который рядом с героем — погода или место: в каком поле листа для него есть то же слово.
+FOR_A_HERO = {**dict.fromkeys((show for show in SHOWS if show in WEATHER), "weather"), "disco": "place"}
+#: Места во весь экран: за ними не видно никакого фона.
+SOLID = ("clouds", "underwater")
+
+
+def behind(stage: Stage, show: str, paints: list, hero: bool) -> int:
+    """Свет — позади всего и темнее, чтобы видно было того, кто перед ним, а его середина — у героя за плечом. Отдаёт
+    ряд, где у этого света земля.
+
+    29.12 человек трижды просил Майкла Джексона на фоне ядерного взрыва, и трижды взрыва не было."""
+    stage.depth, stage.aside = 40, 6.5 * hero
+    SHOWS[show](stage, paints)
+    stage.field("rgb(0, 0, 0)", "0.3", z=9)
+    stage.depth = stage.aside = 0
+    return TALL - (show == "explosion")
+
 
 #: Те из них, что можно просто включить: как их зовут. Остальные есть среди готовых картинок.
 CALLED = {
