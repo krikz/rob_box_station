@@ -25,6 +25,15 @@ def quoted(said: str) -> str:
     return "«" + said.replace("«", "“").replace("»", "”") + "»"
 
 
+#: «[ответ действием: …]» — метка, которой ядро пишет дела прошлых ходов в разговор модели.
+_LABEL = re.compile(r"\s*\[[^\[\]]*\]")
+
+
+def without_labels(text: str) -> str:
+    """Реплика без меток в квадратных скобках: модель, случается, отвечает такой же, как видела (29.12, «а осла?»)."""
+    return _LABEL.sub("", text).strip()
+
+
 def plural(number: int, one: str, few: str, many: str) -> str:
     """Слово при числе: «21 градус», «22 градуса», «25 градусов»."""
     last, tens = abs(number) % 10, abs(number) % 100

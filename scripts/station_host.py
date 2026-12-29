@@ -117,7 +117,7 @@ import station_tv_page  # noqa: E402  (страница, на которой е�
 import station_vacuum  # noqa: E402  (робот-пылесос в домашней сети)
 import station_vacuum_page  # noqa: E402  (страница, на которой его подключают)
 import station_whisper  # noqa: E402  (шёпот)
-from station_words import quoted  # noqa: E402
+from station_words import quoted, without_labels  # noqa: E402
 
 RATE = 16000
 FRAME_S = 0.03
@@ -1763,7 +1763,9 @@ async def take_turn(stand, text: str, ended: float = 0.0, seconds: float = 0.0, 
     """Ход ядра над фразой, которая кончилась в ``ended`` и звучала ``seconds``; без них — только что пришла текстом.
     ``writer`` — кто написал её в чат (``who``) и ответить ли ему вслух (``aloud``)."""
     ended = ended or time.time()
-    return await stand.hear(station_routine.bare(text), ended - seconds, ended, **writer)
+    calls = getattr(getattr(stand, "tools", None), "calls", ())
+    text = station_chimera.another(station_routine.bare(text), calls)
+    return await stand.hear(text, ended - seconds, ended, **writer)
 
 
 async def say_again(stand, voice: Voice, before: list) -> None:
@@ -2051,8 +2053,9 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         said = await reply_of(live, light.do, wish)
         live.did(rest, station_light.LAMP_TOOL, {"do": wish.do, "what": wish.what}, said)
         return True
-    countdown = getattr(live, "countdown", None)
+    countdown, speaker = getattr(live, "countdown", None), getattr(live, "speaker", None)
     known = countdown.asked(rest) if countdown else ""
+    known = known or (speaker.asked(rest) if speaker and not writer else "")  # «меня зовут Маша» — «как меня зовут?»
     known = known or (f"Громкость {volume_percent(STATION_STATE['volume'])} из ста." if volume_question(rest) else (
         live.spent.told() if getattr(live, "spent", None) and station_spent.asked(rest) else ""))
     if known:  # «сколько до Нового года», «какая у тебя громкость»: числа знает код, модель их выдумала бы
@@ -2127,6 +2130,11 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         live.earcon()
         live.speak(reply)
         await live.drain()
+        return True
+    if station_over.told_to_restart(rest):
+        live.earcon()
+        await live.drain()
+        restart_self(mic, "просили перезапуститься")
         return True
     off = station_over.told_to_turn_off(rest)
     if off or station_over.told_to_hush(rest):
@@ -2836,6 +2844,7 @@ class LiveOut:
         self.player, self.offer = getattr(stand, "rbx_player", None), station_offer.Offer()
         self.countdown, self.jokes = station_midnight.Countdown(), getattr(stand, "rbx_jokes", None)
         self.games, self.lists = getattr(stand, "rbx_games", None), getattr(stand, "rbx_lists", None)
+        self.speaker = station_memory.Speaker()
         if self.player:
             self.player.offer = self.offer.make
         loop = asyncio.get_running_loop()
@@ -2863,8 +2872,12 @@ class LiveOut:
         @functools.wraps(say)
         def live_say(turn_id, epoch, text, voice_id):
             ref = say(turn_id, epoch, text, voice_id)
-            if text and text.strip():
-                self._put(text, voice_id or self.voice(), "")  # у героя сказки голос свой
+            words = without_labels(text or "")
+            if words:
+                self._put(words, voice_id or self.voice(), "")  # у героя сказки голос свой
+            elif text and text.strip():
+                log(f"модель ответила меткой, а не словами: {quoted(text)}")
+                self.say_offline("not_heard")
             return ref
 
         stand.ports.stage, stand.speech.say = live_stage, live_say
