@@ -283,6 +283,10 @@ class Library:
     _HALF, _MOST = 0.4, 0.7
     #: Сколько похожих имён смотрим, когда автор не помог.
     _CLOSE = 20
+    #: Имени короче описка не прощается: «Give Light» — не «Gimme Light».
+    _LONG = 11
+    #: Народ — не автор: у библиотеки песню записал кто угодно.
+    _FOLK = re.compile("tradition|folk|народн", re.I)
     #: Из скольких самых известных выбираем, когда просят «что-нибудь».
     _CHOICE = 40
 
@@ -318,8 +322,10 @@ class Library:
 
     def find(self, names, by: str = "") -> int:
         """Номер пьесы, которую назвали. Одно имя у нескольких — та, чей автор назван, а без него самая известная.
-        Имя, известное не целиком, годится, если совпала большая его часть. Сомневаемся — 0."""
+        Имя, известное не целиком, годится, если совпала большая его часть; с опиской — если совпали все слова.
+        Сомневаемся — 0."""
         keys = list(dict.fromkeys(filter(None, map(name_key, names))))
+        by = "" if self._FOLK.search(by) else by
         if not by and self._genres.intersection(keys):
             return 0  # «спой вальс» — не название, а какой угодно вальс
         with self._open() as db:
@@ -337,7 +343,20 @@ class Library:
                     not by or len(numbers) < self._MANY and (share == 1 and len(name) > self._SHORT
                                                              or not self._author(db, numbers[0])))), 0)
 
-            return theirs(self._MOST) or anyones(1) or theirs(self._HALF) or anyones(self._MOST)
+            known = theirs(self._MOST) or anyones(1) or theirs(self._HALF) or anyones(self._MOST)
+            return known or next((number for key in keys for number in self._slipped(db, key)
+                                  if not by or number in works or not self._author(db, number)), 0)
+
+    def _slipped(self, db, key: str) -> list:
+        """Пьесы, в чьих именах описка: «Hava Nagila» записана как «Havah Nagilah». Слов столько же, и каждое — почти то
+        же самое, а число — в точности: «Соната 14» — не «Соната 15»."""
+        words = key.split()
+        if len(words) < 2 or len(key) < self._LONG:
+            return []
+        rows = db.execute("SELECT name, songs FROM names WHERE name >= ? AND name < ?", (key[0], chr(ord(key[0]) + 1)))
+        near = [songs for name, songs in rows if len(other := name.split()) == len(words) and all(
+            one == two or not (one + two).isdigit() and _alike(one, two) for one, two in zip(words, other))]
+        return sorted(int(number) for songs in near for number in songs.split())
 
     def _named(self, db, keys: list) -> list:
         """Имена, похожие на названные: ``(какая часть совпала, имя, номера пьес)``. Точные — первыми."""

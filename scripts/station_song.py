@@ -406,7 +406,9 @@ def tool_table(songs: dict, library: "Library | None" = None) -> list:
             "piece": {**text, "description": "Real title of the song the person named, slips of speech recognition put "
                       "right («джингл бэлс» — Jingle Bells, «братья марио» — Super Mario Bros). Omit when they named "
                       "none («спой что-нибудь», «новогоднюю», «про кота»)."},
-            "original": {**text, "description": "The same title in its original language, if it is another one."},
+            "original": {**text, "description": "Its other name, when the tune has one: the title in its original "
+                         "language, or the real title behind a nickname, a meme, a film or a game («Coffin Dance» — "
+                         "Astronomia, «мелодия Нокии» — Gran Vals, «из Титаника» — My Heart Will Go On)."},
             "by": {**text, "description": "Composer or performer of the named song, if you know, spelled in Latin "
                    "letters (Tchaikovsky, Nirvana). Alone, without `piece`, — any song of theirs."},
             "mood": {**text, "enum": moods, "description": "What kind of song, when none is named."},
