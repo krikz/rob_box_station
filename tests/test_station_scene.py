@@ -118,6 +118,46 @@ def test_explosion_is_not_a_firework_and_is_not_too_much_for_the_lamp():
     assert blue != program and "hsv" not in blue
 
 
+@pytest.mark.parametrize("show", stage.SHOWS)
+def test_light_is_the_background_of_a_hero(show):
+    """29.12: «Майкл Джексон на фоне ядерного взрыва» — трижды вышел один Джексон, а колонка говорила «и взрыв»."""
+    program = _played(who="кошка", does="dance", show=show)
+    if show in stage.FOR_A_HERO:  # погода и танцпол для героя уже есть
+        assert program == _played(who="кошка", does="dance", **{stage.FOR_A_HERO[show]: show})
+        return
+    depths = [float(depth) for depth in re.findall(r"^  z = (-?[\d.]+)$", program, re.M)]
+    light, hero = [depth for depth in depths if depth < -25], [depth for depth in depths if depth > -25]
+    assert len(light) >= 2 and hero == [4, 4], depths  # весь свет — позади неба, земли и героя, и сверху притушен
+    assert light[-1] == max(light) and "alpha = 0.3" in program
+
+
+def test_explosion_stands_behind_the_shoulder_of_a_hero_and_he_stands_on_its_ground():
+    alone, program = _played(show="explosion"), _played(who="танцор", does="stand", show="explosion")
+    assert "abs(x % 16 - 7.5)" in alone and "abs((x + 9.5) % 16 - 7.5)" in program  # гриб — в столбце 14, герой — в 7
+    hero, tall = _layers_of(program, "hero")[0], len(lux.fitting(lux.figure_called(BOOK, "танцор"), 16, 12).rows)
+    assert float(hero["y"].split()[0]) + tall + 1 == 15  # «+ 0.6 * sin…» — он покачивается
+    for scenery in ({"place": "city"}, {"sky": "moon"}, {"weather": "rain"}):  # заслонять некому — посередине
+        assert "abs(x % 16 - 7.5)" in _played(show="explosion", **scenery)
+
+
+def test_place_that_fills_the_screen_and_a_background_are_too_much():
+    for place in stage.SOLID:
+        with pytest.raises(scene.SheetError, match=place):
+            _played(who="рыба", place=place, show="explosion")
+    for place in set(stage.PLACES) - set(stage.SOLID):  # над любым другим местом фон виден
+        assert "abs(x % 16 - 7.5)" in _played(place=place, show="explosion", light="night")
+
+
+@pytest.mark.parametrize("show", stage.SHOWS)
+def test_the_richest_sheet_with_a_background_fits_the_lamp_or_the_model_is_told(show):
+    """Слоёв у лампы 64. Не влезло — модели сказано, что убрать, а не программа, от которой лампа откажется."""
+    rich = {"place": "city", "weather": "storm", "sky": "moon", "light": "night", "text": "ура"}
+    try:
+        _played(who="дракон", does="dance", gives="fire", second="замок", show=show, **rich)
+    except scene.SheetError as problem:
+        assert "не поместится" in str(problem) and show in ("stars", "fireworks", "confetti", "rain")
+
+
 def test_shows_can_be_turned_on_by_name():
     ready = scene.shows(BOOK)
     others = [lux.words_of(name) for picture in lux.load_pictures(KIT) for name in (picture.name, *picture.names)]
@@ -603,6 +643,17 @@ def test_film_stands_on_the_ground_and_over_the_words():
     assert scene.screen_of({**MURKA, "text": "ура", "place": "field"}, BOOK) == over_words
     assert scene.screen_of({**MURKA, "text": "♥"}, BOOK)["tall"] == 16, "надписи не выйдет"
     assert scene.screen_of({**MURKA, "weather": "stars"}, BOOK)["rim"]
+
+
+@pytest.mark.parametrize("show", stage.SHOWS)
+def test_light_is_the_background_of_a_film_too(show):
+    """«Майкл танцует на фоне взрыва»: танец ставит хореограф, а взрыв — у куклы за плечом."""
+    program, screen = _filmed(show=show), scene.screen_of({**MURKA, "show": show}, BOOK)
+    assert "sprite puppet " in program and screen["rim"] and program.count("layer ") > 1, "свет и кукла вместе"
+    if show == "explosion":
+        assert "abs((x + 9.5) % 16 - 7.5)" in program and screen["tall"] == 15
+        suit = {**STEPS, "look": {"top": "black", "pants": "black"}}
+        assert scene._BACKLIGHT not in _filmed(suit, show=show), "взрыв светит сам, а подсветка закрыла бы его"
 
 
 def test_black_suit_is_seen_against_the_light():
