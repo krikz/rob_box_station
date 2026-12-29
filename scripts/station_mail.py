@@ -26,7 +26,8 @@ from station_name import distance
 from station_words import quoted, words_of
 
 #: Кому пишут: имя без окончания → оно целиком и «кому».
-CREW = {"кульман": ("Кульман", "Кульману"), "гром": ("Гром", "Грому"), "лоцман": ("Лоцман", "Лоцману"),
+CREW = {"кульман": ("Кульман", "Кульману"), "гром": ("Гром", "Грому"), "гроб": ("Гром", "Грому"),
+        "лоцман": ("Лоцман", "Лоцману"),  # «спроси у гроба», — расслышало облако 29.12
         "камертон": ("Камертон", "Камертону"), "стапел": ("Стапель", "Стапелю"),
         "селезен": ("Селезень", "Селезню"), "селезн": ("Селезень", "Селезню"),
         "бригад": ("Бригада", "бригаде"), "клод": ("Бригада", "бригаде"), "вектор": ("Бригада", "бригаде"),
@@ -162,6 +163,8 @@ def asked(text: str, lately: str = "", family: Iterable[str] = ()) -> Optional[O
             line = line[more.end():]
         line = "" if _UNSAID.fullmatch(line) else line
         asks = send["verb"].lower().startswith(("спроси", "вопрос"))
+        if asks and line and re.search(r"\bчто $", text[:send.start("text")], re.I):  # «спроси, что ещё проверить»
+            line = f"что {line}"
         return Order("send", to, _ASKED + line if line and asks else line)
     if _plain(him) in _KIN_TO and send["text"] and not send["text"].lower().startswith("мороз") and (
             send["verb"].lower().startswith(("переда", "напиши", "отправь"))):  # «скажи маме…» — может, она рядом

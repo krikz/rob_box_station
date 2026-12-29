@@ -6,7 +6,8 @@
 * облако записало имя или почти имя — звали;
 * имя слышно (:data:`MAYBE`), а облако записало на его месте слово с тем же концом («Кошелёк, нарисуй…») — звали; это
   слово и было именем, в просьбу оно не идёт;
-* имя слышно ясно (:data:`CLEAR`), первое слово на него не похоже, а сразу за ним — просьба («Греб нарисуй…») — то же;
+* имя слышно ясно (:data:`CLEAR`), первое слово на него не похоже, а сразу за ним — просьба («Греб нарисуй…») — то же.
+  Колонку уже позвали поверх её голоса — начало имени срезано («Сбер включи…»), и хватит того, что оно похоже на имя;
 * имя слышно уверенно (:data:`SURE`), а в тексте его нет вовсе («Нарисуй…») — звали, текст остаётся целиком.
 """
 from __future__ import annotations
@@ -76,11 +77,12 @@ def alone(text: str, wake_words: Iterable[str]) -> bool:
     return bool(words) and set(words) <= set(wake_words)
 
 
-def called(text: str, wake_words: list, name: float, log: Callable[[str], None]) -> str:
+def called(text: str, wake_words: list, name: float, log: Callable[[str], None], awaited: bool = False) -> str:
     """Фраза с именем впереди, если колонку звали; не звали — какой была. Решает код, а не модель диалога (ADR-0148).
 
     ``name`` — насколько имя слышно (:func:`in_sound`). По созвучию: первое слово (или два слитно: «и горек») ближе к
     имени, чем на одну правку, а если имя слышно — на две («Игорь» и «Егорка» сами по себе — обычные имена).
+    ``awaited`` — просьбы уже ждут без имени.
     """
     if in_text(text, wake_words) != "none":
         return text
@@ -95,7 +97,8 @@ def called(text: str, wake_words: list, name: float, log: Callable[[str], None])
             return _named(words, count, wake_words, f"по созвучию, правок {edits}", name, log)
     if name >= MAYBE and ENDS_LIKE_NAME.search(clean[0]):
         return _named(words, 1, wake_words, "по звуку и концу слова", name, log)
-    if name >= CLEAR and len(clean[0]) > 2 and clean[0] not in ORDERS and clean[1:] and clean[1] in ORDERS:
+    if name >= (MAYBE if awaited else CLEAR) and len(clean[0]) > 2 and clean[0] not in ORDERS and (
+            clean[1:] and clean[1] in ORDERS):
         return _named(words, 1, wake_words, "по звуку и просьбе следом", name, log)
     if name >= SURE:
         return _named(words, 0, wake_words, "по звуку", name, log)

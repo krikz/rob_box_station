@@ -240,6 +240,7 @@ class _Singer(ss.Singer):
 
 @pytest.mark.parametrize("text, order", [
     ("спой ёлочку", ("yolochka", (), "", False)),
+    ("спой рабочий вальс", ("dog_waltz", (), "", False)),  # так облако расслышало собачий (29.12)
     ("Спой нам, пожалуйста, калинку!", ("kalinka", (), "", False)),
     ("а ну-ка спой колыбельную детским голосом", ("lullaby", (), "child", False)),
     ("спой химерой песенку про чижика", ("chizhik", (), "", False)),
