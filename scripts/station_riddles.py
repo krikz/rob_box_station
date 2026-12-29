@@ -112,9 +112,12 @@ class Riddles:
         return self._reply(f"Нет. {self._hint()}", asks=True)
 
     def _fits(self, line: list) -> bool:
-        """Есть ли в сказанном хоть один из ответов — целиком, в любом падеже."""
-        return any(all(any(alike([one], [word]) for word in line) for one in words_of(answer))
-                   for answer in self._answers)
+        """Есть ли в сказанном хоть один из ответов — целиком, в любом падеже. «Расскажи сказку про лису и волка» —
+        просьба, даже если отгадка — волк."""
+        bare, answers = [word for word in line if word not in _BESIDE], list(map(words_of, self._answers))
+        if bare and bare[0] in ORDERS:  # а отгадка «Игорёк» — всё-таки она
+            return any(alike(bare, answer) for answer in answers)
+        return any(all(any(alike([one], [word]) for word in line) for one in answer) for answer in answers)
 
     def _hint(self) -> str:
         """Сначала первая буква, потом половина слова, а дальше — предложить сдаться."""
