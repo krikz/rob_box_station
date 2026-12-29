@@ -183,8 +183,9 @@ _TIPPED = ("axe", "hammer", "broom", "torch", "racket", "flag")
 _ALSO = {word: known for known, others in {
     "guitar": "balalaika ukulele banjo bass", "sword": "katana saber sabre knife dagger rapier machete",
     "broom": "mop rake", "hammer": "mace club sledgehammer", "rope": "jumprope", "stick": "staff spear pole wand baton",
-    "ushanka": "papakha papaha beanie", "cap": "beret kepi visor", "fedora": "cowboy panama trilby",
+    "ushanka": "papakha papaha beanie", "cap": "beret kepi visor", "fedora": "cowboy panama trilby tricorn pirate",
     "helmet": "hood kerchief headscarf scarf mask hardhat", "crown": "tiara kokoshnik diadem", "horns": "antlers devil",
+    "tophat": "bucket pot cylinder",
     "cat": "fox wolf tiger squirrel", "bear": "dog mouse monkey panda lion", "rabbit": "hare bunny donkey",
     "gray": "grey silver steel", "gold": "golden", "blue": "navy", "cyan": "turquoise azure teal", "tan": "beige khaki",
     "green": "olive lime", "purple": "violet lilac", "pink": "magenta", "red": "crimson scarlet maroon burgundy",
@@ -218,7 +219,9 @@ class Look(NamedTuple):
 
 
 def _words(said: dict, part: str) -> list:
-    return [_ALSO.get(word, word) for word in re.findall(r"[a-z]+|\d+", str(said.get(part) or "").lower())]
+    """Слова о части наряда. «None» и «nothing» — тоже ответ: этого на герое нет."""
+    words = [_ALSO.get(word, word) for word in re.findall(r"[a-z]+|\d+", str(said.get(part) or "").lower())]
+    return [] if {"none", "no", "nothing"} & set(words) else words
 
 
 def _merges(one: tuple, two: tuple) -> bool:
@@ -244,7 +247,8 @@ def _shades(rgb: tuple) -> tuple:
 
 
 def dressed(said: dict) -> Look:
-    """Наряд со слов модели: «black fedora» — и что это, и какого цвета. Незнакомое слово — как будто его нет."""
+    """Наряд со слов модели: «black fedora» — и что это, и какого цвета. Незнакомая шапка — купол, незнакомая вещь в
+    руке — пара точек, того же цвета; остальное незнакомое — как будто его нет."""
     words = {part: _words(said, part) for part in (*_USUAL, "sleeves", "glasses")}
     named = {part: next((word for word in words[part] if word in INKS), "") for part in words}
     inks = [word for word in words["hold1"] if word in INKS]
@@ -259,9 +263,9 @@ def dressed(said: dict) -> Look:
         return next((word for word in words[part] if word in known), "")
 
     def held(part: str) -> tuple:
-        what = kind(part, HOLDS) or ("stick" if words[part] else "")
-        long = next((int(word) for word in words[part] if word.isdigit()), 5 if what == "sword" else 4)
-        return what, max(1, min(9, long))
+        what = kind(part, HOLDS)
+        long = next((int(word) for word in words[part] if word.isdigit()), {"sword": 5, "": 1}.get(what, 4))
+        return what or ("stick" if words[part] else ""), max(1, min(9, long))
 
     (hold1, reach1), (hold2, reach2) = held("hold1"), held("hold2")
     for part in ("hold1", "hold2"):
@@ -275,7 +279,8 @@ def dressed(said: dict) -> Look:
         paints["Q"] = standing_out(INKS["brown"], [got["top"], got["hold1"], sleeve[0]])
     if set(_TIPPED) & set(words["hold1"]):  # «axe gray brown» — топор серый, топорище коричневое
         paints["P"] = INKS[inks[1] if len(inks) > 1 else "brown"]
-    return Look(paints, kind("hat", HATS) or kind("hair", HATS), kind("hair", ("bald", "long")),
+    dome = "helmet" if set(words["hat"]) - {"sunglasses", "glasses", *INKS} else ""
+    return Look(paints, kind("hat", HATS) or kind("hair", HATS) or dome, kind("hair", ("bald", "long")),
                 kind("skirt", SKIRTS) or ("short" if words["skirt"] else ""), bool(words["belt"]),
                 0 if not words["gloves"] else 1 if "one" in words["gloves"] else 2, bool(words["socks"]),
                 bool(words["beard"]), bool(words["tail"]), hold1, hold2, reach1, reach2,

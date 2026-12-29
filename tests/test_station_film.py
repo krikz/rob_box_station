@@ -188,6 +188,17 @@ def test_clothes_are_understood_by_other_names_too():
     assert set(puppet._ALSO.values()) <= known and not set(puppet._ALSO) & known
 
 
+def test_what_the_puppet_does_not_know_is_still_seen():
+    """29.12: снежок в руке снеговика вышел палкой, а незнакомой шапки не было вовсе."""
+    look = puppet.dressed({"hat": "budenovka red", "hold1": "snowball white", "top": "blue"})
+    assert (look.hat, look.hold1, look.reach1) == ("helmet", "stick", 1) and look.paints["B"] == puppet.INKS["red"]
+    assert puppet.dressed({"hold1": "spoon gray 3"}).reach1 == 3
+    assert puppet.dressed({"hat": "black sunglasses"}).hat == "" and puppet.dressed({"hat": "black sunglasses"}).glasses
+    for nothing in ({}, dict.fromkeys(("hat", "hold1", "beard", "tail"), "none"), {"hat": None}):
+        look = puppet.dressed(nothing)
+        assert not (look.hat or look.hold1 or look.beard or look.tail), nothing
+
+
 def test_belt_is_seen_from_every_side():
     for face in puppet.FACES:
         shot = _shot([{**STAND, "face": face}, {"body": 2}], look={"belt": "red", "top": "white"})

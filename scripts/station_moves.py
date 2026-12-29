@@ -132,13 +132,15 @@ class Choreographer:
                     self._log(f"💃 не вспомнил {quoted(kept.get('does', ''))}: {type(exc).__name__}: {exc}")
         return None
 
-    def stage(self, order: dict, asked: str, screen: dict, before: Optional[dict] = None,
-              said: str = "") -> Optional[Staged]:
+    def stage(self, order: dict, asked: str, screen: dict, before: Optional[dict] = None, said: str = "",
+              draft: Callable[[Staged], object] = lambda first: None) -> Optional[Staged]:
         """Поставить движение. ``asked`` — чем просили картинку, ``before`` — прежний лист, если его просят поправить, и
-        ``said`` — что о нём сказали. Не вышло — ``None``: сценка обойдётся набором."""
+        ``said`` — что о нём сказали. ``draft`` получит первый вариант: его видно, пока идут взгляд со стороны и
+        поправка, а это половина ожидания. Не вышло — ``None``: сценка обойдётся набором."""
         try:
             question = self._question(order, asked, before, said)
             act, seen = self._written(question, screen)
+            draft(Staged({**_brief(order), **act}, seen.film))
             act, seen = self._corrected(question, f"{asked}. {act.get('essence') or ''}", act, seen, screen)
         except Exception as exc:  # noqa: BLE001 — у провайдера модели их десяток: сеть, ключ, лимит
             self._log(f"💃 {quoted(str(order.get('does')))} не поставил: {type(exc).__name__}: {exc}")

@@ -1021,18 +1021,20 @@ STEPS = {"poses": [{"face": "front", "leg1": [4, 7], "leg2": [8, 5]}, {"arm1": [
 
 
 class _Choreographer:
-    """Хореограф без облака: первый его танец в красном, второй — в зелёном, третий — в синем."""
+    """Хореограф без облака: первый его танец в красном, второй — в зелёном, третий — в синем. А набросок — в сером."""
 
     def __init__(self) -> None:
         self.asked, self.films, self.forgotten, self.kept, self.able = [], [], [], {}, True
+        self.rough = station_film.shoot(station_film.read({**STEPS, "look": {"top": "gray"}}))
 
     def known(self, order: dict, _screen: dict, now=None):
         return self.kept.get(order["does"]) or (Staged(now, self.films[-1]) if now else None)
 
-    def stage(self, order: dict, asked: str, screen: dict, before=None, said: str = ""):
+    def stage(self, order: dict, asked: str, screen: dict, before=None, said: str = "", draft=None):
         self.asked.append(SimpleNamespace(order=order, asked=asked, screen=screen, before=before, said=said))
         if not self.able:
             return None
+        draft(Staged({**order, **STEPS}, self.rough))
         act = {**order, **STEPS, "look": {"top": ("red", "green", "blue")[len(self.films)]}}
         self.films.append(station_film.shoot(station_film.read(act), **screen))
         self.kept[order["does"]] = Staged(act, self.films[-1])
@@ -1138,6 +1140,25 @@ def test_by_itself_the_speaker_stages_nothing_new(ballet):
     ballet.do("draw", "как мурка танцует гангнам стайл")
     ballet.do("color", "красный")
     assert ballet.light.paint("что-нибудь к песне", wake=True) == "" and _dances(ballet, 0)
+
+
+def test_first_draft_is_seen_while_the_dance_is_being_corrected(ballet):
+    """Взгляд со стороны и поправка — половина ожидания: не смотреть же всё это время на карандаш."""
+    seen, shown = [], ballet.lamp.shows
+    ballet.lamp.shows = lambda source: (seen.append(source), shown(source))[1]
+    ballet.answers = [DANCE]
+    ballet.do("draw", "как мурка танцует гангнам стайл")
+    pencil, rough, final = seen
+    assert "sprite hero " in pencil and ballet.dances.rough.sprite("puppet") in rough and final == ballet.lamp.source
+    assert "Мурка танцует" in rough and len(ballet.told) == 2, "о наброске молчим"
+
+
+def test_draft_does_not_replace_what_was_asked_for_later(ballet):
+    real = ballet.dances.stage
+    ballet.dances.stage = lambda *asked: (ballet.do("color", "красный"), real(*asked))[1]
+    ballet.answers = [DANCE]
+    ballet.do("draw", "как мурка танцует гангнам стайл")
+    assert "puppet" not in ballet.lamp.source and len(ballet.told) == 1
 
 
 def test_nobody_waits_for_a_dance_that_is_no_longer_needed(ballet):

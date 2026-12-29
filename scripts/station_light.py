@@ -27,7 +27,7 @@ from station_artist import Artist
 from station_keep import keep_json
 from station_lamp import BRIGHTNESS_MAX, DARK, SLEEP_MAX_MIN, Lamp, LampError, find_lamp, is_lamp, lan_transport
 from station_lamp_ask import Order, amends, asked, complains, drawn_here, redraws
-from station_moves import Choreographer
+from station_moves import Choreographer, Staged
 from station_offline import PHRASES
 from station_when import MINUTE, span_words
 from station_words import alike, plural, quoted, words_of
@@ -1152,8 +1152,15 @@ class Light:
             self._staging = job.ticket
             self._sketch(job, random.choice(_MOVES_ANEW if anew else _MOVES))
             before = now if "fix" in order or now and now.get("does") == order.get("does") else None
-            staged = self._choreographer.stage(order, job.wish["asked"], screen, before, job.what)
+            staged = self._choreographer.stage(order, job.wish["asked"], screen, before, job.what,
+                                               lambda first: self._drafted(job, sheet, first))
         return ({**sheet, "act": staged.act}, staged.film) if staged else (plain, None)
+
+    def _drafted(self, job: _Job, sheet: dict, first: Staged) -> None:
+        """Первый вариант танца — на лампу вместо карандаша: пока его правят, человек уже видит, что выйдет."""
+        with self._lock, contextlib.suppress(LampError, scene.SheetError):
+            if not self._stale(job):
+                self._light(job.lamp, {"source": scene.compose(sheet, self._figures, film=first.film)})
 
     def _cast(self, job: _Job, sheet: dict, artist: Optional[Artist]) -> dict:
         """Герои, которых нет в наборе: кого-то здесь уже рисовали, остальных нарисует ``artist``. Картинка не

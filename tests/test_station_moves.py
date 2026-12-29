@@ -67,8 +67,11 @@ def test_silent_web_and_blind_critic_do_not_stop_the_dance(tmp_path):
 
 
 def test_what_the_critic_noticed_is_corrected_once(tmp_path):
-    studio = _Studio(tmp_path, SHEET, BETTER, seen='Вот: {"poses": ["стоит"], "wrong": ["нет ушей"]}')
-    staged = studio.stage.stage(ORDER, "гангнам", SCREEN)
+    studio, drafts = _Studio(tmp_path, SHEET, BETTER, seen='Вот: {"poses": ["стоит"], "wrong": ["нет ушей"]}'), []
+    staged = studio.stage.stage(ORDER, "гангнам", SCREEN,
+                                draft=lambda first: drafts.append((first, len(studio.looked))))
+    [(first, looked)] = drafts
+    assert first.act == {**ORDER, **SHEET} and first.film != staged.film and looked == 0, "первый вариант видно сразу"
     assert studio.looked[0][0] == b"\x89PNG" and "скачет, как на лошади" in studio.looked[0][1]
     assert "- нет ушей" in studio.asked[1] and json.dumps(SHEET, ensure_ascii=False) in studio.asked[1]
     assert staged.act["look"] == BETTER["look"] and len(studio.asked) == 2 and len(studio.looked) == 1
