@@ -474,7 +474,7 @@ def picture(frame: bytes, wide: int = 32, dot: int = 16, gap: int = 2) -> bytes:
 def spoken(words: str) -> str:
     """Что из написанного сказать дома вслух; пусто — это к самой колонке: просьба или письмо бригаде."""
     said = _ALOUD.fullmatch(words)
-    if not said or asked(words):
+    if not said or (letter := asked(words)) and letter.do != "absent":  # «передай маме» — а мама как раз дома
         return ""
     whom, what = said["whom"] or said["him"] or "", said["text"]
     return what if not whom else f"{whom} {what}" if whom.lower() in _GIFTS else f"{whom} — {what}"

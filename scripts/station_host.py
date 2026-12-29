@@ -1110,7 +1110,7 @@ def device_facts(offered=()) -> str:
     not_here = not_here.replace(OTHER_DEVICES, f"home devices other than {ours}") if ours else not_here
     not_here = not_here.replace(ALARMS, "") if alarms else not_here
     hears = station_name.in_sound({station_name.NAME: 1.0}, WAKE_WORDS) and station_hearing.fronts(BASE)
-    return (HEARD_FACT + home_fact()
+    return (HEARD_FACT + SPEECH_FACT + home_fact()
             + f"- Wi-Fi network: {net['ssid'] or 'none'}; IP address: {net['ip'] or 'none'}.\n" + state +
             f"- Settings page (keys, prompt, Wi-Fi, voice): {page}. Saving needs the Alice button press first.\n"
             "- Say an IP address by its number groups, as people read it aloud (10.1.1.13 → «десять, один, один, "
@@ -1124,6 +1124,12 @@ def device_facts(offered=()) -> str:
             + alarms + station_midnight.facts(time.time(), bool(lamp)) + lamp + vacuum
             + station_tv.TV_FACTS * shows + listening + singing + station_games.GAME_FACTS + station_guest.FACTS
             + JOKE_RULES)
+
+
+#: 29.12 в поздравлении бабушке прозвучало «warmth в доме».
+SPEECH_FACT = (
+    "- Speak pure Russian: not a single English word or Latin letter inside a Russian sentence, unless it is a name or "
+    "the person learns that language.\n")
 
 
 def home_fact() -> str:

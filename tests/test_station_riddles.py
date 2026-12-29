@@ -208,6 +208,13 @@ def test_nothing_was_guessed_and_nobody_is_ashamed(table):
     assert "ноль" not in table.say("хватит").say
 
 
+def test_asked_for_a_riddle_again(table):
+    """29.12: загадка ждала ответа, а на новую просьбу «загадай загадку» колонка ответила «Мимо!»."""
+    first = table.say("загадай загадку").say
+    second = table.say("загадай загадку")
+    assert second.asks and second.say != first and table._game.given == 1
+
+
 def test_enough_in_the_middle(table):
     table.say("загадай загадку")
     reply = table.say("хватит")

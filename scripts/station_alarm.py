@@ -71,6 +71,11 @@ _NAMES = {"timer": ("таймер", "таймера", "таймеров", "та�
           "alarm": ("будильник", "будильника", "будильников", "будильники"),
           "reminder": ("напоминание", "напоминания", "напоминаний", "напоминания"),
           "deed": ("дело", "дела", "дел", "дела")}
+#: «Отмени второй» — а на «скажи, который» и просто «второй».
+_NTH = re.compile(r"(?:(?:а|и|ну|давай|пожалуйста|только|тот|вот|который|что|наверное) )*"
+                  r"(?P<off>(?:отмени(?:ть)?|убери|удали|сними|выключи|сотри)(?: пожалуйста)? )?"
+                  r"(?P<which>первый|первое|второй|второе|третий|третье|четвертый|четвертое|последний|последнее)"
+                  r"(?: (?:таймер|будильник|напоминание|из них|пожалуйста))*")
 _SMALL = frozenset("про о об обо насчет для на под в во с к по и".split())
 _FOR = re.compile(r"(?:про|о|об|обо|насч[её]т|для|на|под)\s", re.I)
 
@@ -115,6 +120,8 @@ class Alarms:
         self.show: Callable[[], None] = lambda: None
         #: Что поставили последним и когда. И что остановили кнопкой.
         self._last: tuple = (None, float("-inf"))
+        #: Что перечислили вслух, когда и спросили ли, какой отменить: «второй» — о них.
+        self._listed: tuple = ((), float("-inf"), False)
         self._pressed: tuple = ((), float("-inf"))
         self._gap = clock() - steady()
 
@@ -127,13 +134,22 @@ class Alarms:
         reply = hushed(text, now) if self.ringing or self._dozing() else None
         if reply and reply.do == "stop" and not self.ringing:
             reply = None  # звонок уже молчит, и «хватит» — не ему
-        order = reply or asked(text, now, song, self.can)
+        order = reply or self._nth_of(text) or asked(text, now, song, self.can)
         alarm, since = self._last
         if not order and alarm in self.items and self._steady() - since < UNDO_S and undone(text):
             order = Order("undo")
         if order and order.do in ("cancel", "list") and order.kind == "timer" and not self._of("timer"):
             return None  # таймер есть и у лампы, а «сколько осталось» бывает о чём угодно
         return order
+
+    def _nth_of(self, text: str) -> Optional[Order]:
+        """«Отмени второй» — после того, как их перечислили. На «скажи, что отменить» хватит и «второй»."""
+        nth = _NTH.fullmatch(" ".join(words_of(text)))
+        listed, since, asks = self._listed
+        if not nth or not (nth["off"] or asks) or self._steady() - since > UNDO_S:
+            return None
+        place = {"пе": 0, "вт": 1, "тр": 2, "че": 3, "по": len(listed) - 1}[nth["which"][:2]]
+        return Order("nth", text=_key(listed[place])) if place < len(listed) and listed[place] in self.items else None
 
     def answered(self, text: str) -> bool:
         """Это ответ звонку, хотя колонку и не назвали: «стоп», «ещё пять минут»."""
@@ -285,6 +301,7 @@ class Alarms:
             return self._none(order.kind)
         if order.kind == "timer" and len(kin) == 1:
             return f"Ещё {self._left(kin[0])}."
+        self._listed = tuple(kin), self._steady(), False
         told = [_capital(self._title(alarm, left=True)) for alarm in kin[:TOLD]]
         more = len(kin) - TOLD
         return ". ".join(told) + (f". И ещё {spelled(more, 'одно', 'два')}." if more > 0 else ".")
@@ -301,7 +318,9 @@ class Alarms:
         if not meant:
             return f"Такого нет. Стоит: {names}."
         if count > 1 and not order.every:
-            return f"Их {spelled(count)}: {names}. Скажи, что отменить, или «отмени все {_NAMES[meant[0].kind][3]}»."
+            self._listed, self._asks = (tuple(meant), self._steady(), True), True
+            every = _NAMES[meant[0].kind][3]
+            return f"Их {spelled(count)}: {names}. Скажи, который отменить, или «отмени все {every}»."
         if day and not day.days and meant[0].days:  # «не буди меня завтра» — а в остальные дни буди
             later = meant[0].after(meant[0].when())
             self._keep([later if alarm == meant[0] else alarm for alarm in self.items])
@@ -311,6 +330,9 @@ class Alarms:
             words = _NAMES[order.kind][:3] if order.kind else ("звонок", "звонка", "звонков")
             return f"Отменил {spelled(count)} {plural(count, *words)}."
         return f"Отменил: {names}."
+
+    def _nth(self, order: Order) -> str:
+        return self.drop(order.text)
 
     def _undo(self, _order: Order) -> str:
         alarm, _since = self._last
