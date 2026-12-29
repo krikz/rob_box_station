@@ -30,6 +30,8 @@ CREW = {"кульман": ("Кульман", "Кульману"), "гром": ("
         "лоцман": ("Лоцман", "Лоцману"),  # «спроси у гроба», — расслышало облако 29.12
         "камертон": ("Камертон", "Камертону"), "стапел": ("Стапель", "Стапелю"),
         "селезен": ("Селезень", "Селезню"), "селезн": ("Селезень", "Селезню"),
+        "буран": ("Буран", "Бурану"), "вольфрам": ("Вольфрам", "Вольфраму"), "кортик": ("Кортик", "Кортику"),
+        "рентген": ("Рентген", "Рентгену"),
         "бригад": ("Бригада", "бригаде"), "клод": ("Бригада", "бригаде"), "вектор": ("Бригада", "бригаде"),
         "разработчик": ("Бригада", "бригаде")}
 #: Родные — с маленькой буквы: «передал папе», но «передал Юле».
@@ -129,7 +131,8 @@ def _plain(word: str) -> str:
 
 def _member(said: str, family: Iterable[str] = ()) -> str:
     """Имя по тому, как его расслышали: из своих (``family``) или из бригады — «громму», «лотсману». Никто — пусто.
-    Правку прощаем только длинному имени и не «Вектору»: рядом с ним живут лектор и ректор."""
+    Правку прощаем только длинному имени и не «Вектору»: рядом с ним живут лектор и ректор, а рядом с «Кортиком» —
+    котик и тортик."""
     word = _plain(said.split()[-1])
     for name in family:
         start = re.sub("[аяеийоуыьюэ]$", "", _plain(name))
@@ -138,7 +141,7 @@ def _member(said: str, family: Iterable[str] = ()) -> str:
     word = word.replace("тс", "ц")
     for slips in (0, 1):
         for start, (name, _whom) in CREW.items():
-            if slips and (len(start) < 6 or name == "Бригада"):
+            if slips and (len(start) < 6 or name in ("Бригада", "Кортик")):
                 continue
             if min(distance(word, start + ending) for ending in _ENDINGS) <= slips:
                 return name
@@ -444,8 +447,8 @@ def _aloud(rows: list) -> str:
 
 #: Что о письмах знает модель: слова — для человека, делает код.
 MAIL_FACTS = (
-    "- Letters to your developers («бригада»: Кульман, Гром, Лоцман, Камертон, Стапель, Селезень) and to people of this "
-    "home who have a Telegram chat with you: your code (not you) takes them when the person says «Игорёк, передай "
-    "Кульману, что …», «передай маме, что …» or «ответь ему, что …», and reads theirs on «есть письма?». Never say "
-    "yourself that you passed something on. Asked to pass something to anybody else, say that on your page «Телеграм» "
-    "the owner can add them.\n")
+    "- Letters to your developers («бригада»: Буран, Вольфрам, Кортик, Рентген, Гром, Кульман, Лоцман, Камертон, "
+    "Стапель, Селезень) and to people of this home who have a Telegram chat with you: your code (not you) takes them "
+    "when the person says «Игорёк, передай Бурану, что …», «передай маме, что …» or «ответь ему, что …», and reads "
+    "theirs on «есть письма?». Never say yourself that you passed something on. Asked to pass something to anybody "
+    "else, say that on your page «Телеграм» the owner can add them.\n")
