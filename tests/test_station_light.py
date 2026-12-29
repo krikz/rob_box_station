@@ -514,7 +514,7 @@ def test_draw_anything_is_something_else(home):
 
 def test_list_tells_how_many(home):
     told = home.do("list")
-    assert re.fullmatch(r"Есть ([^,]+, ){5}[^,]+ и другие, всего 39\. А могу нарисовать, что попросишь\.", told)
+    assert re.fullmatch(r"Есть ([^,]+, ){5}[^,]+ и другие, всего 42\. А могу нарисовать, что попросишь\.", told)
 
 
 @pytest.mark.parametrize("phrase, said", [
@@ -1135,6 +1135,17 @@ def test_how_to_send_a_picture(home):
     home.do("now")  # лампа в доме есть
     order, said = home.say("как тебе передать картинку")
     assert order == ("photo", "") and "«Картинка с телефона»" in said and home.lamp.source is None
+
+
+@pytest.mark.parametrize("asked, name", [
+    ("лунную походку", "Лунная походка"), ("Майкла Джексона", "Лунная походка"),
+    ("анимацию лунной походки", "Лунная походка"), ("Coffin Dance", "Танец с гробом"),
+    ("кофе дэнс", "Танец с гробом"), ("танец с гробом", "Танец с гробом"), ("сикс севен", "Шесть-семь"),
+    ("67", "Шесть-семь")])
+@pytest.mark.parametrize("deed", ["draw", "effect"])
+def test_number_is_shown_without_the_artist(home, deed, asked, name):
+    """29.12 «нарисуй лунную походку» просили пять раз подряд: художник такого не нарисует, она нарисована от руки."""
+    assert home.do(deed, asked) == f"На лампе — {name}." and home.questions == []
 
 
 def test_drawing_that_was_kept_is_corrected_too(home):
