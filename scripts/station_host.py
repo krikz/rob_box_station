@@ -119,6 +119,7 @@ import station_tv_page  # noqa: E402  (страница, на которой е�
 import station_vacuum  # noqa: E402  (робот-пылесос в домашней сети)
 import station_vacuum_page  # noqa: E402  (страница, на которой его подключают)
 import station_whisper  # noqa: E402  (шёпот)
+import station_world  # noqa: E402  (который час в Токио и где уже Новый год)
 from station_words import quoted, without_labels  # noqa: E402
 
 RATE = 16000
@@ -2090,11 +2091,11 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         live.did(rest, station_light.LAMP_TOOL, {"do": wish.do, "what": wish.what}, said)
         return True
     countdown, speaker = getattr(live, "countdown", None), getattr(live, "speaker", None)
-    known = countdown.asked(rest) if countdown else ""
+    known = countdown.asked(rest) or live.world.asked(rest) if countdown else ""
     known = known or (speaker.asked(rest) if speaker and not writer else "")  # «меня зовут Маша» — «как меня зовут?»
     known = known or (f"Громкость {volume_percent(STATION_STATE['volume'])} из ста." if volume_question(rest) else (
         live.spent.told() if getattr(live, "spent", None) and station_spent.asked(rest) else ""))
-    if known:  # «сколько до Нового года», «какая у тебя громкость»: числа знает код, модель их выдумала бы
+    if known:  # «сколько до Нового года», «который час в Токио», «какая громкость»: числа модель выдумала бы
         live.earcon()
         live.answer(rest, known)
         await live.drain()
@@ -2889,7 +2890,8 @@ class LiveOut:
         self.memory, self.tv = getattr(stand, "rbx_memory", None), getattr(stand, "rbx_tv", None)
         self.routines, self.spent = getattr(stand, "rbx_routines", None), getattr(voice, "spent", None)
         self.player, self.offer = getattr(stand, "rbx_player", None), station_offer.Offer()
-        self.countdown, self.jokes = station_midnight.Countdown(), getattr(stand, "rbx_jokes", None)
+        self.countdown, self.world = station_midnight.Countdown(), station_world.World()
+        self.jokes = getattr(stand, "rbx_jokes", None)
         self.games, self.lists = getattr(stand, "rbx_games", None), getattr(stand, "rbx_lists", None)
         self.speaker = station_memory.Speaker()
         self.call = station_guest.Call(log, offer=self.offer.make, wish=lambda what: self.lists and self.lists.note(
