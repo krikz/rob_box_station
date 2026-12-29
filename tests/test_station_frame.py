@@ -31,8 +31,9 @@ class _Wall:
         self.revision, self.presented, self.showing, self.on_screen = 7, 7, "face", True
         self.late, self.never, self.taken_by, self.refuse, self.lost_answer = 0, False, None, None, False
         self.lit, self.here, self.playing, self.wear, self.morph, self.mood = True, True, False, [], "mask", "calm"
-        self.deaf = False
+        self.deaf, self.old = False, False  # ``old`` — прошивка, которая картин 64×64 не берёт
         self.posted: list = []
+        self.hung: list = []
         self.played: list = []
         self.polls = 0
 
@@ -69,6 +70,15 @@ class _Wall:
             self.showing = next((kind for kind in ("picture", "text", "scene") if kind in request), "face")
             if self.lost_answer:
                 raise TimeoutError("timed out")
+            return 200, json.dumps(self.screen()).encode()
+        if path == "/api/display/picture?width=64&height=64&seconds=600" and method == "POST":
+            if self.old:
+                return 404, b"Not found"
+            edge = headers["Content-Type"].removeprefix("multipart/form-data; boundary=").encode()
+            head, rgb = body.removesuffix(b"\r\n--" + edge + b"--\r\n").split(b"\r\n\r\n", 1)
+            assert head.startswith(b"--" + edge + b"\r\n") and b'name="picture"' in head and len(rgb) == 64 * 64 * 3
+            self.hung.append(rgb)
+            self.revision, self.showing = self.revision + 1, "picture"
             return 200, json.dumps(self.screen()).encode()
         if path == "/api/face" and method == "POST":
             assert headers["Content-Type"] == "application/json" and len(body) <= 3072
@@ -189,6 +199,104 @@ def test_a_figure_goes_as_a_small_rgb_picture(tmp_path):
 def test_unknown_hero_sends_nothing(tmp_path):
     frame, wall, _, _ = _frame(tmp_path)
     assert frame.do(Order("draw", "квазиморфус")).status == "not_found" and wall.posted == []
+
+
+# ------------------------------------------------------------------ картина
+
+
+class _Artist:
+    """Художник без облака. ``meanwhile`` — что случится, пока он пишет; ``able`` — выйдет ли."""
+
+    def __init__(self) -> None:
+        self.orders, self.able, self.meanwhile = [], True, lambda: None
+        self.heroes = {"утюг": sf.lux.figure_of("hero|утюг|0050ff|AA/AA")}
+
+    def known(self, name: str):
+        return self.heroes.get(name)
+
+    def paint(self, what: str):
+        self.orders.append(what)
+        self.meanwhile()
+        rgb = b"".join(bytes([4 * x, 4 * y, 100]) for y in range(64) for x in range(64))
+        return sf.Painting("Кот на крыше", rgb) if self.able else None
+
+
+@pytest.fixture
+def gallery(tmp_path, monkeypatch):
+    """Рамка, у которой есть художник: картина готова, пока тест ждёт."""
+    class AtOnce:
+        def __init__(self, target, args=(), daemon=False) -> None:
+            self.start = lambda: target(*args)
+
+    frame, wall, _, log = _frame(tmp_path)
+    monkeypatch.setattr(sf, "threading", types.SimpleNamespace(Thread=AtOnce, Lock=threading.Lock))
+    artist, told = _Artist(), []
+    frame._artist, frame.tell = artist, told.append
+    return types.SimpleNamespace(frame=frame, wall=wall, artist=artist, told=told, log=log)
+
+
+def test_anything_can_be_painted(gallery):
+    answer = gallery.frame.do(Order("draw", "кота на крыше под луной"))
+    assert answer.status == "pending" and answer.say in sf._PAINTING and "минуты" in answer.say
+    assert gallery.artist.orders == ["кота на крыше под луной"] and gallery.wall.posted == []
+    assert len(gallery.wall.hung) == 1 and gallery.told[0] in [line.format("Кот на крыше") for line in sf._DONE["draw"]]
+
+
+@pytest.mark.parametrize("what", ["кота", "утюг"])  # из набора лампы и тот, кого художник уже рисовал
+def test_figure_keeps_the_place_until_the_picture_is_ready(gallery, what):
+    gallery.artist.meanwhile = lambda: gallery.told.append(gallery.wall.showing)
+    gallery.frame.do(Order("draw", what))
+    assert len(gallery.wall.posted) == 1 and "picture" in gallery.wall.posted[0]
+    assert gallery.told[0] == "picture" and len(gallery.wall.hung) == 1
+
+
+def test_old_firmware_gets_a_smaller_picture(gallery):
+    gallery.wall.old = True
+    gallery.frame.do(Order("draw", "что-нибудь необычное"))
+    sent = gallery.wall.posted[0]["picture"]
+    dots = base64.b64decode(sent["rgb"])
+    assert (sent["width"], sent["height"], len(dots)) == (32, 32, 3 * 32 * 32)
+    assert list(dots[:3]) == [2, 2, 100] and list(dots[-3:]) == [250, 250, 100], "четыре точки — в одну"
+    assert len(gallery.told) == 1 and "Кот на крыше" in gallery.told[0]
+
+
+@pytest.mark.parametrize("later", [Order("text", "Привет"), Order("face"), Order("draw", "собаку")])
+def test_later_wish_is_stronger_than_the_picture(gallery, later):
+    def changed_mind() -> None:
+        gallery.artist.meanwhile = lambda: None
+        gallery.frame.do(later)
+        gallery.told.append(len(gallery.wall.hung))
+
+    gallery.artist.meanwhile = changed_mind
+    gallery.frame.do(Order("draw", "кота на крыше"))
+    assert len(gallery.wall.hung) == gallery.told[-1], "первую картину уже не вешаем и о ней не говорим"
+
+
+def test_picture_does_not_replace_what_was_chosen_by_hand(gallery):
+    def by_hand() -> None:
+        gallery.wall.revision, gallery.wall.showing = gallery.wall.revision + 1, "text"
+
+    gallery.artist.meanwhile = by_hand
+    gallery.frame.do(Order("draw", "кота на крыше"))
+    assert gallery.wall.hung == [] and gallery.told == ["На рамке уже выбрали другое. Картину не вешаю."]
+
+
+def test_picture_that_did_not_come_out(gallery):
+    gallery.artist.able = False
+    gallery.frame.do(Order("draw", "квазиморфус"))
+    assert gallery.wall.hung == [] and gallery.told[0] in sf._FAILED
+
+
+def test_frame_switched_off_while_it_was_painted(gallery):
+    gallery.artist.meanwhile = lambda: setattr(gallery.wall, "host", "10.1.1.99")
+    gallery.frame.do(Order("draw", "кота на крыше"))
+    assert gallery.wall.hung == [] and gallery.told[0] in sf._LOST
+
+
+def test_no_frame_no_picture(tmp_path):
+    frame, wall, _, _ = _frame(tmp_path, host="", named="")
+    frame._artist = _Artist()
+    assert frame.do(Order("draw", "кота")).status == "offline" and frame._artist.orders == []
 
 
 # ------------------------------------------------------------------ где она

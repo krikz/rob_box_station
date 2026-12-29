@@ -17,7 +17,9 @@ from station_dots import sheet  # noqa: E402
 
 HERO = base64.b64encode((ROOT / "tests" / "data" / "hero.jpg").read_bytes()).decode()
 SONIC = "Sonic the Hedgehog, blue spiky hedgehog, side view, red shoes"
-#: Рисунки, какими их отдаёт :mod:`station_dots`: первый, второй и третий.
+TOLD = '{"name": "дракон над замком", "look": "green dragon breathing fire above a castle at night"}'
+#: Рисунки, какими их отдаёт :mod:`station_dots`: первый, второй и третий; а это — две картины для рамки.
+WALLS = [base64.b64encode(bytes([shade]) * (64 * 64 * 3)).decode() for shade in (50, 200)]
 DRAFTS = ["ff0000|A.../AAAA|ff0000|AA../AAAA", "00ff00|A.../AAAA|00ff00|AA../AAAA", "0000ff|A.../AAAA|0000ff|AA../AAAA"]
 
 
@@ -53,15 +55,20 @@ def cloud() -> _Cloud:
 @pytest.fixture
 def studio(tmp_path, cloud):
     """Художник, его журнал и то, что он отдал считать."""
-    log, counted = [], []
+    log, counted, told = [], [], []
 
     def count(argv, *, input, **_how):  # noqa: A002 — имя, как у subprocess.run
         pictures = json.loads(input)
+        if argv[-1] == "wall":
+            counted.append("wall")
+            return subprocess.CompletedProcess(argv, 0, json.dumps([WALLS[counted.count("wall") - 1]]).encode(), b"")
+        assert argv[-1] == "figure"
         counted.append(len(pictures))
         drafts = DRAFTS[:2] if len(pictures) == 2 else DRAFTS[2:]  # два из бумаги и один из фетра
         return subprocess.CompletedProcess(argv, 0, json.dumps(drafts).encode(), b"")
 
-    artist = Artist(tmp_path, log.append, ask=cloud, run=count)
+    artist = Artist(tmp_path, log.append, lambda asked: told.append(asked) or TOLD, ask=cloud, run=count)
+    artist.told = told
     artist.said, artist.counted = log, counted
     return artist
 
@@ -179,6 +186,29 @@ def test_nothing_came_out(studio, cloud, tmp_path):
 def test_back_is_of_a_colour_the_hero_has_not(studio, cloud, look, back):
     studio.draw("герой", look)
     assert all(f"plain solid {back} #" in body["prompt"] for body in cloud.orders)
+
+
+def test_picture_for_the_wall(studio, cloud):
+    painting = studio.paint("дракона над замком ночью")
+    assert painting == ("Дракон над замком", bytes([200]) * (64 * 64 * 3)), "второй — его узнали"
+    assert studio.told == ["Просьба: дракона над замком ночью"]
+    assert len(cloud.orders) == 2 and all("green dragon breathing fire above a castle at night" in body["prompt"]
+                                          and "black background" in body["prompt"] for body in cloud.orders)
+    seen = cloud.looks[0]["image_url"].removeprefix("data:image/png;base64,")
+    assert base64.b64decode(seen).startswith(b"\x89PNG") and studio.names() == [], "картин не храним"
+
+
+@pytest.mark.parametrize("tell", [lambda asked: "Не знаю.", lambda asked: 1 / 0, None])
+def test_picture_in_the_words_of_the_person(studio, cloud, tell):
+    """Пересказать некому — художник поймёт и по-русски."""
+    studio._tell = tell
+    assert studio.paint("кота на крыше").name == "Кота на крыше"
+    assert all("кота на крыше" in body["prompt"] for body in cloud.orders) and "не пересказал" in studio.said[0]
+
+
+def test_picture_did_not_come_out(studio, cloud):
+    cloud.stuck = "of green dragon"
+    assert studio.paint("дракона") is None and "«Дракон над замком» не нарисовал" in studio.said[-1]
 
 
 def test_name_cannot_spoil_the_book(studio):

@@ -12,7 +12,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import station_lux as lux  # noqa: E402
-from station_dots import SIZES, figure, sheet  # noqa: E402
+from station_dots import SIZES, WALL, figure, sheet, wall, walls  # noqa: E402
 from station_jpeg import Raster, quarter  # noqa: E402
 
 HERO = (ROOT / "tests" / "data" / "hero.jpg").read_bytes()
@@ -97,9 +97,25 @@ def test_sheet_shows_all_drafts_side_by_side():
     assert middle[1] == middle[3] and middle[1][1] == max(middle[1]) > 100
 
 
-def test_program_answers_with_figures():
+def test_wall_takes_the_whole_picture():
+    """Рамке — вся картина с фоном, 64×64, красками светодиодов: чёрное гаснет, серое темнеет."""
+    grey, half = (128, 128, 128), 32
+    picture = _canvas(BLACK, (0, 0, half, 64, WHITE), (half, 0, 64, half, grey))
+    doubled = Raster(128, 128, b"".join(
+        b"".join(picture.dots[3 * (64 * (y // 2) + x // 2):][:3] for x in range(128)) for y in range(128)))
+    dots = base64.b64decode(wall(doubled))
+    assert dots == base64.b64decode(wall(picture)) and len(dots) == 3 * WALL * WALL
+    at = [tuple(dots[3 * (WALL * y + x):][:3]) for x, y in ((5, 5), (50, 5), (50, 50))]
+    assert at[0][0] > 230 and 60 < at[1][0] < 90 and max(at[2]) <= 1
+    wide, high, rows = _opened(walls([wall(picture)] * 2))
+    assert (wide, high) == (2 * 256 + 3 * 32, 256 + 2 * 32)
+    assert tuple(rows[32 + 10][3 * (32 + 200):][:3]) == pytest.approx((128, 128, 128), abs=3), "а модель видит экранные"
+
+
+@pytest.mark.parametrize("into, made", [("figure", figure), ("wall", wall)])
+def test_program_answers_with_drawings(into, made):
     question = json.dumps([base64.b64encode(HERO).decode(), base64.b64encode(b"nope").decode()]).encode()
-    done = subprocess.run([sys.executable, "-X", "utf8", str(ROOT / "scripts" / "station_dots.py")], input=question,
-                          capture_output=True, timeout=60, check=True)
-    assert json.loads(done.stdout) == [figure(quarter(HERO)), ""]
+    done = subprocess.run([sys.executable, "-X", "utf8", str(ROOT / "scripts" / "station_dots.py"), into],
+                          input=question, capture_output=True, timeout=60, check=True)
+    assert json.loads(done.stdout) == [made(quarter(HERO)), ""]
     assert "не JPEG" in done.stderr.decode("utf-8")
