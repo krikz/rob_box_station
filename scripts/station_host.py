@@ -1096,7 +1096,7 @@ def device_facts(offered=()) -> str:
                  "«набираю» — 09.11 you said «Звоню Киру» and nothing was dialled.\n")
     state = STATE_FACT if STATUS_TOOL in offered else ""
     singing = station_song.SINGING_FACTS if station_song.SING_TOOL in offered else ""
-    lamp = station_light.LAMP_FACTS if station_light.LAMP_TOOL in offered else ""
+    lamp = station_light.LAMP_FACTS + station_games.FLAG_FACTS if station_light.LAMP_TOOL in offered else ""
     sweeps = station_vacuum.VACUUM_TOOL in offered
     vacuum = station_vacuum.VACUUM_FACTS if sweeps else station_vacuum.NO_VACUUM_FACTS
     shows = station_tv.TV_TOOL in offered

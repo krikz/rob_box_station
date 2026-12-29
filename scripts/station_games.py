@@ -63,9 +63,13 @@ _ENDS = {0: "нуля", 1: "одного", 5: "пяти", 9: "девяти", 10:
 GAME_FACTS = (
     "- GAMES: words, quizzes and riddles the person sets you play yourself, gladly and by the rules. Those with a "
     "secret, a chance or a judge in them are your code's: «давай играть в города», «загадай загадку», «загадай число» "
-    "(they guess), «угадай моё число» (you guess), «камень, ножницы, бумага», «брось кубик», «подбрось монетку», and, "
-    "with a lamp at home, «угадай флаг». Asked for one of these in other words, tell the person these exact words, "
-    "and never make up a riddle, think of a number or throw a die yourself: all you say is heard.\n")
+    "(they guess), «угадай моё число» (you guess), «камень, ножницы, бумага», «брось кубик», «подбрось монетку». Asked "
+    "for one of these seven in other words, tell the person these exact words, and never make up a riddle, think of a "
+    "number or throw a die yourself: all you say is heard.\n")
+#: А это — только с лампой.
+FLAG_FACTS = (
+    "- One more game is your code's, with the lamp: «угадай флаг» — the lamp shows a flag, the person names the "
+    "country. Asked for it in other words, tell them these exact words.\n")
 
 
 class Reply(NamedTuple):
