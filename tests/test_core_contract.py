@@ -358,7 +358,7 @@ async def turns():
     out["everything"] = await turn("Игорёк, сотри вообще всё, что накопилось", [
         ToolCall("c1", sh.station_memory.FORGET_TOOL, {"record": "всё"})])
     out["everything"]["left"] = len(stand.rbx_memory.facts())
-    sh.LiveOut.forget_talk(SimpleNamespace(_stand=stand))
+    sh.LiveOut.forget_talk(SimpleNamespace(_stand=stand, diary=stand.rbx_diary))
     out["everything"]["window"] = [out["everything"]["window"], len(stand.engine.log.window())]
     out["who_am_i"] = await turn("Игорёк, ты меня узнал?", [])
     out["still_usual"] = await turn("Игорёк, верни обычный голос", [])

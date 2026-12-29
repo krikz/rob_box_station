@@ -59,7 +59,7 @@ def _starts(name: str, letter: str) -> bool:
 class Cities:
     """Партия. Города в памяти, только пока она идёт."""
 
-    over = False
+    over, called = False, "в города"
 
     def __init__(self, path: Path, reply, choose=random.choice) -> None:
         """``reply`` — :class:`station_games.Reply`: что сказать, показать и ждать ли ответа."""

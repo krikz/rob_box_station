@@ -96,7 +96,7 @@ class Said:
 class Guess:
     """Загадала колонка, угадывает человек."""
 
-    over = False
+    over, called = False, "в угадай число"
 
     def __init__(self, low: int, high: int, secret: int) -> None:
         self.low, self.high, self.secret, self.tries = low, high, secret, 0
@@ -128,7 +128,7 @@ class Guess:
 class Think:
     """Загадал человек, угадывает колонка — делит пополам."""
 
-    over = False
+    over, called = False, "в угадай число"
 
     def __init__(self, low: int, high: int) -> None:
         self.low, self.high, self.tries = low, high, 0
@@ -171,7 +171,7 @@ class Think:
 class Hands:
     """Камень, ножницы, бумага: колонка выбирает раньше, чем человек скажет своё."""
 
-    over = False
+    over, called = False, "в камень-ножницы-бумагу"
 
     def __init__(self, choose: Callable[[list], str]) -> None:
         self._choose, self.mine, self.theirs = choose, 0, 0
@@ -206,7 +206,7 @@ class Hands:
 class Menu:
     """«Давай поиграем»: спросить, во что."""
 
-    over = False
+    over, called = False, ""
 
     def __init__(self, lamp: bool = False) -> None:
         self._lamp = lamp
@@ -241,6 +241,8 @@ class Games:
         self._log, self._clock, self._luck, self._riddles = log, clock, luck or random.SystemRandom(), riddles
         self._cities = cities if cities and cities.exists() else None
         self._flags, self._lamp = flags if flags and flags.exists() else None, lamp
+        #: Началась игра: во что — в дневник (``station_diary``).
+        self.played: Callable[[str], object] = lambda name: None
         #: Идёт ли игра и как начать такую же — «ещё раз»: после партии или броска.
         self._game, self._again, self._at = None, None, float("-inf")
         self._asks = self._aside = False
@@ -295,8 +297,8 @@ class Games:
             return self._start(lambda: self._deal(station_flag_game.Flags(self._flags, Reply, self._luck.choice)))
         topic = station_riddles.topic_of(said) if self._riddles and self._riddles.entries else None
         if topic is not None:
-            self._again, self._game = None, station_riddles.Riddles(self._riddles, topic, Reply)
-            return self._told(self._game.begin())
+            self._again = None
+            return self._told(self._deal(station_riddles.Riddles(self._riddles, topic, Reply)))
         flags = bool(self._flags and self._lamp())
         return self._start(lambda: self._deal(Menu(flags))) if _MENU.fullmatch(said) else None
 
@@ -313,7 +315,9 @@ class Games:
         return self._told(begin())
 
     def _deal(self, game) -> Reply:
+        """Сесть за игру. ``called`` — во что играем: «в города»."""
         self._game = game
+        self.played(game.called)
         return game.begin()
 
     def _told(self, reply: Reply) -> Reply:

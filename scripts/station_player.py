@@ -58,6 +58,8 @@ PATIENCE_S = 3.0
 
 _KINDS = PODCAST, RADIO, BOOK, TALE, SONG, NOISE
 _WHAT = {PODCAST: "подкаст", BOOK: "книгу", TALE: "сказку"}
+#: То же — для дневника (:mod:`station_diary`): у шума имя говорит само.
+_NOTED = {**_WHAT, RADIO: "радио", SONG: "песню"}
 _NONE = {PODCAST: "Такого подкаста я не нашёл.", RADIO: "Такого радио я не нашёл.", BOOK: "Такой книги у меня нет.",
          TALE: "Такой сказки я не нашёл.", SONG: "Такой песни я не нашёл.",
          NOISE: "Шуметь я пока не умею: обнови меня."}
@@ -84,6 +86,8 @@ class Player:
     quiet: Callable[[], bool] = staticmethod(lambda: True)
     screen: Callable[[], bool] = staticmethod(lambda: False)
     tell: Callable[[str], object] = staticmethod(lambda said: None)
+    #: Зазвучало: что именно — в дневник (``station_diary``).
+    began: Callable[[str], object] = staticmethod(lambda what: None)
     #: Колонка предлагает сделать и другое: просьба словами и ждать ли ответа сразу (``station_offer``).
     offer: Callable[..., object] = staticmethod(lambda phrase, asks=False: None)
 
@@ -540,6 +544,8 @@ class Player:
             return
         if not self.sounding:
             self.log(f"📻 играю: {self._line()}")
+            kind = _NOTED.get(self.show.kind)
+            self.began(f"{kind} «{self.show.title}»" if kind else self.show.title.lower())
             self._sound()
         block = self._ready.popleft()
         try:

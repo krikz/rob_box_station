@@ -200,6 +200,8 @@ class Light:
         self.log = log
         #: Сказать человеку то, что выяснилось уже после ответа. Динамик подставляет свою очередь.
         self.tell: Callable[[str], object] = log
+        #: Показана картинка, о которой просили: её имя — в дневник (:mod:`station_diary`).
+        self.shown: Callable[[str], object] = lambda name: None
         #: Режиссёр придумывает сценку, художник пишет программу для того, чего в сценках нет, а думающий художник
         #: берётся за неё, когда первая не понравилась. Героев, которых нет в наборе, рисует :mod:`station_artist`.
         self._director, self._painter, self._thinker, self._artist = model, painter, thinker, artist
@@ -709,6 +711,7 @@ class Light:
         self._remember(shown, dark=False)
         self._since = self._clock()
         self._keep(dawned=False)
+        self.shown(picture.get("name", ""))
         return picture["line"]
 
     # ---------------------------------------------------------------- лампа — таймеру
@@ -1181,6 +1184,7 @@ class Light:
             if job.quiet:
                 return ""
             self._until = self._since + NEAR_S  # картинку только увидели: сейчас о ней и скажут
+            self.shown(shown.get("name", ""))
         # Имя скажет, что модель поняла: просьбу могли расслышать не так
         named = lux.title_in(shown["source"])
         said = random.choice(_DONE).format(named) if named else self._phrase("lamp_drawn")
