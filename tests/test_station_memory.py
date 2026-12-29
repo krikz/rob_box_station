@@ -230,3 +230,36 @@ def test_page_is_served_without_the_button(home, tmp_path):
     assert ["/memory", "Память дома"] in server._links()
     server.memory = None
     assert ask("GET")[0] == "404 Not Found" and len(server._links()) == 2
+
+
+# ------------------------------------------------------------------ кто говорит
+
+
+@pytest.fixture
+def speaker():
+    now = [0.0]
+    who = sm.Speaker(clock=lambda: now[0])
+    who.wait = lambda seconds: now.__setitem__(0, now[0] + seconds)
+    return who
+
+
+@pytest.mark.parametrize("asks", ["как меня зовут?", "А ты помнишь, как меня зовут?", "кто я?", "какое у меня имя"])
+def test_name_told_in_this_talk_is_remembered(speaker, asks):
+    """29.12: «меня зовут Маша» — «как меня зовут?» — «По голосу пока не узнаю»."""
+    assert speaker.asked(asks) == ""  # не назвались — ответит ядро, как и прежде
+    assert speaker.asked("Привет, меня зовут маша") == ""  # и на само знакомство — тоже
+    said = speaker.asked(asks)
+    assert said.startswith("Маша") and "голосу" in said
+
+
+@pytest.mark.parametrize("text", ["меня зовут гулять", "меня зовут не Маша", "как меня зовут", "сына зовут Петя",
+                                  "расскажи, кто я по гороскопу"])
+def test_not_a_name(speaker, text):
+    assert speaker.asked(text) == "" == speaker.asked("как меня зовут?")
+
+
+def test_new_talk_new_guest(speaker):
+    speaker.asked("меня зовут Анна-Мария")
+    assert speaker.asked("кто я").startswith("Анна-Мария")
+    speaker.wait(sm.TALK_S + 1)
+    assert speaker.asked("кто я") == ""

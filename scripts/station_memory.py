@@ -77,6 +77,36 @@ _WIPED = ("Стёр всё: {}.", "Забыл всё: {}.")
 _KEPT = ("Хорошо, помню всё как было.", "Ладно, ничего не стираю.")
 
 
+#: Столько имя, которым назвались, помнится: один разговор.
+TALK_S = 1800.0
+_CALLED = re.compile(r"\b(?:меня\s+зовут|зовут\s+меня|мо[её]\s+имя)\s+(?!не\b|как\b)"
+                     r"(?P<name>[а-яё]{2,20}(?:-[а-яё]+)?)\b", re.IGNORECASE)
+_WHO_AM_I = re.compile(r"(?:(?:а|и|ну|ты|скажи|знаешь|помнишь|вспомни|ли|теперь) )*(?:как меня зовут|как мое имя"
+                       r"|какое у меня имя|кто я(?: такой| такая)?)(?: помнишь| знаешь)?")
+_YOU_ARE = ("{}, если я верно расслышал. А по голосу пока не узнаю.",
+            "{} — так прозвучало в этом разговоре. По голосу я пока не узнаю.")
+
+
+class Speaker:
+    """Как зовут того, кто говорит, — до конца разговора. В память дома его имя не идёт (:data:`NAME_CATEGORY`), но на
+    «меня зовут Маша» — «как меня зовут?» колонка через пять секунд отвечала «По голосу пока не узнаю» (29.12)."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock, self._name, self._at = clock, "", float("-inf")
+
+    def asked(self, text: str) -> str:
+        """Назвались — запомнить; спросили «как меня зовут?» — ответ, если назвались; фраза о другом — пусто."""
+        called = _CALLED.search(text)
+        if called and not called["name"].lower().endswith(("ть", "ти")):  # «меня зовут гулять»
+            self._name, self._at = called["name"].title(), self._clock()
+            return ""
+        fresh = self._name and self._clock() - self._at < TALK_S
+        if not fresh or not _WHO_AM_I.fullmatch(" ".join(words_of(text))):
+            return ""
+        self._at = self._clock()
+        return random.choice(_YOU_ARE).format(self._name)
+
+
 def weighty(text: str) -> list:
     """Слова, по которым узнают запись: числа и слова от трёх букв. Нет таких — все."""
     words = words_of(text)

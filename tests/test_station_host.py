@@ -1515,6 +1515,26 @@ def test_heroes_of_a_tale_have_voices_of_their_own(monkeypatch):
                       ("Кто ел из моей чашки?", "Russian_PowerfulSeniorMan")]
 
 
+def test_a_label_instead_of_an_answer_is_not_read_aloud(monkeypatch):
+    """Модель повторила метку ядра («[ответ действием: …]»): вслух её не читаем, а просим повторить."""
+    put = []
+    monkeypatch.setattr(sh, "log", lambda line: None)
+    monkeypatch.setattr(sh.LiveOut, "_put", lambda _self, line, voice, key: put.append((line, key)))
+    monkeypatch.setattr(sh.LiveOut, "say_offline", lambda _self, key: put.append(("", key)))
+    chosen = types.SimpleNamespace(snapshot=types.SimpleNamespace(voice=types.SimpleNamespace(applied=None)))
+    stand = types.SimpleNamespace(session=chosen, speech=sh.station_stand.Speech(),
+                                  ports=types.SimpleNamespace(stage=lambda *_: None))
+
+    async def answers() -> None:
+        live = sh.LiveOut(stand, None, None)
+        for line in ("[ответ действием: осёл не в списке — говорю сам]", "И-а! [ответ действием: сделано]", " "):
+            stand.speech.say("t", 0, line, None)
+        live.close()
+
+    asyncio.run(answers())
+    assert put == [("", "not_heard"), ("И-а!", "")]
+
+
 def test_what_the_lamp_says_later_is_said_in_the_event_loop(monkeypatch):
     """Рисунок готов через секунды после ответа и в своём потоке, а очередь динамика живёт в цикле событий: из чужого
     потока её трогать нельзя."""
