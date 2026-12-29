@@ -3,12 +3,14 @@
 Вопрос колонке — три облака подряд: распознавание, модель, голос. Новое соединение с каждым — имя, TCP, TLS — стоит
 0,13–0,18 с (замер 26.12 на колонке), а библиотеки рвут его через пять секунд тишины: платил каждый вопрос.
 Адрес облака помнится (:class:`Names`): перестал роутер отвечать на имена — разговор не кончается. А умерло соединение
-посреди вопроса — это видно через две секунды (:func:`mind_dead_lines`).
+посреди вопроса — это видно через две секунды (:func:`mind_dead_lines`), а чаще оно умирает ещё до вопроса, под
+грузом (:class:`Ready`).
 """
 from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import os
 import secrets
 import socket
@@ -25,6 +27,10 @@ KEEP_S = 100.0
 ASK_S = 1.5
 #: Столько отправленному можно оставаться без подтверждения, мс: обычно оно приходит за 50. Дольше — там уже никого.
 DEAD_MS = 1500
+#: Груз, который новое соединение проносит, пока человек договаривает. Замирает оно на четырнадцатом килобайте или
+#: никогда: 29.12 из 210 проверенных умерло 21 — все под грузом, а из 189 выживших потом, на вопросе в 85 КБ, — ни одно.
+#: Столько лишнего в заголовках HEAD берут все облака колонки и соединения не закрывают.
+_LOAD = {f"X-Load-{part}": "0" * 7000 for part in range(3)}
 #: Имена ``*.ts.net`` знает сам Tailscale (MagicDNS), а роутер и резолвер колонки — нет: 28.12 адрес DuckSidian был ей
 #: неизвестен, хотя туннель работал.
 TAILNET_DNS, TAILNET = ("100.100.100.100", 53), ".ts.net"
@@ -197,7 +203,7 @@ def steady_brains() -> list:
 
 
 class Ready:
-    """Прозвучало имя — открыть соединения: к концу фразы они уже есть."""
+    """Прозвучало имя — открыть соединения и проверить их грузом: к концу фразы они уже есть, и те, что не замрут."""
 
     def __init__(self, lines: Iterable[tuple]) -> None:
         """``lines`` — (клиент ``httpx``, адрес): куда сейчас пойдёт вопрос."""
@@ -212,10 +218,10 @@ class Ready:
 
     @staticmethod
     async def _greet(client, url: str) -> None:
-        try:
-            if asyncio.iscoroutinefunction(client.head):
-                await client.head(url)
-            else:
-                await asyncio.to_thread(client.head, url)
-        except Exception:  # noqa: BLE001 — сети нет: об этом скажет сам вопрос
-            pass
+        for _ in range(2):  # умерло под грузом — на вопрос хватит и второго
+            with contextlib.suppress(Exception):  # сети нет: об этом скажет сам вопрос
+                if asyncio.iscoroutinefunction(client.head):
+                    await client.head(url, headers=_LOAD)
+                else:
+                    await asyncio.to_thread(client.head, url, headers=_LOAD)
+                return
