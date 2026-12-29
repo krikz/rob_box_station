@@ -1,4 +1,4 @@
-"""Игры голосом: угадай число (и наоборот), камень-ножницы-бумага, кубик и монетка.
+"""Игры голосом: загадки (``station_riddles``), угадай число (и наоборот), камень-ножницы-бумага, кубик и монетка.
 
 Правила держит код (ADR-0148): модель, загадав число, тут же называла его вслух («Пусть будет сорок семь. Загадал!»,
 29.12), а «случайное» у неё всякий раз одно и то же. Ответа колонка ждёт без имени, а к броску и к победе на лампе —
@@ -10,6 +10,7 @@ import re
 import time
 from typing import Callable, NamedTuple, Optional
 
+import station_riddles
 from station_when import Phrase
 from station_words import numeral, words_of
 
@@ -39,7 +40,7 @@ _PLAY = r"(?:сыгра\w+|поигра\w+|игра\w+)(?: со мной| с н�
 _GUESS = re.compile(rf"{_FILL}(?:загада(?:й|йте|ешь)(?: мне| нам)?(?: любое| какое нибудь)? число(?P<range> .+)?"
                     rf"|{_PLAY}(?: в)? (?:угад\w+|отгад\w+|числа)(?: число)?"
                     r"|я буду (?:угадывать|отгадывать)(?: число)?)")
-_THINK = re.compile(rf"{_FILL}(?:я (?:загадала?|загадаю|задумала?|задумаю)(?: число)?(?P<range> .+)?"
+_THINK = re.compile(rf"(?!.*загадк){_FILL}(?:я (?:загадала?|загадаю|задумала?|задумаю)(?: число)?(?P<range> .+)?"
                     r"|(?:угадай|отгадай)(?: мое| какое)? число(?: я загадала?| которое я загадала?)?"
                     r"|(?:ты )?(?:угадывай|отгадывай)(?: ты| число)*)")
 _RPS = re.compile(rf"{_FILL}(?:{_PLAY} )?(?:в )?(?:камень ножницы(?: и)? бумаг[ау]|цуефа|цу е фа)")
@@ -56,14 +57,16 @@ _ENDS = {0: "нуля", 1: "одного", 5: "пяти", 9: "девяти", 10:
 
 #: Что об играх знает модель: в слова играет она, а где тайна или случай — код.
 GAME_FACTS = (
-    "- GAMES: riddles, cities («города»), words, quizzes you play yourself, gladly and by the rules. Only those with a "
-    "secret or a chance in them are your code's: «загадай число» (they guess), «угадай моё число» (you guess), "
-    "«камень, ножницы, бумага», «брось кубик», «подбрось монетку». Asked for one of these five in other words, tell "
-    "the person these exact words, and never think of a number or throw a die yourself: all you say is heard.\n")
+    "- GAMES: cities («города»), words, quizzes and riddles the person sets you play yourself, gladly and by the "
+    "rules. Those with a secret or a chance in them are your code's: «загадай загадку», «загадай число» (they guess), "
+    "«угадай моё число» (you guess), «камень, ножницы, бумага», «брось кубик», «подбрось монетку». Asked for one of "
+    "these six in other words, tell the person these exact words, and never make up a riddle, think of a number or "
+    "throw a die yourself: all you say is heard.\n")
 
 
 class Reply(NamedTuple):
-    """Что сказать, что показать на лампе (``dice 3 5``, ``coin 1``, ``won``) и ждать ли ответа без имени."""
+    """Что сказать, что показать на лампе (``dice 3 5``, ``coin 1``, ``won``, ``figure заяц``) и ждать ли ответа без
+    имени."""
 
     say: str
     show: str = ""
@@ -73,8 +76,9 @@ class Reply(NamedTuple):
 class Said:
     """Ход игрока: слова и числа в нём, и нет ли лишних — «поставь таймер на пять минут» — не ход."""
 
-    def __init__(self, text: str) -> None:
-        self.words, self.numbers = set(words_of(text)), numbers_in(text)
+    def __init__(self, text: str, aside: bool = False) -> None:
+        """``aside`` — после прошлого хода говорили о другом."""
+        self.text, self.words, self.numbers, self.aside = text, set(words_of(text)), numbers_in(text), aside
         self.beside = {word.said for word in Phrase(text).words if not word.said.isdigit()}
 
     def only(self, *known: frozenset) -> bool:
@@ -207,7 +211,7 @@ class Menu:
 #: Чем отвечают на «во что?».
 _CHOSEN = (("мое", "я загадал число"), ("твое", "загадай число"), ("числ", "загадай число"), ("угад", "загадай число"),
            ("камен", "камень ножницы бумага"), ("ножниц", "камень ножницы бумага"), ("кубик", "брось кубик"),
-           ("монет", "брось монетку"))
+           ("монет", "брось монетку"), ("загадк", "загадай загадку"))
 
 
 class Games:
@@ -215,8 +219,9 @@ class Games:
     новая игра или бросок."""
 
     def __init__(self, log: Callable[[str], None], clock: Callable[[], float] = time.monotonic,
-                 luck: Optional[random.Random] = None) -> None:
-        self._log, self._clock, self._luck = log, clock, luck or random.SystemRandom()
+                 luck: Optional[random.Random] = None, riddles=None) -> None:
+        """``riddles`` — книжка загадок (``station_book.Book``); нет её — загадывает модель."""
+        self._log, self._clock, self._luck, self._riddles = log, clock, luck or random.SystemRandom(), riddles
         #: Идёт ли игра и как начать такую же — «ещё раз»: после партии или броска.
         self._game, self._again, self._at = None, None, float("-inf")
         self._asks = self._aside = False
@@ -230,7 +235,7 @@ class Games:
         """Ход в начатой игре или ``None``: фраза не о ней. Поговорили о другом — «хватит» уже о том."""
         if self._game is None or not self._near():
             return None
-        said = Said(text)
+        said = Said(text, self._aside)
         reply = None if self._aside and said.words & _STOP else self._game.take(said)
         self._aside = reply is None
         if reply is None:
@@ -264,6 +269,10 @@ class Games:
             return self._start(lambda: self._deal(Think(*_range(think["range"]))))
         if _RPS.fullmatch(said):
             return self._start(lambda: self._deal(Hands(self._luck.choice)))
+        topic = station_riddles.topic_of(said) if self._riddles and self._riddles.entries else None
+        if topic is not None:
+            self._again, self._game = None, station_riddles.Riddles(self._riddles, topic, Reply)
+            return self._told(self._game.begin())
         return self._start(lambda: self._deal(Menu())) if _MENU.fullmatch(said) else None
 
     def _near(self) -> bool:

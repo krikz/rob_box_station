@@ -61,6 +61,8 @@ _ENDING = re.compile("(?<=..)(?:ого|его|ый|ий|ой|ая|яя|ое|ее
 #: Ещё окончания: «над замком», «с щенками», «на волнах». От слова остаётся не меньше трёх букв: «гном» — не «гн».
 _ENDING_TOO = re.compile("(?<=...)(?:ому|ему|ами|ями|ыми|ими|ом|ем|ам|ям|ах|ях|ым|им)$")
 _FLEETING = re.compile("(?<=.)[ое](?=.$)")
+#: «Заяц» — «зайца», «боец» — «бойца».
+_GLIDING = re.compile("(?<=[аеиоуя])[ея](?=ц$)")
 
 
 def stem(word: str) -> str:
@@ -72,7 +74,7 @@ def stem(word: str) -> str:
 def _roots(word: str) -> tuple:
     """Чем слово может быть без окончания и оно же без беглой гласной: «щенок» — «щенк»."""
     cut, whole = _ENDING_TOO.sub("", word), word.replace("ь", "")
-    return {whole, stem(word), cut.replace("ь", ""), stem(cut)}, {_FLEETING.sub("", whole)}
+    return {whole, stem(word), cut.replace("ь", ""), stem(cut)}, {_FLEETING.sub("", whole), _GLIDING.sub("й", whole)}
 
 
 def same(one: str, other: str) -> bool:

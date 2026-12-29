@@ -76,6 +76,7 @@ import station_alarm  # noqa: E402  (таймеры, будильники и н�
 import station_apart  # noqa: E402  (чужой разговор остаётся дома)
 import station_artist  # noqa: E402  (рисует тех, кого нет в наборе лампы, и картины для рамки)
 import station_bell  # noqa: E402  (как они звонят)
+import station_book  # noqa: E402  (книжки анекдотов и загадок)
 import station_chimera  # noqa: E402  (крики зверей)
 import station_door  # noqa: E402  (порт отладки — не для соседей по вайфаю)
 import station_duck  # noqa: E402  (сводки из DuckSidian: голосом и в личный чат)
@@ -1768,7 +1769,8 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
         player.screen = tv.known
         if singer:
             singer.plays = True
-    stand.rbx_jokes, stand.rbx_games = station_jokes.Jokes(BASE, log), station_games.Games(log)
+    stand.rbx_jokes = station_jokes.Jokes(BASE, log)
+    stand.rbx_games = station_games.Games(log, riddles=station_book.Book(BASE, "riddles", log))
     stand.rbx_lists = station_list.Lists(BASE, log)
     station_list.install_tool(stand, stand.rbx_lists)
     stand.rbx_routines = station_routine.Routines(BASE, log)

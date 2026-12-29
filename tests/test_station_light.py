@@ -1406,7 +1406,8 @@ def test_picture_for_the_moment_comes_and_goes_silently(home, asleep):
     assert home.lamp.now["activePresetId"] == "rain"
 
 
-@pytest.mark.parametrize("show, title", [("dice 5", "Кубик"), ("coin 1", "Монетка"), ("won", "Победа")])
+@pytest.mark.parametrize("show, title", [
+    ("dice 5", "Кубик"), ("coin 1", "Монетка"), ("won", "Победа"), ("figure заяц", "Заяц"), ("figure эхо", "Победа")])
 @pytest.mark.parametrize("asleep", [False, True])
 def test_throw_visits_the_lamp_without_the_model(home, asleep, show, title):
     """Кубик покатился, полежал — и на лампе опять то, что было."""

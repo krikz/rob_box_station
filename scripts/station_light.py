@@ -327,9 +327,12 @@ class Light:
         self._visitor(what, wake, self._stage, MOMENT_S)
 
     def glimpse(self, show: str, wake: bool) -> None:
-        """К игре (:mod:`station_games`): кубик, монетка или салют победителю — на несколько секунд."""
-        picture = {"name": "Кубик", "line": "На лампе — игра.", "source": station_dice.picture(show) or scene.compose(
-            {"name": "Победа", "show": "fireworks"}, self._figures)}
+        """К игре (:mod:`station_games`): кубик, монетка, отгадка или салют победителю — на несколько секунд."""
+        answer = lux.figure_called(self._figures, show.removeprefix("figure ")) if show.startswith("figure ") else None
+        sheet = {"name": lux.titled(answer.names[0]), "who": answer.names[0], "does": "jump"} if answer else {
+            "name": "Победа", "show": "fireworks"}
+        picture = {"name": "Игра", "line": "На лампе — игра.",
+                   "source": station_dice.picture(show) or scene.compose(sheet, self._figures)}
         self._visitor(show, wake, lambda job: not self._put_up(job, picture), GLIMPSE_S)
 
     def guest(self, sheet: dict, wake: bool, stays: Callable[[], bool]) -> None:
