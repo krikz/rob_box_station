@@ -78,6 +78,7 @@ import station_artist  # noqa: E402  (рисует тех, кого нет в н
 import station_bell  # noqa: E402  (как они звонят)
 import station_book  # noqa: E402  (книжки анекдотов и загадок)
 import station_chimera  # noqa: E402  (крики зверей)
+import station_diary  # noqa: E402  («что ты тут делал без меня?»)
 import station_door  # noqa: E402  (порт отладки — не для соседей по вайфаю)
 import station_duck  # noqa: E402  (сводки из DuckSidian: голосом и в личный чат)
 import station_ear  # noqa: E402  (своё ухо: имя и «стоп» без облака)
@@ -1781,6 +1782,12 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
                                           cities=BASE / "assets" / "cities.txt",
                                           flags=BASE / "assets" / "lamp" / "flags.txt",
                                           lamp=lambda: bool(light and light.known()))
+    stand.rbx_diary = station_diary.Diary(BASE, log)
+    stand.rbx_games.played = lambda name: stand.rbx_diary.note("game", name)
+    if light:
+        light.shown = lambda name: stand.rbx_diary.note("lamp", name)
+    if player:
+        player.began = lambda what: stand.rbx_diary.note("played", what)
     stand.rbx_lists = station_list.Lists(BASE, log)
     station_list.install_tool(stand, stand.rbx_lists)
     stand.rbx_routines = station_routine.Routines(BASE, log)
@@ -1992,9 +1999,11 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         return True
     routines, alarms = getattr(live, "routines", None), getattr(live, "alarms", None)
     call = None if getattr(alarms, "ringing", ()) else getattr(live, "call", None)
-    guest = call.asked(rest) if call else None
+    guest, diary = call.asked(rest) if call else None, getattr(live, "diary", None)
     if guest:  # «позвони Деду Морозу», «передай Деду Морозу, что…», «Дед Мороз настоящий?»
         live.earcon()
+        if diary and not isinstance(guest, str):
+            diary.note("guest", guest.who)
         await station_guest.greet(live, rest, guest)
         return True
     if call and call.takes(rest, live.called) and not live.wordless():  # он на проводе — слова ему
@@ -2157,10 +2166,18 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
             updater.arm_watchdog()  # окно сторожа начинается здесь: озвучка уже позади (08.11: откат)
             restart_self(mic, "обновление", announce=False)
         return True
+    done = diary.answer(rest) if diary else ""
+    if done:  # «что ты тут делал без меня?»: модель помнит только разговор
+        live.earcon()
+        live.answer(rest, done)
+        await live.drain()
+        return True
     jokes = getattr(live, "jokes", None)
     joke = jokes.asked(rest) if jokes else ""
     if joke:  # «расскажи анекдот», «ещё один»: у модели их десяток, а выдуманные не смешны
         live.earcon()
+        if diary:
+            diary.note("joke", joke[:40])
         live.answer(rest, joke)
         await live.drain()
         return True
@@ -2912,6 +2929,7 @@ class LiveOut:
         self.countdown, self.world = station_midnight.Countdown(), station_world.World()
         self.jokes = getattr(stand, "rbx_jokes", None)
         self.games, self.lists = getattr(stand, "rbx_games", None), getattr(stand, "rbx_lists", None)
+        self.diary = getattr(stand, "rbx_diary", None)
         self.speaker = station_memory.Speaker()
         self.call = station_guest.Call(log, offer=self.offer.make, wish=lambda what: self.lists and self.lists.note(
             station_guest.WISHES, what))
@@ -2981,6 +2999,8 @@ class LiveOut:
         if self._letter is not None or self._following():  # письмо — не голос: щёлкать «услышал» незачем
             return
         self._paged, self._called = 0.0, time.time()
+        if self.diary:
+            self.diary.called()
         try:
             play_click()
             log(f"🔔 услышал, от конца фразы {time.time() - self._t1:.2f} с")
@@ -3072,6 +3092,8 @@ class LiveOut:
     def hold(self, title: str, render: "station_song.Render") -> None:
         """Песня заказана и считается; зазвучит, когда доскажет модель."""
         self._held, self._song = (title, None, render), render
+        if self.diary and title.startswith("«"):  # а сказанное Химерой — слова человека, их не записываем
+            self.diary.note("sang", title)
 
     def performing(self) -> bool:
         """Песня считается, ждёт очереди или звучит."""
@@ -3156,6 +3178,8 @@ class LiveOut:
     def forget_talk(self) -> None:
         """Память дома стёрта — забыт и разговор: в прошлых репликах записи ещё звучат."""
         self._stand.engine.reset_window("память дома стёрта")
+        if self.diary:
+            self.diary.forget()
 
     def say_offline(self, key: str) -> None:
         """Офлайн-фраза по ключу, случайным вариантом: файл есть — звучит сразу, нет — синтезом или тоном."""

@@ -49,7 +49,7 @@ def asked(text: str) -> bool:
 class Flags:
     """Флаг за флагом, пока не скажут «хватит»."""
 
-    over = False
+    over, called = False, "во флаги"
 
     def __init__(self, book: Path, reply, choose=random.choice) -> None:
         """``reply`` — :class:`station_games.Reply`: что сказать, показать и ждать ли ответа."""

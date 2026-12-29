@@ -54,7 +54,7 @@ def topic_of(text: str) -> Optional[str]:
 class Riddles:
     """Загадка за загадкой, пока не скажут «хватит»."""
 
-    over = False
+    over, called = False, "в загадки"
 
     def __init__(self, book: Book, topic: str, reply) -> None:
         """``reply`` — :class:`station_games.Reply`: что сказать, показать и ждать ли ответа."""
