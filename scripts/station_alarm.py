@@ -347,7 +347,7 @@ class Alarms:
         woken = any(alarm.kind == "alarm" for alarm in self.ringing) and 4 <= self._now().hour < 12
         if not self.heard():
             return random.choice(PHRASES["button_only"])
-        return "Доброе утро!" if woken else ""
+        return random.choice(PHRASES["woken"]) if woken else ""
 
     def _snooze(self, order: Order) -> str:
         after = order.when.after
