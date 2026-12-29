@@ -189,6 +189,17 @@ def test_device_facts_do_not_promise_tools_the_model_lacks(monkeypatch):
     assert sh.device_facts() == facts  # без сведений о срезе — как будто тулов нет
 
 
+@pytest.mark.parametrize("place, city, gate, ear", [
+    ("Тверь", "Home city: Тверь. ", "1", True), ("", "Home city: Самара (a guess by the time zone)", "0", False)])
+def test_device_facts_know_the_city_and_the_ear(monkeypatch, place, city, gate, ear):
+    """29.12: «будет ли снег на Новый год?» — «а в каком городе?»; «ты подслушиваешь?» — отвечала наугад."""
+    monkeypatch.setattr(sh, "wifi_now", lambda: {"ssid": "home", "ip": "10.0.0.2"})
+    for name, value in (("RBX_PLACE", place), ("RBX_TZ", "SAMT-4"), ("RBX_EAR_GATE", gate)):
+        monkeypatch.setenv(name, value)
+    facts = sh.device_facts()
+    assert city in facts and (sh.EARS_FACT in facts) is ear and "Игорёк, перезагрузись" in facts
+
+
 def test_device_facts_point_to_the_state_tool(monkeypatch):
     """«На сколько процентов ты сейчас говоришь»: с этим фактом модель зовёт тул состояния (3 из 3), без него — ни разу
     из трёх, в описании тула о громкости ни слова. Тула в срезе нет — факт о нём молчит."""
@@ -774,7 +785,7 @@ def _update(text, updater, monkeypatch):
 
     fake = types.ModuleType("station_update")
     fake.update_command = lambda rest: "check" if "провер" in rest else ("install" if "обнов" in rest else "")
-    fake.newer_than = real_update.newer_than
+    fake.newer_than, fake.asks_news = real_update.newer_than, real_update.asks_news
     fake.offer_suffix = real_update.offer_suffix
     fake.install_phrase = real_update.install_phrase
     fake.should_restart = real_update.should_restart
