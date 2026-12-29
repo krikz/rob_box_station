@@ -355,3 +355,60 @@ def test_asked_about_that_night(text, mode):
 def test_agrees_and_tells_how_to_take_it_back():
     assert "Не кричи на Новый год" in sm.agreed(sm.LOUD, True) and sm.asked("Не кричи на Новый год") == sm.LAMP
     assert "ламп" in sm.agreed(sm.LAMP, True) and "ламп" not in sm.agreed(sm.LAMP, False)
+
+
+# ------------------------------------------------------------------ сколько осталось
+
+
+def _countdown(seconds_before: float) -> sm.Countdown:
+    return sm.Countdown(clock=lambda: MIDNIGHT - seconds_before)
+
+
+@pytest.mark.parametrize("text", [
+    "сколько осталось до Нового года?", "Сколько до Нового года", "сколько ещё ждать до Нового года",
+    "когда Новый год?", "а скоро ли Новый год?", "через сколько наступит Новый год",
+    "скажи, сколько времени осталось до Нового года",
+    "сколько дней до Нового года?", "сколько дней осталось до Нового года"])
+def test_how_long_till_the_new_year(text):
+    said = _countdown(2 * 86400 + 10 * 3600 + 27 * 60).asked(text)
+    assert "два дня и десять часов" in said.lower() and "Нов" in said
+
+
+@pytest.mark.parametrize("text, left", [
+    ("сколько часов до Нового года", "пятьдесят восемь часов и двадцать семь минут"),
+    ("сколько минут осталось до Нового года", "три тысячи пятьсот семь минут"),
+    ("сколько секунд до Нового года", "примерно двести десять тысяч секунд")])
+def test_in_what_was_asked(text, left):
+    assert left in _countdown(2 * 86400 + 10 * 3600 + 27 * 60).asked(text).lower()
+
+
+@pytest.mark.parametrize("before, left", [
+    (86400 * 40, "сорок дней"), (86400 + 60, "один день"), (5 * 3600 + 20 * 60 + 5, "пять часов и двадцать минут"),
+    (61, "одна минута и секунда"), (45, "сорок пять секунд")])
+def test_the_closer_the_finer(before, left):
+    assert left in _countdown(before).asked("сколько до нового года").lower()
+
+
+def test_hours_after_days_are_about_the_same():
+    """29.12: «а часов?» — и модель ответила «до полуночи десять часов двадцать семь минут»."""
+    now = [MIDNIGHT - 58 * 3600]
+    countdown = sm.Countdown(clock=lambda: now[0])
+    assert countdown.asked("а часов?") == "" and countdown.asked("сколько дней до нового года")
+    assert "пятьдесят восемь часов" in countdown.asked("а часов?").lower()
+    assert "минут" in countdown.asked("а в минутах") and countdown.asked("а сколько это в секундах")
+    assert countdown.asked("поставь таймер на пять минут") == "" and countdown.asked("а часов?") == ""
+    countdown.asked("сколько дней до нового года")
+    now[0] += sm.AFTER_S + 1
+    assert countdown.asked("а часов?") == ""
+
+
+@pytest.mark.parametrize("text", [
+    "во сколько наступит Новый год во Владивостоке", "покажи на лампе, сколько осталось до Нового года",
+    "сколько осталось", "сколько дней в году", "новый год", "с Новым годом!", "сколько подарков на новый год",
+    "сколько осталось до конца", "что ты будешь делать в новый год", "сколько лет новому году"])
+def test_other_questions_are_not_about_that(text):
+    assert _countdown(3600).asked(text) == ""
+
+
+def test_first_of_january_is_the_holiday_itself():
+    assert _countdown(-3600).asked("когда новый год") == "Новый год уже наступил! С праздником!"
