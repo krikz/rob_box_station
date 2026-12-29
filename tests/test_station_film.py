@@ -146,6 +146,29 @@ def test_a_guitar_is_held_and_not_drawn():
     assert act.look.hold1 == "guitar" and not act.things and act.look.paints["P"] == puppet.INKS["red"]
 
 
+def test_bellows_follow_the_hands():
+    """29.12: гармонь из точек никто не узнал — полоса на животе. Узнают её по мехам."""
+    look = {"top": "blue", "sleeves": "blue", "pants": "blue", "hold1": "accordion red white"}
+    shut = {**STAND, "face": "front", "arm1": [4.6, 8.6], "arm2": [7.4, 3.4]}
+    wide = []
+    for frame in _shot([shut, {"arm1": [3.6, 5], "arm2": [8.4, 7]}], look=look).frames:
+        rows = [row for row in _plain(frame) if row.count("P") > 1]
+        assert any(re.search("P+Q+P+Q+P", row) for row in rows), "крышки, а между ними складки"
+        wide.append(max(row.rindex("P") - row.index("P") for row in rows))
+    assert min(wide) >= 4 and max(wide) >= min(wide) + 3
+
+
+def test_a_drum_is_on_the_belly_and_a_stick_is_in_every_hand():
+    drum = {"барабан": {"rows": ["RRRR", "WWWW"], "paints": {"R": "red", "W": "white"}, "at": [3, 4]}}
+    up = {**STAND, "face": "front", "arm1": [3.4, 0.8], "arm2": [8.6, 11.2]}
+    act = film.read({"poses": [up, {"arm1": [4, 8.4], "arm2": [8, 3.6]}], "things": drum,
+                     "look": {"top": "blue", "hold1": "stick brown 5", "hold2": "stick brown 5"}})
+    assert (act.look.hold1, act.look.hold2, act.things, act.look.paints["P"]) == ("drum", "", [], puppet.INKS["red"])
+    raised = _plain(film.shoot(act).frames[0])
+    sticks = [x for row in raised[:8] for x, dot in enumerate(row) if dot == "p"]
+    assert max(sticks) - min(sticks) > 8 and sum(row.count("P") for row in raised) == 12
+
+
 def test_an_axe_written_twice_is_held_once_and_a_thrown_one_flies_alone():
     """29.12: топор и в наряде, и в вещах — робот рубил дрова двумя."""
     axe = {"топор": {"rows": ["GG", ".B"], "paints": {"G": "red", "B": "brown"}, "at": "hand1"}}

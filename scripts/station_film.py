@@ -16,8 +16,8 @@ import sys
 from typing import NamedTuple, Optional, Union
 
 import station_dots
-from station_puppet import (FACES, INKS, LIMBS, Look, Page, Pose, Puppet, between, body_of, dressed, gap, near,
-                            silhouette, standing_out)
+from station_puppet import (BOTH_HANDS, FACES, INKS, LIMBS, Look, Page, Pose, Puppet, between, body_of, dressed, gap,
+                            near, silhouette, standing_out)
 
 #: Сценка — половина круга лампы: 16 точек в ширину и в высоту.
 WIDE, TALL = 16, 16
@@ -40,10 +40,11 @@ _LOAD_WIDE, _LOAD_TALL = 11, 4
 #: Что кукла умеет держать сама (:data:`station_puppet.HOLDS`): слово для наряда → начала имён вещи. Скрипку и щит — во
 #: второй руке. Те, что в обеих, сами по себе не летают.
 _OWN = {"guitar": "гитар электрогитар балалай укулел", "barbell": "штанг", "rope": "скакалк", "axe": "топор секир",
+        "accordion": "гармон гармош баян аккордеон", "drum": "барабан",
         "sword": "меч катан сабл шашк кинжал шпаг", "hammer": "молот кувалд", "broom": "метл швабр", "torch": "факел",
         "racket": "ракетк", "flag": "флаг знам", "cane": "трост", "stick": "посох палк копь", "violin": "скрипк",
         "shield": "щит"}
-_SECOND, _BOTH = ("violin", "shield"), ("guitar", "barbell", "rope")
+_SECOND = ("violin", "shield")
 #: Буквы красок, которых нет у самой куклы.
 _FREE = "UVXYZIJMN"
 
@@ -259,8 +260,10 @@ def _in_hands(said: dict, poses: list) -> tuple:
         part = "hold2" if kind in _SECOND else "hold1"
         worn = str(clothes.get(part) or "")
         told = [thing.get("at"), *(pose["at"].get(name) for pose in poses if isinstance(pose.get("at"), dict))]
-        if kind in _BOTH or all(where in ("hand1", "hand2", "hands") for where in told if where):
+        if kind in BOTH_HANDS or all(where in ("hand1", "hand2", "hands") for where in told if where):
             paints = (things.pop(name).get("paints") or {}).values()
+            if kind in BOTH_HANDS and kind not in worn:  # палочки к барабану кукла возьмёт сама
+                worn = ""
             coloured = set(re.findall("[a-z]+", worn)) & set(INKS)
             clothes[part] = " ".join((kind, worn, *([] if coloured else map(str, paints))))
         elif kind in worn:  # брошенный топор летит один

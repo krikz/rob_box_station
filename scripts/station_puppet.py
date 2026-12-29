@@ -175,17 +175,19 @@ HATS = {
     "cat": ("A...A", "AAAAA"), "bear": ("AA.AA", "AAAAA"), "rabbit": (".A.A.", ".A.A.", ".AAA."),
 }
 SKIRTS = ("tutu", "short", "long")
-#: Что держат: палкой рисуется всё, кроме последних пяти; у тех, что в ``_TIPPED``, на конце навершие.
+#: Что держат: палкой рисуется всё, кроме последних семи; у тех, что в ``_TIPPED``, на конце навершие.
 HOLDS = ("stick", "sword", "bow", "cane", "axe", "hammer", "broom", "torch", "racket", "flag", "guitar", "barbell",
-         "violin", "shield", "rope")
+         "violin", "shield", "rope", "accordion", "drum")
 _TIPPED = ("axe", "hammer", "broom", "torch", "racket", "flag")
+#: Это держат обеими руками: второй вещи места нет.
+BOTH_HANDS = ("guitar", "barbell", "rope", "accordion", "drum")
 #: Как ещё модель зовёт то, что кукла умеет носить и держать, и краски, которых у лампы нет.
 _ALSO = {word: known for known, others in {
     "guitar": "balalaika ukulele banjo bass", "sword": "katana saber sabre knife dagger rapier machete",
     "broom": "mop rake", "hammer": "mace club sledgehammer", "rope": "jumprope", "stick": "staff spear pole wand baton",
     "ushanka": "papakha papaha beanie", "cap": "beret kepi visor", "fedora": "cowboy panama trilby tricorn pirate",
     "helmet": "hood kerchief headscarf scarf mask hardhat", "crown": "tiara kokoshnik diadem", "horns": "antlers devil",
-    "tophat": "bucket pot cylinder",
+    "tophat": "bucket pot cylinder", "accordion": "garmon bayan concertina harmonica", "drum": "drums tambour",
     "cat": "fox wolf tiger squirrel", "bear": "dog mouse monkey panda lion", "rabbit": "hare bunny donkey",
     "gray": "grey silver steel", "gold": "golden", "blue": "navy", "cyan": "turquoise azure teal", "tan": "beige khaki",
     "green": "olive lime", "purple": "violet lilac", "pink": "magenta", "red": "crimson scarlet maroon burgundy",
@@ -268,6 +270,8 @@ def dressed(said: dict) -> Look:
         return what or ("stick" if words[part] else ""), max(1, min(9, long))
 
     (hold1, reach1), (hold2, reach2) = held("hold1"), held("hold2")
+    if hold1 in BOTH_HANDS:
+        hold2 = ""
     for part in ("hold1", "hold2"):
         got[part] = standing_out(got[part], [got["top"], sleeve[0], legs])
     paints = {"A": got["hair"], "H": got["skin"], "h": _dimmed(got["skin"], 0.45), "E": (4, 4, 8),
@@ -277,6 +281,9 @@ def dressed(said: dict) -> Look:
               "Q": got["hold2"], "D": got["tail"], "O": INKS[named["glasses"] or "black"], "p": got["hold1"]}
     if hold1 == "guitar":  # гриф — не цвета корпуса
         paints["Q"] = standing_out(INKS["brown"], [got["top"], got["hold1"], sleeve[0]])
+    if hold1 in ("accordion", "drum"):  # складки мехов; кожа и обручи барабана, палочки
+        paints["Q"] = standing_out(INKS[inks[1] if len(inks) > 1 else "white"], [got["hold1"]])
+        paints["p"] = standing_out(INKS["brown"], [got["hold1"]])
     if set(_TIPPED) & set(words["hold1"]):  # «axe gray brown» — топор серый, топорище коричневое
         paints["P"] = INKS[inks[1] if len(inks) > 1 else "brown"]
     dome = "helmet" if set(words["hat"]) - {"sunglasses", "glasses", *INKS} else ""
@@ -479,6 +486,11 @@ class Puppet:
                 page.limb((x + aside, y - 1.5), (x + aside, y + 1.5), (2, 2), "Q")
         elif kind == "rope":
             self._rope(hand, other)
+        elif kind == "accordion":
+            self._bellows(hand, other)
+        elif kind == "drum":  # палочки продолжают руки: куда предплечье, туда и удар
+            for (_, _, hand), hours in zip(self.body.arms, (self.pose.arm1, self.pose.arm2)):
+                page.limb(off(hand, hours[1], 0.8), off(hand, hours[1], 2.6), (1, 1), "p")
         elif kind == "guitar":
             page.limb(hand, other, (1, 1), "Q")
             page.stamp(between(hand, self.body.hip, 0.35), [".PP.", "PPPP", "PPPP", ".PP."], [1.5, 1.5])
@@ -487,6 +499,25 @@ class Puppet:
             page.limb(hand, end, (1, 1), "P")
             if kind in _TIPPED:
                 page.stamp(end, ["pp", "pp"], [0.5, 0.5])
+
+    def _bellows(self, one: tuple, two: tuple) -> None:
+        """Гармонь от руки до руки: разводят их — тянутся мехи, сводят — складываются. Уже четырёх точек не бывает."""
+        length = math.dist(one, two)
+        aside, down = ((one[0] - two[0]) / length, (one[1] - two[1]) / length) if length > 1 else (1.0, 0.0)
+        page, middle, step = self.page, between(one, two, 0.5), 1.0 if self.page.zoom == 1 else 0.75
+        last = (near(max(length, 4.0) / step) | 1) - 1  # чётное: с обоих краёв крышки, и они одного цвета
+
+        def at(place: int, over: float = 0.0) -> tuple:
+            along = (place - last / 2) * step
+            return middle[0] + aside * along + down * over, middle[1] + down * along - aside * over
+
+        if step == 1:  # гармонь наискось: между складками в точку остались бы дыры
+            page.limb(at(0), at(last), (3, 3), "P")
+        for place in range(1, last):
+            page.limb(at(place, 1.3), at(place, -1.3), (step, step), "PQ"[place % 2])
+        for place in (0, last):
+            page.limb(at(place, 1.6), at(place, -1.6), (1, 1), "P")
+            page.dot(at(place), "G" if self.look.gloves else "H")
 
     def _tip(self, hand: tuple, hour: float, length: float) -> tuple:
         """Конец того, что в руке. За край экрана не выходит: топор над головой заносят назад, и он кажется короче."""
@@ -510,8 +541,11 @@ class Puppet:
             self.page.dot((x + swell * bow * (1 if step > 7 else -1), y + deep * bow ** 0.5), "P")
 
     def _second_hold(self) -> None:
-        """То, что во второй руке; скрипка — от подбородка до неё."""
+        """То, что во второй руке; скрипка — от подбородка до неё. И барабан на животе: руки и палочки — поверх."""
         kind, hand, page = self.look.hold2, self.body.arms[1][2], self.page
+        if self.look.hold1 == "drum":
+            x, y = self.body.hip
+            page.stamp((x if self.pose.flat else x + 3, y), ["QQQQQQ", "PPPPPP", "PPPPPP", "QQQQQQ"], [2.5, 1])
         if kind == "violin":
             page.limb(self.body.neck, off(hand, self.pose.arm2[0], 1), (2, 1), "Q")
         elif kind == "shield":
