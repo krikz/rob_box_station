@@ -3,7 +3,10 @@ import json
 import sys
 import threading
 import time
+import types
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_stt as st  # noqa: E402
@@ -31,6 +34,23 @@ def test_first_provider_answers():
 
     assert (heard.text, heard.provider, heard.ok) == ("Игорёк, ты здесь?", "minimax", True)
     assert b.calls == 0
+
+
+@pytest.mark.parametrize("heard, text", [
+    ("（笑声）", ""), ("你这个是第五集。", ""), ("включи 音乐 радио", "включи радио"), ("Игорёк, ты здесь?", "Игорёк, ты здесь?"),
+    ("Voice of Korea", "Voice of Korea"), ("38", "38"), ("…", "…"), ("", "")])
+def test_hieroglyphs_are_not_words(monkeypatch, heard, text):
+    """28.12: на смех из телевизора MiniMax ответил «（笑声）», и в открытом окне это сошло бы за просьбу."""
+    provider = types.ModuleType("rob_box_llm.stt_providers.minimax_provider")
+    provider.ensure_wav_container = lambda pcm, sample_rate: pcm
+    provider.MiniMaxSTTRateLimitError = provider.MiniMaxSTTAuthError = type("No", (Exception,), {})
+    package = types.ModuleType("rob_box_llm.stt_providers")
+    package.minimax_provider = provider
+    for name, module in (("rob_box_llm", types.ModuleType("rob_box_llm")), (package.__name__, package),
+                         (provider.__name__, provider)):
+        monkeypatch.setitem(sys.modules, name, module)
+    cloud = types.SimpleNamespace(transcribe=lambda wav: types.SimpleNamespace(text=heard))
+    assert st.MiniMaxSTT(cloud).recognize(PCM) == text
 
 
 def test_429_goes_to_fallback_without_pause():
