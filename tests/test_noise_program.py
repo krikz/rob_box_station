@@ -11,14 +11,15 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from station_noise import NOISES  # noqa: E402
+from station_noise import NOISES, voices  # noqa: E402
 
 RATE, HEAD, SOUND = 48000, 8, 9600
+CRIES = Path(__file__).resolve().parents[1] / "assets" / "chimera"
 pytestmark = pytest.mark.skipif(not os.environ.get("NOISE_RUN"), reason="нет собранной программы (NOISE_RUN)")
 
 
-def _run(*argv, seconds: int = 0, seed: int = 7) -> "subprocess.CompletedProcess":
-    more = (str(seconds), str(seed)) if seconds else ()
+def _run(*argv, seconds: int = 0, seed: int = 7, cries=()) -> "subprocess.CompletedProcess":
+    more = (str(seconds), str(seed), *map(str, cries)) if seconds else ()
     return subprocess.run([os.environ["NOISE_RUN"], *argv, *more], stdout=subprocess.PIPE, check=False)
 
 
@@ -27,7 +28,7 @@ def sounds() -> dict:
     """По двадцать секунд каждого."""
     made = {}
     for noise in NOISES:
-        done = _run(noise.name, seconds=20)
+        done = _run(noise.name, seconds=20, cries=voices(CRIES, noise))
         assert done.returncode == 0 and len(done.stdout) == 200 * (HEAD + SOUND)
         blocks = [done.stdout[at:at + HEAD + SOUND] for at in range(0, len(done.stdout), HEAD + SOUND)]
         assert not any(any(block[:HEAD]) for block in blocks), "места у шума нет"
@@ -85,6 +86,22 @@ def test_each_is_like_itself(sounds):
     assert abs(white) < 4 and pink == pytest.approx(12, abs=3) and brown > 20, "на сколько низ громче верха"
     assert _power(sounds["night"], 4440) - _power(sounds["night"], 1500) > 20, "сверчок звенит на одной ноте"
     assert _power(sounds["rain"], 5000) > _power(sounds["rain"], 300), "дождь шуршит, а не гудит"
+
+
+def test_beasts_are_heard_from_their_files(tmp_path):
+    """Без файлов — одни куры, с ними — весь двор; чужой формат и пропавший файл сценку не портят."""
+    farm = next(noise for noise in NOISES if noise.name == "farm")
+    broken = tmp_path / "broken.wav"
+    broken.write_bytes(b"RIFF\x00\x00\x00\x00WAVEfmt ")
+    alone = _run("farm", seconds=5).stdout
+    assert _run("farm", seconds=5, cries=[tmp_path / "нет.wav", broken]).stdout == alone
+    assert _run("farm", seconds=5, cries=voices(CRIES, farm)).stdout != alone
+
+
+def test_birds_sing_above_the_leaves(sounds):
+    """Птицы свистят в верхней октаве, лягушек и сверчков в лесу нет."""
+    birds = max(_power(sounds["forest"], hz) for hz in range(2600, 5200, 200))
+    assert birds > _power(sounds["forest"], 1200) + 6
 
 
 def test_waves_come_and_go(sounds):

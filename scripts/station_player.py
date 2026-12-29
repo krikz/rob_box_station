@@ -706,7 +706,8 @@ PLAYER_FACTS = (
     "tool; never say you cannot. Any station of the world: the tool finds it by name, country, language or genre and "
     "sets the stream up itself. One song by its title is `song`, and it is half a minute of it: no more is free. Music "
     "without a title — a genre, an artist, a mood — is radio. To fall asleep there is `noise`, made by the speaker "
-    "itself, endless: rain, sea, fire, a stream, crickets, wind, a fan, white noise. Your name makes it wait: you "
+    "itself, endless: rain, sea, fire, a stream, crickets, wind, a fan, white noise, a hen house with all the farm, "
+    "a forest with birds, a swamp with frogs. Your name makes it wait: you "
     "answer, and it goes on by itself.\n")
 
 

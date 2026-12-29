@@ -2,6 +2,9 @@
  *
  *   noise rain        бесконечно: кусками по 0,1 с — 8 байт места (нули) и звук, s16le моно 48 кГц, как у player
  *   noise rain 12     то же, но двенадцать секунд
+ *   noise farm 0 0 cow_moo.wav rooster_crow.wav …
+ *                     сценка: звери — из файлов (wav, s16le моно 16 кГц), подают голос вразнобой, ближе и дальше;
+ *                     первый ноль — без конца, второй — всякий раз по-новому
  *   noise             имена шумов, по одному в строке
  *
  * Сборка — build.sh рядом. Чистый C и libm. */
@@ -246,10 +249,177 @@ static float fan(void) { /* ровный гул: мотор и лопасти, �
     return 0.53f * blade * low(&top, high(&floor, pink(&p), 445), 2450) + 0.075f * hum;
 }
 
+/* ---------------------------------------------------------------- сценки: звери подают голос */
+
+#define CRY_RATE 16000
+#define CRIES 40
+#define BEASTS 4
+
+typedef struct { int16_t *sound; long length; } Cry;
+
+static Cry cries[CRIES];
+static int known;
+
+/* Крик из файла. Не тот формат — без него. */
+static void learn(const char *path) {
+    FILE *file = fopen(path, "rb");
+    uint8_t head[12], part[8], form[16] = {0};
+    if (!file) return;
+    if (known < CRIES && fread(head, 1, 12, file) == 12 && !memcmp(head, "RIFF", 4) && !memcmp(head + 8, "WAVE", 4)) {
+        while (fread(part, 1, 8, file) == 8) {
+            uint32_t size = part[4] | part[5] << 8 | part[6] << 16 | (uint32_t)part[7] << 24;
+            if (!memcmp(part, "fmt ", 4) && size >= 16) {
+                if (fread(form, 1, 16, file) != 16) break;
+                size -= 16;
+            } else if (!memcmp(part, "data", 4)) { /* PCM, один канал, 16 кГц, 16 бит */
+                int ours = form[0] == 1 && form[2] == 1 && (form[4] | form[5] << 8) == CRY_RATE && form[14] == 16;
+                int16_t *sound = ours && size < 4u << 20 ? malloc(size) : NULL;
+                if (sound && fread(sound, 1, size, file) == size) cries[known++] = (Cry){sound, size / 2};
+                break;
+            }
+            if (fseek(file, size + (size & 1), SEEK_CUR)) break;
+        }
+    }
+    fclose(file);
+}
+
+typedef struct { const Cry *cry; float at, pace, near; Pole air; } Beast; /* near — от 0 (вдали) до 1 */
+
+/* Кто-нибудь из зверей раз в least…most секунд. Дальний — тише и глуше; подряд один и тот же голос не звучит. */
+static float herd(float least, float most) {
+    static Beast beasts[BEASTS];
+    static float wait = 0.5f;
+    static int last = -1;
+    float sum = 0;
+    if (known && (wait -= 1.0f / RATE) <= 0) {
+        int who = (int)(flat() * known);
+        if (who == last) who = (who + 1) % known;
+        wait = between(least, most);
+        for (int i = 0; i < BEASTS; i++)
+            if (!beasts[i].cry) {
+                float near = flat();
+                beasts[i] = (Beast){&cries[who], 0, between(0.94f, 1.06f) * CRY_RATE / RATE, near * near, {0}};
+                last = who;
+                break;
+            }
+    }
+    for (int i = 0; i < BEASTS; i++) {
+        Beast *b = &beasts[i];
+        if (!b->cry) continue;
+        long now = (long)b->at;
+        if (now + 1 >= b->cry->length) {
+            b->cry = NULL;
+            continue;
+        }
+        float part = b->at - now, raw = b->cry->sound[now] * (1 - part) + b->cry->sound[now + 1] * part;
+        sum += (0.12f + 0.88f * b->near) * low(&b->air, raw / 32768, 1400 + 6200 * b->near);
+        b->at += b->pace;
+    }
+    return sum;
+}
+
+/* Курица: «ко… ко-ко-ко», а изредка и «ку-дах!». Голос подобран чужим ухом (YAMNet: «Chicken, rooster», «Cluck»):
+ * пила пополам с шумом, хрипит сто раз в секунду, клюв гудит на 1100 Гц. */
+typedef struct { float level, wait, at, lasts, phase, rasp, hz; int left, loud; Band beak, throat; } Hen;
+
+static float cluck(Hen *h) {
+    if (h->at >= h->lasts) {
+        if ((h->wait -= 1.0f / RATE) > 0) return 0;
+        if (h->left <= 0) {
+            h->left = 2 + (int)(flat() * 5);
+            h->loud = flat() < 0.2f;
+        }
+        h->left--;
+        h->at = 0;
+        h->hz = 436 * between(0.92f, 1.08f);
+        h->lasts = h->loud && !h->left ? between(0.22f, 0.36f) : between(0.054f, 0.097f);
+        h->wait = h->left ? between(0.21f, 0.46f) : between(0.6f, 3);
+    }
+    float part = h->at / h->lasts, cry = h->lasts > 0.2f;
+    float hz = h->hz * (cry ? 1.12f + 0.69f * sinf(TAU / 2 * powf(part, 0.58f)) : 1.3f - 0.49f * part);
+    float shape = fminf(1, h->at / 0.006f) * (1 - part) * (1 - part) * (1 - part);
+    h->at += 1.0f / RATE;
+    h->phase += hz / RATE;
+    h->phase -= floorf(h->phase);
+    h->rasp += 102.0f / RATE;
+    h->rasp -= floorf(h->rasp);
+    float voice = (0.54f * (2 * h->phase - 1) + 0.8f * white()) * (0.87f - 0.13f * sinf(TAU * h->rasp));
+    float open = band(&h->beak, voice, 1100, 5) + 0.1f * band(&h->throat, voice, 3360, 4);
+    return h->level * (cry ? 1.3f : 1) * tanhf(4.2f * shape * open);
+}
+
+static float farm(void) { /* двор: куры у ног, остальные — кто где */
+    static Hen hens[4] = {{.level = 0.3f}, {.level = 0.2f, .wait = 0.7f}, {.level = 0.12f, .wait = 1.3f},
+                          {.level = 0.07f, .wait = 0.4f}};
+    float sum = 0.05f * wind() + 0.85f * herd(1.4f, 6);
+    for (int i = 0; i < 4; i++) sum += cluck(&hens[i]);
+    return sum;
+}
+
+/* Певчая птица: два-три свиста подряд, и так несколько раз. Свист подобран чужим ухом (YAMNet: «Chirp, tweet»). */
+typedef struct { float level, shift, wait, at, phase, hz[3], lasts[3], rise[3]; int notes, note, times; } Songbird;
+
+static float chirp(Songbird *b) {
+    if ((b->wait -= 1.0f / RATE) > 0) return 0;
+    if (!b->times) {
+        b->notes = 1 + (int)(flat() * 3);
+        b->times = 2 + (int)(flat() * 4);
+        for (int i = 0; i < b->notes; i++) {
+            b->hz[i] = 3775 * b->shift * exp2f(between(-0.36f, 0.36f));
+            b->lasts[i] = between(0.06f, 0.27f);
+            b->rise[i] = between(-0.14f, 0.14f);
+        }
+    }
+    float part = b->at / b->lasts[b->note];
+    float bend = b->rise[b->note] * (part - 0.5f) - 0.38f * sinf(TAU / 2 * part) + 0.07f * sinf(TAU * 35 * b->at);
+    float shape = powf(fmaxf(0, sinf(TAU / 2 * powf(part, 0.58f))), 1.7f);
+    b->phase += b->hz[b->note] * exp2f(bend) / RATE;
+    b->phase -= floorf(b->phase);
+    if ((b->at += 1.0f / RATE) >= b->lasts[b->note]) {
+        b->at = 0;
+        b->wait = 0.113f;
+        if (++b->note >= b->notes) {
+            b->note = 0;
+            if (!--b->times) b->wait = between(0.6f, 5);
+        }
+    }
+    return b->level * shape * sinf(TAU * b->phase);
+}
+
+static float cuckoo(void) { /* кукует издали, от трёх до девяти раз, и надолго замолкает */
+    static float wait = 5, at, phase;
+    static int left;
+    if ((wait -= 1.0f / RATE) > 0) return 0;
+    if (!left) left = 3 + (int)(flat() * 7);
+    float hz = at < 0.36f ? 690 : 552, part = at < 0.36f ? at / 0.19f : (at - 0.36f) / 0.3f;
+    float shape = part < 1 ? sinf(TAU / 2 * powf(part, 0.6f)) : 0;
+    phase += hz / RATE;
+    phase -= floorf(phase);
+    if ((at += 1.0f / RATE) >= 0.7f) {
+        at = 0;
+        wait = --left ? 0.62f : between(20, 60);
+    }
+    return shape * (sinf(TAU * phase) + 0.12f * sinf(2 * TAU * phase));
+}
+
+static float forest(void) { /* листва и птицы: одна поёт рядом, другие отвечают издали */
+    static Songbird birds[3] = {{.level = 0.3f, .shift = 1}, {.level = 0.15f, .shift = 0.82f, .wait = 1.5f},
+                                {.level = 0.09f, .shift = 1.18f, .wait = 0.8f}};
+    static Pole top, floor;
+    static Drift gust;
+    float leaves = low(&top, high(&floor, white(), 900), 5200) * drift(&gust, 0.3f, 1, 3);
+    float sum = 0.06f * leaves + 0.1f * wind() + 0.09f * cuckoo() + 0.35f * herd(7, 25);
+    for (int i = 0; i < 3; i++) sum += chirp(&birds[i]);
+    return sum;
+}
+
+static float swamp(void) { return 0.45f * night() + 0.8f * herd(0.4f, 1.9f); } /* сверчки и лягушачий хор */
+
 /* Последнее число — громкость: на слух все одинаковы (по кривой A) и вдвое тише передачи. */
 static const struct { const char *name; float (*sound)(void); float gain; } NOISES[] = {
     {"white", hiss, 0.39f}, {"pink", rose, 0.24f},  {"brown", brown, 0.49f},  {"rain", rain, 0.92f},   {"sea", sea, 0.39f},
-    {"wind", wind, 0.83f},  {"fire", fire, 1.12f},  {"stream", stream, 0.6f}, {"night", night, 0.85f}, {"fan", fan, 0.68f}};
+    {"wind", wind, 0.83f},  {"fire", fire, 1.12f},  {"stream", stream, 0.6f}, {"night", night, 0.85f}, {"fan", fan, 0.68f},
+    {"farm", farm, 1.6f},   {"forest", forest, 0.56f}, {"swamp", swamp, 1.05f}};
 
 int main(int argc, char **argv) {
     int count = sizeof NOISES / sizeof *NOISES, chosen = -1;
@@ -259,8 +429,9 @@ int main(int argc, char **argv) {
         for (int i = 0; i < count; i++) puts(NOISES[i].name);
         return argc > 1;
     }
-    long blocks = argc > 2 ? lround(atof(argv[2]) * RATE / BLOCK) : -1, played = 0;
-    seed = argc > 3 ? (uint32_t)atol(argv[3]) | 1 : (uint32_t)time(NULL) * 2654435761u | 1;
+    long blocks = argc > 2 && atof(argv[2]) > 0 ? lround(atof(argv[2]) * RATE / BLOCK) : -1, played = 0;
+    seed = argc > 3 && atol(argv[3]) ? (uint32_t)atol(argv[3]) | 1 : (uint32_t)time(NULL) * 2654435761u | 1;
+    for (int i = 4; i < argc; i++) learn(argv[i]);
     static struct { uint8_t place[8]; int16_t sound[BLOCK]; } block;
     for (int i = 0; i < RATE; i++) NOISES[chosen].sound(); /* фильтры разогнались, первая волна уже идёт */
     while (blocks < 0 || played < blocks) {

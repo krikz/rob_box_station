@@ -23,7 +23,11 @@ from test_station_player import stand  # noqa: E402, F401  (проигрыват
     ("включи стрекот кузнечиков", "night"), ("включи звуки ночи", "night"), ("включи шум ветра", "wind"),
     ("включи вой метели", "wind"), ("включи шум вентилятора", "fan"), ("включи звук фена", "fan"),
     ("включи белый шум", "white"), ("Белый шум", "white"), ("включи розовый шум", "pink"),
-    ("включи коричневый шум на ночь", "brown"), ("включи морской прибой", "sea")])
+    ("включи коричневый шум на ночь", "brown"), ("включи морской прибой", "sea"),
+    ("включи шум курятника", "farm"),  # так попросили 29.12, через час после дождя
+    ("включи звуки фермы", "farm"), ("включи звуки скотного двора", "farm"), ("включи кудахтанье кур", "farm"),
+    ("включи звуки леса", "forest"), ("включи пение птиц", "forest"), ("включи щебет птиц", "forest"),
+    ("включи шум леса для сна", "forest"), ("включи звуки болота", "swamp"), ("включи кваканье лягушек", "swamp")])
 def test_what_noise_is_asked(text, name):
     assert asked(text) == Order("start", NOISE, sn.by_name(name).title)
 
@@ -52,6 +56,8 @@ def test_every_noise_has_a_name_of_its_own():
     assert len({noise.name for noise in sn.NOISES}) == len({noise.title for noise in sn.NOISES}) == len(sn.NOISES)
     source = (ROOT / "tools" / "noise" / "noise.c").read_text(encoding="utf-8")
     known = re.findall(r'\{"(\w+)", \w+, [\d.]+f\}', source)
+    for noise in sn.NOISES:  # у каждого начала имени файлы есть
+        assert all(sn.voices(ROOT / "assets" / "chimera", noise._replace(cries=(cry,))) for cry in noise.cries)
     assert sorted(known) == sorted(noise.name for noise in sn.NOISES), "программа знает ровно эти"
     assert sn.by_name("шум моря").name == "sea" and sn.by_name("неизвестный") is sn.NOISES[0]
     for noise in sn.NOISES:
