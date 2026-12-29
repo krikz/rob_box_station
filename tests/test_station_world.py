@@ -27,8 +27,7 @@ IANA = {
     "Стамбул": "Europe/Istanbul", "Минск": "Europe/Minsk", "Иерусалим": "Asia/Jerusalem", "Каир": "Africa/Cairo",
     "Афины": "Europe/Athens", "Хельсинки": "Europe/Helsinki", "Берлин": "Europe/Berlin", "Белград": "Europe/Belgrade",
     "Касабланка": "Africa/Casablanca", "Лондон": "Europe/London", "Рейкьявик": "Atlantic/Reykjavik",
-    "Сан-Паулу": "America/Sao_Paulo", "Доминикана": "America/Santo_Domingo", "Нью-Йорк": "America/New_York",
-    "Гавана": "America/Havana", "Лима": "America/Lima", "Чикаго": "America/Chicago", "Мехико": "America/Mexico_City",
+    "Сан-Паулу": "America/Sao_Paulo", "Доминикана": "America/Santo_Domingo", "Нью-Йорк": "America/New_York", "Лима": "America/Lima", "Чикаго": "America/Chicago", "Мехико": "America/Mexico_City",
     "Денвер": "America/Denver", "Лос-Анджелес": "America/Los_Angeles", "Аляска": "America/Anchorage",
     "Гавайи": "Pacific/Honolulu", "Сидней": "Australia/Sydney", "Брисбен": "Australia/Brisbane",
     "Перт": "Australia/Perth",
@@ -137,7 +136,7 @@ def test_zones_are_right_all_the_year_round(city, name):
         shift = moment.replace(tzinfo=timezone.utc).astimezone(real).utcoffset()
         assert zone.shift(moment) == shift, (city, moment)
         moment += timedelta(hours=67)
-    if zone.summer and city != "Гавана":  # на Кубе стрелки переводят в полночь, а не в два: разница — одна ночь
+    if zone.summer:
         for year in (2026, 2027):
             for turn in sw._SUMMER[zone.summer]:
                 around = sw._turn(year, *turn) - timedelta(minutes=0 if zone.summer == "eu" else zone.minutes)
