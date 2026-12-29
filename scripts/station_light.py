@@ -83,6 +83,8 @@ _PENCIL = {"who": "карандаш", "does": "shake", "gives": "sparks"}
 _HINT = " Если опять не то, скажи, что поправить."
 #: Рассвет к будильнику: картинка из комплекта и её ход — сама по себе она светает и темнеет по кругу.
 _SUNRISE, _PACE = "Рассвет", "(0.5 - 0.5 * cos(t * 2 * pi / 120))"
+#: Картинка из комплекта: тёмная ёлка, по которой снизу вверх бегут огни. О ней — своими словами.
+_TREE = "Огни на ёлке"
 #: Прежняя картинка гаснет плавно, и рано прибавить свет — вспыхнет она. После будильника лампа горит ещё час.
 _FADE_S, _MORNING_MIN = 2.0, 60
 #: «Выведи на лампу иероглифы» — просят показать их, а не написать это слово.
@@ -897,7 +899,8 @@ class Light:
             return self._exhibit(lamp, seen, "")
         self._refresh(lamp)  # «рыбка», которую ребёнок только что нарисовал, — раньше нашей
         ready = what and self._ready(what, lamp)
-        return self._show(lamp, ready) if ready else self._draw(lamp, seen, what)
+        said = self._show(lamp, ready) if ready else self._draw(lamp, seen, what)
+        return self._phrase("lamp_tree") if ready and ready["name"] == _TREE else said
 
     def _draw(self, lamp: Lamp, seen: dict, what: str) -> str:
         """Нарисовать новое — или показать рисунок, который просили запомнить. Пусто — что-нибудь другое."""

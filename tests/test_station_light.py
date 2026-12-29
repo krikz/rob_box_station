@@ -514,7 +514,7 @@ def test_draw_anything_is_something_else(home):
 
 def test_list_tells_how_many(home):
     told = home.do("list")
-    assert re.fullmatch(r"Есть ([^,]+, ){5}[^,]+ и другие, всего 38\. А могу нарисовать, что попросишь\.", told)
+    assert re.fullmatch(r"Есть ([^,]+, ){5}[^,]+ и другие, всего 39\. А могу нарисовать, что попросишь\.", told)
 
 
 @pytest.mark.parametrize("phrase, said", [
@@ -1976,3 +1976,12 @@ def test_lamp_is_near_when_it_answers_and_is_free(home):
     assert home.light.near()
     home.lamp.there = False
     assert not home.light.near()
+
+
+@pytest.mark.parametrize("phrase", ["раз, два, три, ёлочка, гори!", "Раз 2 3 елочка гори", "ёлочка, зажгись"])
+def test_tree_is_lit_up(home, phrase):
+    """Ёлка стоит тёмной, и огни бегут по ней снизу вверх, до звезды."""
+    home.do("on")
+    asked, said = home.say(phrase)
+    assert said in PHRASES["lamp_tree"] and 'effect "Огни на ёлке"' in home.lamp.source and not home.questions
+    assert home.do("now") == "На лампе — Огни на ёлке."
