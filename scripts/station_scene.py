@@ -11,7 +11,9 @@ import re
 from pathlib import Path
 from typing import Iterable, Optional, Union
 
+import station_film
 import station_lux as lux
+from station_film import SheetError
 from station_stage import (AIRY, AROUND, CALLED, LAYERS, LIGHTS, PACE, PLACES, ROUND, SENSORS, SHOWS, SKY, TALL,
                            WEATHER, WIDE, Actor, Stage, big_sun, heaven, sky)
 from station_wear import HATS, worn
@@ -36,12 +38,10 @@ _SHOT = "fract(t * 0.5)"
 _TURN_S, _GROWS, _TURNS_MOST = 3.2, 0.36, 5
 #: Вокруг неё водят хоровод, если не сказано вокруг кого.
 _TREE, _TOWER = "christmas_tree", "kremlin_clock"
+#: Что в листе о герое: мультик говорит об этом сам.
+_HERO = ("who", "second", "does", "show", "art", "draw", "then", "wears", "count", "look")
 #: Ряд, с которого начинается надпись, и сколько в ней букв.
 _WORDS_TOP, _WORDS_MAX = 11, 24
-
-
-class SheetError(ValueError):
-    """Лист не сыграть: что в нём не так, словами для модели."""
 
 
 class Stranger(SheetError):
@@ -66,6 +66,9 @@ def order_for(what: str, before: Optional[dict] = None, own: Iterable[str] = ())
     art = " Героя ты рисовал сам, его art сохранён: пришли новый, только если правишь сам рисунок." * ("art" in sheet)
     art += (" Тех, кто в draw, нарисовал художник. Описание меняй, только если правят их самих: по новому он нарисует"
             " заново.") * ("draw" in sheet)
+    art += (" Движение из act поставил хореограф, и на лампе только оно. Просят не о движении — верни act как есть."
+            " Поправляют движение, говорят, что герой не двигается, или их должно быть двое — тот же act и в нём fix:"
+            " что поправить, словами человека. Меняют героя — тот же act с новым who.") * ("act" in sheet)
     return f"Сейчас на лампе твоя сценка по просьбе «{before.get('asked', '')}»:\n{now}{art}\n\nНовая просьба. {order}"
 
 
@@ -77,6 +80,9 @@ def again_for(before: dict) -> str:
     drawn = " Героя ты рисовал сам в art, и вышел он неузнаваемым." * any("art" in sheet for sheet in tried(before))
     drawn += (" Тех, кто в draw, художник нарисует заново: опиши их точнее, по каким приметам их узнают, — или смени"
               " подход.") * any("draw" in sheet for sheet in tried(before))
+    drawn += " Движение из act хореограф поставит заново." * any("act" in sheet for sheet in tried(before))
+    drawn += (" Уточнения сильнее первой просьбы: кто герой и что он делает — по последнему из них."
+              ) * bool(before.get("added"))
     return (f"{order}\n\nТы это уже рисовал, и человеку не понравилось"
             + (f".{drawn} Твои прошлые листы:\n{sheets}" if sheets else f": на лампе было «{before['name']}»."))
 
@@ -87,8 +93,30 @@ def tried(before: dict) -> list:
 
 
 def _plain(sheet: dict) -> dict:
-    """Лист без своего рисунка: двести точек модели уже ничего не скажут."""
-    return {key: value for key, value in sheet.items() if key != "art"}
+    """Лист без своего рисунка и без поз: двести точек и сотня углов модели уже ничего не скажут."""
+    plain = {key: value for key, value in sheet.items() if key != "art"}
+    return {**plain, "act": ordered(sheet)} if ordered(sheet) else plain
+
+
+def ordered(sheet: dict) -> dict:
+    """Какое движение режиссёр заказал хореографу: кто, что делает, о чём спросить поиск и что поправить. Сколько их, он
+    пишет в ``count``, а хореограф читает только о герое."""
+    act, many = sheet.get("act") if isinstance(sheet.get("act"), dict) else {}, sheet.get("count")
+    order = {key: str(act[key]) for key in ("who", "does", "find", "fix") if act.get(key)}
+    if order and isinstance(many, int) and many > 1 and "дв" not in order.get("who", "").lower():
+        order["who"] = ", ".join(filter(None, (order.get("who"), "их двое")))
+    return order
+
+
+def screen_of(sheet: dict, book: Path) -> dict:
+    """Каким снимать мультик для этой сценки: сколько в нём рядов до пола — под надписью и на траве он ниже — и нужна ли
+    кайма: на чёрном она не видна, а на пёстром кукла без неё теряется."""
+    place = _word(sheet, "place", PLACES)
+    ground = PLACES[place](Stage(book), 0, False, "") if place else TALL
+    lettered = lux.lettered(str(sheet.get("text") or ""))
+    return {"tall": min(ground, _WORDS_TOP - 1) if lettered else ground,
+            "rim": bool(place or _word(sheet, "weather", WEATHER) or _word(sheet, "light", LIGHTS)),
+            "shade": ground < TALL and not lettered}
 
 
 def fresh(sheet: dict, before: dict) -> dict:
@@ -97,7 +125,7 @@ def fresh(sheet: dict, before: dict) -> dict:
     def seen(one: dict) -> dict:
         return {key: value for key, value in one.items() if key != "name"}
 
-    if not (sheet.get("lux") or sheet.get("draw")) and seen(sheet) in map(seen, tried(before)):
+    if not (sheet.get("lux") or sheet.get("draw") or ordered(sheet)) and seen(sheet) in map(seen, tried(before)):
         raise SheetError("Такой лист уже был, и он не понравился. Придумай другой.")
     return sheet
 
@@ -115,11 +143,14 @@ def read(answer: str) -> dict:
 
 
 def kept(sheet: dict, before: Optional[dict]) -> dict:
-    """Лист с рисунком, который модель сделала раньше: героя она оставила, а сам рисунок не повторила."""
-    drawn = (before or {}).get("sheet", {})
-    same = "art" in drawn and not {"art", "draw"} & set(sheet) and sheet.get("who") and (
-        sheet["who"] == drawn.get("who"))
-    return {**sheet, "art": drawn["art"]} if same else sheet
+    """Лист с тем, что сделано раньше, а модель не повторила: герой тот же — и свой рисунок тот же; делает он то же — и
+    движение от хореографа."""
+    was = (before or {}).get("sheet", {})
+    if not sheet.get("who") or sheet["who"] != was.get("who"):
+        return sheet
+    drawn = "art" in was and not {"art", "draw"} & set(sheet)
+    moves = ordered(was) and "act" not in sheet and sheet.get("does") == was.get("does")
+    return {**sheet, **({"art": was["art"]} if drawn else {}), **({"act": was["act"]} if moves else {})}
 
 
 def _word(sheet: dict, key: str, known) -> str:
@@ -206,9 +237,12 @@ def shows(book: Path) -> list:
 # ------------------------------------------------------------------ расстановка
 
 
-def compose(sheet: dict, book: Path, drawn: Optional[dict] = None) -> str:
-    """Лист → программа. ``book`` — набор фигурок, ``drawn`` — кого из героев нарисовал художник, по именам в листе. Не
-    сыграть — :class:`SheetError`: её слова уйдут модели."""
+def compose(sheet: dict, book: Path, drawn: Optional[dict] = None, film: Optional[station_film.Film] = None) -> str:
+    """Лист → программа. ``book`` — набор фигурок, ``drawn`` — кого из героев нарисовал художник, по именам в листе,
+    ``film`` — мультик, который поставил хореограф: он вместо героя и второго. Не сыграть — :class:`SheetError`: её
+    слова уйдут модели."""
+    if film:
+        sheet = {key: value for key, value in sheet.items() if key not in _HERO}
     stage = Stage(book, SPEEDS.get(_word(sheet, "speed", SPEEDS), 1))
     name = lux.titled(str(sheet.get("name") or ""))
     who, second, words = (str(sheet.get(key) or "").strip() for key in ("who", "second", "text"))
@@ -219,7 +253,7 @@ def compose(sheet: dict, book: Path, drawn: Optional[dict] = None) -> str:
         return stage.program(name)
     does, place, weather, light = (_word(sheet, key, known) for key, known in (
         ("does", DOES), ("place", PLACES), ("weather", WEATHER), ("light", LIGHTS)))
-    if not (who or place or weather or words):
+    if not (who or place or weather or words or film):
         raise SheetError("Лист пустой: нет ни героя, ни места, ни show.")
     art = sheet.get("art")
     hero = _drawn(art) if _by_letters(sheet) else _cast(
@@ -245,7 +279,7 @@ def compose(sheet: dict, book: Path, drawn: Optional[dict] = None) -> str:
     ground = PLACES[place](stage, PACE.get(does, 0) if hero else 0, right, light) if place else TALL
     if does == "flip":
         _ramps(stage, right)
-    view = not hero and (light == "sunset" or place == "sea" and light)
+    view = not (hero or film) and (light == "sunset" or place == "sea" and light)
     above = _word(sheet, "sky", SKY)
     if other and above and other.slug == SKY[above]:  # единорог уже едет по радуге — второй в небе не нужно
         above = ""
@@ -255,7 +289,9 @@ def compose(sheet: dict, book: Path, drawn: Optional[dict] = None) -> str:
     if weather:
         WEATHER[weather](stage)
     _write(stage, words)
-    if hero and does == "circle":
+    if film:
+        _filmed(stage, film, _word(sheet, "gives", GIVES), bool(light))
+    elif hero and does == "circle":
         _circle(stage, hero, other or lux.figure_by_slug(book, _TREE), (right, min(ground, 15), sheet))
     elif turns or does == "grow":
         floor = min(ground, _WORDS_TOP - 1) if words else ground
@@ -263,6 +299,28 @@ def compose(sheet: dict, book: Path, drawn: Optional[dict] = None) -> str:
     elif hero:  # последним: искрам и дыму достаются слои, которые остались
         _heroes(stage, sheet, hero, other, (does or "stand", right, ground, place, bool(words), 4 * bool(above)))
     return stage.program(name)
+
+
+#: Свет позади того, кто в чёрном: на тёмной лампе его не видно.
+_BACKLIGHT = "rgb(64, 0, 92)"
+
+
+def _filmed(stage: Stage, film: station_film.Film, gives: str, lit: bool) -> None:
+    """Мультик с обеих сторон лампы и то, что от куклы исходит."""
+    if film.black and not lit:
+        stage.field(_BACKLIGHT, z=-19)
+    stage.sprites["puppet"] = film.sprite("puppet")
+    left, frame = film.played()
+    stage.twice("puppet", left, f"y = {film.top}", frame, "z = 4")
+    if film.shade:
+        stage.sprites["shade"] = film.shadow("shade")
+        stage.twice("shade", left, f"y = {len(film.frames[0])}", frame, "color rgb(0, 0, 0)", "alpha = 0.6", "z = 3")
+    if gives:  # искрам и нотам нужен не рисунок, а место и цвет: где кукла и какого она роста
+        speed = film.lap * film.pace / len(film.frames)
+        stage.going = f" {'-' if speed < 0 else '+'} t * {abs(speed):.3f}" if speed else ""
+        high = len(film.frames[0]) - film.top
+        actor = Actor("puppet", lux.Drawing([film.glow], ["A" * 9] * (high - 1)), left=2, top=film.top, right=True)
+        _gives(stage, gives, actor, f"{film.top}")
 
 
 def _heroes(stage: Stage, sheet: dict, hero: Union[lux.Figure, lux.Drawing], other: Optional[lux.Figure],

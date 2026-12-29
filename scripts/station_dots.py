@@ -339,7 +339,7 @@ def wall(picture: Raster) -> str:
 # ------------------------------------------------------------------ показать зрячей модели
 
 
-def _png(wide: int, dots: bytes) -> bytes:
+def png(wide: int, dots: bytes) -> bytes:
     """Точки R, G, B подряд → файл PNG."""
     high = len(dots) // (3 * wide)
 
@@ -349,6 +349,11 @@ def _png(wide: int, dots: bytes) -> bytes:
     lines = b"".join(b"\0" + dots[3 * wide * row:3 * wide * (row + 1)] for row in range(high))
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", wide.to_bytes(4, "big") + high.to_bytes(4, "big") + b"\x08\2\0\0\0")
             + chunk(b"IDAT", zlib.compress(lines)) + chunk(b"IEND", b""))
+
+
+def on_screen(paint: tuple) -> tuple:
+    """Краска светодиода → та же на экране."""
+    return tuple(_SCREEN[part] for part in paint)
 
 
 def _hung(fields: list) -> bytes:
@@ -361,7 +366,7 @@ def _hung(fields: list) -> bytes:
         big = [b"".join(row[at:at + 3] * cell for at in range(0, len(row), 3)).translate(_SCREEN) for row in rows]
         lines = [line + big[place // cell] + grey * _GAP for place, line in enumerate(lines)]
     edge = grey * (len(lines[0]) // 3) * _GAP
-    return _png(len(lines[0]) // 3, edge + b"".join(lines) + edge)
+    return png(len(lines[0]) // 3, edge + b"".join(lines) + edge)
 
 
 def sheet(figures: list) -> bytes:

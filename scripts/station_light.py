@@ -27,6 +27,7 @@ from station_artist import Artist
 from station_keep import keep_json
 from station_lamp import BRIGHTNESS_MAX, DARK, SLEEP_MAX_MIN, Lamp, LampError, find_lamp, is_lamp, lan_transport
 from station_lamp_ask import Order, amends, asked, complains, drawn_here, redraws
+from station_moves import Choreographer
 from station_offline import PHRASES
 from station_when import MINUTE, span_words
 from station_words import alike, plural, quoted, words_of
@@ -80,6 +81,9 @@ _LONG = "Подумаю подольше, с полминуты.", "Дай с п
 #: Героя нет в наборе — его рисует художник. Пока рисует, на лампе карандаш.
 _NEW = "Такого я ещё не рисовал. Дай полминуты.", "Это новый герой, рисую с нуля. С полминуты."
 _ANEW = "Рисую его заново, с полминуты.", "Дай с полминуты, перерисую его."
+#: Движения нет в наборе — его ставит хореограф: образец, позы, взгляд со стороны, поправка.
+_MOVES = "Такого я ещё не ставил. Дай полминуты, разучу.", "Разучиваю движения, это с полминуты."
+_MOVES_ANEW = "Переставлю движения, с полминуты.", "Дай с полминуты, разучу по-другому."
 _PENCIL = {"who": "карандаш", "does": "shake", "gives": "sparks"}
 _HINT = " Если опять не то, скажи, что поправить."
 #: Рассвет к будильнику: картинка из комплекта и её ход — сама по себе она светает и темнеет по кругу.
@@ -202,8 +206,9 @@ class Light:
 
     def __init__(self, base: Path, log: Callable[[str], None], own_ip: Callable[[], str],
                  model: Optional[Callable[[str], str]] = None, painter: Optional[Callable[[str], str]] = None,
-                 thinker: Optional[Callable[[str], str]] = None, artist: Optional[Artist] = None, *,
-                 transport=lan_transport, find=find_lamp, clock=time.monotonic, pause=time.sleep) -> None:
+                 thinker: Optional[Callable[[str], str]] = None, artist: Optional[Artist] = None,
+                 choreographer: Optional[Choreographer] = None, *, transport=lan_transport, find=find_lamp,
+                 clock=time.monotonic, pause=time.sleep) -> None:
         self.log = log
         #: Сказать человеку то, что выяснилось уже после ответа. Динамик подставляет свою очередь.
         self.tell: Callable[[str], object] = log
@@ -212,6 +217,8 @@ class Light:
         #: Режиссёр придумывает сценку, художник пишет программу для того, чего в сценках нет, а думающий художник
         #: берётся за неё, когда первая не понравилась. Героев, которых нет в наборе, рисует :mod:`station_artist`.
         self._director, self._painter, self._thinker, self._artist = model, painter, thinker, artist
+        #: Движения, которых нет в наборе, ставит :mod:`station_moves`.
+        self._choreographer = choreographer
         self._own_ip, self._transport, self._find = own_ip, transport, find
         self._clock, self._pause = clock, pause
         self._path, self._shelf, folder = base / "lamp.json", base / "lamp_pictures", base / "assets" / "lamp"
@@ -226,6 +233,7 @@ class Light:
         self._since, self._pictured, self._heard = -FRESH_S, False, ""
         self._painting, self._drawing = 0, ""  # номер просьбы, по которой сейчас рисуют, и что
         self._pencil = 0  # и та, по которой на лампе карандаш
+        self._staging = 0  # и та, для которой хореографа уже звали
         self._ordered: collections.deque = collections.deque()  # когда заказывали новых героев по своей воле
         #: Что лампа и её яркость ответили странице, когда, и спрашиваем ли сейчас.
         self._seen, self._bright, self._glanced, self._glancing = {}, 0, -GLANCE_S, False
@@ -1102,7 +1110,8 @@ class Light:
     def _stage(self, job: _Job) -> bool:
         """Сценка: модель придумывает лист, ставит её код."""
         if job.again and self._thinker and len(job.wish["tried"]) % 2 == 0 and not (
-                self._artist and job.wish["tried"][-1].get("draw")):  # второй раз не то: пусть рисует другой
+                self._artist and job.wish["tried"][-1].get("draw") or self._choreographer and scene.ordered(
+                    job.wish["tried"][-1])):  # второй раз не то: пусть рисует другой
             return self._program(job, {"name": job.wish["asked"], "lux": True})
         own, artist = self._artist.names()[-_OWN_MOST:] if self._artist else (), self._artist if job.new else None
         order = question = scene.again_for(job.before) if job.again else scene.order_for(job.what, job.before, own)
@@ -1112,7 +1121,8 @@ class Light:
                 sheet = (scene.fresh if job.again else scene.kept)(scene.read(answer), job.before)
                 if sheet.get("lux") and self._painter:
                     return self._program(job, sheet)
-                source = scene.compose(sheet, self._figures, self._cast(job, sheet, artist))
+                sheet, film = self._staged(job, sheet)
+                source = scene.compose(sheet, self._figures, {} if film else self._cast(job, sheet, artist), film)
                 trouble = self._try_on(job, _painted(job.wish, source, sheet))
             except scene.Stranger as exc:  # художника нет, или он не смог: пусть модель рисует сама, буквами
                 artist, trouble = None, f"{exc} {self._letters.read_text(encoding='utf-8')}\n"
@@ -1123,6 +1133,27 @@ class Light:
             self.log(f"💡 переделываю сценку: {trouble[:200]}")
             question = f"{order}\n\nТвой прошлый лист:\n{answer}\n\n{trouble} Исправь и верни лист целиком."
         return False
+
+    def _staged(self, job: _Job, sheet: dict) -> tuple:
+        """Лист с поставленным движением и сам мультик. Хореографа нет, не вышло или рисуем по своей воле, а такого ещё
+        не ставили, — лист без ``act``: герой и ``does`` в нём запасные. На одну просьбу он ставит один раз: лист потом
+        исправляют из-за другого, а ждать его снова — ещё четверть минуты."""
+        order, plain = scene.ordered(sheet), {key: value for key, value in sheet.items() if key != "act"}
+        if not order or not self._choreographer:
+            return plain, None
+        screen, called = scene.screen_of(sheet, self._figures), self._staging == job.ticket
+        now = None if called else (job.before or {}).get("sheet", {}).get("act")
+        now = now if isinstance(now, dict) and now.get("poses") else None
+        anew = not called and (job.again or "fix" in order)
+        if anew and job.again:
+            self._choreographer.forget(order)
+        staged = None if anew else self._choreographer.known(order, screen, now)
+        if not (staged or called or job.quiet or self._stale(job)):
+            self._staging = job.ticket
+            self._sketch(job, random.choice(_MOVES_ANEW if anew else _MOVES))
+            before = now if "fix" in order or now and now.get("does") == order.get("does") else None
+            staged = self._choreographer.stage(order, job.wish["asked"], screen, before, job.what)
+        return ({**sheet, "act": staged.act}, staged.film) if staged else (plain, None)
 
     def _cast(self, job: _Job, sheet: dict, artist: Optional[Artist]) -> dict:
         """Герои, которых нет в наборе: кого-то здесь уже рисовали, остальных нарисует ``artist``. Картинка не
@@ -1286,8 +1317,8 @@ def install_tool(stand, light: Light) -> None:
     setattr(stand.tools, f"_t_{LAMP_TOOL}", lamp)
 
 
-def open_light(base: Path, log: Callable[[str], None], own_ip: Callable[[], str],
-               artist: Optional[Artist] = None) -> Optional[Light]:
+def open_light(base: Path, log: Callable[[str], None], own_ip: Callable[[], str], artist: Optional[Artist] = None,
+               choreographer: Optional[Choreographer] = None) -> Optional[Light]:
     """Лампа колонки. ``None`` — в установке нет её картинок (выпуск постарше)."""
     folder = base / "assets" / "lamp"
     try:
@@ -1298,4 +1329,4 @@ def open_light(base: Path, log: Callable[[str], None], own_ip: Callable[[], str]
     director, painter = (station_deepseek.asker(rules, timeout=wait, temperature=0.7, max_tokens=limit)
                          for rules, wait, limit in ((play, _SHEET_S, 1500), (language, 60, 4000)))
     thinker = station_deepseek.asker(language, timeout=150, max_tokens=20000, thinking=True)
-    return Light(base, log, own_ip, director, painter, thinker, artist)
+    return Light(base, log, own_ip, director, painter, thinker, artist, choreographer)

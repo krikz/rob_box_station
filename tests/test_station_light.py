@@ -15,10 +15,12 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import station_fields  # noqa: E402
+import station_film  # noqa: E402
 import station_light  # noqa: E402
 import station_lux as lux  # noqa: E402
 from station_lamp import DARK  # noqa: E402
 from station_light import Light, install_tool, open_light, tool_row  # noqa: E402
+from station_moves import Staged  # noqa: E402
 from station_offline import PHRASES  # noqa: E402
 
 #: Лист режиссёра. А это — «пусть рисует художник», и его программа.
@@ -1009,6 +1011,146 @@ def test_two_new_heroes_at_once(studio):
     studio.do("draw", "как утюг гладит рубашку")
     assert sorted(studio.artist.orders) == ["iron", "shirt"] and "sprite second " in studio.lamp.source
     assert len(studio.told) == 2, "о том, что ждать, — один раз"
+
+
+# ------------------------------------------------------------------ движения нет в наборе: его ставит хореограф
+
+DANCE = ('{"name": "Мурка танцует", "who": "кошка", "does": "dance", "act": {"who": "кошка Мурка", "does": "танцует '
+         'гангнам-стайл", "find": "gangnam style dance steps"}}')
+STEPS = {"poses": [{"face": "front", "leg1": [4, 7], "leg2": [8, 5]}, {"arm1": [3, 3], "leg1": [4, 6]}]}
+
+
+class _Choreographer:
+    """Хореограф без облака: первый его танец в красном, второй — в зелёном, третий — в синем."""
+
+    def __init__(self) -> None:
+        self.asked, self.films, self.forgotten, self.kept, self.able = [], [], [], {}, True
+
+    def known(self, order: dict, _screen: dict, now=None):
+        return self.kept.get(order["does"]) or (Staged(now, self.films[-1]) if now else None)
+
+    def stage(self, order: dict, asked: str, screen: dict, before=None, said: str = ""):
+        self.asked.append(SimpleNamespace(order=order, asked=asked, screen=screen, before=before, said=said))
+        if not self.able:
+            return None
+        act = {**order, **STEPS, "look": {"top": ("red", "green", "blue")[len(self.films)]}}
+        self.films.append(station_film.shoot(station_film.read(act), **screen))
+        self.kept[order["does"]] = Staged(act, self.films[-1])
+        return self.kept[order["does"]]
+
+    def forget(self, order: dict) -> None:
+        self.forgotten.append(self.kept.pop(order["does"], None))
+
+
+@pytest.fixture
+def ballet(home) -> _Home:
+    """Дом, где есть хореограф."""
+    home.dances = _Choreographer()
+    home.restarted(choreographer=home.dances)
+    return home
+
+
+def _dances(home, number: int) -> bool:
+    """На лампе танец, поставленный этим по счёту."""
+    return home.dances.films[number].sprite("puppet") in home.lamp.source and "sprite hero " not in home.lamp.source
+
+
+def test_dance_with_a_name_is_staged_by_the_choreographer(ballet):
+    """29.12: «мурка танцует гангнам стайл» — и на лампе кошка, которая подпрыгивает."""
+    real, seen = ballet.dances.stage, []
+    ballet.dances.stage = lambda *asked: (seen.append(ballet.lamp.source), real(*asked))[1]
+    ballet.answers = [DANCE]
+    assert ballet.do("draw", "как мурка танцует гангнам стайл") in PHRASES["lamp_draw"]
+    [call] = ballet.dances.asked
+    assert call.order == json.loads(DANCE)["act"] and not call.before
+    assert call.asked == "как мурка танцует гангнам стайл"
+    waiting, done = ballet.told
+    assert waiting in station_light._MOVES and "полминуты" in waiting and "sprite hero " in seen[0], "карандаш"
+    assert _dances(ballet, 0) and _shown(done, "Мурка танцует") and len(ballet.questions) == 1
+
+
+def test_second_time_the_dance_is_ready(ballet):
+    ballet.answers = [DANCE, GIRAFFE, DANCE]
+    ballet.do("draw", "как мурка танцует гангнам стайл")
+    ballet.do("draw", "как жираф ест листья")
+    ballet.told.clear()
+    ballet.do("draw", "как мурка танцует гангнам стайл")
+    assert len(ballet.dances.asked) == 1 and len(ballet.told) == 1 and _dances(ballet, 0)
+
+
+@pytest.mark.parametrize("sheet", [DANCE, DANCE.partition(', "act"')[0] + "}"])
+def test_dance_stays_while_the_scene_is_corrected(ballet, sheet):
+    """И если модель вернула его, и если забыла."""
+    ballet.answers = [DANCE, sheet.replace('"who"', '"sky": "moon", "who"', 1)]
+    ballet.say("нарисуй на лампе как мурка танцует гангнам стайл")
+    ballet.dances.kept.clear()  # забыл — а на лампе он есть
+    ballet.say("добавь луну")
+    assert '"does": "танцует гангнам-стайл"' in ballet.questions[1] and "poses" not in ballet.questions[1]
+    assert len(ballet.dances.asked) == 1 and _dances(ballet, 0) and "prop_crescent_moon" in ballet.lamp.source
+
+
+def test_dance_itself_is_corrected_by_the_choreographer(ballet):
+    ballet.answers = [DANCE, DANCE.replace('"find"', '"fix": "руки выше", "find"')]
+    ballet.say("нарисуй на лампе как мурка танцует гангнам стайл")
+    ballet.say("пусть она поднимет руки повыше")
+    fixed = ballet.dances.asked[1]
+    assert fixed.order["fix"] == "руки выше" and fixed.before["poses"] == STEPS["poses"] and _dances(ballet, 1)
+    assert ballet.told[2] in station_light._MOVES_ANEW
+    assert ballet.dances.forgotten == [], "прежний был хорош"
+
+
+def test_disliked_dance_is_staged_anew(ballet):
+    """И во второй раз тоже: программу вместо танца не пишем."""
+    ballet.restarted(choreographer=ballet.dances, thinker=lambda question: pytest.fail("ставит хореограф"))
+    ballet.answers = [DANCE] * 3
+    ballet.say("нарисуй на лампе как мурка танцует гангнам стайл")
+    ballet.say("ерунда получилась")
+    again = ballet.dances.asked[1]
+    assert again.before["look"] == {"top": "red"} and again.said == "ерунда получилась" and _dances(ballet, 1)
+    ballet.say("опять не то")
+    assert ballet.dances.asked[2].before["look"] == {"top": "green"} and _dances(ballet, 2)
+    assert len(ballet.dances.forgotten) == 2
+
+
+def test_choreographer_could_not(ballet):
+    """Поза не вышла — на лампе хотя бы кошка, и ждут его один раз."""
+    ballet.dances.able = False
+    ballet.answers = [DANCE.replace("Мурка танцует", "НЕ ВИДНО"), DANCE]
+    ballet.do("draw", "как мурка танцует гангнам стайл")
+    assert len(ballet.dances.asked) == 1 and "sprite hero " in ballet.lamp.source and "puppet" not in ballet.lamp.source
+    assert len(ballet.told) == 2 and _shown(ballet.told[1], "Мурка танцует")
+    assert "poses" not in json.dumps(ballet.light._book["shown"]["sheet"])
+
+
+@pytest.mark.parametrize("phrases", [["нарисуй на лампе танец"], ["нарисуй на лампе танец", "ерунда, перерисуй"]])
+def test_sheet_corrected_for_another_reason_does_not_stage_the_dance_twice(ballet, phrases):
+    ballet.answers = [DANCE.replace("Мурка танцует", "НЕ ВИДНО"), DANCE] * len(phrases)
+    for number, phrase in enumerate(phrases, 1):
+        ballet.say(phrase)
+        assert len(ballet.dances.asked) == number and _dances(ballet, number - 1)
+
+
+def test_by_itself_the_speaker_stages_nothing_new(ballet):
+    """Картинка к песне ждать не может: годится только то, что уже ставили."""
+    ballet.answers = [DANCE] * 3
+    assert ballet.light.paint("что-нибудь к песне", wake=True) == "" and not ballet.dances.asked
+    assert "sprite hero " in ballet.lamp.source and ballet.told == []
+    ballet.do("draw", "как мурка танцует гангнам стайл")
+    ballet.do("color", "красный")
+    assert ballet.light.paint("что-нибудь к песне", wake=True) == "" and _dances(ballet, 0)
+
+
+def test_nobody_waits_for_a_dance_that_is_no_longer_needed(ballet):
+    """Пока режиссёр думал, попросили погасить лампу."""
+    ballet.answers = [lambda: (ballet.do("off"), DANCE)[1]]
+    ballet.do("draw", "как мурка танцует гангнам стайл")
+    assert ballet.dances.asked == [] and ballet.told == [] and ballet.lamp.source == DARK
+
+
+def test_home_without_a_choreographer(home):
+    home.answers = [DANCE]
+    home.do("draw", "как мурка танцует гангнам стайл")
+    assert "sprite hero " in home.lamp.source and len(home.told) == 1 and _shown(home.told[0], "Мурка танцует")
 
 
 # ------------------------------------------------------------------ узор и прибор: понравился — быстро, нет — подумав
