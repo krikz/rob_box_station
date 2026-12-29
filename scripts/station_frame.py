@@ -26,6 +26,7 @@ from typing import Callable, NamedTuple, Optional
 
 import station_face
 import station_face_ask
+import station_fields
 import station_lux as lux
 import station_scene as scene
 import station_wall
@@ -47,6 +48,9 @@ PICTURE, _EDGE = "/api/display/picture?width=64&height=64&seconds={}", "igorek-p
 SHOW_S = 600
 #: Танец — номер, а не картина: столько он идёт, с. Кадры он шлёт всё это время. И каким снимать его для лампы.
 DANCE_S, _LAMP = 180, {"tall": 16, "rim": False}
+#: Новый год рамка встречает сама, по своим часам: последняя минута, салют и ещё пять. Танец и картина ему помешали бы:
+#: столько до полуночи и после колонка за них не берётся. Танец, начатый раньше, к отсчёту кончится.
+_EVE_S, _PARTY_S = 360, 300
 #: Открытка к случаю: рисунок и слово («УРА!», «Я РЯДОМ») придумывает сама рамка по номеру.
 CARD_S, CARDS = 10, {"joy": "victory", "trouble": "support"}
 # Через переход между картинками; только чтение, POST никогда не повторяется.
@@ -60,6 +64,8 @@ _CANNOT = ("Такого моё лицо не умеет.", "Этому я св�
 #: Картину пишут с полминуты: так и сказать. Не вышла — тоже.
 _PAINTING = ("Рисую картину для рамки, с полминуты.", "Беру краски. Картина для рамки — это полминуты.")
 _FAILED = ("Картина не получилась. Попроси другими словами.", "Нарисовать это для рамки не вышло.")
+_ITS_NIGHT = ("На рамке сейчас встречают Новый год. Попроси, когда отпразднуем.",
+              "Рамка встречает Новый год, не буду ей мешать. Нарисую потом, только напомни.")
 _DONE = {"draw": ("На рамке — {}.", "На рамке рисунок: {}."),
          "text": ("Надпись на рамке.", "Вывел надпись на рамку."),
          "face": ("Лицо снова в рамке.", "Вернул лицо на рамку.")}
@@ -181,7 +187,8 @@ class Frame:
 
     def __init__(self, base: Path, log, own_ip, artist: Optional[Artist] = None,
                  director: Optional[Callable[[str], str]] = None, choreographer: Optional[Choreographer] = None, *,
-                 transport=lan_transport, resolve=address_by_name, pause=time.sleep, run=subprocess.Popen):
+                 transport=lan_transport, resolve=address_by_name, pause=time.sleep, run=subprocess.Popen,
+                 clock=time.time):
         """``director`` — режиссёр лампы: он понимает, что просят движение, и заказывает его ``choreographer``."""
         self._artist, self._director, self._choreographer = artist, director, choreographer
         #: Танец, который идёт на рамке сейчас: отдельная программа.
@@ -190,6 +197,7 @@ class Frame:
         self._ticket = 0
         self._path, self._figures = base / "frame.json", base / "assets" / "lamp" / "figures.txt"
         self._own_ip, self._transport, self._resolve, self._pause = own_ip, transport, resolve, pause
+        self._clock = clock
         self._lock, self._log, self._hand = threading.Lock(), log, ThreadPoolExecutor(1)
         #: Сказать человеку то, что выяснилось уже после ответа. Динамик подставляет свою очередь.
         self.tell = log
@@ -281,7 +289,9 @@ class Frame:
         self._ticket += 1
         self._curtain()
         try:
-            if order.do == "draw" and order.what.strip() and (self._artist or self._choreographer):
+            if order.do == "draw" and self._its_night():
+                said = Answer("rejected", random.choice(_ITS_NIGHT))
+            elif order.do == "draw" and order.what.strip() and (self._artist or self._choreographer):
                 said = self._commission(order.what.strip(), self._ticket)
             else:
                 said = self._pose(order) if order.do in station_face_ask.DEEDS else self._do(order)
@@ -293,6 +303,11 @@ class Frame:
                 said = Answer("unconfirmed", random.choice(_UNSEEN))
         self._log(f"🖼 {order.do}: {said.status}")
         return said
+
+    def _its_night(self) -> bool:
+        """Новый год вот-вот наступит или наступил только что."""
+        now = self._clock()
+        return -_EVE_S <= now - station_fields.new_year(now)[0] < _PARTY_S
 
     def _commission(self, what: str, ticket: int) -> Answer:
         """Заказать картину. Человек узнаёт, сколько ждать, а пока на рамке — фигурка с таким именем, если она есть."""

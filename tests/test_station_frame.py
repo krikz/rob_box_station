@@ -7,6 +7,7 @@ import base64
 import json
 import sys
 import threading
+import time
 import types
 from pathlib import Path
 
@@ -412,6 +413,17 @@ def test_anything_asked_of_the_frame_ends_the_dance(ballet, later):
     ballet.frame.do(Order("draw", "как дед мороз пляшет барыню"))
     ballet.frame.do(later)
     assert ballet.shows[-1].over == "попрощалась"
+
+
+@pytest.mark.parametrize("wall, its_own", [
+    ((2026, 12, 31, 23, 53, 59), False), ((2026, 12, 31, 23, 54, 0), True), ((2027, 1, 1, 0, 4, 59), True),
+    ((2027, 1, 1, 0, 5, 0), False), ((2026, 12, 30, 23, 57, 0), False)])
+def test_frame_meets_the_new_year_by_itself(ballet, wall, its_own):
+    """Поток кадров сильнее её отсчёта: попросят танец в 23:57 — и полночь на рамке пропадёт."""
+    ballet.frame._clock = lambda: time.mktime((*wall, 0, 0, -1))
+    answer = ballet.frame.do(Order("draw", "как дед мороз пляшет барыню"))
+    assert (answer.say in sf._ITS_NIGHT) == its_own and bool(ballet.shows) != its_own
+    assert ballet.frame.do(Order("text", "С Новым годом")).status == "done", "слова — можно: о них просили сейчас"
 
 
 @pytest.mark.parametrize("later", [Order("face"), Order("draw", "собаку")])
