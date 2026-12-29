@@ -807,15 +807,16 @@ def form_of(body: bytes) -> Dict[str, str]:
 
 #: Что отдаём и какие адреса — у главной страницы.
 HTML, JSON = "text/html; charset=utf-8", "application/json; charset=utf-8"
-MAIN = {"GET": ("/", "/state", "/lamp/frame"), "POST": ("/do", "/say")}
+MAIN = {"GET": ("/", "/picture", "/state", "/lamp/frame"), "POST": ("/do", "/say")}
 
 
 class SettingsServer:
     """Страница настроек: ``GET /`` — формы; ``POST /save`` (основное), ``/prompt`` (промпт), ``/wifi`` (сеть).
     Запись настроек — только в окно после нажатия любой кнопки колонки (``Auth``). «Завести баг» (``/bug``,
     ``/bug/hold``, issue #30) кнопки не требует, но ничего не публикует чаще паузы жалоб (``station_report.GAP_S``).
-    Главная страница (``/``, ``/state``, ``/do``, ``/say`` — :class:`station_page.Page`) и память (``/memory``) её не
-    требуют тоже: это просьбы, которые в той же комнате сказали бы вслух, а снять звонок хотят и из другой.
+    Главная страница (``/``, ``/picture``, ``/state``, ``/do``, ``/say`` — :class:`station_page.Page`) и память
+    (``/memory``) её не требуют тоже: это просьбы, которые в той же комнате сказали бы вслух, а снять звонок хотят и из
+    другой.
     Любой ``POST`` с чужой страницы (:func:`foreign_origin`) — отказ."""
 
     BODY_MAX = 262144  # промпт кириллицей в urlencoded раздувается ×6
@@ -905,6 +906,8 @@ class SettingsServer:
         if method == "GET":
             if path == "/":
                 return "200 OK", self.page.html()
+            if path == "/picture":
+                return "200 OK", self.page.html("picture")
             if path == "/lamp/frame":
                 return "200 OK", await asyncio.to_thread(self.page.frame), "application/octet-stream"
             seen = {**await asyncio.to_thread(self.page.state), "links": self._links()}

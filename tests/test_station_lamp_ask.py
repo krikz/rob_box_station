@@ -151,6 +151,25 @@ def test_people_want_to_draw_by_hand(phrase, near):
 
 @pytest.mark.parametrize("near", [False, True])
 @pytest.mark.parametrize("phrase", [
+    "как тебе передать картинку", "Как отправить картинку на лампу?", "можно тебе передать картинку",
+    "хочу показать тебе фото", "как загрузить свою картинку на лампу", "как скинуть тебе гифку",
+    "покажи картинку с телефона", "загрузи фото из галереи", "поставь на лампу мою фотографию с телефона",
+    "картинка с телефона", "а можно на лампу вывести свою картинку", "можно как-то передать картинку"])
+def test_people_want_to_send_a_picture(phrase, near):
+    """29.12: «чтобы была возможность как-то передать картинку»."""
+    assert asked(phrase, near) == Order("photo", guess=True)
+
+
+@pytest.mark.parametrize("phrase", [
+    "передай Грому картинку", "отправь картинку маме", "покажи картинку с морем", "хочу картинку", "покажи фото",
+    "как нарисовать картинку", "хочу показать тебе кота", "как показать картинку на телевизоре"])
+def test_not_every_picture_is_sent(phrase):
+    order = asked(phrase)
+    assert order is None or order.do != "photo"
+
+
+@pytest.mark.parametrize("near", [False, True])
+@pytest.mark.parametrize("phrase", [
     "какой адрес у лампы", "какой адрес у лампы по сети", "Адрес у лампы", "скажи айпи лампы", "какой у лампы IP?",
     "дай ссылку на лампу", "подскажи адрес лампы в сети", "какой адрес у страницы лампы"])
 def test_the_address_of_the_lamp(phrase, near):
