@@ -216,6 +216,8 @@ class Light:
         self._path, self._shelf, folder = base / "lamp.json", base / "lamp_pictures", base / "assets" / "lamp"
         self._figures, self._letters, self._flags = folder / "figures.txt", folder / "art.txt", folder / "flags.txt"
         self._pictures = lux.load_pictures(folder)
+        #: Номера, нарисованные от руки по кадрам: художнику таких не нарисовать, поэтому и «нарисуй» — о них.
+        self._numbers = lux.load_pictures(folder / "numbers")
         self._shows = [lux.Picture(names[0], names[1:], source) for names, source in scene.shows(self._figures)]
         self._kept = lux.load_pictures(self._shelf)
         self._book = self._read()
@@ -626,7 +628,7 @@ class Light:
         for preset, name in self._book.get("effects") or ():
             yield (name, *_ALSO.get(preset, ())), _named(name, preset=preset)
         yield from map(_drawn, self._pictures)
-        yield from map(_dancer, self._shows)
+        yield from map(_dancer, [*self._shows, *self._numbers])
 
     def _ready(self, what: str, lamp: Optional[Lamp] = None, kept: bool = False) -> Optional[dict]:
         """Готовая картинка по имени в любой форме. С ``lamp`` речь точно о лампе: ищем и среди того, что в ней
@@ -638,7 +640,7 @@ class Light:
                         None)
 
         if kept:  # живую картинку модель не нарисует: «нарисуй фрактал» — это она
-            ready = found([*map(_dancer, self._kept), *self._living()], whole=True)
+            ready = found([*map(_dancer, self._kept), *self._living(), *map(_dancer, self._numbers)], whole=True)
         else:
             ready = found(list(self._all(loose=lamp is not None)), whole=True)
         if not ready and (known := flags.find(self._flags, what)):

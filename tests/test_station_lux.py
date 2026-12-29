@@ -12,7 +12,8 @@ import station_lux as lux  # noqa: E402
 
 KIT = ROOT / "assets" / "lamp"
 BOOK = KIT / "figures.txt"
-READY = lux.load_pictures(KIT)
+NUMBERS = lux.load_pictures(KIT / "numbers")
+READY = [*lux.load_pictures(KIT), *NUMBERS]
 FIGURES = list(lux.figures(BOOK))
 
 
@@ -197,6 +198,14 @@ def test_every_ready_picture_is_signed():
         assert re.fullmatch(r"// [А-ЯЁ][^|]* \| [^|]+", first), first
         assert picture.names and all(picture.names), picture.name
         assert 'effect "' in picture.source
+
+
+def test_numbers_are_drawn_frame_by_frame():
+    """Ряды у каждого кадра одной ширины: сбитый ряд лампа приняла бы и показала криво."""
+    assert {picture.name for picture in NUMBERS} == {"Лунная походка", "Танец с гробом", "Шесть-семь"}
+    for picture in NUMBERS:
+        for bitmap in re.findall(r'bitmap """\n(.*?)\n\s*"""', picture.source, re.S):
+            assert len({len(row.strip()) for row in bitmap.splitlines()}) == 1, picture.name
 
 
 def test_one_name_means_one_picture():

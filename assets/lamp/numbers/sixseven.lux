@@ -1,0 +1,82 @@
+// Шесть-семь | six seven, сикс севен, сиксевен, сексевен, 67, 6 7, мем 67, мем шесть семь, мем сикс севен
+effect "Шесть-семь"
+
+clock {
+  enabled = 0
+}
+
+palette meme {
+  C = rgb(0, 210, 255)
+  M = rgb(255, 40, 150)
+  T = rgb(255, 120, 45)
+}
+
+sprite six palette meme {
+  bitmap """
+  ..CCCC.
+  .CC..CC
+  .CC....
+  .CCCCC.
+  .CC..CC
+  .CC..CC
+  ..CCCC.
+  """
+}
+sprite seven palette meme {
+  bitmap """
+  MMMMMM.
+  MMMMMM.
+  ....MM.
+  ...MM..
+  ..MM...
+  ..MM...
+  ..MM...
+  """
+}
+sprite palm palette meme {
+  bitmap """
+  TT.....
+  TTTTTTT
+  .TTTTT.
+  """
+}
+sprite palm_two palette meme {
+  bitmap """
+  .....TT
+  TTTTTTT
+  .TTTTT.
+  """
+}
+
+sprite dot {
+  bitmap """
+  #
+  """
+}
+
+for k = 0; k < 32; k = k + 16 {
+  layer six {
+    use six
+    x = k + 0
+    y = floor(2.5 + 2.49 * sin((t * 1.5) * pi))
+    z = 2
+  }
+  layer palm {
+    use palm
+    x = k + 0
+    y = 8 + floor(2.5 + 2.49 * sin((t * 1.5) * pi))
+    z = 3
+  }
+  layer seven {
+    use seven
+    x = k + 9
+    y = floor(2.5 - 2.49 * sin((t * 1.5) * pi))
+    z = 2
+  }
+  layer palm_two {
+    use palm_two
+    x = k + 9
+    y = 8 + floor(2.5 - 2.49 * sin((t * 1.5) * pi))
+    z = 3
+  }
+}
