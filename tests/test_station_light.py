@@ -1423,6 +1423,22 @@ def test_throw_visits_the_lamp_without_the_model(home, asleep, show, title):
     assert home.lamp.now["activePresetId"] == "rain"
 
 
+@pytest.mark.parametrize("asleep", [False, True])
+def test_a_guest_stays_while_he_is_on_the_line(home, asleep):
+    """«Позвони Деду Морозу»: он на лампе, пока не положит трубку, а потом — то, что было."""
+    home.do("effect", "дождь")
+    if asleep:
+        home.do("off")
+    seen, talk = [], [True] * 3
+    home.light._pause = lambda seconds: (seen.append((seconds, str(home.lamp.source))), home.clock.go(seconds))
+    home.light.guest({"name": "Дед Мороз", "who": "Дед Мороз", "weather": "snow"}, True,
+                     lambda: bool(talk and talk.pop()))
+    assert ['effect "Дед Мороз"' in source for seconds, source in seen if seconds == 1.0] == [True] * 3
+    if asleep:
+        assert home.lamp.source == DARK and home.do("on") in PHRASES["lamp_on"]
+    assert home.lamp.now["activePresetId"] == "rain" and not home.told
+
+
 def test_picture_for_the_moment_gives_way(home):
     home.answers = [JOY]
     home.light._pause = lambda seconds: seconds == station_light.MOMENT_S and home.do("color", "зелёный")

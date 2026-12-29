@@ -1515,6 +1515,87 @@ def test_heroes_of_a_tale_have_voices_of_their_own(monkeypatch):
                       ("Кто ел из моей чашки?", "Russian_PowerfulSeniorMan")]
 
 
+def test_ded_moroz_answers_the_phone(monkeypatch):
+    """«Позвони Деду Морозу» — и следующие слова уже ему, без имени колонки. Дело для колонки назовут по имени."""
+    spoken, guests = [], sh.station_guest
+
+    class _Voice:
+        hushed, proc = False, None
+
+        async def say(self, line, mic=None, on_sound=None, voice=None):
+            on_sound()
+            spoken.append((voice, line))
+            return 0.1
+
+        async def play_pcm(self, pcm, mic=None, on_sound=None):
+            on_sound()
+            spoken.append(("гудки", len(pcm)))
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(sh, "log", lambda line: None)
+    monkeypatch.setattr(sh, "play_click", lambda: None)
+    monkeypatch.setattr(sh, "remember_answer", lambda *asked: None)
+    monkeypatch.setattr(guests.random, "choice", lambda lines: lines[0])
+    monkeypatch.setattr(sh.station_offline.OfflinePhrases, "key_for", lambda _self, line: "")
+    monkeypatch.setenv("RBX_VOICE", "Russian_ReliableMan")
+    chosen = types.SimpleNamespace(snapshot=types.SimpleNamespace(voice=types.SimpleNamespace(applied=None)))
+    stand = types.SimpleNamespace(session=chosen, speech=sh.station_stand.Speech(),
+                                  ports=types.SimpleNamespace(stage=lambda *_: None))
+
+    async def talk() -> None:
+        live = sh.LiveOut(stand, _Voice(), None)
+        live.call._ask = lambda role, **more: lambda question: json.dumps({"say": question.split("Человек: ")[-1][:6]})
+        assert live.patience() == sh.ANSWER_S
+
+        async def hears(text, named=False):
+            live.called = named
+            before = len(spoken)
+            handled = await sh.code_command(f"Игорёк, {text}", live, None, None, _NoBt(), None)
+            return handled, spoken[before:]
+
+        assert await hears("позвони Деду Морозу", named=True) == (True, [
+            ("Russian_ReliableMan", "Набираю Деда Мороза! Слышишь гудки?"), ("гудки", len(guests.ringing())),
+            ("Дед Мороз", guests.MOROZ.hello[0])])
+        assert live.asking() and live.patience() == guests.PATIENCE_S
+        assert await hears("я Маша!") == (True, [("Дед Мороз", "я Маша")])
+        assert (await hears("какая у тебя громкость", named=True))[1][0][0] == "Russian_ReliableMan"
+        assert await hears("я Саша!", named=True) == (True, [("Дед Мороз", "я Саша")])
+        assert await hears("погромче") == (False, []), "громкость — дело колонки"
+        live.stop()
+        assert not live.call.on and not live.asking() and await hears("я Маша!") == (False, [])
+        live.close()
+
+    asyncio.run(talk())
+
+
+class _NoBt:
+    """Телефон не подключён."""
+
+    async def handle(self, _rest):
+        return ""
+
+
+@pytest.mark.parametrize("whispers", [False, True])
+def test_a_guest_has_a_voice_of_his_own(monkeypatch, whispers):
+    """Темп и тон колонки, о которых просили дома, гостя не касаются, а шепчет ночью и он."""
+    monkeypatch.setenv("RBX_SPEED", "1.4")
+    voice = object.__new__(sh.Voice)
+    voice.whispers = lambda: whispers
+    registry = types.ModuleType("rob_box_dialog_host.tts_voice_registry")
+    registry.ROBOT_DEFAULT_PROVIDER, registry.default_voice_for = "minimax", lambda provider: "usual"
+    registry.gender_of = lambda provider, name: {"Russian_PessimisticGirl": "female"}.get(name, "male")
+    package = types.ModuleType("rob_box_dialog_host")
+    package.tts_voice_registry = registry
+    monkeypatch.setitem(sys.modules, "rob_box_dialog_host", package)
+    monkeypatch.setitem(sys.modules, "rob_box_dialog_host.tts_voice_registry", registry)
+    said = voice.manner("Снегурочка")
+    whisperer = sh.station_whisper.WHISPERERS["female"][0]
+    assert said["voice"] == (whisperer if whispers else "Russian_PessimisticGirl") and said["speed"] == 1.0
+    assert voice.manner("Russian_ReliableMan")["speed"] == 1.4
+
+
 def test_a_label_instead_of_an_answer_is_not_read_aloud(monkeypatch):
     """Модель повторила метку ядра («[ответ действием: …]»): вслух её не читаем, а просим повторить."""
     put = []
@@ -1557,13 +1638,13 @@ def test_what_the_lamp_says_later_is_said_in_the_event_loop(monkeypatch):
 def test_what_the_code_asked_is_asked_once():
     """Спросил будильник, пылесос, память, почта, проигрыватель, игра или список — ответ без имени; второй раз его не
     ждём, даже если спросили разом."""
-    asks = [True] * 7
+    asks = [True] * 8
     device = types.SimpleNamespace(asking=lambda: asks.pop() if asks else False)
     live = types.SimpleNamespace(alarms=device, vacuum=device, memory=device, mail=device, offer=device, games=device,
-                                 lists=device)
+                                 lists=device, call=device)
     assert sh.LiveOut.asking(live) and not sh.LiveOut.asking(live)
     assert not sh.LiveOut.asking(types.SimpleNamespace(
-        alarms=None, vacuum=None, memory=None, mail=None, offer=None, games=None, lists=None))
+        alarms=None, vacuum=None, memory=None, mail=None, offer=None, games=None, lists=None, call=None))
 
 
 class _Proc:
