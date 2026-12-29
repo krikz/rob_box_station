@@ -110,6 +110,17 @@ def test_without_a_trusted_address_or_a_code_nothing_is_sent(tmp_path, words):
     assert home.duck.private("Папа", 11, words) and home.server.calls == [] and not home.duck.pairs
 
 
+def test_the_command_of_ducksidian_is_enough_when_the_home_knows_the_address(tmp_path, monkeypatch):
+    """29.12: DuckSidian показал команду без адреса, а колонка дважды ответила, как взять команду в DuckSidian."""
+    words = f"свяжи с DuckSidian {CODE}"
+    assert _Home(tmp_path).duck.private("Папа", 11, words) == sd._WHERE
+    monkeypatch.setenv(sd.SETTING, f"{URL}/")
+    home = _Home(tmp_path)
+    assert "Связал" in home.duck.private("Папа", 11, words) and home.duck.pairs == (_pair(),)
+    monkeypatch.setenv(sd.SETTING, "http://duck.example")
+    assert _Home(tmp_path / "другой").duck.private("Мама", 12, words) == sd._WHERE, "только https"
+
+
 def test_a_spent_code_does_not_replace_the_present_key(tmp_path):
     server = _Server()
     server.pair = (403, None)
