@@ -1108,18 +1108,40 @@ def device_facts(offered=()) -> str:
     not_here = not_here.replace(OTHER_DEVICES, f"home devices other than {ours}") if ours else not_here
     not_here = not_here.replace(ALARMS, "") if alarms else not_here
     hears = station_name.in_sound({station_name.NAME: 1.0}, WAKE_WORDS) and station_hearing.fronts(BASE)
-    return (HEARD_FACT + f"- Wi-Fi network: {net['ssid'] or 'none'}; IP address: {net['ip'] or 'none'}.\n" + state +
+    return (HEARD_FACT + home_fact()
+            + f"- Wi-Fi network: {net['ssid'] or 'none'}; IP address: {net['ip'] or 'none'}.\n" + state +
             f"- Settings page (keys, prompt, Wi-Fi, voice): {page}. Saving needs the Alice button press first.\n"
             "- Say an IP address by its number groups, as people read it aloud (10.1.1.13 → «десять, один, один, "
             "тринадцать»).\n"
             "- Your code (not you) handles these phrases; if asked, tell the person the exact words: «Игорёк, проверь "
-            "обновление» (tells what is new), «Игорёк, обновись» (installs it), «Игорёк, включи блютуз» (music from a "
+            "обновление» (tells what is new), «Игорёк, обновись» (installs it), «Игорёк, перезагрузись» (restarts "
+            "you), «Игорёк, чему ты научился?» (your version and its news), «Игорёк, включи блютуз» (music from a "
             "phone), «Игорёк, говори шёпотом» (you really whisper, until morning or «говори нормально»), «расскажи "
             "сказку шёпотом» (this answer only).\n"
             + (HUSH_FACT if hears else BUTTON_FACT) + known + report + station_mail.MAIL_FACTS + phone + not_here
             + alarms + station_midnight.facts(time.time(), bool(lamp)) + lamp + vacuum
             + station_tv.TV_FACTS * shows + listening + singing + station_games.GAME_FACTS + station_guest.FACTS
             + JOKE_RULES)
+
+
+def home_fact() -> str:
+    """Где стоит колонка: 29.12 погоду «на улице» модель назвала московскую, а на «будет ли снег на Новый год»
+    спросила, в каком городе. И что она слышит: на «ты подслушиваешь?» отвечать надо как есть."""
+    import station_setup as setup  # noqa: PLC0415
+
+    guess = "" if os.environ.get("RBX_PLACE", "").strip() else " (a guess by the time zone)"
+    own_ear = station_name.learnt(WAKE_WORDS) and os.environ.get("RBX_EAR_GATE", "1").strip() != "0"
+    return (f"- Home city: {setup.home_place(os.environ)}{guess}. Weather, sunset, traffic, «у нас», «на улице» "
+            "without a city are about it: never ask which city. Another one is set on the settings page.\n"
+            + EARS_FACT * bool(own_ear))
+
+
+#: Как она слушает (README, «Имя»). Своего уха нет или оно не решает — слышит облако, и обещать нечего.
+EARS_FACT = (
+    "- Asked whether you eavesdrop, answer honestly: your own ear, inside the speaker, waits for your name, and talk "
+    "without it stays here and is not recorded. What is said to you goes to the cloud to be recognised and answered; a "
+    "couple of seconds with your name may be kept inside the speaker to train that ear. The microphone button on top "
+    "makes you deaf.\n")
 
 
 #: Слова человека — это то, что расслышало облако. Робот знает, насколько оно уверено, и ядро об ошибках слуха больше
@@ -2085,6 +2107,9 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
             live.answer(rest, said)
             await live.drain()
             return True
+    if station_update.asks_news(rest):  # «чему ты научился?», «какая у тебя версия?»
+        remember_answer(live._stand, rest, await reply_of(live, updater.news, busy="searching"))  # noqa: SLF001
+        return True
     command = station_update.update_command(rest)
     if command:  # обновление: «проверь» — только рассказать, «обновись» — поставить
         live.earcon()
