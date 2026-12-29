@@ -4,7 +4,8 @@
 меньше клетки, а без них рисунка не узнать. Сетку двигаем, пока края рисунка не лягут на её линии.
 
 На рисунок у колонки уходит две секунды, поэтому :mod:`station_artist` запускает модуль отдельной программой: на входе
-рисунки JPEG в base64, списком JSON, на выходе — их строки в наборе фигурок."""
+рисунки JPEG в base64, списком JSON, на выходе — их строки в наборе фигурок. Настенной рамке фигурка мелка: ей — вся
+картина (:func:`wall`)."""
 
 from __future__ import annotations
 
@@ -40,8 +41,11 @@ _DARK, _GAMMA, _VIVID, _STEP, _BRIGHT = 70, 1.8, 1.25, 15, 480
 _NAVY, _INK, _MOSTLY, _FAINT = (16, 24, 66), (75, 105, 195), 0.6, (30, 24, 30)
 #: В скольких точках глаз, не больше, и в какой доле рисунка сверху глаза бывают.
 _EYE, _FACE = 4, 0.62
-#: Картинка для зрячей модели: точка в столько точек, поле рисунка, просвет между ними и его цвет.
-_CELL, _FIELD, _GAP, _GREY = 16, 16, 32, 60
+#: Краска экрана → светодиода и обратно, каждая из трёх.
+_LIT = bytes(round(255 * (part / 255) ** _GAMMA) for part in range(256))
+_SCREEN = bytes(round(255 * (part / 255) ** (1 / _GAMMA)) for part in range(256))
+#: Точек на стороне рамки. У зрячей модели: на стороне поля для фигурки, точек экрана в поле и в просвете, его цвет.
+WALL, _SIDE, _FIELD, _GAP, _GREY = 64, 16, 256, 32, 60
 #: Краска точки, которая не рисунок.
 FAR = 255
 
@@ -317,6 +321,21 @@ def figure(picture: Raster) -> str:
     return "|".join(_drawing(dots, drawn.paints) for dots in sizes if dots)
 
 
+# ------------------------------------------------------------------ картина для рамки
+
+
+def wall(picture: Raster) -> str:
+    """Та же картинка целиком, 64×64 точки красками светодиодов, — для настенной рамки. Байты R, G, B в base64."""
+    step, found = picture.wide // WALL, bytearray()
+    for top in range(0, step * WALL, step):
+        lines = [picture.dots[3 * picture.wide * row:3 * picture.wide * (row + 1)] for row in range(top, top + step)]
+        for left in range(0, 3 * step * WALL, 3 * step):
+            paint = [sum(sum(line[left + part:left + 3 * step:3]) for line in lines) / step ** 2 for part in range(3)]
+            grey = sum(paint) / 3
+            found += bytes(round(min(255, max(0, grey + (part - grey) * _VIVID))) for part in paint)
+    return base64.b64encode(found.translate(_LIT)).decode()
+
+
 # ------------------------------------------------------------------ показать зрячей модели
 
 
@@ -332,39 +351,48 @@ def _png(wide: int, dots: bytes) -> bytes:
             + chunk(b"IDAT", zlib.compress(lines)) + chunk(b"IEND", b""))
 
 
-def _screen(colour: str) -> bytes:
-    """Краска светодиода → краска экрана: глазу модель видит так же, как человек лампу."""
-    return bytes(round(255 * (part / 255) ** (1 / _GAMMA)) for part in bytes.fromhex(colour))
+def _hung(fields: list) -> bytes:
+    """Квадраты в ряд, крупными точками: в каждом — ряды точек красками светодиодов. Краски переводим в экранные: зрячая
+    модель видит то же, что человек."""
+    grey = bytes([_GREY] * 3)
+    lines = [grey * _GAP] * _FIELD
+    for rows in fields:
+        cell = _FIELD // len(rows)
+        big = [b"".join(row[at:at + 3] * cell for at in range(0, len(row), 3)).translate(_SCREEN) for row in rows]
+        lines = [line + big[place // cell] + grey * _GAP for place, line in enumerate(lines)]
+    edge = grey * (len(lines[0]) // 3) * _GAP
+    return _png(len(lines[0]) // 3, edge + b"".join(lines) + edge)
 
 
 def sheet(figures: list) -> bytes:
-    """Самые крупные рисунки в ряд, крупными квадратными точками. Не вышел — на его месте чёрное поле."""
-    grey = bytes([_GREY] * 3)
-    wide = len(figures) * (_FIELD * _CELL + _GAP) + _GAP
-    lines = [bytearray(grey * _GAP) for _ in range(_FIELD)]
+    """Самые крупные рисунки фигурок рядом. Не вышла — на её месте чёрное поле."""
+    fields = []
     for one in figures:
         colours, rows = one.split("|")[-2:] if one else ("", "")
-        paints = [_screen(colour) for colour in colours.split()]
-        rows = rows.split("/")
-        top, left = (_FIELD - len(rows)) // 2, (_FIELD - len(rows[0])) // 2
-        for place, line in enumerate(lines):
-            row = rows[place - top] if 0 <= place - top < len(rows) else ""
-            dots = ("." * left + row).ljust(_FIELD, ".")
-            line += b"".join((paints[ord(dot) - 65] if dot.isupper() else bytes(3)) * _CELL for dot in dots)
-            line += grey * _GAP
-    edge = grey * wide * _GAP
-    return _png(wide, edge + b"".join(bytes(line) * _CELL for line in lines) + edge)
+        paints, rows = [bytes.fromhex(colour) for colour in colours.split()], rows.split("/")
+        top, left = (_SIDE - len(rows)) // 2, (_SIDE - len(rows[0])) // 2
+        rows = [""] * top + ["." * left + row for row in rows]
+        fields.append([b"".join(paints[ord(dot) - 65] if dot.isupper() else bytes(3) for dot in row.ljust(_SIDE, "."))
+                       for row in rows + [""] * (_SIDE - len(rows))])
+    return _hung(fields)
+
+
+def walls(pictures: list) -> bytes:
+    """Картины для рамки рядом."""
+    return _hung([[dots[3 * WALL * row:3 * WALL * (row + 1)] for row in range(WALL)]
+                  for dots in map(base64.b64decode, pictures)])
 
 
 def main() -> None:
-    figures = []
+    """Во что перевести — первым словом: ``figure`` или ``wall``."""
+    into, found = {"figure": figure, "wall": wall}[sys.argv[1]], []
     for coded in json.load(sys.stdin):
         try:
-            figures.append(figure(quarter(base64.b64decode(coded))))
+            found.append(into(quarter(base64.b64decode(coded))))
         except JpegError as exc:
             print(f"рисунок не прочитать: {exc}", file=sys.stderr)
-            figures.append("")
-    json.dump(figures, sys.stdout)
+            found.append("")
+    json.dump(found, sys.stdout)
 
 
 if __name__ == "__main__":

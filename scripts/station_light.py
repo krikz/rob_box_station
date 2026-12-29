@@ -20,7 +20,7 @@ import station_deepseek
 import station_fields
 import station_lux as lux
 import station_scene as scene
-from station_artist import Artist, artist_here
+from station_artist import Artist
 from station_lamp import BRIGHTNESS_MAX, DARK, SLEEP_MAX_MIN, Lamp, LampError, find_lamp, is_lamp, lan_transport
 from station_lamp_ask import Order, amends, asked, complains, drawn_here, redraws
 from station_offline import PHRASES
@@ -1196,7 +1196,8 @@ def install_tool(stand, light: Light) -> None:
     setattr(stand.tools, f"_t_{LAMP_TOOL}", lamp)
 
 
-def open_light(base: Path, log: Callable[[str], None], own_ip: Callable[[], str]) -> Optional[Light]:
+def open_light(base: Path, log: Callable[[str], None], own_ip: Callable[[], str],
+               artist: Optional[Artist] = None) -> Optional[Light]:
     """Лампа колонки. ``None`` — в установке нет её картинок (выпуск постарше)."""
     folder = base / "assets" / "lamp"
     try:
@@ -1207,4 +1208,4 @@ def open_light(base: Path, log: Callable[[str], None], own_ip: Callable[[], str]
     director, painter = (station_deepseek.asker(rules, timeout=wait, temperature=0.7, max_tokens=limit)
                          for rules, wait, limit in ((play, _SHEET_S, 1500), (language, 60, 4000)))
     thinker = station_deepseek.asker(language, timeout=150, max_tokens=20000, thinking=True)
-    return Light(base, log, own_ip, director, painter, thinker, artist_here(base, log))
+    return Light(base, log, own_ip, director, painter, thinker, artist)

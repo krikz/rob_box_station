@@ -74,6 +74,7 @@ for pkg in ("rob_box_core", "rob_box_dialog", "rob_box_dialog_host", "rob_box_ha
 
 import station_alarm  # noqa: E402  (таймеры, будильники и напоминания)
 import station_apart  # noqa: E402  (чужой разговор остаётся дома)
+import station_artist  # noqa: E402  (рисует тех, кого нет в наборе лампы, и картины для рамки)
 import station_bell  # noqa: E402  (как они звонят)
 import station_chimera  # noqa: E402  (крики зверей)
 import station_door  # noqa: E402  (порт отладки — не для соседей по вайфаю)
@@ -1639,8 +1640,9 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
         if register_tool(PHONE_TOOL, PHONE_TOOL_DESCRIPTION, PHONE_TOOL_PARAMETERS):
             host_tools.append(PHONE_TOOL)
     singer, cries = station_song.open_singer(BASE, log), station_chimera.load_cries(BASE)
-    light = station_light.open_light(BASE, log, lambda: wifi_now()["ip"])
-    frame = station_frame.Frame(BASE, log, lambda: wifi_now()["ip"])
+    artist = station_artist.artist_here(BASE, log)
+    light = station_light.open_light(BASE, log, lambda: wifi_now()["ip"], artist)
+    frame = station_frame.Frame(BASE, log, lambda: wifi_now()["ip"], artist)
     vacuum = station_vacuum.Vacuum(BASE, log, lambda: wifi_now()["ip"])
     tv = station_tv.Tv(BASE, log, lambda: wifi_now()["ip"])
     player = station_player.open_player(BASE, log, aplay_cmd(station_player.RATE), station_pages)

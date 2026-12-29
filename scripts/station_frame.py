@@ -1,5 +1,7 @@
-"""Второй экран колонки: явно адресованные Игортрету слова, готовый рисунок или возврат лица, просьбы к самому лицу, а к
-радости и к беде в доме — открытка и сценка.
+"""Второй экран колонки: явно адресованные Игортрету слова, картина по просьбе или возврат лица, просьбы к самому лицу,
+а к радости и к беде в доме — открытка и сценка.
+
+Картину пишет :mod:`station_artist`, с полминуты; пока её нет, на рамке — фигурка из набора лампы, если такая там есть.
 
 Контракт: GOODWORKRINKZ/igortret, README (96e8372). Колонка посылает RGB, а не программу для исполнения на плате.
 POST означает «команда принята»; только последующий GET может подтвердить, что именно её кадр передан на панели.
@@ -7,6 +9,7 @@ POST означает «команда принята»; только после
 from __future__ import annotations
 
 import base64
+import contextlib
 import ipaddress
 import json
 import random
@@ -15,20 +18,23 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as Late
 from pathlib import Path
-from typing import NamedTuple, Optional
+from typing import Callable, NamedTuple, Optional
 
 import station_face
 import station_face_ask
 import station_lux as lux
+from station_artist import Artist, Painting
 from station_lamp import JSON, Lamp, LampError, address_by_name, lan_transport
 from station_lamp_ask import Order, asked as lamp_order
-from station_words import words_of
+from station_words import quoted, words_of
 
 FRAME_TOOL, NAME = "frame", "igortret.local"
 #: Без этих слов модели тул не показывают. Рамку назвали — или говорят о самом лице.
 FRAME_WORDS = tuple("рамк рамочк игортрет лицо лица лицом гримас рожиц улыб подмиг кивни нахмур надень одень сними "
                     "шляп корон очки очков бабочк превратись".split())
 SIDE, TEXT_MAX, BODY_MAX = 32, 120, 6144
+#: Картина 64×64 в JSON не помещается: её шлют файлом. Прошивка постарше такого не умеет — ей вдвое мельче.
+PICTURE, _EDGE = "/api/display/picture?width=64&height=64&seconds={}", "igorek-picture"
 SHOW_S = 600
 #: Открытка к случаю: рисунок и слово («УРА!», «Я РЯДОМ») придумывает сама рамка по номеру.
 CARD_S, CARDS = 10, {"joy": "victory", "trouble": "support"}
@@ -40,6 +46,9 @@ _LOST = ("Рамка не отозвалась в моей сети Wi-Fi.", "Н
 _UNSEEN = ("Не могу подтвердить, что рамка это показала.", "Подтверждения с экрана не получил.")
 _NO_HERO = ("Такой фигурки для рамки у меня пока нет.", "Этого героя в наборе рамки пока нет.")
 _CANNOT = ("Такого моё лицо не умеет.", "Этому я своё лицо ещё не научил.")
+#: Картину пишут с полминуты: так и сказать. Не вышла — тоже.
+_PAINTING = ("Рисую картину для рамки, с полминуты.", "Беру краски. Картина для рамки — это полминуты.")
+_FAILED = ("Картина не получилась. Попроси другими словами.", "Нарисовать это для рамки не вышло.")
 _DONE = {"draw": ("На рамке — {}.", "На рамке рисунок: {}."),
          "text": ("Надпись на рамке.", "Вывел надпись на рамку."),
          "face": ("Лицо снова в рамке.", "Вернул лицо на рамку.")}
@@ -129,6 +138,16 @@ def picture(figure: lux.Figure) -> dict:
     return {"width": wide, "height": high, "rgb": base64.b64encode(pixels).decode("ascii")}
 
 
+def halved(rgb: bytes) -> dict:
+    """Картина 64×64 вдвое мельче — для прошивки, которая берёт её только так."""
+    side, dots = 2 * SIDE, bytearray()
+    for top in range(0, side, 2):
+        for left in range(0, side, 2):
+            spots = [3 * (side * y + x) for y in (top, top + 1) for x in (left, left + 1)]
+            dots += bytes(sum(rgb[spot + part] for spot in spots) // 4 for part in range(3))
+    return {"width": SIDE, "height": SIDE, "rgb": base64.b64encode(dots).decode("ascii")}
+
+
 class Answer(NamedTuple):
     status: str
     say: str
@@ -139,6 +158,14 @@ class Wall(Lamp):
 
     def show(self, **request) -> dict:
         return self._send("POST", "/api/display", request)
+
+    def hang(self, rgb: bytes, seconds: int) -> dict:
+        """Картина 64×64 точки."""
+        about = (f'--{_EDGE}\r\nContent-Disposition: form-data; name="picture"; filename="picture.rgb"\r\n'
+                 "Content-Type: application/octet-stream\r\n\r\n")
+        status, raw = self._ask("POST", PICTURE.format(seconds), about.encode() + rgb + f"\r\n--{_EDGE}--\r\n".encode(),
+                                f"multipart/form-data; boundary={_EDGE}")
+        return self.show(picture=halved(rgb), seconds=seconds) if status == 404 else self._done(status, raw)
 
     def face(self, **request) -> dict:
         return self._send("POST", "/api/face", request)
@@ -164,7 +191,11 @@ class Frame:
     """Рамка дома. Её адрес — в ``frame.json``. Соседей по сети не перебирает: прежний адрес или имя
     ``igortret.local``, и прежде чем что-то прислать — проверить, что отвечает именно рамка."""
 
-    def __init__(self, base: Path, log, own_ip, *, transport=lan_transport, resolve=address_by_name, pause=time.sleep):
+    def __init__(self, base: Path, log, own_ip, artist: Optional[Artist] = None, *, transport=lan_transport,
+                 resolve=address_by_name, pause=time.sleep):
+        self._artist = artist
+        #: Номер просьбы: пока картину пишут, могли попросить другое.
+        self._ticket = 0
         self._path, self._figures = base / "frame.json", base / "assets" / "lamp" / "figures.txt"
         self._own_ip, self._transport, self._resolve, self._pause = own_ip, transport, resolve, pause
         self._lock, self._log, self._hand = threading.Lock(), log, ThreadPoolExecutor(1)
@@ -257,8 +288,12 @@ class Frame:
 
     def do(self, order: Order) -> Answer:
         """Показать и сказать, что вышло на самом деле. Ждёт рамку — звать не из цикла событий."""
+        self._ticket += 1
         try:
-            said = self._pose(order) if order.do in station_face_ask.DEEDS else self._do(order)
+            if order.do == "draw" and order.what.strip() and self._artist:
+                said = self._commission(order.what.strip(), self._ticket)
+            else:
+                said = self._pose(order) if order.do in station_face_ask.DEEDS else self._do(order)
         except Exception as exc:  # noqa: BLE001 — человек ждёт ответа, чем бы рамка ни удивила
             if isinstance(exc, LampError) and exc.kind == "rejected":
                 said = Answer("rejected", "Рамка не приняла команду.")
@@ -267,6 +302,43 @@ class Frame:
                 said = Answer("unconfirmed", random.choice(_UNSEEN))
         self._log(f"🖼 {order.do}: {said.status}")
         return said
+
+    def _commission(self, what: str, ticket: int) -> Answer:
+        """Заказать картину. Человек узнаёт, сколько ждать, а пока на рамке — фигурка с таким именем, если она есть."""
+        with self._lock:
+            device, seen = self._reach()
+            if not device:
+                return Answer("offline", random.choice(_LOST))
+            ours = seen["guest"].get("revision")
+            figure = lux.figure_called(self._figures, what) if self._figures.is_file() else None
+            if figure := figure or self._artist.known(what):
+                with contextlib.suppress(LampError, ValueError, KeyError, IndexError):
+                    ours = device.show(picture=picture(figure), seconds=SHOW_S)["revision"]
+        threading.Thread(target=self._hang, args=(what, ticket, ours), daemon=True).start()
+        return Answer("pending", random.choice(_PAINTING))
+
+    def _hang(self, what: str, ticket: int, ours) -> None:
+        """Дождаться картины и повесить её — если за это время рамку не попросили о другом и сами на ней ничего не
+        выбрали. Свой поток."""
+        painting = self._artist.paint(what)
+        if ticket != self._ticket:
+            return
+        try:
+            said = self._hung(painting, ours) if painting else random.choice(_FAILED)
+        except Exception as exc:  # noqa: BLE001 — рамку могли и выключить, пока картину писали
+            self._log(f"🖼 картину не повесил: {type(exc).__name__}: {exc}")
+            said = random.choice(_UNSEEN)
+        self._log(f"🖼 картина: {quoted(said)}")
+        self.tell(said)
+
+    def _hung(self, painting: Painting, ours) -> str:
+        with self._lock:
+            device, seen = self._reach()
+            if not device:
+                return random.choice(_LOST)
+            if seen["guest"].get("revision") != ours:
+                return "На рамке уже выбрали другое. Картину не вешаю."
+            return self._present(device, "draw", lambda: device.hang(painting.rgb, SHOW_S), painting.name).say
 
     def _pose(self, order: Order) -> Answer:
         """Наряд, облик, выражение и жест рамка принимает сразу, но лицу, может быть, ещё выйти из темноты."""
@@ -314,10 +386,12 @@ class Frame:
             device, _ = self._reach()
             if not device:
                 return Answer("offline", random.choice(_LOST))
-            return self._present(device, kind, body, title)
+            return self._present(device, kind, lambda: device._call("POST", "/api/display", body, JSON),  # noqa: SLF001
+                                 title)
 
-    def _present(self, device: Lamp, kind: str, body: bytes, title: str) -> Answer:
-        revision = device._call("POST", "/api/display", body, JSON).get("revision")  # noqa: SLF001
+    def _present(self, device: Lamp, kind: str, send: Callable[[], dict], title: str) -> Answer:
+        """Послать и дождаться, пока рамка подтвердит, что это на экране."""
+        revision = send().get("revision")
         if type(revision) is not int or not 0 < revision <= 0xFFFFFFFF:
             return Answer("unconfirmed", random.choice(_UNSEEN))
         expected = {"draw": "picture", "text": "text", "face": "face"}[kind]
@@ -340,9 +414,10 @@ class Frame:
 
 _TEXT = (
     "Only for an explicit request about the wall frame Igortret — your own face lives in it — not about the lamp or "
-    "TV. Show text, a still portrait of a named figure, or the face again; dress the face, change who it is or its "
-    "expression, make it move. Let the code report the outcome.")
-_WHAT = ("text: the exact words. draw: the name of one figure in Russian. face: omit. wear: everything that stays on, "
+    "TV. Show text, a picture of anything at all — an artist paints it in half a minute — or the face again; dress the "
+    "face, change who it is or its expression, make it move. Let the code report the outcome.")
+_WHAT = ("text: the exact words. draw: what to paint, in Russian and in the person's own words, a whole scene is fine. "
+         "face: omit. wear: everything that stays on, "
          "omit to take all off. ") + " ".join(f"{do}: {', '.join(of)}." for do, of in station_face_ask.DEEDS.items())
 
 
