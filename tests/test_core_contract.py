@@ -292,6 +292,13 @@ async def turns():
         ToolCall("c1", "tv", {"do": "show", "what": "весёлые мультики"})])
     out["podcast"] = await turn("Игорёк, хочется чего-нибудь про звёзды послушать", [
         ToolCall("c1", "play", {"do": "start", "kind": "podcast", "what": "космос", "about": True})])
+    # «Рассказать ещё?» — «да»: для ядра «да» рядом с именем — оклик, а не слова.
+    more = [ToolCall("c1", "command", {"speech": "Рассказать подробнее? Там про лучи."})]
+    for name, words in (("yes", "Игорёк, да"), ("go_ahead", "Игорёк, ну давай!")):
+        await turn("Игорёк, почему небо голубое?", list(more))
+        out[name] = await turn(words, [ToolCall("c1", "command", {"speech": "Синие лучи короче."})])
+        out[name]["shown"] = shown[-1]
+    out["yes_to_nothing"] = await turn("Игорёк, да", [])
     question = {"text": "На какое время?", "expects": "free"}
     for name, words in (("asked", {}), ("asked_aloud", {"speech": "Поставлю. На какое время?"})):
         out[name] = await turn("Игорёк, поставь будильник", [ToolCall("c1", "command", {**words, "ask": question})])
@@ -744,6 +751,17 @@ def test_host_sees_that_the_model_has_asked(contract):
         True, True, False, False]
     assert _turn(contract, "asked")["said"] == ["На какое время?"]
     assert _turn(contract, "no_such_time")["asks"]  # переспросил код
+
+
+def test_yes_after_a_question_is_an_answer(contract):
+    """29.12 на пробе: «Записать сахар в список?» — «Игорёк, да» — и тишина. «Да» и «давай» ядро считает окликом. Без
+    вопроса так и есть."""
+    for name, words in (("yes", "да"), ("go_ahead", "ну давай")):
+        turn = _turn(contract, name)
+        assert turn["said"] == ["Синие лучи короче."] and turn["model_calls"] == 1
+        assert words in turn["shown"]
+    nothing = _turn(contract, "yes_to_nothing")
+    assert nothing["addressed"] and nothing["said"] == [] and nothing["model_calls"] == 0
 
 
 def test_model_can_set_an_alarm(contract):
