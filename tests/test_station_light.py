@@ -1937,3 +1937,24 @@ def test_lamp_that_does_not_take_frames_is_not_a_success(living):
 def test_sunrise_sends_the_artist_away(living):
     living.do("effect", "туманность")
     assert living.do("dawn", "600") == "Светает." and not living.artist.working
+
+
+# ------------------------------------------------------------------ флаги
+
+
+def test_flag_is_real_and_needs_no_model(home):
+    """28.12: модель рисовала флаг полосами, и флаг Японии выходил польским."""
+    _, said = home.say("нарисуй на лампе флаг Японии")
+    assert said == "На лампе — Флаг Японии." and not home.questions
+    assert 'effect "Флаг Японии"' in home.lamp.source and "cloth0_14" in home.lamp.source
+
+
+def test_flags_of_two_countries_wave_side_by_side(home):
+    home.say("нарисуй на лампе флаги России и Китая")
+    assert 'effect "Флаг России и флаг Китая"' in home.lamp.source and not home.questions
+
+
+def test_flag_nobody_knows_is_drawn_by_the_model(home):
+    home.answers = ['{"name": "Флаг Хогвартса", "show": "stripes", "paints": ["red", "gold"]}']
+    home.say("нарисуй на лампе флаг Хогвартса")
+    assert len(home.questions) == 1 and "cloth0_0" not in home.lamp.source
