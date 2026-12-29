@@ -5,7 +5,8 @@ from __future__ import annotations
 import re
 from typing import NamedTuple, Optional
 
-from station_media import BOOK, PODCAST, RADIO, SONG, TALE
+import station_noise
+from station_media import BOOK, NOISE, PODCAST, RADIO, SONG, TALE
 from station_when import Phrase, spans
 from station_words import words_of
 
@@ -47,9 +48,10 @@ _RULES = [(kind, re.compile(rf"{_START} {_ANY}{rule}")) for kind, rule in (
     (RADIO, r"(?P<what>\S+) песни"),
 )]
 _GUESS = re.compile(rf"{_START} {_ANY}(?P<what>\S+(?: \S+){{0,2}})")
+_NOISE = re.compile(rf"(?:{_START} {_ANY})?(?P<what>.+)")
 
 _THING = (r"(?:(?:этот|эту|это|наш|нашу|мой|мою) )?(?:подкаст|передачу|выпуск|радио|станцию|книгу|аудиокнигу|главу"
-          r"|сказку|музыку|воспроизведение|звук|слушать|играть|читать)")
+          r"|сказку|музыку|воспроизведение|звук|шум|слушать|играть|читать)")
 #: О чём спрашивают: «что это за станция».
 _IS = "(?:подкаст|передача|выпуск|станция|радио|книга|сказка|песня|музыка)"
 #: Пульт. ``free`` — слова называют передачу, и понятно это всегда; остальные — пока что-то играет или стоит на паузе.
@@ -115,6 +117,9 @@ def asked(text: str, near: bool = False) -> Optional[Order]:
     for order, rule, free in _CONTROLS:
         if (near or free) and rule.fullmatch(line):
             return order._replace(kind=_kind_in(line)) if order.do == "resume" else order
+    noise = station_noise.called(_NOISE.fullmatch(line)["what"]) if line else None
+    if noise:  # «включи шум дождя», «звуки моря»: раньше радио, у которого есть и такое
+        return Order("start", NOISE, noise.title)
     for kind, rule in _RULES:
         match = rule.fullmatch(line)
         if match:

@@ -1,0 +1,52 @@
+# Шум дождя, моря, костра лежит в комплекте программой (assets/noise): обновлятор кладёт файлы тега как есть, собрать её на
+# колонке нечем. Здесь проверяется, что лежит ровно то, что собирается из исходника, и что каждый шум звучит, не хрипит и
+# похож на себя.
+name: noise
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/noise.yml"
+      - "assets/noise/**"
+      - "scripts/station_noise.py"
+      - "tests/test_noise_program.py"
+      - "tools/noise/**"
+  push:
+    branches: [main]
+    paths:
+      - "assets/noise/**"
+      - "tools/noise/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: noise-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  noise:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Сборка для колонки и для этой машины
+        run: bash tools/noise/build.sh
+
+      - name: В комплекте — эта же программа
+        run: |
+          sha256sum tools/noise/out/noise.aarch64 assets/noise/noise
+          cmp tools/noise/out/noise.aarch64 assets/noise/noise
+
+      - name: Шумы настоящей программой
+        env:
+          NOISE_RUN: ${{ github.workspace }}/tools/noise/out/noise.x86_64
+        run: |
+          python -m pip install --quiet "pytest>=8,<10"
+          python -m pytest tests/test_noise_program.py -q -rs

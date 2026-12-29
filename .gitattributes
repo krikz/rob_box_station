@@ -7,6 +7,7 @@ assets/echo/echo binary
 assets/fields/fields binary
 assets/hearing/hearing binary
 assets/kws/* binary
+assets/noise/noise binary
 assets/player/player binary
 assets/voice/voice binary
 tests/data/tone.* binary
