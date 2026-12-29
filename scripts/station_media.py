@@ -4,9 +4,10 @@
   автора, как у любого приложения подкастов;
 * радио — свой список (``radio.txt``), а чего там нет — ``station_radio``;
 * книга — LibriVox (``books.txt``: русские книги, начитанные добровольцами) и подкасты, где читают вслух;
-* сказка — выпуск детской передачи: ищется по названиям выпусков.
+* сказка — выпуск детской передачи: ищется по названиям выпусков;
+* песня — полминуты, которые даёт послушать магазин Apple: целиком её бесплатно не отдаёт никто.
 
-Выпуски берём только в MP3: место в них помнится по байту. Станции — в любом виде, какой знает ``tools/player``.
+Выпуски берём только в MP3: место в них помнится по байту. Станции и песни — в любом виде, какой знает ``tools/player``.
 """
 from __future__ import annotations
 
@@ -31,7 +32,7 @@ from typing import Callable, Iterator, NamedTuple, Optional
 
 from station_words import akin, alike, same, words_of
 
-PODCAST, RADIO, BOOK, TALE = "podcast", "radio", "book", "tale"
+PODCAST, RADIO, BOOK, TALE, SONG, NOISE = "podcast", "radio", "book", "tale", "song", "noise"
 AGENT = "rob_box_station (+https://github.com/krikz/rob_box_station)"
 #: Сеть у колонки домашняя: имя сервера находится не с первого раза, ответ иногда теряется. Ждём одного ответа столько,
 #: а повторяем, пока не прошло столько: человек ждёт. Но второй раз пробуем всегда.
@@ -50,6 +51,9 @@ _ITUNES = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
 #: двадцать три.
 _TOPICS = {"искусственный интеллект": "ИИ", "искусственном интеллекте": "ИИ", "нейросетях": "ИИ", "нейросети": "ИИ",
            "айти": "IT", "машины": "автомобили"}
+#: Переделки чужих песен. Просили песню — нужна она сама, а таких в магазине бывает больше, чем её.
+_REMAKE = re.compile(r"karaoke|караоке|remix|ремикс|cover|кавер|tribute|instrumental|минусовк|originally performed"
+                     r"|made famous|in the style of|8.?bit|lullab|ringtone|рингтон|sped up|slowed|nightcore", re.I)
 #: Что спросить у модели о передачах, найденных по теме. 28.12 на «рукоделие» Apple отдал три, и колонка взяла ту, что
 #: ещё выходит, — тру-крайм с выпуском «Коробка для рукоделия».
 ABOUT = """Человек попросил умную колонку включить подкаст на тему. Каталог нашёл передачи, но ищет он по словам — и в
@@ -163,10 +167,31 @@ def _json(url: str, **query):
 # ------------------------------------------------------------------ подкасты
 
 
+#: Маленькие слова держат соседей вместе.
+_SMALL = frozenset("и а в во на о об обо с со к ко у по из от до за над под при для без не".split())
+
+
+def _pieces(asked: list) -> list:
+    """Просьба по кускам: «Стругацкие Пикник на обочине» — «Стругацкие» и «Пикник на обочине»."""
+    pieces: list = []
+    for word in asked:
+        if pieces and (word in _SMALL or pieces[-1][-1] in _SMALL):
+            pieces[-1].append(word)
+        else:
+            pieces.append([word])
+    return pieces
+
+
 def _named(asked: list, title: str) -> int:
-    """Насколько передача — та, что назвали: 2 — имя целиком, 1 — все слова просьбы в нём есть."""
+    """Насколько передача — та, что назвали: 3 — имя целиком, 2 — просьба в нём есть, кусок за куском, 1 — есть все её
+    слова, но врозь: «Война, мир и книги» — не «Война и мир»."""
     words = words_of(title)
-    return 2 if alike(asked, words) else int(all(any(akin(one, word) for word in words) for one in asked))
+    if alike(asked, words):
+        return 3
+    if not all(any(akin(one, word) for word in words) for one in asked):
+        return 0
+    return 1 + all(any(all(map(akin, piece, words[at:])) for at in range(len(words) - len(piece) + 1))
+                   for piece in _pieces(asked))
 
 
 def _rows(path: Path) -> list:
@@ -203,7 +228,7 @@ def podcasts(words: str, topic: bool = False, only: Optional[set] = None, today:
             continue
         alive = (item.get("releaseDate") or "") >= since and (item.get("trackCount") or 0) >= ENOUGH
         name = 0 if topic else _named(asked, title)
-        if only and not name:
+        if only and name < 2:
             continue
         show = Show(PODCAST, title.strip(), link, (item.get("artistName") or "").strip())
         about = (f"«{show.title[:90]}», {show.by[:40]}; {item.get('primaryGenreName')}; выпусков "
@@ -313,12 +338,17 @@ def books(folder: Path, words: str) -> list:
 
 
 def tales(folder: Path, words: str) -> list:
-    """Сказка по названию: ``(передача, выпуск)`` — во всех детских передачах сразу. Без слов — сами передачи."""
-    asked = words_of(words)
-    shows = [Show(TALE, names.split(",")[0], link) for names, link, known in _rows(folder / "shows.txt")
-             if known == "сказки"]
-    if not asked:
-        return [(show, None) for show in shows]
+    """Сказка по названию: ``(передача, выпуск)`` — во всех детских передачах сразу. Без слов — сами передачи, а назвали
+    одну из них («сказку на ночь» — это «Сказка на ночь») — она: выпуск «Как на земле появилась ночь» просили не так."""
+    asked, shows, called = [word for word in words_of(words) if not word.startswith("сказк")], [], []
+    for names, link, known in _rows(folder / "shows.txt"):
+        if known == "сказки":
+            shows.append(Show(TALE, names.split(",")[0], link))
+            if any(alike(asked, [word for word in words_of(name) if not word.startswith("сказк")])
+                   for name in names.split(",")):
+                called.append(shows[-1])
+    if called or not asked:
+        return [(show, None) for show in called or shows]
 
     def look(show: Show) -> list:
         try:
@@ -330,6 +360,23 @@ def tales(folder: Path, words: str) -> list:
     with ThreadPoolExecutor(len(shows)) as pool:
         found = [row for rows in pool.map(look, shows) for row in rows]
     return [(show, item) for _, show, item in sorted(found, key=lambda row: -row[0])]
+
+
+def songs(words: str) -> list:
+    """Песня по названию, с исполнителем или без: ``link`` — отрывок, ``by`` — чья. Переделки и то, что магазин пометил
+    как не для детей, — в конце."""
+    asked, rows = words_of(words), []
+    if not asked:
+        return []
+    found = _json(SEARCH, term=words, media="music", entity="song", country="RU", limit=15).get("results", [])
+    for place, item in enumerate(found):
+        title, by, link = (" ".join((item.get(key) or "").split()) for key in ("trackName", "artistName", "previewUrl"))
+        if title and link:
+            whole = f"{title} {by} {item.get('collectionName') or ''}"
+            rank = (not _REMAKE.search(words) and bool(_REMAKE.search(whole)),
+                    item.get("trackExplicitness") == "explicit", -_named(asked, f"{by} {title}"), place)
+            rows.append((rank, Show(SONG, title, link, by)))
+    return [show for _, show in sorted(rows, key=lambda row: row[0])]
 
 
 def _chapter(title: str, number: int) -> str:
@@ -354,7 +401,7 @@ def _chapters(link: str) -> list:
 def items(show: Show) -> Iterator[Item]:
     """Что в ней играть, по порядку: у передачи — от свежего выпуска к старым, у книги и рассказа по частям — с
     начала."""
-    if show.kind == RADIO:
+    if show.kind in (RADIO, SONG):
         yield Item(show.title, show.link, show.link)
     elif show.kind == BOOK:
         yield from _chapters(show.link)

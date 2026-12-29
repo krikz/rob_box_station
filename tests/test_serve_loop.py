@@ -107,7 +107,7 @@ class _Ring:
 class _Live:
     """Динамик без звука: конец каждой фразы и сказанное — списками."""
 
-    _ring = None
+    _ring = call = None
 
     def __init__(self, stand, voice, mic, ring) -> None:
         self.alarms, self.player = stand.rbx_alarms, getattr(stand, "rbx_player", None)
@@ -131,6 +131,9 @@ class _Live:
 
     def asking(self) -> bool:
         return self.alarms.asking()
+
+    def patience(self) -> float:
+        return sh.ANSWER_S
 
     def hush(self, text: str) -> str:
         return text

@@ -9,6 +9,7 @@ from os.path import commonprefix
 UNITS = ("ноль один два три четыре пять шесть семь восемь девять десять одиннадцать двенадцать тринадцать "
          "четырнадцать пятнадцать шестнадцать семнадцать восемнадцать девятнадцать").split()
 TENS = "двадцать тридцать сорок пятьдесят шестьдесят семьдесят восемьдесят девяносто".split()
+HUNDREDS = "сто двести триста четыреста пятьсот шестьсот семьсот восемьсот девятьсот".split()
 
 
 def spelled(number: int, one: str = "один", two: str = "два") -> str:
@@ -24,14 +25,43 @@ def quoted(said: str) -> str:
     return "«" + said.replace("«", "“").replace("»", "”") + "»"
 
 
+#: «[ответ действием: …]» — метка, которой ядро пишет дела прошлых ходов в разговор модели.
+_LABEL = re.compile(r"\s*\[[^\[\]]*\]")
+
+
+def without_labels(text: str) -> str:
+    """Реплика без меток в квадратных скобках: модель, случается, отвечает такой же, как видела (29.12, «а осла?»)."""
+    return _LABEL.sub("", text).strip()
+
+
 def plural(number: int, one: str, few: str, many: str) -> str:
     """Слово при числе: «21 градус», «22 градуса», «25 градусов»."""
     last, tens = abs(number) % 10, abs(number) % 100
     return many if 10 < tens < 20 or last > 4 or not last else one if last == 1 else few
 
 
+def numeral(number: int, she: bool = False) -> str:
+    """Число до миллиона словами: «двести десять тысяч пятьсот один»; ``she`` — «пятьсот одна»."""
+    thousands, (hundreds, rest) = number // 1000, divmod(number % 1000, 100)
+    words = [numeral(thousands, she=True)] if thousands > 1 else []
+    words += [plural(thousands, "тысяча", "тысячи", "тысяч")] * bool(thousands) + (
+        [HUNDREDS[hundreds - 1]] if hundreds else [])
+    if rest or not number:
+        words.append(spelled(rest, *(("одна", "две") if she else ())))
+    return " ".join(words)
+
+
 def words_of(text: str) -> list:
     return re.findall(r"\w+", text.lower().replace("ё", "е"))
+
+
+#: С этого ответ в игре не начинается: просят о другом.
+ORDERS = frozenset(
+    "включи включить выключи поставь сделай расскажи найди позвони спой нарисуй покажи останови добавь убери напомни "
+    "разбуди скажи прочитай погаси зажги открой закрой передай запомни забудь пропылесось громче тише погромче потише "
+    "какая какой какое какие сколько кто что где когда почему зачем как куда откуда чей кого кому объясни спасибо "
+    "замолчи помолчи подожди игорек привет выбери брось угадай отгадай сыграй давай пока который которая которое "
+    "которые чего чему чем можешь можно умеешь проверь верни продолжай пауза следующий".split())
 
 
 #: Окончания тех форм, какими просят: кто, кого, какую. От слова остаётся не меньше двух букв.
@@ -40,6 +70,8 @@ _ENDING = re.compile("(?<=..)(?:ого|его|ый|ий|ой|ая|яя|ое|ее
 #: Ещё окончания: «над замком», «с щенками», «на волнах». От слова остаётся не меньше трёх букв: «гном» — не «гн».
 _ENDING_TOO = re.compile("(?<=...)(?:ому|ему|ами|ями|ыми|ими|ом|ем|ам|ям|ах|ях|ым|им)$")
 _FLEETING = re.compile("(?<=.)[ое](?=.$)")
+#: «Заяц» — «зайца», «боец» — «бойца».
+_GLIDING = re.compile("(?<=[аеиоуя])[ея](?=ц$)")
 
 
 def stem(word: str) -> str:
@@ -51,7 +83,7 @@ def stem(word: str) -> str:
 def _roots(word: str) -> tuple:
     """Чем слово может быть без окончания и оно же без беглой гласной: «щенок» — «щенк»."""
     cut, whole = _ENDING_TOO.sub("", word), word.replace("ь", "")
-    return {whole, stem(word), cut.replace("ь", ""), stem(cut)}, {_FLEETING.sub("", whole)}
+    return {whole, stem(word), cut.replace("ь", ""), stem(cut)}, {_FLEETING.sub("", whole), _GLIDING.sub("й", whole)}
 
 
 def same(one: str, other: str) -> bool:

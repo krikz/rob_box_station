@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import json
 import math
@@ -17,9 +18,12 @@ from pathlib import Path
 from typing import Callable, Iterator, NamedTuple, Optional
 
 import station_deepseek
+import station_dice
 import station_fields
+import station_flags as flags
 import station_lux as lux
 import station_scene as scene
+from station_artist import Artist
 from station_lamp import BRIGHTNESS_MAX, DARK, SLEEP_MAX_MIN, Lamp, LampError, find_lamp, is_lamp, lan_transport
 from station_lamp_ask import Order, amends, asked, complains, drawn_here, redraws
 from station_offline import PHRASES
@@ -38,20 +42,27 @@ PATIENCE_S = 1.2
 LOOK_S = 0.4
 #: О новой картинке ответ лампы о себе узнаёт за секунду. Столько верим книге, а не ему.
 SETTLE_S = 2.0
-#: Сколько раз модель берётся за один рисунок.
-TRIES = 3
+#: Сколько раз модель берётся за один рисунок и сколько ждать листа, с: приходит он за две, а замолчит — спросим снова.
+TRIES, _SHEET_S = 3, 20
 #: Лампа не ответила, когда рисунок уже готов: показать его ещё раз через столько секунд.
 SHOW_AGAIN_S = (2.0, 5.0)
-#: Сколько неудачных листов и поправок помнить о картинке.
-_TRIED_MOST = 4
+#: Сколько неудачных листов и поправок помнить о картинке и скольких нарисованных дома героев назвать режиссёру.
+_TRIED_MOST, _OWN_MOST = 4, 40
+#: Сколько новых героев в сутки колонка заказывает по своей воле, под музыку: каждый — десятая доля процента недельного
+#: запаса подписки.
+_BY_ITSELF, _DAY_S = 20, 24 * 60 * MINUTE
 #: Столько секунд картинку ещё можно поправить: «добавь луну», «пусть прыгает выше».
 FRESH_S = 600.0
 #: Столько секунд гостит картинка к случаю (:meth:`Light.moment`).
 MOMENT_S = 240.0
+#: И столько — к броску кубика или к победе.
+GLIMPSE_S = 12.0
+#: А гость по телефону — пока не положит трубку, но не дольше.
+GUEST_S = 900.0
 #: «Сделай её красной» — о картинке, если последним делом показали её, и о самой лампе, если её включили.
 _PICTURES, _ITSELF = ("draw", "effect", "next"), ("on", "off")
 #: Человек выбрал, что гореть: оно и горит, пока он не выберет другое, а сама колонка картинок больше не меняет.
-_CHOSEN = (*_PICTURES, "color", "text", "put", "exhibit", "cycle")
+_CHOSEN = (*_PICTURES, "color", "text", "put", "exhibit", "cycle", "photo")
 _STAYS = "Сам картинки больше не меняю."
 #: На это лампа отвечает словами, а таймер сна у неё свой: в назначенный час исполнять тут нечего.
 _TOLD = ("now", "list", "climate", "studio", "address", "sleep")
@@ -65,9 +76,15 @@ _ALSO = {"noise-fire": ("камин", "костёр", "пламя"), "fire-parti
 _DONE = "Готово: {}.", "Нарисовано: {}.", "Получилось: {}."
 #: Перерисовать узор или прибор художник берётся подумав. И подсказка тому, кто просит перерисовать уже не в первый раз.
 _LONG = "Подумаю подольше, с полминуты.", "Дай с полминуты, подумаю."
+#: Героя нет в наборе — его рисует художник. Пока рисует, на лампе карандаш.
+_NEW = "Такого я ещё не рисовал. Дай полминуты.", "Это новый герой, рисую с нуля. С полминуты."
+_ANEW = "Рисую его заново, с полминуты.", "Дай с полминуты, перерисую его."
+_PENCIL = {"who": "карандаш", "does": "shake", "gives": "sparks"}
 _HINT = " Если опять не то, скажи, что поправить."
 #: Рассвет к будильнику: картинка из комплекта и её ход — сама по себе она светает и темнеет по кругу.
 _SUNRISE, _PACE = "Рассвет", "(0.5 - 0.5 * cos(t * 2 * pi / 120))"
+#: Картинка из комплекта: тёмная ёлка, по которой снизу вверх бегут огни. О ней — своими словами.
+_TREE = "Огни на ёлке"
 #: Прежняя картинка гаснет плавно, и рано прибавить свет — вспыхнет она. После будильника лампа горит ещё час.
 _FADE_S, _MORNING_MIN = 2.0, 60
 #: «Выведи на лампу иероглифы» — просят показать их, а не написать это слово.
@@ -84,6 +101,10 @@ _CYCLE, _CYCLE_MOST, _CYCLE_S = "igor-cycle", 15, 60
 _BY_HAND, _SHOW, _SHOW_S, _STUDIO_SINCE = "drawing-", "drawings", 20, (0, 3)
 _STUDIO = ("Рисуй на телефоне или планшете: открой мою страницу и нажми под лампой «Рисовать самим».",
            "Давай! Открой мою страницу на телефоне или планшете, под лампой там кнопка «Рисовать самим».")
+#: Картинку с телефона присылают со страницы колонки: как — тому, кто спросил вслух, и как она зовётся без имени.
+_SEND = ("Открой на телефоне мою страницу: под лампой там кнопка «Картинка с телефона».",
+         "Можно! На моей странице под лампой есть кнопка «Картинка с телефона»: выбери снимок, и он загорится.")
+_PHOTO = "Картинка с телефона"
 #: Столько секунд подряд таймера нет — значит, он отзвонил или его сняли: пора вернуть лампе её картинку.
 _RUNG = 3
 #: Столько помним, какие картинки в лампе: рисунок мог появиться минуту назад, мимо колонки.
@@ -139,6 +160,7 @@ class _Job(NamedTuple):
     before: Optional[dict]
     again: bool
     quiet: bool = False  # рисует колонка по своей воле: говорить об этом незачем
+    new: bool = True  # можно ли заказать художнику нового героя
 
 
 def _for_painter(job: _Job) -> str:
@@ -179,25 +201,31 @@ class Light:
 
     def __init__(self, base: Path, log: Callable[[str], None], own_ip: Callable[[], str],
                  model: Optional[Callable[[str], str]] = None, painter: Optional[Callable[[str], str]] = None,
-                 thinker: Optional[Callable[[str], str]] = None, *,
+                 thinker: Optional[Callable[[str], str]] = None, artist: Optional[Artist] = None, *,
                  transport=lan_transport, find=find_lamp, clock=time.monotonic, pause=time.sleep) -> None:
         self.log = log
         #: Сказать человеку то, что выяснилось уже после ответа. Динамик подставляет свою очередь.
         self.tell: Callable[[str], object] = log
+        #: Показана картинка, о которой просили: её имя — в дневник (:mod:`station_diary`).
+        self.shown: Callable[[str], object] = lambda name: None
         #: Режиссёр придумывает сценку, художник пишет программу для того, чего в сценках нет, а думающий художник
-        #: берётся за неё, когда первая не понравилась.
-        self._director, self._painter, self._thinker = model, painter, thinker
+        #: берётся за неё, когда первая не понравилась. Героев, которых нет в наборе, рисует :mod:`station_artist`.
+        self._director, self._painter, self._thinker, self._artist = model, painter, thinker, artist
         self._own_ip, self._transport, self._find = own_ip, transport, find
         self._clock, self._pause = clock, pause
         self._path, self._shelf, folder = base / "lamp.json", base / "lamp_pictures", base / "assets" / "lamp"
-        self._figures = folder / "figures.txt"
+        self._figures, self._letters, self._flags = folder / "figures.txt", folder / "art.txt", folder / "flags.txt"
         self._pictures = lux.load_pictures(folder)
+        #: Номера, нарисованные от руки по кадрам: художнику таких не нарисовать, поэтому и «нарисуй» — о них.
+        self._numbers = lux.load_pictures(folder / "numbers")
         self._shows = [lux.Picture(names[0], names[1:], source) for names, source in scene.shows(self._figures)]
         self._kept = lux.load_pictures(self._shelf)
         self._book = self._read()
         self._lock, self._ticket, self._until, self._settled = threading.RLock(), 0, 0.0, 0.0
         self._since, self._pictured, self._heard = -FRESH_S, False, ""
         self._painting, self._drawing = 0, ""  # номер просьбы, по которой сейчас рисуют, и что
+        self._pencil = 0  # и та, по которой на лампе карандаш
+        self._ordered: collections.deque = collections.deque()  # когда заказывали новых героев по своей воле
         #: Что лампа и её яркость ответили странице, когда, и спрашиваем ли сейчас.
         self._seen, self._bright, self._glanced, self._glancing = {}, 0, -GLANCE_S, False
         self._learnt = -_LEARNT_S
@@ -275,6 +303,10 @@ class Light:
         self.follower.every(0)
         return f"{said} {_STAYS}"
 
+    def hang(self, name: str, source: str) -> str:
+        """Картинка с телефона: показать, а с именем — и запомнить."""
+        return self.do(Order("photo", json.dumps([name, source])))
+
     def answer(self, order: Order) -> str:
         """То же для тула модели: лампа задумалась — итог колонка скажет, когда он будет."""
         if order.do in ("draw", "effect") and self._before() and (complains(self._heard) or amends(self._heard)):
@@ -299,12 +331,49 @@ class Light:
             if self._book.get("dawned") or not wake and self._dark(lamp, seen):
                 return "off"
             self._ticket += 1
-            job = _Job(lamp, self._ticket, what, {"asked": what}, None, again=False, quiet=True)
+            while self._ordered and self._clock() - self._ordered[0] > _DAY_S:
+                self._ordered.popleft()
+            job = _Job(lamp, self._ticket, what, {"asked": what}, None, again=False, quiet=True,
+                       new=len(self._ordered) < _BY_ITSELF)
         return "" if self._stage(job) else "failed"
 
     def moment(self, what: str, wake: bool) -> None:
-        """Временный рисунок (:mod:`station_mood`). Снимок и номер берём вместе: за время рисования могут попросить
-        другое. Две радости подряд — вернуться к тому, что было до обеих. Ждёт — звать из своего потока."""
+        """Временный рисунок к случаю (:mod:`station_mood`)."""
+        self._visitor(what, wake, self._stage, MOMENT_S)
+
+    def glimpse(self, show: str, wake: bool) -> None:
+        """К игре (:mod:`station_games`): кубик, монетка, отгадка или салют победителю — на несколько секунд; флаг и
+        буква ждут, пока думает человек."""
+        answer = lux.figure_called(self._figures, show.removeprefix("figure ")) if show.startswith("figure ") else None
+        flag = [flag for flag in flags.flags(self._flags) if f"flag {flag.code}" == show] if (
+            show.startswith("flag ")) else []
+        sheet = {"name": lux.titled(answer.names[0]), "who": answer.names[0], "does": "jump"} if answer else {
+            "name": "Победа", "show": "fireworks"}
+        picture = {"name": "Игра", "line": "На лампе — игра.",
+                   "source": flags.show(flag) if flag else station_dice.picture(show) or scene.compose(
+                       sheet, self._figures)}
+        stays = GLIMPSE_S * (4 if show.startswith(("letter", "flag")) else 1)
+        self._visitor(show, wake, lambda job: not self._put_up(job, picture), stays)
+
+    def near(self) -> bool:
+        """Можно ли показать что-нибудь прямо сейчас: лампа отвечает и не занята. Искать её по сети некогда."""
+        if not self.known() or self._painting or self._on_loan() or self._book.get("dawned"):
+            return False
+        try:
+            return is_lamp(Lamp(self._book["url"], self._transport, KNOWN_S).status())
+        except LampError:
+            return False
+
+    def guest(self, sheet: dict, wake: bool, stays: Callable[[], bool]) -> None:
+        """Тот, кому позвонили (:mod:`station_guest`): стоит на лампе, пока у трубки, — ``stays``."""
+        picture = {"name": sheet["name"], "line": f"На лампе — {sheet['name']}.",
+                   "source": scene.compose(sheet, self._figures)}
+        self._visitor(sheet["name"], wake, lambda job: not self._put_up(job, picture), GUEST_S, stays)
+
+    def _visitor(self, what: str, wake: bool, stage: Callable[[_Job], bool], seconds: float,
+                 stays: Optional[Callable[[], bool]] = None) -> None:
+        """Показать и вернуть то, что было. Снимок и номер берём вместе: за время рисования могут попросить другое. Две
+        радости подряд — вернуться к тому, что было до обеих. Ждёт — звать из своего потока."""
         try:
             with self._lock:
                 if self._painting or self._on_loan() or self._book.get("dawned"):
@@ -319,14 +388,18 @@ class Light:
                 if visiting:
                     _, dark, was = self._visit
                 self._ticket += 1
-                job = _Job(lamp, self._ticket, what, {"asked": what}, None, again=False, quiet=True)
+                # к радости и к беде картинка нужна сразу, а не через полминуты: новых героев не ждём
+                job = _Job(lamp, self._ticket, what, {"asked": what}, None, again=False, quiet=True, new=False)
                 self._visit = (job.ticket, dark, was)
             shown = False
             try:
-                shown = self._stage(job)
+                shown = stage(job)
                 if shown and not self._stale(job):
                     self.log(f"💡 к случаю: {quoted(what)}")
-                    self._pause(MOMENT_S)
+                    while seconds > 0 and (not stays or stays()):
+                        step = 1.0 if stays else seconds
+                        self._pause(step)
+                        seconds -= step
             finally:
                 if shown or visiting:
                     self._end_visit(job, dark, was)
@@ -555,7 +628,7 @@ class Light:
         for preset, name in self._book.get("effects") or ():
             yield (name, *_ALSO.get(preset, ())), _named(name, preset=preset)
         yield from map(_drawn, self._pictures)
-        yield from map(_dancer, self._shows)
+        yield from map(_dancer, [*self._shows, *self._numbers])
 
     def _ready(self, what: str, lamp: Optional[Lamp] = None, kept: bool = False) -> Optional[dict]:
         """Готовая картинка по имени в любой форме. С ``lamp`` речь точно о лампе: ищем и среди того, что в ней
@@ -567,9 +640,11 @@ class Light:
                         None)
 
         if kept:  # живую картинку модель не нарисует: «нарисуй фрактал» — это она
-            ready = found([*map(_dancer, self._kept), *self._living()], whole=True)
+            ready = found([*map(_dancer, self._kept), *self._living(), *map(_dancer, self._numbers)], whole=True)
         else:
             ready = found(list(self._all(loose=lamp is not None)), whole=True)
+        if not ready and (known := flags.find(self._flags, what)):
+            ready = _named(flags.titled(known), source=flags.show(known))
         if ready or not lamp:
             return ready
         if kept:
@@ -648,6 +723,7 @@ class Light:
         self._remember(shown, dark=False)
         self._since = self._clock()
         self._keep(dawned=False)
+        self.shown(picture.get("name", ""))
         return picture["line"]
 
     # ---------------------------------------------------------------- лампа — таймеру
@@ -833,7 +909,8 @@ class Light:
             return self._exhibit(lamp, seen, "")
         self._refresh(lamp)  # «рыбка», которую ребёнок только что нарисовал, — раньше нашей
         ready = what and self._ready(what, lamp)
-        return self._show(lamp, ready) if ready else self._draw(lamp, seen, what)
+        said = self._show(lamp, ready) if ready else self._draw(lamp, seen, what)
+        return self._phrase("lamp_tree") if ready and ready["name"] == _TREE else said
 
     def _draw(self, lamp: Lamp, seen: dict, what: str) -> str:
         """Нарисовать новое — или показать рисунок, который просили запомнить. Пусто — что-нибудь другое."""
@@ -854,11 +931,24 @@ class Light:
         """«Хочу порисовать на лампе»: где это делают."""
         return random.choice(_STUDIO) if _has_studio(seen) else "Чтобы рисовать руками, лампе нужна новая прошивка."
 
+    def _photo(self, lamp: Lamp, _seen: dict, what: str) -> str:
+        """Присланная картинка, а без неё — как её прислать."""
+        if not what:
+            return random.choice(_SEND)
+        name, source = json.loads(what)
+        said = self._show(lamp, {**_named(name or _PHOTO, source=source), "dances": True})
+        if not name:
+            return said
+        lux.keep_picture(self._shelf, name, "", source)
+        self._kept = lux.load_pictures(self._shelf)
+        return f"На лампе — {name}. Запомнил: попросишь вслух — покажу."
+
     def _address(self, lamp: Lamp, seen: dict, _what: str) -> str:
         """«Какой адрес у лампы?» — его набирают на телефоне, поэтому числами: имя ``mylamp.local`` знает не каждый."""
         numbers = ", ".join(lamp.base_url.rpartition("/")[2].partition(":")[0].split("."))
         page = " А проще — с моей страницы: под лампой там кнопка «Рисовать самим»." if _has_studio(seen) else ""
-        return f"Адрес лампы — четыре числа через точку: {numbers}.{page}"
+        # «Адрес лампы — четыре числа…»: в паузе после «лампы» своё ухо слышало «стоп», и колонка обрывала себя (28.12)
+        return f"Адрес лампы: {numbers} — четыре числа через точку.{page}"
 
     def _exhibit(self, lamp: Lamp, seen: dict, _what: str) -> str:
         """«Покажи наши рисунки»: всё, что нарисовали руками, по очереди."""
@@ -994,11 +1084,16 @@ class Light:
             spare = self._spare(job.what)
             if self._stale(job):
                 return ""
-            return self._show(job.lamp, spare) if spare else "Нарисовать это не получилось. Попроси другими словами."
+            if spare:
+                return self._show(job.lamp, spare)
+            if self._pencil == job.ticket:
+                self._light(job.lamp, self._lit_before(), looks=0)
+            return "Нарисовать это не получилось. Попроси другими словами."
 
     def _spare(self, what: str) -> Optional[dict]:
-        """Что показать без модели: готовая картинка или фигурка с таким именем."""
-        figure = None if (ready := self._ready(what)) else lux.figure_called(self._figures, what)
+        """Что показать без модели: готовая картинка, фигурка с таким именем или герой, которого уже рисовали."""
+        figure = None if (ready := self._ready(what)) else lux.figure_called(self._figures, what) or (
+            self._artist and self._artist.known(what))
         return _named(figure.names[0].capitalize(), source=lux.figure_show(figure)) if figure else ready
 
     def _stale(self, job: _Job) -> bool:
@@ -1007,24 +1102,55 @@ class Light:
 
     def _stage(self, job: _Job) -> bool:
         """Сценка: модель придумывает лист, ставит её код."""
-        if job.again and self._thinker and len(job.wish["tried"]) % 2 == 0:  # второй раз не то: пусть рисует другой
+        if job.again and self._thinker and len(job.wish["tried"]) % 2 == 0 and not (
+                self._artist and job.wish["tried"][-1].get("draw")):  # второй раз не то: пусть рисует другой
             return self._program(job, {"name": job.wish["asked"], "lux": True})
-        order = question = scene.again_for(job.before) if job.again else scene.order_for(job.what, job.before)
+        own, artist = self._artist.names()[-_OWN_MOST:] if self._artist else (), self._artist if job.new else None
+        order = question = scene.again_for(job.before) if job.again else scene.order_for(job.what, job.before, own)
         for _ in range(TRIES):
             answer = self._director(question)
             try:
                 sheet = (scene.fresh if job.again else scene.kept)(scene.read(answer), job.before)
                 if sheet.get("lux") and self._painter:
                     return self._program(job, sheet)
-                source = scene.compose(sheet, self._figures)
+                source = scene.compose(sheet, self._figures, self._cast(job, sheet, artist))
                 trouble = self._try_on(job, _painted(job.wish, source, sheet))
+            except scene.Stranger as exc:  # художника нет, или он не смог: пусть модель рисует сама, буквами
+                artist, trouble = None, f"{exc} {self._letters.read_text(encoding='utf-8')}\n"
             except scene.SheetError as exc:
                 trouble = str(exc)
             if not trouble:
                 return True
-            self.log(f"💡 переделываю сценку: {trouble}")
+            self.log(f"💡 переделываю сценку: {trouble[:200]}")
             question = f"{order}\n\nТвой прошлый лист:\n{answer}\n\n{trouble} Исправь и верни лист целиком."
         return False
+
+    def _cast(self, job: _Job, sheet: dict, artist: Optional[Artist]) -> dict:
+        """Герои, которых нет в наборе: кого-то здесь уже рисовали, остальных нарисует ``artist``. Картинка не
+        понравилась или просят поправить самого героя — и его рисуют заново."""
+        looks = scene.strangers(sheet, self._figures) if self._artist else {}
+        before = scene.strangers((job.before or {}).get("sheet") or {}, self._figures) if looks else {}
+        anew = {name for name, look in looks.items() if name in before and (job.again or before[name] != look)}
+        cast = {name: self._artist.known(name) for name in looks if name not in anew}
+        wanted = {name: look for name, look in looks.items() if not cast.get(name)}
+        if not wanted or artist is None:
+            return cast
+        if untold := [name for name, look in wanted.items() if not look]:
+            raise scene.SheetError(f"Фигурки «{untold[0]}» нет. Опиши её в draw.")
+        if job.quiet:
+            self._ordered.extend([self._clock()] * len(wanted))
+        else:
+            self._sketch(job, random.choice(_ANEW if anew else _NEW))
+        with ThreadPoolExecutor(len(wanted)) as hands:
+            return {**cast, **dict(zip(wanted, hands.map(artist.draw, wanted, wanted.values())))}
+
+    def _sketch(self, job: _Job, line: str) -> None:
+        """Пока художник рисует: сказать, сколько ждать, и зажечь карандаш."""
+        self.tell(line)
+        with self._lock, contextlib.suppress(LampError):
+            if not self._stale(job):
+                self._light(job.lamp, {"source": scene.compose(_PENCIL, self._figures)}, looks=0)
+                self._pencil = job.ticket
 
     def _program(self, job: _Job, sheet: dict) -> bool:
         """Узор, прибор, игра: программу на языке лампы модель пишет сама, за пару секунд. Просят перерисовать — сначала
@@ -1084,6 +1210,7 @@ class Light:
             if job.quiet:
                 return ""
             self._until = self._since + NEAR_S  # картинку только увидели: сейчас о ней и скажут
+            self.shown(shown.get("name", ""))
         # Имя скажет, что модель поняла: просьбу могли расслышать не так
         named = lux.title_in(shown["source"])
         said = random.choice(_DONE).format(named) if named else self._phrase("lamp_drawn")
@@ -1112,7 +1239,8 @@ _DEEDS = {
               "playing or talked about right now («обновляй лампу раз в десять минут», «рисуй под радио»); 0 — stop "
               "that; empty — every 5",
     "dance": "1 — a drawn picture dances while music plays, as it does unless told otherwise; 0 — it does not",
-    "next": "", "cycle": "", "exhibit": "", "studio": "", "address": "", "list": "", "now": "", "climate": "",
+    "next": "", "cycle": "", "exhibit": "", "studio": "", "photo": "", "address": "", "list": "", "now": "",
+    "climate": "",
     "save": "the name to remember the present picture by; empty — what it was asked for with",
 }
 #: Чего нет в описании тула: как лампе попасть в домашнюю сеть. Имя и пароль её собственной сети — из её README.
@@ -1131,13 +1259,15 @@ def tool_row(light: Light) -> tuple:
         "of the lamp or of the light in the room, however they put it («сделай уютно», «мне темно», «порадуй ребёнка "
         "лампой», «напиши на ней, как меня зовут»), and say nothing yourself: the speaker does it and answers. It acts "
         "at once; the only timer it has is `sleep`, to go out later. `draw` shows a ready picture by its name ("
-        + ", ".join(light.names()) + ") and draws anything else anew in a few seconds: any creature, thing, scene "
-        "or pattern; «Песочные часы» shows how much is left of the timer set with `alarm`. "
+        + ", ".join(light.names()) + ") and draws anything else anew: any creature, person, thing, scene or "
+        "pattern; the real flag of any country is ready, too («флаг Японии», «флаги России и Китая» — one on each "
+        "side); «Песочные часы» shows how much is left of the timer set with `alarm`. "
         "`next` — the next ready picture, `cycle` — all of them in turn, `exhibit` — in turn those that "
         "people of this home drew by hand on the lamp's own page («покажи, что дети нарисовали»), `studio` — tell how "
-        "to draw by hand there («хочу порисовать»), `address` — its address in the home network, to open its page "
-        "from a phone, `list` — which there are, `now` — what is on the lamp, `save` — remember the present "
-        "picture, to show it by its name later, `climate` — temperature and humidity in the room by its sensor.")
+        "to draw by hand there («хочу порисовать»), `photo` — tell how to send it a picture from a phone («как тебе "
+        "передать картинку?»), `address` — its address in the home network, to open its page from a phone, `list` — "
+        "which there are, `now` — what is on the lamp, `save` — remember the present picture, to show it by its name "
+        "later, `climate` — temperature and humidity in the room by its sensor.")
     what = "; ".join(f"`{do}` — {meaning}" for do, meaning in _DEEDS.items() if meaning)
     return LAMP_TOOL, text, {"type": "object", "required": ["do"], "properties": {
         "do": {"type": "string", "enum": list(_DEEDS)},
@@ -1157,7 +1287,8 @@ def install_tool(stand, light: Light) -> None:
     setattr(stand.tools, f"_t_{LAMP_TOOL}", lamp)
 
 
-def open_light(base: Path, log: Callable[[str], None], own_ip: Callable[[], str]) -> Optional[Light]:
+def open_light(base: Path, log: Callable[[str], None], own_ip: Callable[[], str],
+               artist: Optional[Artist] = None) -> Optional[Light]:
     """Лампа колонки. ``None`` — в установке нет её картинок (выпуск постарше)."""
     folder = base / "assets" / "lamp"
     try:
@@ -1165,7 +1296,7 @@ def open_light(base: Path, log: Callable[[str], None], own_ip: Callable[[], str]
     except OSError as exc:
         log(f"💡 лампы нет: {exc}")
         return None
-    director, painter = (station_deepseek.asker(rules, timeout=60, temperature=0.7, max_tokens=limit)
-                         for rules, limit in ((play, 1500), (language, 4000)))
+    director, painter = (station_deepseek.asker(rules, timeout=wait, temperature=0.7, max_tokens=limit)
+                         for rules, wait, limit in ((play, _SHEET_S, 1500), (language, 60, 4000)))
     thinker = station_deepseek.asker(language, timeout=150, max_tokens=20000, thinking=True)
-    return Light(base, log, own_ip, director, painter, thinker)
+    return Light(base, log, own_ip, director, painter, thinker, artist)

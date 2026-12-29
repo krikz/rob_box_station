@@ -6,7 +6,9 @@ training/kws/out/
 tools/echo/out/
 tools/fields/out/
 tools/hearing/out/
+tools/noise/out/
 tools/player/out/
+tools/tailscale/out/
 tools/voice/out/
 training/kws/data/
 training/kws/venv/

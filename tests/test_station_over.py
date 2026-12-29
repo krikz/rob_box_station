@@ -113,6 +113,14 @@ def test_what_is_a_request_to_turn_off(text, off):
     assert station_over.told_to_turn_off(text) is off
 
 
+@pytest.mark.parametrize("text, anew", [
+    ("перезагрузись", True), ("Перезапустись, пожалуйста!", True), ("ну-ка перезагрузи себя", True),
+    ("перезапусти колонку", True), ("перезагрузи роутер", False), ("перезапусти сервер", False), ("себя", False),
+    ("как перезагрузить айфон", False), ("выключись", False), ("", False)])
+def test_what_is_a_request_to_start_anew(text, anew):
+    assert station_over.told_to_restart(text) is anew
+
+
 @pytest.fixture
 def mic() -> sh.Mic:
     """Микрофон без ``arecord``: кадры даёт тест."""

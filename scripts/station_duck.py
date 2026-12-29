@@ -29,6 +29,8 @@ AGAIN_S, BACKOFF_MOST, SHUT_S = 1.0, 60.0, 300.0
 SPEECH_MOST, QUESTION_MOST, CARD_MOST, TTL_MOST = 600, 240, 3500, 60.0
 #: Что колонка умеет сейчас. Рамка — когда она в домашней сети и подтверждает показ, телевизор — никогда сам.
 TARGETS = ("voice", "chat")
+#: Адрес DuckSidian этого дома: сам он выдаёт команду без адреса — «свяжи с DuckSidian код».
+SETTING = "RBX_DUCK_URL"
 PAIRS_MOST = 4
 _ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _CODE = re.compile(r"[A-Za-z0-9_-]{24}")
@@ -54,6 +56,8 @@ _GONE = ("Связь с DuckSidian отозвана. Чтобы связать �
 _WHOSE = ("У меня несколько связей с DuckSidian. Спроси из своего чата со мной, чтобы я знал, чья.",)
 _HOW = ("Возьми команду в DuckSidian: /igorek → Связать колонку. Она вида «свяжи с DuckSidian https://адрес код», "
         "код живёт три минуты.")
+_WHERE = ("Код вижу, а адреса DuckSidian ещё не знаю. Возьми новый код и пришли их вместе: «свяжи с DuckSidian "
+          "https://адрес код». Адрес нужен один раз.")
 
 
 class DuckError(Exception):
@@ -153,10 +157,10 @@ class Duck:
         rest = found["rest"].split()
         url = next((site for word in rest if (site := address(word))), "") or next(
             (pair.url for pair in self._pairs if pair.who == who), "") or next(
-            (pair.url for pair in self._pairs), "")
+            (pair.url for pair in self._pairs), "") or address(os.environ.get(SETTING, ""))
         code = next((word for word in rest if _CODE.fullmatch(word)), "")
         if not url or not code:
-            return _HOW if code or not url else f"Код не подошёл. {_HOW}"
+            return _WHERE if code else _HOW if not url else f"Код не подошёл. {_HOW}"
         return self._pair(who, chat, url, code)
 
     def _pair(self, who: str, chat: int, url: str, code: str) -> str:

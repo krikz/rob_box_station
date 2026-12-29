@@ -15,27 +15,31 @@ import station_stt as st  # noqa: E402
 
 
 class _Cloud:
-    """Клиент ``httpx``: помнит, сколько раз его спросили."""
+    """Клиент ``httpx``: помнит, сколько раз его спросили. ``dies`` — сколько первых соединений умрёт под грузом."""
 
-    def __init__(self, broken: bool = False) -> None:
-        self.asked, self.broken = 0, broken
+    def __init__(self, dies: int = 0) -> None:
+        self.asked, self.dies = 0, dies
 
-    async def head(self, url: str) -> None:
+    async def head(self, url: str, headers: dict) -> None:
+        self._opened(headers)
+
+    def _opened(self, headers: dict) -> None:
         self.asked += 1
-        if self.broken:
+        assert sum(map(len, headers.values())) > 20000, "четырнадцать килобайт проходит и то, что замрёт"
+        if self.asked <= self.dies:
             raise OSError("сети нет")
 
 
 class _ThreadCloud(_Cloud):
-    def head(self, url: str) -> None:  # распознавание ходит в сеть из потока
+    def head(self, url: str, headers: dict) -> None:  # распознавание ходит в сеть из потока
         assert threading.current_thread() is not threading.main_thread()
-        self.asked += 1
+        self._opened(headers)
 
 
 def test_connections_are_opened_once_for_a_run_of_questions(monkeypatch):
     clock = [1000.0]
     monkeypatch.setattr(net.time, "monotonic", lambda: clock[0])
-    clouds = [_Cloud(), _ThreadCloud(), _Cloud(broken=True)]
+    clouds = [_Cloud(), _ThreadCloud(), _Cloud()]
 
     async def names(*pauses) -> None:
         ready = net.Ready((cloud, "https://cloud") for cloud in clouds)
@@ -50,12 +54,46 @@ def test_connections_are_opened_once_for_a_run_of_questions(monkeypatch):
     assert [cloud.asked for cloud in clouds] == [3, 3, 3]
 
 
+def test_line_that_died_under_load_is_opened_again():
+    """29.12 каждое десятое соединение с облаком замирало на четырнадцатом килобайте — пусть сейчас, а не на вопросе."""
+    clouds = [_Cloud(dies=1), _ThreadCloud(dies=1), _Cloud(dies=9)]
+
+    async def name() -> None:
+        ready = net.Ready((cloud, "https://cloud") for cloud in clouds)
+        ready.open()
+        await asyncio.gather(*ready.tasks)
+
+    asyncio.run(name())
+    assert [cloud.asked for cloud in clouds] == [2, 2, 2], "а сети нет совсем — не долбимся"
+
+
+def test_proven_connection_is_the_one_the_question_goes_by(server):
+    pytest.importorskip("httpx")
+    cloud, connections = server
+    url = f"http://127.0.0.1:{cloud.server_port}/v1"
+
+    async def talk() -> None:
+        async with net.steady("AsyncClient", 5) as client:
+            ready = net.Ready([(client, url)])
+            ready.open()
+            await asyncio.gather(*ready.tasks)
+            await client.post(url, content=b"x" * 85000)
+
+    asyncio.run(talk())
+    assert len(connections) == 1
+
+
 @pytest.fixture
 def server():
     """Облако распознавания: считает соединения."""
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         connections: set = set()
+
+        def do_HEAD(self) -> None:
+            self.connections.add(self.client_address)
+            self.send_response(404)
+            self.end_headers()
 
         def do_POST(self) -> None:
             self.connections.add(self.client_address)
@@ -94,6 +132,45 @@ def test_no_network_is_offline_and_not_a_crash(monkeypatch):
     with pytest.raises(st.SttError) as failed:
         st.YandexSTT("KEY").recognize(b"\x00\x00")
     assert failed.value.kind == "offline"
+
+
+@pytest.fixture
+def minded():
+    """Соединения этого процесса — под присмотром."""
+    net.mind_dead_lines()
+    net.mind_dead_lines()  # второй раз ничего не меняет
+    yield
+    if "connect" in vars(socket.socket):
+        del socket.socket.connect
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="ждать подтверждения не дольше умеет Linux, как на колонке")
+def test_dead_line_is_noticed_in_seconds(server, minded):
+    """Одно место на всех: и библиотеки, которые ждут, и те, что на asyncio, открывают соединения одинаково."""
+    port = server[0].server_port
+
+    def patience(line) -> int:
+        return line.getsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT)
+
+    async def opened() -> int:
+        _, writer = await asyncio.open_connection("127.0.0.1", port)
+        try:
+            return patience(writer.get_extra_info("socket"))
+        finally:
+            writer.close()
+
+    with socket.create_connection(("127.0.0.1", port), 5) as line:
+        assert patience(line) == net.DEAD_MS
+    assert asyncio.run(opened()) == net.DEAD_MS
+
+
+def test_other_lines_work_as_before(server, minded):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as line:
+        line.connect(("127.0.0.1", 9))  # UDP подтверждений не ждёт
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as line, pytest.raises(OSError):
+        line.connect(("127.0.0.1", 9))
+    pytest.importorskip("httpx")
+    assert net.steady("Client", 5).post(f"http://127.0.0.1:{server[0].server_port}/", content=b"x" * 85000).is_success
 
 
 class _Router:

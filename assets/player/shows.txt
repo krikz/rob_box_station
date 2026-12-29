@@ -30,7 +30,7 @@ Hobby Talks, Хобби токс|https://hobbytalks.org/rss.xml|хобби
 Путешествие с удовольствием|https://redbasset.tech/_api/rest/podcast_rss/772|путешествия
 Еда за десять минут|https://www.radiorecord.ru/rss/43078.xml|еда рецепты кулинария
 Кудрявые сказки|https://cloud.mave.digital/54225|сказки
-Сказка на ночь|https://cloud.mave.digital/34830|сказки
+Сказка на ночь, Сказка перед сном, Сказка для сна, Сказка на сон грядущий|https://cloud.mave.digital/34830|сказки
 Папины сказки|https://cloud.mave.digital/63034|сказки
 Русские народные сказки|http://rss.castbox.fm/everest/c423f7b3f28340c7b3ba05d8680aedc4.xml|сказки
 Сказки народов мира|http://rss.castbox.fm/everest/da9e520e0a604a979a5cc143db787795.xml|сказки

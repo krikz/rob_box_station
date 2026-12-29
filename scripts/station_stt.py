@@ -24,6 +24,7 @@ import collections
 import concurrent.futures as cf
 import json
 import os
+import re
 import time
 import urllib.parse
 from dataclasses import dataclass
@@ -163,6 +164,16 @@ class YandexSTT:
         raise SttError("error", detail.strip())
 
 
+#: На шум MiniMax отвечает по-китайски: 28.12 на смех из телевизора — «（笑声）», «смех». Два раза из семидесяти пяти.
+_FOREIGN = re.compile(r"[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af\uff00-\uffef]+")
+
+
+def ours(text: str) -> str:
+    """Распознанное без иероглифов; кроме них ничего — пусто: слов не было."""
+    left = " ".join(_FOREIGN.sub(" ", text).split())
+    return left if left == text or re.search(r"\w", left) else ""
+
+
 class MiniMaxSTT:
     """Обёртка провайдера ядра (``rob_box_llm.stt_providers.minimax_provider``) под общий интерфейс цепочки."""
 
@@ -188,7 +199,7 @@ class MiniMaxSTT:
 
         wav = pcm if pcm[:4] == b"RIFF" else mm.ensure_wav_container(pcm, sample_rate=RATE)
         try:
-            return (self.provider.transcribe(wav).text or "").strip()
+            return ours((self.provider.transcribe(wav).text or "").strip())
         except mm.MiniMaxSTTRateLimitError as exc:
             raise SttError("limited", "HTTP 429") from exc
         except getattr(mm, "MiniMaxSTTQuotaError", mm.MiniMaxSTTRateLimitError) as exc:

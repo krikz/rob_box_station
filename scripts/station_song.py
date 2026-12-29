@@ -16,11 +16,12 @@ import re
 import subprocess
 import textwrap
 import threading
+import time
 from pathlib import Path
 
 from station_library import Library, open_library
 from station_tune import MAX_S, VOICES, Song, load_songs
-from station_words import TENS, UNITS, akin, alike, words_of
+from station_words import UNITS, akin, alike, numeral, words_of
 
 #: Частота звука программы.
 RATE = 16000
@@ -37,6 +38,14 @@ _CHOIR = "хором"
 #: «Спой ещё раз», «эту же хором» — о последней песне.
 _AGAIN = re.compile(r"\b(?:еще раз|снова|опять|заново|последнюю|(?:эту|ту) же|повтори(?:те)?)\b")
 _THAT = {"эту", "ту", "ее", "же", "самую"}
+#: Только что спела, и говорят о том же: «ещё одну», «давай другую» — и «ещё раз», «на бис» без слова «спой».
+_ONE_MORE = re.compile(r"(?:(?:а|и|ну|ка|давай|теперь|можно|хочу|хотим) )*(?:еще|другую|следующую|новую)"
+                       r"(?: (?:одну|другую|песню|песенку|что нибудь|какую нибудь|давай|пожалуйста))*")
+_ENCORE = re.compile(r"(?:(?:а|и|ну|ка|давай|теперь|можно|хочу|хотим|на) )*"
+                     r"(?:бис|еще раз|еще разок|снова|опять|заново|повтори(?:те)?)"
+                     r"(?: (?:ее|эту|ту же|хором|пожалуйста))*")
+#: Столько после песни они ещё о ней.
+NEAR_S = 600.0
 _ANY = re.compile(r"\b(?:что|чего|какую|какое) (?:нибудь|угодно|хочешь|то|либо)\b")
 #: Имена, под которыми живут разные песни: автор назван — сверяем и его («Колыбельная» Брамса — не Моцарта).
 _GENRES = {"колыбельная", "колыбельную", "lullaby"}
@@ -67,26 +76,9 @@ def _related(one: str, other: str) -> bool:
     return any(akin(word, near) for word in words_of(one) for near in words_of(other))
 
 
-_HUNDREDS = "сто двести триста четыреста пятьсот шестьсот семьсот восемьсот девятьсот".split()
-_THOUSANDS = ("тысяча, две тысячи, три тысячи, четыре тысячи, пять тысяч, шесть тысяч, семь тысяч, восемь тысяч, "
-              "девять тысяч").split(", ")
-
-
 def _in_words(number: str) -> str:
     """«1999» → «тысяча девятьсот девяносто девять». Длиннее четырёх цифр — по одной."""
-    if len(number) > 4:
-        return " ".join(UNITS[int(digit)] for digit in number)
-    left, words = int(number), []
-    for size, names in ((1000, _THOUSANDS), (100, _HUNDREDS)):
-        if left >= size:
-            words.append(names[left // size - 1])
-            left %= size
-    if left >= 20:
-        words.append(TENS[left // 10 - 2])
-        left %= 10
-    if left or not words:
-        words.append(UNITS[left])
-    return " ".join(words)
+    return " ".join(UNITS[int(digit)] for digit in number) if len(number) > 4 else numeral(int(number))
 
 
 def _spelled(line: str) -> str:
@@ -177,6 +169,10 @@ class Singer:
         self.last: "tuple | None" = None
         #: спетые песни без повторов, последняя — в конце
         self.sung: list = []
+        #: умеет ли колонка включить саму песню: нот нет — предложит её
+        self.plays = False
+        #: когда спела — пока не заговорили о другом — и какую просили: «новогоднюю»
+        self._near, self._kind = float("-inf"), ""
 
     def song(self, key: str) -> Song:
         """Песня по ключу. У мелодии из библиотеки ключ — её номер."""
@@ -233,7 +229,9 @@ class Singer:
         if key:
             return key
         if original or piece and (by or not own):
-            return self.pick(piece or original, by)
+            named = piece or original
+            whose = self.library and self.library.is_author(named, by)  # «из Моцарта» модель отдаёт и названием
+            return self.pick(named, by) or (self.pick("", named) if whose else "")
         if by and not own:  # «что-нибудь из Нирваны»
             return self.pick(mood, by) or self.pick("", by)
         return tune if tune in self.songs else self.pick(mood) or self.pick()
@@ -261,15 +259,23 @@ class Singer:
         """Просьба, понятная без модели: «спой ёлочку хором», «что-нибудь новогоднее», «ещё раз» → заказ для
         :meth:`sing`. Остальное («спой про кота») решает модель: слова ей придётся сочинить."""
         said = " ".join(words_of(text))
-        words = set(said.split())
+        words, near = set(said.split()), time.monotonic() - self._near < NEAR_S
+        self._near = float("-inf")  # споёт — отметит снова
+        voice, choir = next((_BODIES[word] for word in _BODIES if word in words), ""), _CHOIR in words
+        if near and self.last and _ENCORE.fullmatch(said):
+            return (*self.last[:2], self.last[2], choir or self.last[3])
+        if near and self.last and _ONE_MORE.fullmatch(said):
+            key = self.pick(self._kind) or self.pick()
+            return key, (), "", self.last[3]
         if not (words & _VERBS or words & {"повтори", "повторите"} and words & {"песню", "песенку"}):
             return None
-        voice, choir = next((_BODIES[word] for word in _BODIES if word in words), ""), _CHOIR in words
         aside = _VERBS | set(_BODIES) | {_CHOIR}
         rest = _bare(" ".join(word for word in _ANY.sub(" ", said).split() if word not in aside))
         if _AGAIN.search(said) and set(rest.split()) <= _THAT:
             return self.last and (*self.last[:2], voice or self.last[2], choir or self.last[3])
         key = self._in_book(rest) or self.pick(rest)
+        if key:
+            self._kind = "" if self._in_book(rest) else rest
         return (key, (), voice, choir) if key else None
 
     def missing(self, piece: str, mood: str = "") -> str:
@@ -284,14 +290,17 @@ class Singer:
                 titles.append(title)
             if len(titles) == 3:
                 break
-        return f"Нот «{name}» у меня нет. Есть " + ", ".join(f"«{title}»" for title in titles) + "."
+        others = ", ".join(f"«{title}»" for title in titles)
+        if self.plays:  # 28.12 «Coffin Dance» просили пять раз подряд — и спеть, и включить
+            return f"Нот «{name}» у меня нет, но саму песню включить могу: скажи «включи её». А спеть — {others}."
+        return f"Нот «{name}» у меня нет. Есть {others}."
 
     def sing(self, key: str, lines=(), voice: str = "", choir: bool = False) -> "tuple[str, Render]":
         """Начать считать песню: её название и заказ в работе. Не споёт — ``ValueError`` с причиной."""
         song = self.song(key)
         lines = song.fitting(map(_spelled, lines))
         render = self._start(["sing"], json.dumps(song.order(lines, voice, choir), ensure_ascii=False))
-        self.last = key, lines, voice, choir
+        self.last, self._near = (key, lines, voice, choir), time.monotonic()
         self.sung = [other for other in self.sung if other != key] + [key]
         return f"«{song.title}»" + " хором" * choir, render
 
@@ -351,8 +360,10 @@ SINGING_FACTS = (
     f"it. Asked to sing («спой», «напой»), call the `{SING_TOOL}` tool at once and say nothing yourself: the speaker "
     "announces the song, and when it has no notes for the one the person named, it says so and offers others. Never "
     "recite song words in your speech voice instead, and never sing another song in place of the named one. You sing "
-    "alone or, when asked («хором»), as a whole choir. Singing is not playing music: «включи песню» still means a "
-    f"recording you do not have. «Скажи Химерой», «голосом Химеры» — the `{SAY_TOOL}` tool.\n")
+    "alone or, when asked («хором»), as a whole choir. Singing is not playing music: «включи песню» means the "
+    "recording, not your voice. «Поздравь …» asks for your warm words, not for a song: the birthday song is only for a "
+    "birthday, never for the New Year. "
+    f"«Скажи Химерой», «голосом Химеры» — the `{SAY_TOOL}` tool.\n")
 
 
 def _tune_line(key: str, song: Song) -> str:
@@ -395,7 +406,9 @@ def tool_table(songs: dict, library: "Library | None" = None) -> list:
             "piece": {**text, "description": "Real title of the song the person named, slips of speech recognition put "
                       "right («джингл бэлс» — Jingle Bells, «братья марио» — Super Mario Bros). Omit when they named "
                       "none («спой что-нибудь», «новогоднюю», «про кота»)."},
-            "original": {**text, "description": "The same title in its original language, if it is another one."},
+            "original": {**text, "description": "Its other name, when the tune has one: the title in its original "
+                         "language, or the real title behind a nickname, a meme, a film or a game («Coffin Dance» — "
+                         "Astronomia, «мелодия Нокии» — Gran Vals, «из Титаника» — My Heart Will Go On)."},
             "by": {**text, "description": "Composer or performer of the named song, if you know, spelled in Latin "
                    "letters (Tchaikovsky, Nirvana). Alone, without `piece`, — any song of theirs."},
             "mood": {**text, "enum": moods, "description": "What kind of song, when none is named."},

@@ -68,7 +68,7 @@ def test_alarm_on_workdays_rings_again_and_again(home):
     monday = datetime(2026, 12, 28, 7, 30).timestamp()
     assert home.rings(monday - home.now - 1) == []
     assert home.rings(1) == ["Семь тридцать утра, подъём!"]
-    assert home.say("стоп") == "Доброе утро!"
+    assert home.say("стоп") in PHRASES["woken"]
     assert home.rings(86400) == ["Семь тридцать утра, просыпайся!"]  # вторник: каждый день другими словами
 
 
@@ -256,7 +256,7 @@ def test_putting_off_a_daily_alarm_keeps_it(home):
 
 
 @pytest.mark.parametrize("asked, told", [
-    ("отмени таймер", "Их два: таймер на десять минут, таймер для яиц. Скажи, что отменить, или «отмени все таймеры»."),
+    ("отмени таймер", "Их два: таймер на десять минут, таймер для яиц. Скажи, который отменить, или «отмени все таймеры»."),
     ("отмени таймер для яиц", "Отменил: таймер для яиц."),
     ("отмени таймер на 10 минут", "Отменил: таймер на десять минут."),
     ("отмени таймер на 7 минут", "Такого нет. Стоит: таймер на десять минут, таймер для яиц."),
@@ -272,6 +272,22 @@ def test_cancel(home, asked, told):
     for said in ("таймер на 10 минут", "таймер на 11 минут для яиц", "разбуди меня по будням в 7"):
         home.say(said)
     assert home.say(asked) == told
+
+
+def test_which_of_them_is_said_by_its_place(home):
+    """29.12: «сколько осталось» — два таймера, «отмени второй» — «Скажи, что отменить»."""
+    for said in ("таймер на 5 минут", "таймер на 10 минут", "таймер на 20 минут"):
+        home.say(said)
+    assert home.say("второй") == "модель", "ничего не перечисляли"
+    home.say("сколько осталось")
+    assert home.say("второй") == "модель", "не спрашивали"
+    assert home.say("отмени второй") == "Отменил: таймер на десять минут."
+    assert home.say("отмени второй таймер") == "модель", "его уже нет"
+    assert "который отменить" in home.say("отмени таймер") and home.alarms.asking()
+    assert home.say("последний") == "Отменил: таймер на двадцать минут."
+    home.say("какие таймеры стоят")
+    home.wait(station_alarm.UNDO_S + 1)
+    assert home.say("отмени первый") == "модель", "перечисляли давно"
 
 
 def test_double_letters_do_not_matter(home):
@@ -605,4 +621,4 @@ def test_page_answers_what_it_did_not_understand(home):
 def test_page_stops_the_ringing(home):
     home.say("разбуди меня завтра в семь")
     home.rings(datetime(2026, 12, 26, 7).timestamp() - home.now)
-    assert home.alarms.typed("стоп") == "Доброе утро!" and not home.alarms.ringing
+    assert home.alarms.typed("стоп") in PHRASES["woken"] and not home.alarms.ringing

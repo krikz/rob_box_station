@@ -23,6 +23,7 @@ from typing import Any, Callable, Optional, Sequence, Tuple
 import station_whisper
 from station_alarm import YEAR
 from station_when import date_words, hour_words
+from station_words import words_of
 
 #: Агент ядра, которым говорит колонка: «Личность» (голос в динамик), а не оператор и не чат.
 AGENT = "personality"
@@ -34,6 +35,8 @@ HOME = "home"
 WRITES = tuple(f"in the Telegram chat under this `name` (a name asked for in the memory is somebody else's), {where}"
                for where in ("most likely away from home: reads your answer there, nobody at home hears it",
                              "away from home; your answer to this one is said aloud at home"))
+#: Согласие, которое ядро принимает за оклик, и сколько после вопроса колонки оно — ответ.
+AGREE, REPLY_S = frozenset(("да", "давай")), 60.0
 #: Сколько свежих записей модель видит в каждом вопросе. Больше дому не набрать, а сотня — это полторы тысячи токенов.
 FACTS_SHOWN = 100
 #: Скорость речи, знаков в секунду: столько времени занял ответ.
@@ -280,7 +283,7 @@ class Stand:
         self.journal, self.speech, self.backlog = Journal(), Speech(), Backlog()
         #: Часы беседы: когда звучала фраза, знает микрофон. Сами они не идут — между фразами спрашивать их некому.
         self.now = time.time()
-        self._phrases, self._writes = 0, ""
+        self._phrases, self._writes, self._asked = 0, "", float("-inf")  # ``_asked`` — когда кончился её вопрос
         # поиска по смыслу на колонке нет: порт закрыт, отказ мгновенный, ищет по словам
         self.memory = VoiceMemory(str(memory), ollama_base_url="http://127.0.0.1:9", ollama_timeout=0.2)
         self.session = Session(AGENT, clock=self._clock, wake_words=self.wake, owners=tuple(owners))
@@ -348,12 +351,25 @@ class Stand:
                                  utterance_id=f"u{self._phrases}", chat_id=0)
         heard = heard_from(phrase, now=ended, person_ref=HOME)
         self.session.set_speaker(speaker_ref(voice, now=ended, prev=self.session.snapshot.speaker))
-        decision = decide_in_session(heard, self.backlog, self.wake, self.session.snapshot)
+        decision = self._agreed(heard) or decide_in_session(heard, self.backlog, self.wake, self.session.snapshot)
         if isinstance(decision, NotAddressed):
             self.backlog.add(heard)
             self.backlog.note_voice(phrase.utterance_id, voice_tag(voice))
             return Turn(False, decision.reason, log="\n".join(self.journal.lines))
         return await self._turn(decision)
+
+    def _agreed(self, heard):
+        """«Рассказать подробнее?» — «Игорёк, да». Для ядра «да» и «давай» рядом с именем — не слова, а оклик
+        (``ADDRESS_FILLER_WORDS``): 29.12 на пробе колонка на такое согласие молчала. Сразу после её вопроса это
+        ответ на него, без вопроса — по-прежнему оклик."""
+        from rob_box_dialog.address import VOICE, Addressed, is_bare  # noqa: PLC0415
+        from rob_box_dialog.words import strip_wake_word  # noqa: PLC0415
+
+        asked, self._asked = self._asked, float("-inf")
+        rest = (strip_wake_word(heard.text, self.wake) or "").strip(" ,.!?")
+        if heard.t - asked > REPLY_S or not is_bare(rest) or not AGREE & set(words_of(rest)):
+            return None
+        return Addressed(rest, VOICE, utterance_id=heard.utterance_id)
 
     async def _turn(self, decision) -> Turn:
         from rob_box_dialog.turn import settle  # noqa: PLC0415
@@ -366,6 +382,8 @@ class Stand:
         for turn_id, segments in self.ports.performed:
             self.engine.log.performance_ended(turn_id, "done", segments)
         self.ports.performed.clear()
+        if self.speech.said and "?" in self.speech.said[-1]:  # «Записать? Скажи да — запишу.» — тоже вопрос
+            self._asked = self.now
         return Turn(True, said=self.speech.said, acted=bool(self.tools.calls), log="\n".join(self.journal.lines))
 
     def close(self) -> None:

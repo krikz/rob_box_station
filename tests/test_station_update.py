@@ -201,6 +201,28 @@ def test_latest_speaks_bad_token(tmp_path, monkeypatch):
     assert tag is None and "не принял токен" in phrase
 
 
+@pytest.mark.parametrize("asked, news", [
+    ("какая у тебя версия", True), ("А какая версия прошивки?", True), ("чему ты научился?", True),
+    ("чему ты научился за ночь", True), ("что ты нового умеешь", True), ("что нового у тебя", True),
+    ("что нового в этой версии", True), ("что в тебе изменилось", True), ("чему новому тебя научили", True),
+    ("что нового", False), ("какие новости", False), ("что ты умеешь", False), ("что нового в мире", False),
+    ("какая версия андроида последняя", False), ("чему ты научился у Пушкина", False), ("", False)])
+def test_what_is_a_question_about_itself(asked, news):
+    """29.12: «какая у тебя версия» — «не знаю», «что нового ты научился» — «всё по-старому»."""
+    assert su.asks_news(asked) is news
+
+
+def test_it_tells_its_version_and_its_news(tmp_path, monkeypatch):
+    up = _updater(tmp_path, monkeypatch, b"")
+    asked = []
+    monkeypatch.setattr(up, "notes", lambda tag: asked.append(tag) or "Научился звонить Деду Морозу.")
+    assert up.news() == "Номера версии у меня нет: ставили вручную." and not asked
+    (tmp_path / "VERSION").write_text("v0.21.0\n", encoding="utf-8")
+    assert up.news() == "У меня версия v0.21.0. Что нового: Научился звонить Деду Морозу." and asked == ["v0.21.0"]
+    monkeypatch.setattr(up, "notes", lambda tag: "")
+    assert up.news() == "У меня версия v0.21.0."
+
+
 def test_update_command_words():
     assert su.update_command("проверь обновление") == "check"
     assert su.update_command("есть ли обновления") == "check"

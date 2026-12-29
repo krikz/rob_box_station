@@ -1,0 +1,99 @@
+// Танец с гробом | Coffin Dance, кофин дэнс, коффин дэнс, кофин денс, кофе дэнс, гробовщики, танцующие гробовщики, гробовщики танцуют, танец гробовщиков
+effect "Танец с гробом"
+
+clock {
+  enabled = 0
+}
+
+palette party {
+  K = rgb(0, 0, 0)
+  W = rgb(180, 185, 200)
+  T = rgb(140, 60, 18)
+  R = rgb(70, 14, 0)
+  G = rgb(255, 130, 10)
+}
+
+sprite bearer palette party {
+  frame left {
+    bitmap """
+    .KKKKK.
+    .TKTKT.
+    .TTTTT.
+    KKWKWKK
+    KKKWKKK
+    W.KKK.W
+    .KKKK..
+    .K..K..
+    WW..WW.
+    """
+  }
+  frame right {
+    bitmap """
+    .KKKKK.
+    .TKTKT.
+    .TTTTT.
+    KKWKWKK
+    KKKWKKK
+    W.KKK.W
+    ..KKKK.
+    ..K..K.
+    .WW..WW
+    """
+  }
+}
+
+sprite coffin palette party {
+  bitmap """
+  ...GGGGG......
+  .GGRWRRGGGGGG.
+  .GRWWWRRRRRRRG
+  .GGRWRRGGGGGG.
+  ...GGGGG......
+  """
+}
+
+sprite dot {
+  bitmap """
+  #
+  """
+}
+
+layer light {
+  use dot
+  scale = 32
+  color hsv(190 + 50 * floor(fmod((t * 2.1) / 4, 4)), 0.95, 0.41)
+  alpha = (0.5 + 0.4 * abs(sin((t * 2.1) * pi))) * step(y, 13.5)
+  z = -6
+}
+
+layer tiles {
+  use dot
+  scale = 32
+  color hsv(floor(x / 4) * 77 + floor((t * 2.1)) * 50, 0.95, 0.52)
+  alpha = step(13.5, y)
+  z = -5
+}
+
+for k = 0; k < 32; k = k + 16 {
+  layer first {
+    use bearer
+    x = (k + 1 - floor(t * 2.1))
+    y = 5 - step(0.6, abs(sin((t * 2.1) * pi)))
+    frame = floor(fmod((t * 2.1), 2))
+    z = 2
+  }
+  layer second {
+    use bearer
+    x = (k + 1 - floor(t * 2.1)) + 7
+    y = 5 - step(0.6, abs(sin((t * 2.1) * pi)))
+    frame = floor(fmod((t * 2.1), 2))
+    z = 2
+  }
+  layer box {
+    use coffin
+    x = (k + 1 - floor(t * 2.1))
+    y = 0 + 0 * step(0.6, abs(sin((t * 2.1) * pi)))
+    rotation = 0.07 * sin((t * 2.1) * pi)
+    z = 3
+  }
+}

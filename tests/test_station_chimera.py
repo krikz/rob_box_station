@@ -87,3 +87,24 @@ def test_unknown_animal_and_no_speaker_are_refused():
         False, {"status": "rejected", "reason": "unknown_creature"})
     silent, _lines = _stand(live=False)
     assert silent.tools._t_chimera_perform({"creature": "слон"})[0] is False
+
+
+# ------------------------------------------------------------------ «а кошку?»
+
+CRIED = [(sc.CRY_TOOL, {"creature": "корова"})]
+
+
+@pytest.mark.parametrize("said, whole", [
+    ("Игорёк, а кошку?", "Игорёк, изобрази кошку"), ("Игорёк, а как лев рычит?", "Игорёк, изобрази лев"),
+    ("Игорёк, а теперь слона", "Игорёк, изобрази слона"), ("Игорёк, ну а волк?", "Игорёк, изобрази волк"),
+    ("Игорёк, ещё собаку", "Игорёк, изобрази собаку")])
+def test_next_beast_right_after_a_cry(said, whole):
+    """29.12: «изобрази корову» — замычала; «а кошку?» — сказала словом «Мяу!»."""
+    assert sc.another(said, CRIED) == whole
+    assert sc.another(said, []) == said == sc.another(said, [*CRIED, ("lamp", {})])  # речь уже не о криках
+
+
+@pytest.mark.parametrize("said", ["Игорёк, а сколько времени?", "Игорёк, а погромче?", "Игорёк, расскажи про кошку",
+                                  "Игорёк, а кошку покормили?", "Игорёк, ещё раз", "Игорёк"])
+def test_other_words_after_a_cry_are_as_they_are(said):
+    assert sc.another(said, CRIED) == said

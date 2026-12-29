@@ -74,17 +74,24 @@ for pkg in ("rob_box_core", "rob_box_dialog", "rob_box_dialog_host", "rob_box_ha
 
 import station_alarm  # noqa: E402  (таймеры, будильники и напоминания)
 import station_apart  # noqa: E402  (чужой разговор остаётся дома)
+import station_artist  # noqa: E402  (рисует тех, кого нет в наборе лампы, и картины для рамки)
 import station_bell  # noqa: E402  (как они звонят)
+import station_book  # noqa: E402  (книжки анекдотов и загадок)
 import station_chimera  # noqa: E402  (крики зверей)
+import station_diary  # noqa: E402  («что ты тут делал без меня?»)
 import station_door  # noqa: E402  (порт отладки — не для соседей по вайфаю)
 import station_duck  # noqa: E402  (сводки из DuckSidian: голосом и в личный чат)
 import station_ear  # noqa: E402  (своё ухо: имя и «стоп» без облака)
 import station_face  # noqa: E402  (лицо в рамке: сценки и жизнь вместе с колонкой)
 import station_follow  # noqa: E402  (лампа под то, что играет)
 import station_frame  # noqa: E402  (настенная рамка Игортрет)
+import station_games  # noqa: E402  (угадай число, кубик, камень-ножницы-бумага)
+import station_guest  # noqa: E402  (Дед Мороз и другие гости по телефону)
 import station_hearing  # noqa: E402  (обработка микрофонов: эхо, шум, направление; заводские слова)
+import station_jokes  # noqa: E402  (анекдоты из книжки)
 import station_kws  # noqa: E402  (записи обращений — учить свою модель)
 import station_light  # noqa: E402  (лампа mylamp в домашней сети)
+import station_list  # noqa: E402  (списки покупок и дел)
 import station_media_ask  # noqa: E402  (просьба к проигрывателю)
 import station_name  # noqa: E402  (звали ли колонку: имя в тексте и в звуке)
 import station_net  # noqa: E402  (соединения с облаками — заранее и надолго)
@@ -93,6 +100,7 @@ import station_mail  # noqa: E402  (письма бригаде и от неё)
 import station_memory  # noqa: E402  (что просили запомнить: показать и забыть)
 import station_midnight  # noqa: E402  (новогодняя полночь вслух)
 import station_mood  # noqa: E402  (радость и беда: картинка к словам)
+import station_offer  # noqa: E402  («поискать на телевизоре?» — «давай»)
 import station_offline  # noqa: E402  (фразы заранее — звучат без сети)
 import station_opus  # noqa: E402  (голосовые сообщения)
 import station_over  # noqa: E402  (имя поверх своего голоса)
@@ -112,7 +120,8 @@ import station_tv_page  # noqa: E402  (страница, на которой е�
 import station_vacuum  # noqa: E402  (робот-пылесос в домашней сети)
 import station_vacuum_page  # noqa: E402  (страница, на которой его подключают)
 import station_whisper  # noqa: E402  (шёпот)
-from station_words import quoted  # noqa: E402
+import station_world  # noqa: E402  (который час в Токио и где уже Новый год)
+from station_words import quoted, without_labels  # noqa: E402
 
 RATE = 16000
 FRAME_S = 0.03
@@ -687,13 +696,14 @@ class Voice:
     def manner(self, voice: str | None) -> dict:
         """Чьим голосом и как звучит ответ: темп и тон — как просили («говори медленнее»), а шёпотом — ещё и голосом,
         который это умеет."""
-        manner = {"voice": voice, "speed": station_tts.SPEED.now(), "pitch": int(station_tts.PITCH.now())}
+        manner = station_guest.manner(voice) or {
+            "voice": voice, "speed": station_tts.SPEED.now(), "pitch": int(station_tts.PITCH.now())}
         if not self.whispers():
             return manner
         from rob_box_dialog_host import tts_voice_registry as voices  # noqa: PLC0415
 
         provider = voices.ROBOT_DEFAULT_PROVIDER
-        whose = voices.gender_of(provider, voice or voices.default_voice_for(provider))
+        whose = voices.gender_of(provider, manner["voice"] or voices.default_voice_for(provider))
         return {**manner, **station_whisper.manner(whose)}
 
     def softly(self, pcm: bytes) -> bytes:
@@ -1087,7 +1097,7 @@ def device_facts(offered=()) -> str:
                  "«набираю» — 09.11 you said «Звоню Киру» and nothing was dialled.\n")
     state = STATE_FACT if STATUS_TOOL in offered else ""
     singing = station_song.SINGING_FACTS if station_song.SING_TOOL in offered else ""
-    lamp = station_light.LAMP_FACTS if station_light.LAMP_TOOL in offered else ""
+    lamp = station_light.LAMP_FACTS + station_games.FLAG_FACTS if station_light.LAMP_TOOL in offered else ""
     sweeps = station_vacuum.VACUUM_TOOL in offered
     vacuum = station_vacuum.VACUUM_FACTS if sweeps else station_vacuum.NO_VACUUM_FACTS
     shows = station_tv.TV_TOOL in offered
@@ -1101,17 +1111,47 @@ def device_facts(offered=()) -> str:
     not_here = not_here.replace(OTHER_DEVICES, f"home devices other than {ours}") if ours else not_here
     not_here = not_here.replace(ALARMS, "") if alarms else not_here
     hears = station_name.in_sound({station_name.NAME: 1.0}, WAKE_WORDS) and station_hearing.fronts(BASE)
-    return (HEARD_FACT + f"- Wi-Fi network: {net['ssid'] or 'none'}; IP address: {net['ip'] or 'none'}.\n" + state +
+    return (HEARD_FACT + SPEECH_FACT + home_fact()
+            + f"- Wi-Fi network: {net['ssid'] or 'none'}; IP address: {net['ip'] or 'none'}.\n" + state +
             f"- Settings page (keys, prompt, Wi-Fi, voice): {page}. Saving needs the Alice button press first.\n"
             "- Say an IP address by its number groups, as people read it aloud (10.1.1.13 → «десять, один, один, "
             "тринадцать»).\n"
             "- Your code (not you) handles these phrases; if asked, tell the person the exact words: «Игорёк, проверь "
-            "обновление» (tells what is new), «Игорёк, обновись» (installs it), «Игорёк, включи блютуз» (music from a "
+            "обновление» (tells what is new), «Игорёк, обновись» (installs it), «Игорёк, перезагрузись» (restarts "
+            "you), «Игорёк, чему ты научился?» (your version and its news), «Игорёк, включи блютуз» (music from a "
             "phone), «Игорёк, говори шёпотом» (you really whisper, until morning or «говори нормально»), «расскажи "
-            "сказку шёпотом» (this answer only).\n"
+            "сказку шёпотом» (this answer only), «Игорёк, что ты делал без меня?» (your deeds of the day: pictures, "
+            "songs, games).\n"
             + (HUSH_FACT if hears else BUTTON_FACT) + known + report + station_mail.MAIL_FACTS + phone + not_here
             + alarms + station_midnight.facts(time.time(), bool(lamp)) + lamp + vacuum
-            + station_tv.TV_FACTS * shows + listening + singing + JOKE_RULES)
+            + station_tv.TV_FACTS * shows + listening + singing + station_games.GAME_FACTS + station_guest.FACTS
+            + JOKE_RULES)
+
+
+#: 29.12 в поздравлении бабушке прозвучало «warmth в доме».
+SPEECH_FACT = (
+    "- Speak pure Russian: not a single English word or Latin letter inside a Russian sentence, unless it is a name or "
+    "the person learns that language.\n")
+
+
+def home_fact() -> str:
+    """Где стоит колонка: 29.12 погоду «на улице» модель назвала московскую, а на «будет ли снег на Новый год»
+    спросила, в каком городе. И что она слышит: на «ты подслушиваешь?» отвечать надо как есть."""
+    import station_setup as setup  # noqa: PLC0415
+
+    guess = "" if os.environ.get("RBX_PLACE", "").strip() else " (a guess by the time zone)"
+    own_ear = station_name.learnt(WAKE_WORDS) and os.environ.get("RBX_EAR_GATE", "1").strip() != "0"
+    return (f"- Home city: {setup.home_place(os.environ)}{guess}. Weather, sunset, traffic, «у нас», «на улице» "
+            "without a city are about it: never ask which city. Another one is set on the settings page.\n"
+            + EARS_FACT * bool(own_ear))
+
+
+#: Как она слушает (README, «Имя»). Своего уха нет или оно не решает — слышит облако, и обещать нечего.
+EARS_FACT = (
+    "- Asked whether you eavesdrop, answer honestly: your own ear, inside the speaker, waits for your name, and talk "
+    "without it stays here and is not recorded. What is said to you goes to the cloud to be recognised and answered; a "
+    "couple of seconds with your name may be kept inside the speaker to train that ear. The microphone button on top "
+    "makes you deaf.\n")
 
 
 #: Слова человека — это то, что расслышало облако. Робот знает, насколько оно уверено, и ядро об ошибках слуха больше
@@ -1148,11 +1188,11 @@ NOT_HERE = (
     "the phrases written in these facts, never make up another one for your code.\n")
 #: То же, когда проигрыватель есть: радио и подкасты — его, а песни по названию — нет.
 NO_SONGS = (
-    f"- What this speaker does NOT have, neither you nor your code: songs on demand by title or artist, {ALARMS}"
+    f"- What this speaker does NOT have, neither you nor your code: a whole song on demand, {ALARMS}"
     f"control of {OTHER_DEVICES}. Asked for any of these, say plainly that you cannot; never say «включаю» or "
-    "«ставлю» without calling a tool. A song by its name comes only from the person's phone: tell them to say «Игорёк, "
-    "включи блютуз» and start it on the phone, or offer the radio. Quote only the phrases written in these facts, "
-    "never make up another one for your code.\n")
+    "«ставлю» without calling a tool. Half a minute of a song you do have; the whole of it comes from the person's "
+    "phone: tell them to say «Игорёк, включи блютуз» and start it on the phone. Quote only the phrases written in "
+    "these facts, never make up another one for your code.\n")
 
 
 #: Анекдоты (Шифу 09.11: «Игорёк рассказывает не смешные анекдоты»). Живут в коде, а не в промпте колонки: промпт
@@ -1574,7 +1614,8 @@ def llm_chain() -> list:
 def said_in_log(stand, said) -> str:
     """Ответ хода для журнала. О чём напомнить, что запомнено и что за сценарии — слова человека, а журнал уходит с
     жалобой в открытый GitHub: такой ответ — в кавычках, их содержимое оттуда вырезают."""
-    told = [book.told for name in ("rbx_alarms", "rbx_routines") if (book := getattr(stand, name, None)) and book.told]
+    told = [book.told for name in ("rbx_alarms", "rbx_routines", "rbx_lists")
+            if (book := getattr(stand, name, None)) and book.told]
     memory = getattr(stand, "rbx_memory", None)
     his = any(words in line for words in told for line in said)
     return quoted(" ".join(said)) if his or memory and memory.tells(said) else str(said)
@@ -1639,12 +1680,13 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
         if register_tool(PHONE_TOOL, PHONE_TOOL_DESCRIPTION, PHONE_TOOL_PARAMETERS):
             host_tools.append(PHONE_TOOL)
     singer, cries = station_song.open_singer(BASE, log), station_chimera.load_cries(BASE)
-    light = station_light.open_light(BASE, log, lambda: wifi_now()["ip"])
-    frame = station_frame.Frame(BASE, log, lambda: wifi_now()["ip"])
+    artist = station_artist.artist_here(BASE, log)
+    light = station_light.open_light(BASE, log, lambda: wifi_now()["ip"], artist)
+    frame = station_frame.Frame(BASE, log, lambda: wifi_now()["ip"], artist)
     vacuum = station_vacuum.Vacuum(BASE, log, lambda: wifi_now()["ip"])
     tv = station_tv.Tv(BASE, log, lambda: wifi_now()["ip"])
     player = station_player.open_player(BASE, log, aplay_cmd(station_player.RATE), station_pages)
-    rows = [station_alarm.tool_row(), station_memory.tool_row(), station_routine.tool_row(),
+    rows = [station_alarm.tool_row(), station_memory.tool_row(), station_routine.tool_row(), station_list.tool_row(),
             *(station_song.tool_table(singer.songs, singer.library) if singer else ())]
     rows += [station_light.tool_row(light)] if light else []
     rows += [station_frame.tool_row()] if frame.known() else []
@@ -1662,6 +1704,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     for tool, words in ((REPORT_TOOL, REPORT_WORDS), (PHONE_TOOL, PHONE_WORDS),
                         (station_song.SAY_TOOL, station_song.SAY_WORDS),
                         (station_routine.ROUTINE_TOOL, station_routine.ROUTINE_WORDS),
+                        (station_list.LIST_TOOL, station_list.LIST_WORDS),
                         (station_mood.MOOD_TOOL, station_mood.MOOD_WORDS),
                         (station_frame.FRAME_TOOL, station_frame.FRAME_WORDS),
                         (station_chimera.CRY_TOOL, station_chimera.CRY_WORDS)):
@@ -1682,6 +1725,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     own = sorted({REPORT_TOOL, PHONE_TOOL, station_alarm.ALARM_TOOL, station_light.LAMP_TOOL, station_mood.MOOD_TOOL,
                   station_memory.FORGET_TOOL, station_player.PLAY_TOOL, station_chimera.CRY_TOOL, station_tv.TV_TOOL,
                   station_vacuum.VACUUM_TOOL, station_routine.ROUTINE_TOOL, station_frame.FRAME_TOOL,
+                  station_list.LIST_TOOL,
                   *station_song.TOOLS} & offered)
     log(f"🧰 тулы хоста у модели: {', '.join(own) if own else 'нет — жалобу и звонок делает код по словам'}")
     providers, lines = llm_chain(), station_net.steady_brains()
@@ -1731,6 +1775,22 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     stand.rbx_player = player
     if player:
         station_player.install_tool(stand, player)
+        player.screen = tv.known
+        if singer:
+            singer.plays = True
+    stand.rbx_jokes = station_jokes.Jokes(BASE, log)
+    stand.rbx_games = station_games.Games(log, riddles=station_book.Book(BASE, "riddles", log),
+                                          cities=BASE / "assets" / "cities.txt",
+                                          flags=BASE / "assets" / "lamp" / "flags.txt",
+                                          lamp=lambda: bool(light and light.known()))
+    stand.rbx_diary = station_diary.Diary(BASE, log)
+    stand.rbx_games.played = lambda name: stand.rbx_diary.note("game", name)
+    if light:
+        light.shown = lambda name: stand.rbx_diary.note("lamp", name)
+    if player:
+        player.began = lambda what: stand.rbx_diary.note("played", what)
+    stand.rbx_lists = station_list.Lists(BASE, log)
+    station_list.install_tool(stand, stand.rbx_lists)
     stand.rbx_routines = station_routine.Routines(BASE, log)
     station_routine.install_tool(stand, stand.rbx_routines, lambda words: without_wake(words) or words)
     devices = [device for device in (light, vacuum, tv, player, stand.rbx_routines) if device]
@@ -1748,7 +1808,9 @@ async def take_turn(stand, text: str, ended: float = 0.0, seconds: float = 0.0, 
     """Ход ядра над фразой, которая кончилась в ``ended`` и звучала ``seconds``; без них — только что пришла текстом.
     ``writer`` — кто написал её в чат (``who``) и ответить ли ему вслух (``aloud``)."""
     ended = ended or time.time()
-    return await stand.hear(station_routine.bare(text), ended - seconds, ended, **writer)
+    calls = getattr(getattr(stand, "tools", None), "calls", ())
+    text = station_chimera.another(station_routine.bare(text), calls)
+    return await stand.hear(text, ended - seconds, ended, **writer)
 
 
 async def say_again(stand, voice: Voice, before: list) -> None:
@@ -1825,8 +1887,8 @@ def volume_question(text: str) -> bool:
     return about_volume and bool(words & VOLUME_ASK) and words <= VOLUME_ASK | VOLUME_REST
 
 
-async def sing_now(live: "LiveOut", order: tuple) -> None:
-    """Песня по прямой просьбе. Пока колонка говорит, что сейчас споёт, программа уже считает."""
+async def sing_now(live: "LiveOut", order: tuple, asked: str) -> None:
+    """Песня по прямой просьбе ``asked``. Пока колонка говорит, что сейчас споёт, программа уже считает."""
     live.earcon()
     try:
         title, render = await asyncio.to_thread(live.singer.sing, *order)
@@ -1836,7 +1898,29 @@ async def sing_now(live: "LiveOut", order: tuple) -> None:
     else:
         live.hold(title, render)
         live.say_offline("sing")
+        live.did(asked, station_song.SING_TOOL, {"piece": title}, f"Пою {title}.")
     await live.drain()
+
+
+#: Флаг показать не на чем.
+NO_FLAGS = ("Флаги я показываю на лампе, а она сейчас не отвечает.", "Во флаги играем с лампой, а её в сети не видно.")
+
+
+async def play_move(live: "LiveOut", asked: str, move: "station_games.Reply") -> bool:
+    """Ход игры: слова — сразу, а кубик, монетка или салют — на лампу, если она есть. Флаг — только на ней: не
+    отвечает лампа — нет и игры."""
+    live.earcon()
+    light, flag = getattr(live, "light", None), move.show.startswith("flag ")
+    if flag and not (light and await asyncio.to_thread(light.near)):
+        live.games.drop()
+        live.answer(asked, random.choice(NO_FLAGS))
+        await live.drain()
+        return True
+    live.answer(asked, move.say)
+    if move.show and light and light.known():
+        threading.Thread(target=light.glimpse, args=(move.show, flag or station_mood.awake()), daemon=True).start()
+    await live.drain()
+    return True
 
 
 #: Ищется дольше — сказать, что ищем: тишина похожа на «не расслышал».
@@ -1915,6 +1999,21 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         await live.drain()
         return True
     routines, alarms = getattr(live, "routines", None), getattr(live, "alarms", None)
+    call = None if getattr(alarms, "ringing", ()) else getattr(live, "call", None)
+    guest, diary = call.asked(rest) if call else None, getattr(live, "diary", None)
+    if guest:  # «позвони Деду Морозу», «передай Деду Морозу, что…», «Дед Мороз настоящий?»
+        live.earcon()
+        if diary and not isinstance(guest, str):
+            diary.note("guest", guest.who)
+        await station_guest.greet(live, rest, guest)
+        return True
+    if call and call.takes(rest, live.called) and not live.wordless():  # он на проводе — слова ему
+        await station_guest.answer(live, rest)
+        return True
+    games = getattr(live, "games", None)
+    move = games.answered(rest) if games and not getattr(alarms, "ringing", ()) else None
+    if move:  # «пятьдесят», «меньше», «камень» — ход в игре: ни лампе, ни громкости они сейчас не о том
+        return await play_move(live, rest, move)
     routine = routines.asked(rest) if routines else None
     if routine:  # «спокойной ночи» — и всё, что на эти слова назначено; а «забудь сценарий…» — забыть
         if alarms:
@@ -1929,8 +2028,10 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
     mail = getattr(live, "mail", None)
     writer = getattr(live, "writer", "")
     letter = mail.asked(rest, writer, getattr(live, "called", True)) if mail else None
+    lists = getattr(live, "lists", None)
     if letter:  # «передай Кульману, что лампа погасла»: и лампа, и пылесос в нём — чужие слова
         live.earcon()
+        letter = letter._replace(text=lists.written(letter.text)) if lists else letter  # «отправь маме список покупок»
         live.answer(rest, mail.do(letter, writer, getattr(live, "phrase", b"")))
         await live.drain()
         return True
@@ -1985,6 +2086,15 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         live.answer(rest, memory.do(records))
         await live.drain()
         return True
+    entry = lists.asked(rest) if lists and not sweep and not telly else None
+    if entry:  # «добавь в список молоко», «и ещё яйца», «что в списке?» — раньше лампы: «добавь снега» — это ей
+        live.earcon()
+        said = lists.do(entry, column=getattr(live, "wordless", bool)())
+        live.speak(said)  # сделанное модель должна видеть делом: по одним словам решит, что ничего не записано
+        live.did(rest, station_list.LIST_TOOL, {"do": entry.do, "name": entry.name, "items": ", ".join(entry.items)},
+                 said)
+        await live.drain()
+        return True
     if sweep:  # «пропылесось», «пылесос, на базу», а на «запустить?» — «да»
         said = await reply_of(live, vacuum.do, sweep)
         live.did(rest, station_vacuum.VACUUM_TOOL, station_vacuum.deed(sweep), said,
@@ -2009,9 +2119,12 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         said = await reply_of(live, light.do, wish)
         live.did(rest, station_light.LAMP_TOOL, {"do": wish.do, "what": wish.what}, said)
         return True
-    known = f"Громкость {volume_percent(STATION_STATE['volume'])} из ста." if volume_question(rest) else (
-        live.spent.told() if getattr(live, "spent", None) and station_spent.asked(rest) else "")
-    if known:  # «какая у тебя громкость», «сколько ты потратил»: числа знает код, модель их выдумала бы
+    countdown, speaker = getattr(live, "countdown", None), getattr(live, "speaker", None)
+    known = countdown.asked(rest) or live.world.asked(rest) if countdown else ""
+    known = known or (speaker.asked(rest) if speaker and not writer else "")  # «меня зовут Маша» — «как меня зовут?»
+    known = known or (f"Громкость {volume_percent(STATION_STATE['volume'])} из ста." if volume_question(rest) else (
+        live.spent.told() if getattr(live, "spent", None) and station_spent.asked(rest) else ""))
+    if known:  # «сколько до Нового года», «который час в Токио», «какая громкость»: числа модель выдумала бы
         live.earcon()
         live.answer(rest, known)
         await live.drain()
@@ -2026,6 +2139,9 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
             live.answer(rest, said)
             await live.drain()
             return True
+    if station_update.asks_news(rest):  # «чему ты научился?», «какая у тебя версия?»
+        remember_answer(live._stand, rest, await reply_of(live, updater.news, busy="searching"))  # noqa: SLF001
+        return True
     command = station_update.update_command(rest)
     if command:  # обновление: «проверь» — только рассказать, «обновись» — поставить
         live.earcon()
@@ -2051,10 +2167,28 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
             updater.arm_watchdog()  # окно сторожа начинается здесь: озвучка уже позади (08.11: откат)
             restart_self(mic, "обновление", announce=False)
         return True
+    done = diary.answer(rest) if diary else ""
+    if done:  # «что ты тут делал без меня?»: модель помнит только разговор
+        live.earcon()
+        live.answer(rest, done)
+        await live.drain()
+        return True
+    jokes = getattr(live, "jokes", None)
+    joke = jokes.asked(rest) if jokes else ""
+    if joke:  # «расскажи анекдот», «ещё один»: у модели их десяток, а выдуманные не смешны
+        live.earcon()
+        if diary:
+            diary.note("joke", joke[:40])
+        live.answer(rest, joke)
+        await live.drain()
+        return True
+    move = games.asked(rest) if games else None
+    if move:  # «загадай число», «брось кубик», «давай поиграем»
+        return await play_move(live, rest, move)
     singer = getattr(live, "singer", None)
     ordered = singer.asked(rest) if singer else None
-    if ordered:  # «спой ёлочку», «что-нибудь новогоднее», «ещё раз» — ни модель, ни сеть не нужны
-        await sing_now(live, ordered)
+    if ordered:  # «спой ёлочку», «что-нибудь новогоднее», «ещё одну» — ни модель, ни сеть не нужны
+        await sing_now(live, ordered, rest)
         return True
     action, complaint = station_report.report_command(rest)
     if action:  # жалоба по фразе: быстрее и надёжнее модели; иначе — тул модели report_issue
@@ -2074,6 +2208,11 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         live.speak(reply)
         await live.drain()
         return True
+    if station_over.told_to_restart(rest):
+        live.earcon()
+        await live.drain()
+        restart_self(mic, "просили перезапуститься")
+        return True
     off = station_over.told_to_turn_off(rest)
     if off or station_over.told_to_hush(rest):
         # замолчала она, ещё когда услышала имя. Ядру не отдаём: у робота «замолчи» — десять минут не отвечать никому
@@ -2085,6 +2224,9 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
             live.say_offline("quiet")
         await live.drain()
         return True
+    if call and call.takes(rest) and not live.wordless():  # «Игорёк, я Маша» — тоже ему: дела для кода в этом нет
+        await station_guest.answer(live, rest)
+        return True
     return False
 
 
@@ -2093,6 +2235,15 @@ def answer_to_bell(live: "LiveOut", text: str) -> str:
     alarms = getattr(live, "alarms", None)
     named = without_wake(text) is not None
     return f"{WAKE_WORDS[0]}, {text}" if alarms and not named and alarms.answered(text) else text
+
+
+def agreed(live: "LiveOut", text: str) -> str:
+    """«Поискать на телевизоре?» — «давай»: просьбу целиком договаривает код (:mod:`station_offer`)."""
+    offer, rest = getattr(live, "offer", None), without_wake(text)
+    wish = offer.taken(rest) if offer and rest is not None else ""
+    if wish:
+        log(f"🎤 согласились на предложенное: {quoted(wish)}")
+    return f"{WAKE_WORDS[0]}, {wish}" if wish else text
 
 
 async def safe_code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: Mic, hfp=None) -> bool:
@@ -2253,6 +2404,7 @@ async def answer_letter(letter: "station_page.Letter", live, updater, reporter, 
 
 async def typed_phrase(text: str, live, updater, reporter, bt, mic, hfp, stand, **writer) -> None:
     """Фраза текстом: команда кода, а нет — ход модели. Сбой хода хост не роняет. ``writer`` — для :func:`take_turn`."""
+    text = agreed(live, text)
     if await safe_code_command(text, live, updater, reporter, bt, mic, hfp):
         return
     remember_heard(text)
@@ -2564,6 +2716,9 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     asyncio.ensure_future(log_keeper(setup.LOG_PATH))  # лог в /tmp (ОЗУ) не растёт без предела
     asyncio.ensure_future(mail_carrier(live, lambda: bool(hfp and hfp.in_call),
                                        expect=lambda: mic.flush() or expect_answer(buttons, ring)))
+    asyncio.ensure_future(station_guest.wait_for_words(
+        live, expect=lambda: mic.flush() or expect_answer(buttons, ring, live.patience()),
+        talking=lambda: not vad.idle))
     if os.environ.get("RBX_NET_GUARD", "1") != "0":  # у пробы рядом с рабочей колонкой сторож не нужен
         await setup.bring_networks_back(log)
         threading.Thread(target=guard.run, daemon=True).start()
@@ -2656,17 +2811,17 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 elif ring.state == "think":
                     ring.idle()
                 continue  # очередь не чистим: после своего «Слушаю» её очистила озвучка, после шума в ней — человек
-            text = station_name.called(text, WAKE_WORDS, name, log)
+            text = station_name.called(text, WAKE_WORDS, name, log, awaited=armed)
             live.called = station_name.in_text(text, WAKE_WORDS) == "start"  # назвал человек, а не код — ниже
             if live.called:
                 tries = kws.promote_misses(now=t1)
                 if tries:
                     log(f"🔑 вейк с {tries + 1}-й попытки: до этого {tries} фраз(ы) без имени — в kws_real/miss")
-            text = live.hush(buttons.address(text))
+            text = agreed(live, live.hush(buttons.address(text)))
             if await safe_code_command(answer_to_bell(live, text), live, updater, reporter, bt, mic, hfp):
                 mic.flush()
                 if live.asking():
-                    expect_answer(buttons, ring)
+                    expect_answer(buttons, ring, live.patience())
                 continue
             log(f"🧠 окно до хода: записей {len(stand.engine.log.window())}, токенов {stand.engine.log.tokens()}")
             if station_name.alone(text, WAKE_WORDS):
@@ -2750,6 +2905,8 @@ class LiveOut:
     #: если просили из чата.
     page: "station_page.Page | None" = None
     routines: "station_routine.Routines | None" = None
+    #: Гость по телефону.
+    call: "station_guest.Call | None" = None
     _letter: "list | None" = None
     _aloud, _paged, _called, _writer = True, 0.0, 0.0, ""
     #: Фраза, на которую отвечаем, как она прозвучала (написанная — пусто), и назвали ли в ней колонку по имени.
@@ -2769,7 +2926,16 @@ class LiveOut:
         self.vacuum, self.mail = getattr(stand, "rbx_vacuum", None), getattr(stand, "rbx_mail", None)
         self.memory, self.tv = getattr(stand, "rbx_memory", None), getattr(stand, "rbx_tv", None)
         self.routines, self.spent = getattr(stand, "rbx_routines", None), getattr(voice, "spent", None)
-        self.player = getattr(stand, "rbx_player", None)
+        self.player, self.offer = getattr(stand, "rbx_player", None), station_offer.Offer()
+        self.countdown, self.world = station_midnight.Countdown(), station_world.World()
+        self.jokes = getattr(stand, "rbx_jokes", None)
+        self.games, self.lists = getattr(stand, "rbx_games", None), getattr(stand, "rbx_lists", None)
+        self.diary = getattr(stand, "rbx_diary", None)
+        self.speaker = station_memory.Speaker()
+        self.call = station_guest.Call(log, offer=self.offer.make, wish=lambda what: self.lists and self.lists.note(
+            station_guest.WISHES, what))
+        if self.player:
+            self.player.offer = self.offer.make
         loop = asyncio.get_running_loop()
         for device in filter(None, (self.light, self.frame, self.vacuum, self.tv)):
             device.tell = lambda line, lamp=device is self.light: loop.call_soon_threadsafe(self.later, line, lamp)
@@ -2795,8 +2961,12 @@ class LiveOut:
         @functools.wraps(say)
         def live_say(turn_id, epoch, text, voice_id):
             ref = say(turn_id, epoch, text, voice_id)
-            if text and text.strip():
-                self._put(text, voice_id or self.voice(), "")  # у героя сказки голос свой
+            words = without_labels(text or "")
+            if words:
+                self._put(words, voice_id or self.voice(), "")  # у героя сказки голос свой
+            elif text and text.strip():
+                log(f"модель ответила меткой, а не словами: {quoted(text)}")
+                self.say_offline("not_heard")
             return ref
 
         stand.ports.stage, stand.speech.say = live_stage, live_say
@@ -2830,6 +3000,8 @@ class LiveOut:
         if self._letter is not None or self._following():  # письмо — не голос: щёлкать «услышал» незачем
             return
         self._paged, self._called = 0.0, time.time()
+        if self.diary:
+            self.diary.called()
         try:
             play_click()
             log(f"🔔 услышал, от конца фразы {time.time() - self._t1:.2f} с")
@@ -2921,6 +3093,8 @@ class LiveOut:
     def hold(self, title: str, render: "station_song.Render") -> None:
         """Песня заказана и считается; зазвучит, когда доскажет модель."""
         self._held, self._song = (title, None, render), render
+        if self.diary and title.startswith("«"):  # а сказанное Химерой — слова человека, их не записываем
+            self.diary.note("sang", title)
 
     def performing(self) -> bool:
         """Песня считается, ждёт очереди или звучит."""
@@ -2941,6 +3115,10 @@ class LiveOut:
         self._voice.hushed = False
         save_setting(station_whisper.SETTING, f"{station_whisper.morning(time.time()):.0f}" if on else "")
         self.speak(random.choice(station_whisper.STARTED if on else station_whisper.ENDED))
+
+    def speak_as(self, text: str, voice: str) -> None:
+        """То же, но чужим голосом: гостя (:mod:`station_guest`)."""
+        self._put(text, voice, "")
 
     def speak(self, text: str, key: str = "") -> None:
         """Фраза кода (не хода модели) — в ту же очередь динамика; ``key`` — офлайн-фраза, если она уже есть."""
@@ -3001,6 +3179,8 @@ class LiveOut:
     def forget_talk(self) -> None:
         """Память дома стёрта — забыт и разговор: в прошлых репликах записи ещё звучат."""
         self._stand.engine.reset_window("память дома стёрта")
+        if self.diary:
+            self.diary.forget()
 
     def say_offline(self, key: str) -> None:
         """Офлайн-фраза по ключу, случайным вариантом: файл есть — звучит сразу, нет — синтезом или тоном."""
@@ -3049,9 +3229,13 @@ class LiveOut:
         """Чей-то голос, и что он говорит: назовёт колонку — это не её зовут. Просили шёпотом — тише и он."""
         self.sound(self._voice.softly(pcm), words)
 
+    def wordless(self) -> bool:
+        """Ответ прочтут глазами — на странице или в чате, — а вслух его не будет."""
+        return self._letter is not None and not self._aloud
+
     def wordy(self) -> bool:
         """Рассказ — одни слова: его читают на странице или шепчут. Крикам зверей в нём не место."""
-        return self._voice.whispers() or self._letter is not None and not self._aloud
+        return self._voice.whispers() or self.wordless()
 
     def played(self):
         """Дождаться, пока доиграет всё, что в очереди."""
@@ -3078,7 +3262,12 @@ class LiveOut:
 
     def asking(self) -> bool:
         """Спросила ли колонка сама, а не моделью: «на когда поставить?», «запустить пылесос?». Второй раз — уже нет."""
-        return any([device.asking() for device in (self.alarms, self.vacuum, self.memory, self.mail) if device])
+        return any([one.asking() for one in (self.alarms, self.vacuum, self.memory, self.mail, self.offer, self.games,
+                                             self.lists, self.call) if one])
+
+    def patience(self) -> float:
+        """Сколько ждать ответа без имени: гость у трубки терпеливее, чем колонка с вопросом."""
+        return station_guest.PATIENCE_S if self.call.on else ANSWER_S
 
     @property
     def doing(self) -> str:
@@ -3093,6 +3282,8 @@ class LiveOut:
         """Кнопка Алисы во время речи: оборвать реплику и всё, что стоит в очереди. Песню — и пока она считается.
         Что не дали досказать, помним: :meth:`go_on`. ``asked`` — просили замолчать, а не просто назвали по имени."""
         self.hushes += asked
+        if asked and self.call:
+            self.call.hang_up()
         self._queue_held()
         left = [self._now] if self._now and not isinstance(self._now[2], _PartyClip) else []
         while not self._queue.empty():
@@ -3603,10 +3794,10 @@ def wordless_tail(ring: "Ring | None", result, buttons: "Buttons | None" = None)
     return True
 
 
-def expect_answer(buttons: "Buttons", ring: "Ring | None") -> None:
+def expect_answer(buttons: "Buttons", ring: "Ring | None", seconds: float = ANSWER_S) -> None:
     """Колонка спросила: ответ на это говорят без имени."""
-    buttons.arm(ring, ANSWER_S)
-    log(f"🎤 колонка спросила — ответ жду без имени {ANSWER_S:.0f} с")
+    buttons.arm(ring, seconds)
+    log(f"🎤 колонка спросила — ответ жду без имени {seconds:.0f} с")
 
 
 async def finish_turn(live: "LiveOut", mic: Mic, ring: "Ring | None", result, buttons: "Buttons | None",
@@ -3624,7 +3815,7 @@ async def finish_turn(live: "LiveOut", mic: Mic, ring: "Ring | None", result, bu
         return
     mic.flush()
     if asks and buttons is not None:
-        expect_answer(buttons, ring)
+        expect_answer(buttons, ring, live.patience())
 
 
 async def serve_setup_only() -> None:
@@ -3715,6 +3906,7 @@ def main() -> int:
 
 def run_host(args: argparse.Namespace) -> int:
     station_net.remember_names(log)
+    station_net.mind_dead_lines()
     os.makedirs(args.workdir, exist_ok=True)
     os.chdir(CORE)
     load_env()

@@ -20,6 +20,7 @@ from station_media_ask import Order, asked  # noqa: E402
     ("поставь Наше радио", "radio", "наше", False), ("включи радиостанцию Европа Плюс", "radio", "европа плюс", False),
     ("включи станцию Бизнес ФМ", "radio", "бизнес фм", False), ("включи японское радио", "radio", "японское", False),
     ("найди мне радио Голос Кореи", "radio", "голос кореи", False),
+    ("включи голос Кореи", "radio", "голос кореи", False), ("включи Голос Америки", "radio", "голос америки", False),
     ("включи музыку", "radio", "", False), ("включи спокойную музыку", "radio", "спокойную", False),
     ("включи какую-нибудь весёлую музыку", "radio", "веселую", False),
     ("включи музыку для сна", "radio", "для сна", False), ("включи советские песни", "radio", "советские", False),
@@ -31,7 +32,8 @@ def test_what_to_turn_on(text, kind, what, topic):
     assert asked(text) == Order("start", kind, what, topic)
 
 
-@pytest.mark.parametrize("text", ["включи джаз", "включи Европу Плюс", "включи огонь", "включи звёздное небо"])
+@pytest.mark.parametrize("text", ["включи джаз", "включи Европу Плюс", "включи огонь", "включи звёздное небо",
+                                  "включи голос королевы"])
 def test_radio_that_was_not_named_is_a_guess(text):
     """Радио это или лампа, решит список станций (``station_media.known_radio``)."""
     order = asked(text)

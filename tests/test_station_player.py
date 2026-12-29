@@ -13,14 +13,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_media  # noqa: E402
 import station_player  # noqa: E402
 import station_radio  # noqa: E402
-from station_media import BOOK, PODCAST, RADIO, TALE, Item, Show  # noqa: E402
+from station_media import BOOK, PODCAST, RADIO, SONG, TALE, Item, Show  # noqa: E402
 from station_media_ask import Order  # noqa: E402
 
 BYTES = 1600  # столько байт потока в куске: 128 кбит/с
 SHOW, OTHER = Show(PODCAST, "Запуск завтра", "https://feed/1"), Show(PODCAST, "Синтетик", "https://feed/2")
 FM, JAZZ = Show(RADIO, "Наше Радио", "http://nashe"), Show(RADIO, "Джаз", "http://jazz")
 NUTS, TALES = Show(BOOK, "Щелкунчик", "nuts"), Show(TALE, "Папины сказки", "https://feed/3")
+NIGHTS = Show(BOOK, "Белые ночи", "nights")
 KOREA, PYONGYANG = Show(RADIO, "Voice of Korea", "http://vok"), Show(RADIO, "Pyongyang FM Radio", "http://pfm")
+FIRE = Show(SONG, "Firestarter", "https://apple/1.m4a", "The Prodigy")
+LIVE = Show(SONG, "Firestarter (Live)", "https://apple/2.m4a", "The Prodigy")
 
 
 def _items(show: Show, count: int = 3, seconds: int = 60) -> list:
@@ -39,7 +42,7 @@ class _Catalogue:
         self.fetched += 1
         if self.down:
             raise station_media.Offline("нет сети")
-        yield from ([Item(show.title, show.link, show.link)] if show.kind == RADIO else self.shows[show.link])
+        yield from [Item(show.title, show.link, show.link)] if show.kind in (RADIO, SONG) else self.shows[show.link]
 
     def known_podcasts(self, folder, words, topic=False):
         return [] if words == "вязание" else [SHOW, OTHER]
@@ -51,10 +54,15 @@ class _Catalogue:
         return {"": [FM, JAZZ], "джаз": [JAZZ]}.get(words, [])
 
     def books(self, folder, words):
-        return [NUTS]
+        return [NUTS, NIGHTS] if words != "дюна" else []
 
     def tales(self, folder, words):
+        if words == "дюна":
+            return []
         return [(TALES, self.shows[TALES.link][1])] if words else [(TALES, None)]
+
+    def songs(self, words):
+        return [FIRE, LIVE] if "Firestarter" in words else []
 
     def known_radio(self, folder, words):
         return words == "джаз"
@@ -154,6 +162,8 @@ class _Stand:
                                             online=lambda: not self.catalogue.down,
                                             nap=lambda seconds: time.sleep(0.001))
         self.player.mic, self.player.quiet, self.player.tell = self.mic, lambda: self.quiet, self.told.append
+        self.offered = []
+        self.player.offer = lambda phrase, asks=False: self.offered.append((phrase, asks))
 
     def finds(self, *shows) -> _Finder:
         self.finder = _Finder(*shows)
@@ -297,6 +307,52 @@ def test_tale_ends_with_silence(stand):
     stand.heard(30)
     assert stand.until(lambda: not stand.player.playing) and len(_Stream.opened) == 1
     assert stand.do("next") == "«Папины сказки, часть 3»."
+
+
+def test_song_is_half_a_minute_and_then_silence(stand):
+    """28.12: «включи коффин дэнс» — и через шестнадцать секунд «такого радио я не нашёл»."""
+    _Stream.length = 30
+    said = stand.do("start", SONG, "The Prodigy Firestarter")
+    assert "«Firestarter», The Prodigy" in said and "телевизор" not in said, "телевизора дома нет"
+    assert stand.do("now") == "Песня «Firestarter», The Prodigy."
+    stand.heard(30)
+    assert stand.until(lambda: not stand.player.playing) and _Stream.opened == [("https://apple/1.m4a", 0)]
+    assert stand.told == [] and stand.book()["places"] == {}, "места в отрывке не помним"
+    seen = stand.player.about()
+    assert (seen["playing"], seen["title"], seen["show"]) == (False, "Firestarter", "Отрывок песни, The Prodigy")
+    assert stand.do("next") == "Дальше ничего нет: это последнее."
+    assert "«Firestarter», The Prodigy" in stand.do("other"), "другая запись той же песни"
+
+
+def test_whole_song_is_for_the_tv(stand):
+    stand.player.screen = lambda: True
+    said = {stand.do("start", SONG, "Firestarter") for _ in range(40)}
+    assert len(said) == 4 and all("телевизоре" in line for line in said)
+    assert set(stand.offered) == {("включи на телевизоре The Prodigy Firestarter", False)}  # на «давай» — туда
+
+
+def test_song_that_is_not_there_or_was_not_named(stand):
+    assert stand.do("start", SONG, "квадратура круга") == "Такой песни я не нашёл."
+    assert stand.do("start", SONG) == "Какую песню включить?" and not stand.offered
+    stand.player.screen = lambda: True
+    assert {stand.do("start", SONG, "квадратура круга")[-10:] for _ in range(40)} == {"телевизоре?"[-10:], " Поискать?"}
+    assert set(stand.offered) == {("включи на телевизоре песня квадратура круга", True)}
+
+
+def test_book_that_is_not_here_is_looked_for_elsewhere(stand):
+    """29.12: «Такой книги я не нашёл» — и всё."""
+    said = stand.do("start", BOOK, "дюна")
+    assert said.startswith("Такой книги у меня нет.") and "«Щелкунчик»" in said and "«Белые ночи»" in said
+    assert not stand.offered, "телевизора дома нет"
+    stand.player.screen = lambda: True
+    assert "телевизоре" in stand.do("start", BOOK, "дюна")
+    assert stand.offered == [("включи на телевизоре аудиокнига дюна", True)]
+    stand.catalogue.books = lambda folder, words: []
+    assert stand.do("start", BOOK, "винни пух").startswith("Включаю сказку «Папины сказки, часть 2»")
+
+
+def test_tale_that_is_not_here_can_be_told(stand):
+    assert "своими словами" in stand.do("start", TALE, "дюна") and stand.offered == [("расскажи сказку дюна", True)]
 
 
 def test_next_previous_and_other(stand):
@@ -515,6 +571,7 @@ def test_tool_of_the_model(stand):
     play = getattr(table.tools, f"_t_{station_player.PLAY_TOOL}")
     done, outcome = play({"do": "start", "kind": "radio", "what": "джаз"})
     assert done and outcome == {"status": "done", "say": "Включаю радио «Джаз»."}
+    assert "«Firestarter»" in play({"do": "start", "kind": "song", "what": "The Prodigy Firestarter"})[1]["say"]
     for nonsense in ({}, {"do": "dance"}, {"do": "start", "kind": "video"}, {"do": "back", "seconds": "много"}):
         assert play(nonsense)[0] is False
 

@@ -47,6 +47,8 @@ BOOK = (
     _tune("Калинка", mood="народная"),
     *(_tune("Ноктюрн", who, mood="классическая") for who in ("Chopin", "Edvard Grieg", "John Field", "Erik Satie")),
     _tune("Engel", "Rammstein"),
+    _tune("Havah Nagilah", mood="народная"),
+    _tune("Симфония 40", "Моцарт", mood="классическая"),
 )
 
 
@@ -223,6 +225,13 @@ def test_program_takes_every_melody(voice, style):
     ("Ноктюрн", "Рахманинов", 0),
     ("Кабы не было зимы", "", 0),
     ("", "Nirvana", 0),
+    ("Хава нагила", "", 15),  # в имени описка
+    ("Hava Nagila", "Traditional", 15),
+    ("Smells Like Teen Spirits", "народная", 5),  # народ — не автор
+    ("Smells Like Teen Spirits", "Elton John", 0),  # описка, да ещё и автор другой
+    ("Симфония 41", "", 0),  # число — не описка
+    ("Энгель", "", 14),
+    ("Энгели", "", 0),  # одному слову описка не прощается
 ])
 def test_piece_is_found_by_its_name(library, piece, by, number):
     assert library.find((piece, ""), by) == number
@@ -344,6 +353,10 @@ def test_songbook_goes_first(singer, piece, by, key):
     ({"mood": "из кино"}, {"6"}),
     ({"piece": "Рок"}, {"2", "3", "4", "5", "14"}),  # «спой рок» — не название
     ({"piece": "Ноктюрн", "by": "Рахманинов"}, {""}),
+    ({"piece": "Nirvana"}, {"5"}),  # 29.12 «что-нибудь из Моцарта»: модель отдала автора названием
+    ({"piece": "Нирвана", "by": "Nirvana"}, {"5"}),
+    ({"piece": "Nirvana Live"}, {""}),  # а это уже не он
+    ({"piece": "Nirvana", "by": "Рахманинов"}, {""}),  # и это: у Рахманинова такой пьесы нет
 ])
 def test_any_song_of_a_kind(singer, asked, keys):
     assert {singer.choose(**asked) for _ in range(200)} == keys

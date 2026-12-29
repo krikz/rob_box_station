@@ -189,6 +189,16 @@ def test_book_not_in_the_list_is_looked_for_among_shows_that_read_aloud(served):
     assert [show.title for show in media.books(FOLDER, "дюна")] == ["Фрэнк Герберт. Аудиокнига «Дюна»"]
 
 
+def test_book_is_the_one_that_was_named_and_not_one_with_the_same_words(served):
+    """29.12 на «аудиокнигу Война и мир» включился подкаст «Война, мир и книги»."""
+    served[media.SEARCH] = _found(("Война, мир и книги", 90, "2026-12-01", "Книги"),
+                                  ("Лев Толстой. Война и мир. Аудиокнига", 40, "2020-12-01", "Книги"))
+    assert [show.title for show in media.books(FOLDER, "война и мир")] == ["Лев Толстой. Война и мир. Аудиокнига"]
+    served[media.SEARCH] = _found(
+        ("Аркадий и Борис Стругацкие. Аудиокнига «Пикник на обочине»", 9, "2020-12-01", "Книги"))
+    assert media.books(FOLDER, "стругацкие пикник на обочине") and media.books(FOLDER, "пикник на обочине стругацких")
+
+
 def test_feed_is_read_in_order_without_what_cannot_be_played(served):
     served["https://feed"] = FEED.format(kind="")
     items = list(media.items(media.Show("podcast", "Передача", "https://feed")))
@@ -217,6 +227,14 @@ def test_tale_is_found_by_the_title_of_an_episode(served):
         (links[3], "Золушка"), (links[1], "Золушка (Новая версия)")]  # остальные ленты молчат, и это не беда
     assert media.tales(FOLDER, "колобок") == []
     assert [show.kind for show, item in media.tales(FOLDER, "")] == ["tale"] * len(links)
+
+
+@pytest.mark.parametrize("words, title", [
+    ("на ночь", "Сказка на ночь"), ("перед сном", "Сказка на ночь"), ("папину", "Папины сказки"),
+    ("русскую народную", "Русские народные сказки"), ("русская народная сказка", "Русские народные сказки")])
+def test_tale_by_the_name_of_the_show(served, words, title):
+    """29.12 на «сказку на ночь» нашлась «Перу. Как на земле появилась ночь»."""
+    assert [(show.title, item) for show, item in media.tales(FOLDER, words)] == [(title, None)] and not served["asked"]
 
 
 def test_chapters_of_a_book(served):
@@ -287,3 +305,46 @@ def test_old_server_that_does_not_speak_http(monkeypatch, status, headers):
         with media.fetch(f"http://127.0.0.1:{server.getsockname()[1]}/", headers={"Icy-MetaData": "1"}) as answer:
             name, value = next(iter(headers.items()))
             assert answer.status == 200 and answer.headers[name] == value and answer.read1(100) == b"sound"
+
+
+# ------------------------------------------------------------------ песни
+
+
+def _sold(*rows) -> str:
+    return json.dumps({"results": [
+        {"trackName": title, "artistName": by, "collectionName": album, "trackExplicitness": mark,
+         "previewUrl": f"https://apple/{number}.m4a"} for number, (title, by, album, mark) in enumerate(rows)]})
+
+
+def _sung(served, words: str, *rows) -> list:
+    served[media.SEARCH] = _sold(*rows)
+    return [f"{show.by} — {show.title}" for show in media.songs(words)]
+
+
+def test_song_is_the_song_itself_and_not_its_remake(served):
+    rows = [("Firestarter (Karaoke Version)", "The Prodigy", "Hits", "notExplicit"),
+            ("Firestarter", "Piano Ensemble", "A Tribute to The Prodigy", "notExplicit"),
+            ("Breathe", "The Prodigy", "The Fat of the Land", "notExplicit"),
+            ("Firestarter", "The Prodigy", "The Fat of the Land", "notExplicit"),
+            ("Firestarter (Empirion Mix)", "The Prodigy", "Single", "explicit")]
+    assert _sung(served, "The Prodigy Firestarter", *rows)[:2] == ["The Prodigy — Firestarter", "The Prodigy — Breathe"]
+    assert _sung(served, "Firestarter karaoke", *rows)[0] == "The Prodigy — Firestarter (Karaoke Version)"
+    assert "media=music" in served["asked"][0] and "term=The+Prodigy+Firestarter" in served["asked"][0]
+
+
+def test_clean_version_goes_before_the_other(served):
+    """Дома дети: пометка магазина — не запрет, но без неё лучше."""
+    rows = [("Песня", "Кто-то", "Альбом", "explicit"), ("Песня", "Кто-то", "Альбом (чистая)", "cleaned")]
+    served[media.SEARCH] = _sold(*rows)
+    assert [show.link for show in media.songs("песня")] == ["https://apple/1.m4a", "https://apple/0.m4a"]
+
+
+def test_song_without_sound_is_not_a_song(served):
+    served[media.SEARCH] = json.dumps({"results": [{"trackName": "Тишина", "artistName": "Никто"}, {}]})
+    assert media.songs("тишина") == []
+    assert media.songs(" ") == [] and len(served["asked"]) == 1, "без названия и не спрашиваем"
+
+
+def test_song_is_its_only_item():
+    show = media.Show(media.SONG, "Firestarter", "https://apple/1.m4a", "The Prodigy")
+    assert list(media.items(show)) == [media.Item("Firestarter", "https://apple/1.m4a", "https://apple/1.m4a")]

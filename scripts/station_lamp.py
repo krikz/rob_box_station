@@ -90,7 +90,8 @@ def lan_transport(method: str, url: str, body: Optional[bytes], headers: dict, t
     address = urllib.parse.urlsplit(url)
     link = http.client.HTTPConnection(address.hostname, address.port, timeout=timeout)
     try:
-        link.request(method, address.path, body, {**headers, "Connection": "close"})
+        asked = f"{address.path}?{address.query}" if address.query else address.path
+        link.request(method, asked, body, {**headers, "Connection": "close"})
         answer = link.getresponse()
         return answer.status, answer.read()
     except http.client.HTTPException as exc:

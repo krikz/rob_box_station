@@ -12,7 +12,8 @@ import station_lux as lux  # noqa: E402
 
 KIT = ROOT / "assets" / "lamp"
 BOOK = KIT / "figures.txt"
-READY = lux.load_pictures(KIT)
+NUMBERS = lux.load_pictures(KIT / "numbers")
+READY = [*lux.load_pictures(KIT), *NUMBERS]
 FIGURES = list(lux.figures(BOOK))
 
 
@@ -130,6 +131,38 @@ def test_quote_marks_do_not_break_the_program():
     assert 'text words "ПРИВЕТ"' in lux.ticker('"привет"')
 
 
+# ------------------------------------------------------------------ картинка с телефона
+
+
+def _shot(*rows: str, wide: int = 16) -> bytes:
+    """Кадр 16 рядов: ``r`` — красная точка, ``n`` — почти чёрная, остальные белые."""
+    paints = {"r": (200, 0, 0), "n": (20, 24, 9)}
+    return bytes(part for row in rows for dot in row.ljust(wide) for part in paints.get(dot, (255, 255, 255)))
+
+
+def test_photo_stands_on_both_sides_of_the_lamp():
+    program = lux.photo('Кот "Пират"', 16, [_shot("rn", *[""] * 15)])
+    assert program.startswith('effect "Кот  Пират"') and "enabled = 0" in program
+    assert re.search(r'bitmap """\n  A\.B{14}\n(  B{16}\n){15}  """', program), "тёмное на лампе не горит"
+    assert "A = rgb(165, 0, 0)" in program and "B = rgb(255, 255, 255)" in program, "у диодов нет гаммы"
+    assert re.findall(r"  x = (\d+)", program) == ["0", "16"] and "frame =" not in program
+
+
+@pytest.mark.parametrize("seconds, pace", [(1, "3"), (0, "1"), (0.05, "15"), (60, "1")])
+def test_moving_photo_goes_round_the_lamp(seconds, pace):
+    program = lux.photo("", 32, [_shot(*["r"] * 16, wide=32)] * 3, seconds)
+    assert program.startswith('effect "Картинка"') and program.count("frame shot") == 3
+    assert re.findall(r"  x = (\d+)", program) == ["0"] and f"frame = floor(fmod(t * {pace}, 3))" in program
+
+
+@pytest.mark.parametrize("wide, shots", [
+    (16, []), (16, [b""]), (20, [bytes(960)]), (32, [bytes(768)]), (16, [bytes(768)] * 25),
+    (16, [bytes(part for dot in range(256) for part in (dot, 255, 0))])])
+def test_photo_of_another_kind_is_refused(wide, shots):
+    with pytest.raises(ValueError):
+        lux.photo("x", wide, shots)
+
+
 # ------------------------------------------------------------------ цвет словами
 
 
@@ -165,6 +198,14 @@ def test_every_ready_picture_is_signed():
         assert re.fullmatch(r"// [А-ЯЁ][^|]* \| [^|]+", first), first
         assert picture.names and all(picture.names), picture.name
         assert 'effect "' in picture.source
+
+
+def test_numbers_are_drawn_frame_by_frame():
+    """Ряды у каждого кадра одной ширины: сбитый ряд лампа приняла бы и показала криво."""
+    assert {picture.name for picture in NUMBERS} == {"Лунная походка", "Танец с гробом", "Шесть-семь"}
+    for picture in NUMBERS:
+        for bitmap in re.findall(r'bitmap """\n(.*?)\n\s*"""', picture.source, re.S):
+            assert len({len(row.strip()) for row in bitmap.splitlines()}) == 1, picture.name
 
 
 def test_one_name_means_one_picture():

@@ -16,11 +16,13 @@ from __future__ import annotations
 import audioop
 import json
 import random
+import re
 import wave
 from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
 import station_offline
+from station_words import same
 
 #: Тул ядра: чей крик и слова человека.
 CRY_TOOL = "chimera_perform"
@@ -38,6 +40,15 @@ CRY_WORDS = tuple(
 #: Робот перекрикивает свои колёса: его крики на 10 дБ громче речи. Дома хватит четырёх, а в сказке зверь не громче
 #: рассказчика.
 HOME_GAIN, TALE_GAIN = 0.5, 0.35
+
+#: Сразу после крика: «а кошку?», «а как лев рычит?» — просят следующего.
+_NEXT = re.compile(r"(?P<name>\w+\W+)??(?:ну\s+|и\s+)?(?:а|и|теперь|ещё|еще)(?:\s+(?:теперь|как|ещё|еще))*\s+"
+                   r"(?P<who>[а-яё]+)(?:\s+(?:говорит|кричит|делает|воет|рычит|по[её]т|лает|мычит))?\W*",
+                   re.IGNORECASE)
+_BEASTS = ("аллигатор крокодил волк ворона змея коза комар корова кошка кот котик лошадь конь лягушка медведь мышь "
+           "мышка петух птица птичка свинья поросенок слон собака собачка пес сова тюлень утка лев тигр дракон осел "
+           "ослик овца баран курица цыпленок обезьяна гусь индюк пчела муха лиса заяц еж ежик кит дельфин бык жираф "
+           "зебра голубь кукушка").split()
 
 
 class Cry(NamedTuple):
@@ -70,6 +81,16 @@ def pick(cries: tuple, creature: str, text: str, last: str, choose: Callable = r
     asked = [cry for cry in own if any(stem in word for stem in cry.words for word in said)]
     fresh = [cry for cry in asked or own if cry.name != last]
     return choose(fresh or asked or own) if own else None
+
+
+def another(text: str, calls: list) -> str:
+    """«Изобрази корову» — «а кошку?»: просьба целиком. 29.12 на второе модель ответила словом «Мяу!». ``calls`` — тулы
+    прошлого хода: кричал в нём зверь или нет."""
+    match = _NEXT.fullmatch(text.strip()) if calls and calls[-1][0] == CRY_TOOL else None
+    who = match["who"].lower().replace("ё", "е") if match else ""
+    if not any(same(who, beast) for beast in _BEASTS):
+        return text
+    return f"{match['name'] or ''}изобрази {match['who']}"
 
 
 def install_tool(stand, cries: tuple, log: Callable[[str], None]) -> None:

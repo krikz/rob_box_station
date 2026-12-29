@@ -29,6 +29,9 @@ _NEAR = set("а ну да и все уже же пожалуйста надое�
 #: «Выключись»: погасить себя колонка не может, а замолчать — да.
 _OFF = set("выключись выключайся отключись отключайся вырубись вырубайся".split())
 _OFF_SELF = set("выключи отключи выруби себя".split())
+#: «Перезагрузись»: это она может.
+_ANEW = set("перезагрузись перезагружайся перезапустись перезапускайся ребутнись".split())
+_ANEW_WHAT = set("перезагрузи перезапусти ребутни".split())
 
 
 def told_to_hush(text: str) -> bool:
@@ -42,6 +45,14 @@ def told_to_turn_off(text: str) -> bool:
     words = set(words_of(text))
     itself = "себя" in words and len(words & _OFF_SELF) > 1
     return bool(words & _OFF or itself) and words <= _OFF | _OFF_SELF | _NEAR
+
+
+def told_to_restart(text: str) -> bool:
+    """«Перезагрузись», «перезапусти себя». 29.12 модель посоветовала выключить её и включить кнопкой сверху — а та
+    только останавливает речь."""
+    words = set(words_of(text))
+    itself = bool(words & _ANEW_WHAT) and bool(words & {"себя", "сам", "колонку"})
+    return bool(words & _ANEW or itself) and words <= _ANEW | _ANEW_WHAT | _NEAR | {"себя", "сам", "колонку", "ка"}
 
 
 def word_for_me(answers: list, wake_words: Iterable[str], ringing: bool) -> str:

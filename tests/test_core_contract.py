@@ -37,8 +37,8 @@ REQUIRED_TOOLS = {"get_current_time", "search_web", "memory_save", "set_volume",
                   "get_battery_level"}
 #: Тулы хоста: будильник, лампа, жалоба и звонок — всегда, пылесос и телевизор — если подключены, пение — если комплект
 #: цел (на Windows подмена программы не запускается).
-HOST_TOOLS = ["alarm", "chimera_perform", "forget_record", "lamp", "mood", "phone_call", "play", "report_issue",
-              "routine", "tv", "vacuum"]
+HOST_TOOLS = ["alarm", "chimera_perform", "forget_record", "home_list", "lamp", "mood", "phone_call", "play",
+              "report_issue", "routine", "tv", "vacuum"]
 if os.name != "nt":
     HOST_TOOLS = sorted([*HOST_TOOLS, "chimera_say", "sing"])
 #: Движение, лицо, камера, музыка — владельцев у колонки нет (ADR-0160 §8 К3): модель этих тулов видеть не должна.
@@ -292,6 +292,13 @@ async def turns():
         ToolCall("c1", "tv", {"do": "show", "what": "весёлые мультики"})])
     out["podcast"] = await turn("Игорёк, хочется чего-нибудь про звёзды послушать", [
         ToolCall("c1", "play", {"do": "start", "kind": "podcast", "what": "космос", "about": True})])
+    # «Рассказать ещё?» — «да»: для ядра «да» рядом с именем — оклик, а не слова.
+    more = [ToolCall("c1", "command", {"speech": "Рассказать подробнее? Там про лучи."})]
+    for name, words in (("yes", "Игорёк, да"), ("go_ahead", "Игорёк, ну давай!")):
+        await turn("Игорёк, почему небо голубое?", list(more))
+        out[name] = await turn(words, [ToolCall("c1", "command", {"speech": "Синие лучи короче."})])
+        out[name]["shown"] = shown[-1]
+    out["yes_to_nothing"] = await turn("Игорёк, да", [])
     question = {"text": "На какое время?", "expects": "free"}
     for name, words in (("asked", {}), ("asked_aloud", {"speech": "Поставлю. На какое время?"})):
         out[name] = await turn("Игорёк, поставь будильник", [ToolCall("c1", "command", {**words, "ask": question})])
@@ -351,7 +358,7 @@ async def turns():
     out["everything"] = await turn("Игорёк, сотри вообще всё, что накопилось", [
         ToolCall("c1", sh.station_memory.FORGET_TOOL, {"record": "всё"})])
     out["everything"]["left"] = len(stand.rbx_memory.facts())
-    sh.LiveOut.forget_talk(SimpleNamespace(_stand=stand))
+    sh.LiveOut.forget_talk(SimpleNamespace(_stand=stand, diary=stand.rbx_diary))
     out["everything"]["window"] = [out["everything"]["window"], len(stand.engine.log.window())]
     out["who_am_i"] = await turn("Игорёк, ты меня узнал?", [])
     out["still_usual"] = await turn("Игорёк, верни обычный голос", [])
@@ -417,7 +424,7 @@ offered = sorted(sh.offered_tools(owners))
 host_tools = (sh.REPORT_TOOL, sh.PHONE_TOOL, sh.station_alarm.ALARM_TOOL, sh.station_light.LAMP_TOOL,
               sh.station_memory.FORGET_TOOL, sh.station_player.PLAY_TOOL, sh.station_chimera.CRY_TOOL,
               sh.station_tv.TV_TOOL, sh.station_vacuum.VACUUM_TOOL, sh.station_routine.ROUTINE_TOOL,
-              sh.station_mood.MOOD_TOOL, *sh.station_song.TOOLS)
+              sh.station_mood.MOOD_TOOL, sh.station_list.LIST_TOOL, *sh.station_song.TOOLS)
 source = dict(line.split(" ", 1) for line in (base / "core" / "SOURCE").read_text(encoding="utf-8").splitlines())
 words = yaml.safe_load(
     (base / "core/src/rob_box_dialog/rob_box_dialog/phrases/ru.yaml").read_text(encoding="utf-8"))
@@ -729,13 +736,13 @@ def test_model_can_show_something_on_the_tv(contract):
 
 
 def test_model_can_turn_on_a_podcast(contract):
-    """Просьбу своими словами разбирает модель, а включает и отвечает колонка (#7275). Факты больше не говорят, что
-    радио нет, но песен по названию по-прежнему нет."""
+    """Просьбу своими словами разбирает модель, а включает и отвечает колонка (#7275). Из фактов она знает, что песня по
+    названию — это полминуты."""
     turn = _turn(contract, "podcast")
     assert "play" in turn["offered"] and turn["model_calls"] == 1 and turn["said"] == ["start podcast: космос"]
     # предел ядра — двенадцать тулов за ход, и свои в него не упёрлись
     assert {"alarm", "lamp", "play"} <= set(turn["offered"])
-    assert "songs on demand by title or artist" in contract["facts"]
+    assert "One song by its title is `song`" in contract["facts"]
 
 
 def test_host_sees_that_the_model_has_asked(contract):
@@ -744,6 +751,17 @@ def test_host_sees_that_the_model_has_asked(contract):
         True, True, False, False]
     assert _turn(contract, "asked")["said"] == ["На какое время?"]
     assert _turn(contract, "no_such_time")["asks"]  # переспросил код
+
+
+def test_yes_after_a_question_is_an_answer(contract):
+    """29.12 на пробе: «Записать сахар в список?» — «Игорёк, да» — и тишина. «Да» и «давай» ядро считает окликом. Без
+    вопроса так и есть."""
+    for name, words in (("yes", "да"), ("go_ahead", "ну давай")):
+        turn = _turn(contract, name)
+        assert turn["said"] == ["Синие лучи короче."] and turn["model_calls"] == 1
+        assert words in turn["shown"]
+    nothing = _turn(contract, "yes_to_nothing")
+    assert nothing["addressed"] and nothing["said"] == [] and nothing["model_calls"] == 0
 
 
 def test_model_can_set_an_alarm(contract):
@@ -763,7 +781,7 @@ def test_model_can_sing(contract):
     assert turn["said"] == ["Мотив — «Калинка», слова мои."]
     assert "SINGING" in contract["facts"]
     refused = _turn(contract, "foreign_song")
-    assert len(refused["said"]) == 1 and refused["said"][0].startswith("Нот «Токката и фуга ре минор» у меня нет. ")
+    assert len(refused["said"]) == 1 and refused["said"][0].startswith("Нот «Токката и фуга ре минор» у меня нет")
     by_chimera = _turn(contract, "chimera_words")
     assert by_chimera["said"] == [] and "скажи химерой" in by_chimera["asked"]  # говорит она, и модель это слышит
     assert [title for title, _ in contract["sung"]] == ["«Калинка»", "Химера говорит: Доброе утро"]

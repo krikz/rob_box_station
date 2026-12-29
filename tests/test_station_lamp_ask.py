@@ -106,7 +106,9 @@ def test_not_every_later_is_a_timer_of_the_lamp(phrase):
     ("нарисуй кота", "draw", "кота"),
     ("нарисуй что-нибудь", "draw", ""),
     ("включи камин", "effect", "камин"),
-    ("раз, два, три, ёлочка, гори!", "effect", "ёлочка"),
+    ("раз, два, три, ёлочка, гори!", "effect", "ёлочка гори"),
+    ("Раз 2 3 елочка гори", "effect", "ёлочка гори"),  # числа распознаватель пишет цифрами
+    ("ну-ка, ёлочка, зажгись!", "effect", "ёлочка гори"),
     ("какая температура дома", "climate", ""),
     ("сколько градусов в комнате", "climate", ""),
     ("какая влажность", "climate", ""),
@@ -145,6 +147,25 @@ def test_question_about_the_new_year_is_for_the_talk(phrase):
 @pytest.mark.parametrize("near", [False, True])
 def test_people_want_to_draw_by_hand(phrase, near):
     assert asked(phrase, near) == Order("studio", guess=True)
+
+
+@pytest.mark.parametrize("near", [False, True])
+@pytest.mark.parametrize("phrase", [
+    "как тебе передать картинку", "Как отправить картинку на лампу?", "можно тебе передать картинку",
+    "хочу показать тебе фото", "как загрузить свою картинку на лампу", "как скинуть тебе гифку",
+    "покажи картинку с телефона", "загрузи фото из галереи", "поставь на лампу мою фотографию с телефона",
+    "картинка с телефона", "а можно на лампу вывести свою картинку", "можно как-то передать картинку"])
+def test_people_want_to_send_a_picture(phrase, near):
+    """29.12: «чтобы была возможность как-то передать картинку»."""
+    assert asked(phrase, near) == Order("photo", guess=True)
+
+
+@pytest.mark.parametrize("phrase", [
+    "передай Грому картинку", "отправь картинку маме", "покажи картинку с морем", "хочу картинку", "покажи фото",
+    "как нарисовать картинку", "хочу показать тебе кота", "как показать картинку на телевизоре"])
+def test_not_every_picture_is_sent(phrase):
+    order = asked(phrase)
+    assert order is None or order.do != "photo"
 
 
 @pytest.mark.parametrize("near", [False, True])

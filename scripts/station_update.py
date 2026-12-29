@@ -19,6 +19,7 @@ import io
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import tarfile
@@ -29,6 +30,8 @@ import urllib.request
 from pathlib import Path, PurePosixPath
 from time import monotonic, sleep
 from typing import Callable, Iterator, Optional, Tuple
+
+from station_words import words_of
 
 REPO = os.environ.get("RBX_UPDATE_REPO", "krikz/rob_box_station")
 OK_MARK = Path("/tmp/rbx_update_ok")
@@ -267,6 +270,14 @@ class Updater:
         return newest, (f"Есть новая версия {newest}, у меня {self.current()}."
                         + (f" Что нового: {notes}" if notes else ""))
 
+    def news(self) -> str:
+        """«Какая у тебя версия?», «чему ты научился?»: что стоит сейчас и что в ней нового."""
+        current = self.current()
+        if not current.startswith("v"):
+            return "Номера версии у меня нет: ставили вручную."
+        notes = self.notes(current)
+        return f"У меня версия {current}." + (f" Что нового: {notes}" if notes else "")
+
     def notes(self, tag: str) -> str:
         """«Что нового» — описание аннотированного тега (пишется для людей, Шифу 07.11); нет — пусто."""
         try:
@@ -415,6 +426,23 @@ def install_phrase(installed: str) -> str:
 def should_restart(installed: str) -> bool:
     """Перезапуск только если установка сама сказала, что поставила. Отказ и пусто — хост живёт дальше."""
     return installed.startswith("Обновляюсь")
+
+
+#: О ней самой, а не о новостях: «что нового?» без «ты» — вопрос к модели.
+_NEWS = re.compile(
+    r"(?:(?:а|и|ну|скажи|расскажи|слушай) )*(?:"
+    r"какая (?:у тебя |сейчас |стоит |твоя )*верси\w+(?: у тебя| стоит| сейчас| прошивки)*"
+    r"|(?:что|чему)(?: ты| тебя| у тебя| в тебе| теперь| нового| новому| новенького| еще| уже| сегодня| за ночь"
+    r"| ночью)*"
+    r" (?:научил(?:ся|ась|и)|умеешь нового|умеешь новенького|появилось|изменилось|поменялось|улучшили)"
+    r"(?: ты| тебя| у тебя| в тебе| нового| новому| новенького| сегодня| за ночь| после обновления)*"
+    r"|(?:что|чего) (?:ты )?нового (?:ты )?(?:теперь )?(?:умеешь|можешь|знаешь)"
+    r"|что нового (?:у тебя|в тебе|в (?:этой |новой |последней )?(?:версии|прошивке)))")
+
+
+def asks_news(text: str) -> bool:
+    """Спросили, какая она теперь: на это модель отвечала «всё по-старому» и «номер версии я не знаю» (29.12)."""
+    return bool(_NEWS.fullmatch(" ".join(words_of(text))))
 
 
 def update_command(text: str) -> str:

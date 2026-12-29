@@ -514,7 +514,7 @@ def test_draw_anything_is_something_else(home):
 
 def test_list_tells_how_many(home):
     told = home.do("list")
-    assert re.fullmatch(r"Есть ([^,]+, ){5}[^,]+ и другие, всего 38\. А могу нарисовать, что попросишь\.", told)
+    assert re.fullmatch(r"Есть ([^,]+, ){5}[^,]+ и другие, всего 42\. А могу нарисовать, что попросишь\.", told)
 
 
 @pytest.mark.parametrize("phrase, said", [
@@ -852,6 +852,165 @@ def test_after_the_picture_appears_the_talk_is_about_it(home):
     assert home.say("ерунда")[0] == ("draw", "ерунда")
 
 
+# ------------------------------------------------------------------ героя нет в наборе: его рисует художник
+
+IRON = '{"name": "Утюг", "who": "утюг", "draw": {"утюг": "steam iron, side view, blue body"}}'
+IRON_ALONE = '{"name": "Утюг", "who": "утюг"}'
+LETTERS = ('{"name": "Утюг", "who": "утюг", "art": {"paints": {"R": "ff2000"}, "rows": [".RRR.", "RoRoR", "RRRRR", '
+           '".R.R."]}}')
+FIGURES = [f"hero|утюг|{colour}|.AA./AAAA|{colour}|.AAA./AAAAA" for colour in ("0050ff", "ff0000", "00c814")]
+
+
+class _Portraitist:
+    """Художник без облака: первый его утюг синий, второй — красный, третий — зелёный."""
+
+    def __init__(self) -> None:
+        self.orders, self.drawn, self.able = [], {}, True
+
+    def names(self) -> list:
+        return list(self.drawn)
+
+    def known(self, name: str):
+        return self.drawn.get(name.lower())
+
+    def draw(self, name: str, look: str):
+        self.orders.append(look)
+        if self.able:
+            self.drawn[name] = lux.figure_of(FIGURES[len(self.orders) - 1])
+        return self.drawn.get(name) if self.able else None
+
+
+@pytest.fixture
+def studio(home) -> _Home:
+    """Дом, где есть художник."""
+    home.artist = _Portraitist()
+    home.restarted(artist=home.artist)
+    return home
+
+
+def _iron(home, paint: str) -> bool:
+    """На лампе утюг этого цвета."""
+    return f"A = rgb({paint})" in home.lamp.source and "sprite hero " in home.lamp.source
+
+
+def test_unknown_hero_is_drawn_by_the_artist(studio):
+    """28.12: «Игорёк туповатый, с каждой просьбой всё хуже» — неизвестного героя модель выкладывала буквами."""
+    def pencil() -> str:
+        studio.told.append(studio.lamp.source)
+        return lux.figure_of(FIGURES[0])
+
+    studio.artist.draw = lambda name, look: (studio.artist.orders.append(look), pencil())[1]
+    studio.answers = [IRON]
+    assert studio.do("draw", "утюг") in PHRASES["lamp_draw"]
+    assert studio.artist.orders == ["steam iron, side view, blue body"] and len(studio.questions) == 1
+    waiting, drawing, done = studio.told
+    assert waiting in station_light._NEW and "полминуты" in waiting
+    assert "sprite hero " in drawing and not _iron(studio, "255, 0, 0") and drawing != studio.lamp.source, "карандаш"
+    assert _shown(done, "Утюг") and _iron(studio, "0, 80, 255")
+
+
+def test_second_time_the_hero_is_ready(studio):
+    studio.answers = [IRON, IRON_ALONE, GIRAFFE]
+    studio.do("draw", "утюг")
+    studio.told.clear()
+    studio.clock.go(station_light.FRESH_S + 1)
+    studio.do("draw", "утюг")
+    assert len(studio.artist.orders) == 1 and len(studio.told) == 1 and _shown(studio.told[0], "Утюг")
+    assert "у этой лампы есть: утюг." in studio.questions[1], "и модель о нём знает"
+
+
+def test_hero_stays_while_the_scene_is_corrected(studio):
+    moon = IRON.replace('"who"', '"sky": "moon", "who"')
+    fixed = moon.replace("blue body", "blue body, red handle")
+    studio.answers = [IRON, moon, fixed]
+    studio.say("нарисуй на лампе утюг")
+    studio.say("добавь луну")
+    assert len(studio.artist.orders) == 1 and _iron(studio, "0, 80, 255") and "prop_crescent_moon" in studio.lamp.source
+    studio.told.clear()
+    studio.say("пусть ручка будет красной")
+    assert studio.artist.orders[1:] == ["steam iron, side view, blue body, red handle"] and _iron(studio, "255, 0, 0")
+    assert studio.told[0] in station_light._ANEW
+
+
+def test_disliked_hero_is_drawn_anew(studio):
+    """«Не похож» — это и о нём: он будет другим, даже если лист тот же, и в третий раз тоже."""
+    studio.restarted(artist=studio.artist, thinker=lambda question: pytest.fail("рисует художник, а не программа"))
+    studio.answers = [IRON] * 3
+    studio.say("нарисуй на лампе утюг")
+    studio.say("не похоже, перерисуй")
+    assert len(studio.artist.orders) == 2 and _iron(studio, "255, 0, 0")
+    studio.say("опять не то")
+    assert len(studio.artist.orders) == 3 and _iron(studio, "0, 200, 20")
+
+
+def test_artist_could_not(studio):
+    """Облака нет — модель рисует буквами, как умеет, и художника больше не зовут."""
+    studio.artist.able = False
+    studio.answers = [IRON, IRON, LETTERS]
+    studio.do("draw", "утюг")
+    assert "«утюг» нет" in studio.questions[1] and '"rows"' in studio.questions[1]
+    assert len(studio.artist.orders) == 1 and _iron(studio, "255, 32, 0") and _shown(studio.told[-1], "Утюг")
+
+
+def test_nobody_could(studio):
+    studio.do("color", "красный")
+    red = studio.lamp.source
+    studio.artist.able, studio.answers = False, [IRON] * 3
+    studio.do("draw", "утюг")
+    assert studio.told[-1].startswith("Нарисовать это не получилось") and studio.lamp.source == red, "карандаш убран"
+
+
+def test_home_without_an_artist(home):
+    """Ключ только от DeepSeek: рисовать картинки там некому."""
+    home.answers = [IRON, LETTERS]
+    home.do("draw", "утюг")
+    assert '"rows"' in home.questions[1] and len(home.told) == 1 and _iron(home, "255, 32, 0")
+
+
+def test_model_forgot_to_describe_the_hero(studio):
+    studio.answers = [IRON_ALONE, IRON]
+    studio.do("draw", "утюг")
+    assert "Опиши её в draw" in studio.questions[1] and '"rows"' not in studio.questions[1]
+    assert _iron(studio, "0, 80, 255")
+
+
+def test_by_itself_the_speaker_orders_few_new_heroes(studio, monkeypatch):
+    """Картинки под музыку колонка меняет каждые пять минут: на всех новых запаса подписки не хватило бы."""
+    monkeypatch.setattr(station_light, "_BY_ITSELF", 1)
+    studio.answers = [IRON, IRON.replace("утюг", "самовар"), GIRAFFE]
+    assert studio.light.paint("что-нибудь к песне", wake=True) == "" and _iron(studio, "0, 80, 255")
+    assert studio.told == [] and studio.artist.orders == ["steam iron, side view, blue body"], "молча"
+    assert studio.light.paint("что-нибудь к песне", wake=True) == "" and "Жираф" in studio.lamp.source
+    assert len(studio.artist.orders) == 1 and "«самовар» нет" in studio.questions[2]
+    studio.clock.go(station_light._DAY_S + 1)
+    studio.answers = [IRON.replace("утюг", "самовар")]
+    assert studio.light.paint("что-нибудь к песне", wake=True) == ""
+    assert len(studio.artist.orders) == 2, "назавтра — снова"
+
+
+def test_joy_does_not_wait_for_the_artist(studio):
+    """«Я получила пятёрку» — картинка к случаю нужна сейчас, а не через полминуты."""
+    studio.answers = [IRON, JOY]
+    studio.light.moment("щенок радуется", wake=True)
+    assert studio.artist.orders == [] and len(studio.questions) == 2
+
+
+def test_drawn_hero_is_shown_without_the_model(studio):
+    studio.artist.draw("утюг", "steam iron")
+    studio.answers = [ConnectionError("no route")]
+    studio.do("draw", "утюг")
+    assert studio.told == ["На лампе — Утюг."] and "sprite big_hero " in studio.lamp.source
+
+
+def test_two_new_heroes_at_once(studio):
+    both = ('{"name": "Утюг и рубашка", "who": "утюг", "second": "сорочка", '
+            '"draw": {"утюг": "iron", "сорочка": "shirt"}}')
+    studio.answers = [both]
+    studio.do("draw", "как утюг гладит рубашку")
+    assert sorted(studio.artist.orders) == ["iron", "shirt"] and "sprite second " in studio.lamp.source
+    assert len(studio.told) == 2, "о том, что ждать, — один раз"
+
+
 # ------------------------------------------------------------------ узор и прибор: понравился — быстро, нет — подумав
 
 BETTER = RINGS.replace("на воде", "по воде")
@@ -959,6 +1118,34 @@ def test_drawing_is_kept_and_found_by_the_beginning_of_its_name(home):
     assert home.do("draw", "жирафа") == "На лампе — Жираф ест листья." and len(home.questions) == 1
     assert "sprite hero " in home.lamp.source
     assert home.light.names()[0] == "Жираф ест листья"
+
+
+def test_picture_from_a_phone_is_kept_by_its_name(home):
+    """С именем её потом попросят вслух, без имени — просто горит."""
+    dots = lux.photo("Барсик", 16, [b"\xff\0\0" * 256])
+    assert home.light.hang("", dots) == "На лампе — Картинка с телефона." and "sprite photo " in home.lamp.source
+    assert home.light.hang("Барсик", dots).startswith("На лампе — Барсик. Запомнил")
+    home.do("color", "синий")
+    home.restarted()
+    assert home.do("draw", "барсика") == "На лампе — Барсик." and "sprite photo " in home.lamp.source
+    assert home.questions == []
+
+
+def test_how_to_send_a_picture(home):
+    home.do("now")  # лампа в доме есть
+    order, said = home.say("как тебе передать картинку")
+    assert order == ("photo", "") and "«Картинка с телефона»" in said and home.lamp.source is None
+
+
+@pytest.mark.parametrize("asked, name", [
+    ("лунную походку", "Лунная походка"), ("Майкла Джексона", "Лунная походка"),
+    ("анимацию лунной походки", "Лунная походка"), ("Coffin Dance", "Танец с гробом"),
+    ("кофе дэнс", "Танец с гробом"), ("танец с гробом", "Танец с гробом"), ("сикс севен", "Шесть-семь"),
+    ("67", "Шесть-семь")])
+@pytest.mark.parametrize("deed", ["draw", "effect"])
+def test_number_is_shown_without_the_artist(home, deed, asked, name):
+    """29.12 «нарисуй лунную походку» просили пять раз подряд: художник такого не нарисует, она нарисована от руки."""
+    assert home.do(deed, asked) == f"На лампе — {name}." and home.questions == []
 
 
 def test_drawing_that_was_kept_is_corrected_too(home):
@@ -1118,10 +1305,10 @@ def test_page_knows_where_to_draw_and_what_was_drawn(home):
 
 
 def test_the_address_is_told_by_its_numbers(home):
-    assert home.do("address") == ("Адрес лампы — четыре числа через точку: 10, 1, 1, 50. А проще — с моей страницы: "
+    assert home.do("address") == ("Адрес лампы: 10, 1, 1, 50 — четыре числа через точку. А проще — с моей страницы: "
                                   "под лампой там кнопка «Рисовать самим».")
     home.lamp.weather = {"version": "v0.2.1"}
-    assert home.do("address") == "Адрес лампы — четыре числа через точку: 10, 1, 1, 50."
+    assert home.do("address") == "Адрес лампы: 10, 1, 1, 50 — четыре числа через точку."
 
 
 def test_release_without_pictures_has_no_lamp(tmp_path):
@@ -1245,6 +1432,42 @@ def test_picture_for_the_moment_comes_and_goes_silently(home, asleep):
     if asleep:
         assert home.lamp.source == DARK and home.do("on") in PHRASES["lamp_on"]
     assert home.lamp.now["activePresetId"] == "rain"
+
+
+@pytest.mark.parametrize("show, title", [
+    ("dice 5", "Кубик"), ("coin 1", "Монетка"), ("won", "Победа"), ("figure заяц", "Заяц"), ("figure эхо", "Победа"),
+    ("letter Щ", "Буква")])
+@pytest.mark.parametrize("asleep", [False, True])
+def test_throw_visits_the_lamp_without_the_model(home, asleep, show, title):
+    """Кубик покатился, полежал — и на лампе опять то, что было."""
+    home.do("effect", "дождь")
+    if asleep:
+        home.do("off")
+    home.answers, seen = [], []
+    home.light._pause = lambda seconds: (seen.append((seconds, str(home.lamp.source))), home.clock.go(seconds))
+    home.light.glimpse(show, wake=True)
+    stays = station_light.GLIMPSE_S * (4 if show.startswith("letter") else 1)
+    assert [f'effect "{title}"' in source for seconds, source in seen if seconds == stays] == [True]
+    assert not home.told
+    if asleep:
+        assert home.lamp.source == DARK and home.do("on") in PHRASES["lamp_on"]
+    assert home.lamp.now["activePresetId"] == "rain"
+
+
+@pytest.mark.parametrize("asleep", [False, True])
+def test_a_guest_stays_while_he_is_on_the_line(home, asleep):
+    """«Позвони Деду Морозу»: он на лампе, пока не положит трубку, а потом — то, что было."""
+    home.do("effect", "дождь")
+    if asleep:
+        home.do("off")
+    seen, talk = [], [True] * 3
+    home.light._pause = lambda seconds: (seen.append((seconds, str(home.lamp.source))), home.clock.go(seconds))
+    home.light.guest({"name": "Дед Мороз", "who": "Дед Мороз", "weather": "snow"}, True,
+                     lambda: bool(talk and talk.pop()))
+    assert ['effect "Дед Мороз"' in source for seconds, source in seen if seconds == 1.0] == [True] * 3
+    if asleep:
+        assert home.lamp.source == DARK and home.do("on") in PHRASES["lamp_on"]
+    assert home.lamp.now["activePresetId"] == "rain" and not home.told
 
 
 def test_picture_for_the_moment_gives_way(home):
@@ -1742,3 +1965,51 @@ def test_lamp_that_does_not_take_frames_is_not_a_success(living):
 def test_sunrise_sends_the_artist_away(living):
     living.do("effect", "туманность")
     assert living.do("dawn", "600") == "Светает." and not living.artist.working
+
+
+# ------------------------------------------------------------------ флаги
+
+
+def test_flag_is_real_and_needs_no_model(home):
+    """28.12: модель рисовала флаг полосами, и флаг Японии выходил польским."""
+    _, said = home.say("нарисуй на лампе флаг Японии")
+    assert said == "На лампе — Флаг Японии." and not home.questions
+    assert 'effect "Флаг Японии"' in home.lamp.source and "cloth0_14" in home.lamp.source
+
+
+def test_flags_of_two_countries_wave_side_by_side(home):
+    home.say("нарисуй на лампе флаги России и Китая")
+    assert 'effect "Флаг России и флаг Китая"' in home.lamp.source and not home.questions
+
+
+def test_flag_nobody_knows_is_drawn_by_the_model(home):
+    home.answers = ['{"name": "Флаг Хогвартса", "show": "stripes", "paints": ["red", "gold"]}']
+    home.say("нарисуй на лампе флаг Хогвартса")
+    assert len(home.questions) == 1 and "cloth0_0" not in home.lamp.source
+
+
+def test_flag_to_guess_does_not_tell_its_name(home):
+    """«Угадай флаг»: на лампе флаг, а «что на лампе?» ответа не выдаёт. Потом возвращается прежняя картинка."""
+    home.say("включи на лампе ёлочку")
+    seen = []
+    home.light._pause = lambda seconds: seen.append((home.lamp.source, home.light.do(station_light.Order("now"))))
+    home.light.glimpse("flag jp", wake=False)
+    source, told = next((source, told) for source, told in seen if "cloth0_0" in (source or ""))
+    assert "Япон" not in told and "cloth0_0" not in home.lamp.source
+
+
+def test_lamp_is_near_when_it_answers_and_is_free(home):
+    assert not home.light.near()  # ни разу не отзывалась
+    home.say("включи на лампе ёлочку")
+    assert home.light.near()
+    home.lamp.there = False
+    assert not home.light.near()
+
+
+@pytest.mark.parametrize("phrase", ["раз, два, три, ёлочка, гори!", "Раз 2 3 елочка гори", "ёлочка, зажгись"])
+def test_tree_is_lit_up(home, phrase):
+    """Ёлка стоит тёмной, и огни бегут по ней снизу вверх, до звезды."""
+    home.do("on")
+    asked, said = home.say(phrase)
+    assert said in PHRASES["lamp_tree"] and 'effect "Огни на ёлке"' in home.lamp.source and not home.questions
+    assert home.do("now") == "На лампе — Огни на ёлке."
