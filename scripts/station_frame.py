@@ -24,6 +24,7 @@ import station_face
 import station_face_ask
 import station_lux as lux
 from station_artist import Artist, Painting
+from station_keep import keep_json
 from station_lamp import JSON, Lamp, LampError, address_by_name, lan_transport
 from station_lamp_ask import Order, asked as lamp_order
 from station_words import quoted, words_of
@@ -255,9 +256,7 @@ class Frame:
             if host != self.host:
                 self.host = host
                 try:
-                    spare = self._path.with_suffix(".tmp")
-                    spare.write_text(json.dumps({"host": host}), encoding="utf-8")
-                    spare.replace(self._path)
+                    keep_json(self._path, {"host": host})
                 except OSError:
                     self._log("🖼 адрес рамки запомнил только до перезапуска")
             return device, seen

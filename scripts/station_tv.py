@@ -13,7 +13,6 @@ import base64
 import contextlib
 import http.client
 import json
-import os
 import re
 import secrets
 import socket
@@ -27,6 +26,7 @@ from typing import Callable, NamedTuple, Optional
 
 import station_youtube
 from station_adb import PORT, Adb, AdbError, Key
+from station_keep import keep_json
 from station_media import Offline
 from station_tv_ask import CHANNEL, Order, asked, names_tv, place
 from station_tv_channels import APPS, CHANNELS, beside, named, shelf
@@ -311,11 +311,7 @@ class Tv:
 
     def _keep(self, book: dict) -> None:
         """В книге лежит ключ, поэтому файл — только хозяину."""
-        fresh = self._path.with_suffix(".new")
-        fresh.unlink(missing_ok=True)
-        with os.fdopen(os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as file:
-            json.dump(book, file, ensure_ascii=False)
-        os.replace(fresh, self._path)
+        keep_json(self._path, book, 0o600)
         self._book = book
 
     # ---------------------------------------------------------------- связь

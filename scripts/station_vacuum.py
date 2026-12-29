@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import json
-import os
 import random
 import re
 import threading
@@ -18,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
+from station_keep import keep_json
 from station_miio import Device, MiioError, find
 from station_offline import PHRASES
 from station_places import Place, Places
@@ -223,10 +223,7 @@ class Vacuum:
             return "Не отвечает: выключен или вне вайфая."
 
     def _keep(self, book: dict) -> None:
-        spare = self._path.with_suffix(".tmp")
-        spare.write_text(json.dumps(book, ensure_ascii=False), encoding="utf-8")
-        os.chmod(spare, 0o600)  # в книге ключ
-        spare.replace(self._path)
+        keep_json(self._path, book, 0o600)  # в книге ключ
         self._book = book
 
     def _reach(self) -> Device:

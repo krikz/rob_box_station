@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
+from station_keep import keep_json
 from station_words import alike, plural, quoted, words_of
 
 #: Сколько сценариев помнить, сколько дел в одном и сколько слов в его имени.
@@ -163,10 +164,8 @@ class Routines:
 
     def _keep(self, items: list) -> None:
         self.items = items
-        spare = self._path.with_suffix(".tmp")
         try:
-            spare.write_text(json.dumps(self.rows(), ensure_ascii=False), encoding="utf-8")
-            spare.replace(self._path)
+            keep_json(self._path, self.rows())
         except OSError as exc:  # не записалось — забудем только после перезапуска
             self._log(f"🎬 routines.json не записан: {exc}")
 

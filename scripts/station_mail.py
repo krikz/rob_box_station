@@ -15,13 +15,13 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import threading
 import time
 from pathlib import Path
 from typing import Callable, Iterable, NamedTuple, Optional
 
+from station_keep import keep_json
 from station_name import distance
 from station_words import quoted, words_of
 
@@ -423,11 +423,7 @@ class Mail:
 
     def _keep(self) -> None:
         """Письма — личное: файл только хозяину."""
-        fresh = self._path.with_suffix(".new")
-        fresh.unlink(missing_ok=True)
-        with os.fdopen(os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as file:
-            json.dump({"out": self._out, "in": self._in}, file, ensure_ascii=False)
-        os.replace(fresh, self._path)
+        keep_json(self._path, {"out": self._out, "in": self._in}, 0o600)
 
 
 CREW_TO = dict(CREW.values())

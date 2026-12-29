@@ -24,6 +24,7 @@ from typing import Callable, NamedTuple, Optional
 import station_deepseek
 import station_dots
 import station_lux as lux
+from station_keep import keep
 from station_words import alike, quoted, words_of
 
 _URL, _KEY = "https://api.minimax.io/v1", "MINIMAX_API_KEY"
@@ -241,9 +242,7 @@ class Artist:
         """Запомнить героя вместо прежнего с тем же именем."""
         with self._lock:
             others = [other for other in self._lines() if not _of(other, line.split("|", 2)[1])]
-            spare = self._book.with_suffix(".new")
-            spare.write_text("".join(f"{one}\n" for one in [*others, line][-_KEPT:]), encoding="utf-8")
-            spare.replace(self._book)
+            keep(self._book, "".join(f"{one}\n" for one in [*others, line][-_KEPT:]))
 
 
 def _of(line: str, name: str) -> bool:

@@ -80,7 +80,7 @@ def test_full_disk_does_not_stop_the_talk(book, monkeypatch):
     def full(*_args, **_given) -> None:
         raise OSError("нет места")
 
-    monkeypatch.setattr(station_spent.Path, "write_text", full)
+    monkeypatch.setattr(station_spent, "keep_json", full)
     for _ in range(KEEP_EVERY):
         book.spent.heard(1.0)
     assert "нет места" in book.log[0] and f"{KEEP_EVERY} раз" in book.spent.told()

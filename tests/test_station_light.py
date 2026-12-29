@@ -401,7 +401,7 @@ def test_inscription_does_not_leave_with_a_complaint(home):
 
 
 def test_no_room_for_the_book_is_not_a_reason_to_refuse(home):
-    (home.base / "lamp.tmp").mkdir()
+    (home.base / "lamp.json.new").mkdir()
     assert home.do("color", "красный") == "Лампа горит красным."
     assert home.do("now") == "Лампа горит красным."
     assert any("lamp.json не записан" in line for line in home.log)

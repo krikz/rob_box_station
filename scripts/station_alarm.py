@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
 from station_alarm_ask import ANY, Order, asked, hushed, song_named, undone
+from station_keep import keep_json
 from station_offline import PHRASES
 from station_when import DAY, HOUR, MINUTE, Moment, Phrase, hour_words, moment, moment_words, span_words, spans
 from station_words import plural, quoted, same, spelled, words_of
@@ -235,10 +236,8 @@ class Alarms:
 
     def _keep(self, items: list) -> None:
         self.items, self.fresh = items, True
-        spare = self._path.with_suffix(".tmp")
         try:
-            spare.write_text(json.dumps([alarm._asdict() for alarm in items], ensure_ascii=False), encoding="utf-8")
-            spare.replace(self._path)
+            keep_json(self._path, [alarm._asdict() for alarm in items])
         except OSError as exc:  # не записалось — забудем только после перезапуска
             self.log(f"⏰ alarms.json не записан: {exc}")
 

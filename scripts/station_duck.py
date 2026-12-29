@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 from urllib.parse import urlsplit
 
+from station_keep import keep_json
+
 #: Длинный опрос DuckSidian держит до 50 с, клиент ждёт дольше; остальные запросы — ответ сразу.
 WAIT_S, POLL_S, CALL_S = 50, 60.0, 10.0
 #: После сбоя спрашиваем всё реже, до минуты; отключили выходы — раз в пять минут.
@@ -135,11 +137,7 @@ class Duck:
         """Ключи — личное: файл только хозяину колонки."""
         with self._lock:
             self._pairs = pairs
-            fresh = self._path.with_suffix(".new")
-            fresh.unlink(missing_ok=True)
-            with os.fdopen(os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as book:
-                json.dump({"pairs": [pair._asdict() for pair in pairs]}, book, ensure_ascii=False)
-            os.replace(fresh, self._path)
+            keep_json(self._path, {"pairs": [pair._asdict() for pair in pairs]}, 0o600)
 
     def _call(self, url: str, method: str, body: dict, token: str = "", seconds: float = CALL_S) -> tuple:
         self._post = self._post or self._dial()

@@ -13,6 +13,7 @@ from datetime import date
 from pathlib import Path
 from typing import Callable
 
+from station_keep import keep_json
 from station_when import day_words
 from station_words import plural, words_of
 
@@ -72,10 +73,8 @@ class Spent:
                 self._keep()
 
     def _keep(self) -> None:
-        fresh = self._path.with_suffix(".new")
         try:
-            fresh.write_text(json.dumps(self._days), encoding="utf-8")
-            fresh.replace(self._path)
+            keep_json(self._path, self._days)
         except OSError as exc:
             self._log(f"💰 счёт не записан: {exc}")
         self._unkept = 0

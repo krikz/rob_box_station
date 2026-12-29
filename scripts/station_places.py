@@ -5,11 +5,11 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 from typing import NamedTuple, Optional
 
 from station_floor import Floor, unpacked
+from station_keep import keep_json
 from station_words import alike, words_of
 
 #: Сторона места, если её не выбрали, и какой она бывает, мм.
@@ -86,9 +86,7 @@ class Places:
 
     def _keep(self) -> None:
         book = {"floor": self.floor and self.floor.packed(), "places": [row._asdict() for row in self.rows]}
-        fresh = self._path.with_suffix(".new")
-        fresh.write_text(json.dumps(book, ensure_ascii=False), encoding="utf-8")
-        os.replace(fresh, self._path)
+        keep_json(self._path, book)
 
     # ---------------------------------------------------------------- слова
 

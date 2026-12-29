@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Callable, List, Optional, Sequence, Tuple
 
 import station_deepseek
+from station_keep import keep_json
 
 REPO = os.environ.get("RBX_REPORT_REPO", "krikz/rob_box_station")
 #: Та же жалоба второй раз в это окно не уходит («пожалуйся, пожалуйся, пожалуйся» — один issue).
@@ -275,7 +276,7 @@ class Reporter:
 
     def save(self, state: dict) -> None:
         try:
-            self.state_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+            keep_json(self.state_path, state)
         except OSError as exc:
             self.log(f"📮 состояние жалоб не сохранено: {exc}")
 

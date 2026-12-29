@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
+from station_keep import keep_json
 from station_words import akin, alike, numeral, quoted, words_of
 
 #: Столько после разговора о списке «и ещё яйца» — о нём.
@@ -390,10 +391,8 @@ class Lists:
 
     def _keep(self, name: str, rows: list) -> None:
         self.items = {**self.items, name: rows}
-        spare = self._path.with_suffix(".tmp")
         try:
-            spare.write_text(json.dumps(self.items, ensure_ascii=False), encoding="utf-8")
-            spare.replace(self._path)
+            keep_json(self._path, self.items)
         except OSError as exc:  # не записалось — забудем только после перезапуска
             self._log(f"🛒 lists.json не записан: {exc}")
 
