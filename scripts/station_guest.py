@@ -99,7 +99,7 @@ GUESTS = (MOROZ, Guest(
 _RULES = """Ты — {who}. {role}
 Сегодня {day}. Тебе позвонили из дома, где живёт говорящая колонка: она вас и соединила. Скорее всего, звонит ребёнок —
 говори ласково и просто; слышно, что взрослый, — шути как со взрослым. Верни только JSON:
-{{"say": "что скажешь вслух", "wish": "", "bye": false}}
+{{"say": "что скажешь вслух", "wish": "", "bye": false, "aside": false}}
 say — одна-три короткие живые фразы, всего до тридцати слов, без ремарок, скобок и смайликов, числа словами. Отвечай
 прежде всего на то, что сказали сейчас. Вопрос — не больше одного и не в каждой реплике: к слову или тот, что подсказан.
 Начинай каждый раз по-новому: два «ох» подряд или имя в каждой фразе — скучно.
@@ -107,6 +107,8 @@ wish — подарок, который попросили в этой репл�
 велосипед». Не просили — пусто. Попросили — порадуйся и скажи, что записал в большую книгу; обещать нельзя: какой
 подарок приедет, секрет, а о желании пусть расскажут и маме с папой.
 bye — true, если с тобой прощаются или разговор кончен: тогда в say попрощайся и ничего не спрашивай.
+aside — true, если последнее сказано не тебе: обрывок лекции, новостей, фильма или разговора взрослых о своём.
+Странное, но к тебе — это тебе.
 Строчка из стишка или песни — это его уже рассказывают: скажи только «Так, так, слушаю!» или «Дальше, дальше!», без
 вопросов. Кончились строчки или сказали «всё» — похвали от души. Попросили спеть или рассказать самого — сочини четыре
 строчки в рифму, чужих песен не пой.
@@ -127,10 +129,16 @@ _DIAL = frozenset("позвони позвоните позвоним позво
 #: Посреди разговора с ним же — не звонок: «алло, Дедушка Мороз!».
 _TALK = frozenset("позови позовите позвать поговорить поговорим поговорю поболтать поболтаем пообщаться алло "
                   "але".split())
+#: «Игорёк, всё, выключай Деда Мороза» 29.12 он принял за разговор о морозе.
 _BYE = frozenset("пока покеда свидания прощай прощайте встречи скорого счастливо положи трубку повесь закончи "
-                 "заканчивай разговор хватит стоп конец отбой ночи".split())
-_BESIDE_BYE = _FILL | frozenset("до все спасибо большое спокойной доброй дедушка дед мороз снегурочка бабушка баба "
-                                "яга ладно ага тебе вам наступающим новым годом".split())
+                 "заканчивай разговор хватит стоп конец отбой ночи выключи выключите выключай выключайте отключи "
+                 "отключите отключай отключайте вырубай выруби убери уберите достаточно довольно замолчи".split())
+_BESIDE_BYE = _FILL | frozenset("до все спасибо большое спокойной доброй дедушка деда дедушку дед мороз мороза "
+                                "снегурочка снегурочку бабушка баба бабу яга ягу ладно ага тебе вам наступающим новым "
+                                "годом его ее этого эту уже звонок связь".split())
+#: Дважды подряд говорят не с ним: в трубке телевизор. 29.12 Дед Мороз пять минут беседовал с лекцией о квантах.
+_CROWD = ("У вас там, слышу, свои разговоры. Звоните, как освободитесь!",
+          "Шумно у вас, не слыхать ничего! Перезвоните, как стихнет.")
 #: «Громче» посреди разговора — просьба к колонке, а не к гостю.
 _LOUD = frozenset("громче тише погромче потише".split())
 _BESIDE_LOUD = _FILL | frozenset("сделай говори звук чуть немного".split())
@@ -221,7 +229,13 @@ def _answer(told: str) -> dict:
     say = " ".join(say.split()).strip("«»\" ")
     if not say:
         raise ValueError("сказать нечего")
-    return {"say": say, "wish": " ".join(str(sheet.get("wish") or "").split()), "bye": sheet.get("bye") is True}
+    return {"say": say, "wish": " ".join(str(sheet.get("wish") or "").split()), "bye": sheet.get("bye") is True,
+            "aside": sheet.get("aside") is True}
+
+
+def _farewell(words: set) -> bool:
+    """Прощаются — или велят его выключить."""
+    return bool(words & _BYE) and words <= _BYE | _BESIDE_BYE
 
 
 class Call:
@@ -239,6 +253,7 @@ class Call:
         self._lines: list = []
         self._asks_left: list = []
         self._at, self._turns, self._nudged = 0.0, 0, False
+        self._asides = 0  # столько реплик подряд сказаны не ему
         #: Когда попросили диктовать письмо и ждём ли его без имени колонки.
         self._letter_at, self._asks = float("-inf"), False
 
@@ -285,7 +300,7 @@ class Call:
     def takes(self, text: str, named: bool = False) -> bool:
         """Сказано ли гостю. Назвали колонку (``named``) — сначала поищет просьбу код: «Игорёк, выключи свет»."""
         words = set(words_of(text))
-        return self.on and not named and not (words & _LOUD and words <= _LOUD | _BESIDE_LOUD)
+        return self.on and (_farewell(words) or not named and not (words & _LOUD and words <= _LOUD | _BESIDE_LOUD))
 
     # ---------------------------------------------------------------- разговор
 
@@ -301,7 +316,7 @@ class Call:
         """Соединить: с чего гость начнёт."""
         today = self._today()
         role = _RULES.format(who=guest.who, role=guest.role.format(now=season(today)), day=date_words(today))
-        self.guest, self.leaving, self._turns, self._nudged = guest, False, 0, False
+        self.guest, self.leaving, self._turns, self._nudged, self._asides = guest, False, 0, False, 0
         self._model = self._ask(role, timeout=THINK_S, max_tokens=400, temperature=0.9)
         self._lines = [f"{guest.who}: {random.choice(guest.hello)}"]
         self._asks_left = random.sample(guest.asks, len(guest.asks))
@@ -324,8 +339,7 @@ class Call:
         if not guest:
             return ""
         self._turns, self._nudged = self._turns + 1, False
-        words = set(words_of(text))
-        if words & _BYE and words <= _BYE | _BESIDE_BYE:
+        if _farewell(set(words_of(text))):
             return self._leave(guest)
         self._lines.append(f"Человек: {text}")
         try:
@@ -337,6 +351,10 @@ class Call:
             lost = self._lines[-1].startswith("(")
             self._lines.append("(связь плохая)")
             return self._leave(guest) if lost else random.choice(guest.muffled)
+        self._asides = self._asides + 1 if sheet["aside"] else 0
+        if self._asides > 1:
+            self.leaving = True
+            return random.choice(_CROWD)
         if sheet["wish"]:
             self._log(f"📞 желание записал: {quoted(sheet['wish'])}")
             self._wish(sheet["wish"])

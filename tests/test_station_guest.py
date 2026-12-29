@@ -144,11 +144,33 @@ def test_topics_do_not_repeat():
 
 @pytest.mark.parametrize("said, over", [
     ("пока", True), ("Пока, дедушка Мороз!", True), ("всё, до свидания", True), ("хватит", True),
-    ("положи трубку", True), ("спокойной ночи", True), ("всё", False), ("спасибо", False), ("пока не знаю", False)])
+    ("положи трубку", True), ("спокойной ночи", True), ("всё", False), ("спасибо", False), ("пока не знаю", False),
+    ("все выключайте до мороза", True), ("выключи Деда Мороза", True), ("выключай его уже", True),  # 29.12
+    ("выключи свет", False), ("убери игрушки", False), ("я не хочу убирать", False)])
 def test_a_farewell_is_heard_by_the_code(said, over):
     phone = _Phone({"say": "Хорошо."})
     phone.dial(MOROZ)
     assert (phone.reply(said) in MOROZ.bye) is over and phone.leaving is over
+
+
+def test_named_order_to_hang_up_is_taken_too():
+    """«Игорёк, всё, выключай Деда Мороза»: лампа и телевизор тут ни при чём. А «Игорёк, выключи свет» — им."""
+    phone = _Phone()
+    assert not phone.takes("выключи", named=True)
+    phone.dial(MOROZ)
+    assert phone.takes("всё, выключай Деда Мороза", named=True) and phone.takes("хватит", named=True)
+    assert not phone.takes("выключи свет", named=True) and not phone.takes("я Маша", named=True)
+
+
+def test_television_is_not_a_talk():
+    """29.12 трубку забыли, и пять минут Дед Мороз отвечал лекции о квантах из телевизора."""
+    lecture = {"say": "Ох, про волны — это к учёным.", "aside": True}
+    phone = _Phone(lecture, {"say": "Слышу, дружок!", "aside": False}, lecture, {**lecture, "wish": "квант"})
+    phone.dial(MOROZ)
+    assert phone.reply("эффект наблюдателя") == lecture["say"] and not phone.leaving
+    assert phone.reply("дедушка, это я") == "Слышу, дружок!"
+    assert phone.reply("волновой природы света") == lecture["say"] and not phone.leaving
+    assert phone.reply("картина должна исчезнуть") in sg._CROWD and phone.leaving and not phone.wishes
 
 
 def test_a_long_talk_ends_by_itself():
