@@ -333,7 +333,8 @@ class Light:
             "name": "Победа", "show": "fireworks"}
         picture = {"name": "Игра", "line": "На лампе — игра.",
                    "source": station_dice.picture(show) or scene.compose(sheet, self._figures)}
-        self._visitor(show, wake, lambda job: not self._put_up(job, picture), GLIMPSE_S)
+        stays = GLIMPSE_S * (4 if show.startswith("letter") else 1)  # буква ждёт, пока вспоминают город
+        self._visitor(show, wake, lambda job: not self._put_up(job, picture), stays)
 
     def guest(self, sheet: dict, wake: bool, stays: Callable[[], bool]) -> None:
         """Тот, кому позвонили (:mod:`station_guest`): стоит на лампе, пока у трубки, — ``stays``."""

@@ -9,7 +9,7 @@ import re
 from typing import TYPE_CHECKING, Optional
 
 from station_book import Book
-from station_words import alike, numeral, words_of
+from station_words import ORDERS, alike, numeral, words_of
 
 if TYPE_CHECKING:
     from station_games import Said
@@ -33,13 +33,6 @@ _AGAIN = frozenset("повтори повторить прослушал про�
 #: Слова вокруг отгадки: «наверное, это снег».
 _BESIDE = frozenset("а и ну или же это этот эта может быть наверное наверно думаю кажется по моему мой ответ я мы знаю "
                     "отгадка вроде точно конечно там такой такая такое".split())
-#: С этого отгадка не начинается: просят о другом.
-_ORDERS = frozenset(
-    "включи включить выключи поставь сделай расскажи найди позвони спой нарисуй покажи останови добавь убери напомни "
-    "разбуди скажи прочитай погаси зажги открой закрой передай запомни забудь пропылесось громче тише погромче потише "
-    "какая какой какое какие сколько кто что где когда почему зачем как куда откуда чей кого кому объясни спасибо "
-    "замолчи помолчи подожди игорек привет выбери брось угадай отгадай сыграй давай пока который которая которое "
-    "которые чего чему чем можешь можно умеешь проверь верни продолжай пауза следующий".split())
 
 _BEGIN = ("Слушай загадку. {}", "Загадываю. {}", "Угадай-ка. {}")
 _RIGHT = ("Верно, это {}!", "Точно, {}!", "Правильно, {}!")
@@ -111,7 +104,7 @@ class Riddles:
         if words & _AGAIN or words <= {"еще", "раз", "что", "а", "ну"}:
             return self._reply(self._text, asks=True)
         bare = [word for word in line if word not in _BESIDE]
-        if not bare or len(bare) > 3 or bare[0] in _ORDERS:
+        if not bare or len(bare) > 3 or bare[0] in ORDERS:
             return None
         self._misses += 1
         if self._misses % 3:

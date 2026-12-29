@@ -1,4 +1,5 @@
-"""Игры голосом: загадки (``station_riddles``), угадай число (и наоборот), камень-ножницы-бумага, кубик и монетка.
+"""Игры голосом: загадки (``station_riddles``), города (``station_cities``), угадай число (и наоборот),
+камень-ножницы-бумага, кубик и монетка.
 
 Правила держит код (ADR-0148): модель, загадав число, тут же называла его вслух («Пусть будет сорок семь. Загадал!»,
 29.12), а «случайное» у неё всякий раз одно и то же. Ответа колонка ждёт без имени, а к броску и к победе на лампе —
@@ -8,8 +9,10 @@ from __future__ import annotations
 import random
 import re
 import time
+from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
+import station_cities
 import station_riddles
 from station_when import Phrase
 from station_words import numeral, words_of
@@ -57,16 +60,16 @@ _ENDS = {0: "нуля", 1: "одного", 5: "пяти", 9: "девяти", 10:
 
 #: Что об играх знает модель: в слова играет она, а где тайна или случай — код.
 GAME_FACTS = (
-    "- GAMES: cities («города»), words, quizzes and riddles the person sets you play yourself, gladly and by the "
-    "rules. Those with a secret or a chance in them are your code's: «загадай загадку», «загадай число» (they guess), "
-    "«угадай моё число» (you guess), «камень, ножницы, бумага», «брось кубик», «подбрось монетку». Asked for one of "
-    "these six in other words, tell the person these exact words, and never make up a riddle, think of a number or "
-    "throw a die yourself: all you say is heard.\n")
+    "- GAMES: words, quizzes and riddles the person sets you play yourself, gladly and by the rules. Those with a "
+    "secret, a chance or a judge in them are your code's: «давай играть в города», «загадай загадку», «загадай число» "
+    "(they guess), «угадай моё число» (you guess), «камень, ножницы, бумага», «брось кубик», «подбрось монетку». Asked "
+    "for one of these seven in other words, tell the person these exact words, and never make up a riddle, think of a "
+    "number or throw a die yourself: all you say is heard.\n")
 
 
 class Reply(NamedTuple):
-    """Что сказать, что показать на лампе (``dice 3 5``, ``coin 1``, ``won``, ``figure заяц``) и ждать ли ответа без
-    имени."""
+    """Что сказать, что показать на лампе (``dice 3 5``, ``coin 1``, ``won``, ``figure заяц``, ``letter А``) и ждать ли
+    ответа без имени."""
 
     say: str
     show: str = ""
@@ -211,7 +214,7 @@ class Menu:
 #: Чем отвечают на «во что?».
 _CHOSEN = (("мое", "я загадал число"), ("твое", "загадай число"), ("числ", "загадай число"), ("угад", "загадай число"),
            ("камен", "камень ножницы бумага"), ("ножниц", "камень ножницы бумага"), ("кубик", "брось кубик"),
-           ("монет", "брось монетку"), ("загадк", "загадай загадку"))
+           ("монет", "брось монетку"), ("загадк", "загадай загадку"), ("город", "играем в города"))
 
 
 class Games:
@@ -219,9 +222,10 @@ class Games:
     новая игра или бросок."""
 
     def __init__(self, log: Callable[[str], None], clock: Callable[[], float] = time.monotonic,
-                 luck: Optional[random.Random] = None, riddles=None) -> None:
-        """``riddles`` — книжка загадок (``station_book.Book``); нет её — загадывает модель."""
+                 luck: Optional[random.Random] = None, riddles=None, cities: Optional[Path] = None) -> None:
+        """``riddles`` — книжка загадок (``station_book.Book``), ``cities`` — список городов; нет их — играет модель."""
         self._log, self._clock, self._luck, self._riddles = log, clock, luck or random.SystemRandom(), riddles
+        self._cities = cities if cities and cities.exists() else None
         #: Идёт ли игра и как начать такую же — «ещё раз»: после партии или броска.
         self._game, self._again, self._at = None, None, float("-inf")
         self._asks = self._aside = False
@@ -269,6 +273,8 @@ class Games:
             return self._start(lambda: self._deal(Think(*_range(think["range"]))))
         if _RPS.fullmatch(said):
             return self._start(lambda: self._deal(Hands(self._luck.choice)))
+        if self._cities and station_cities.asked(said):
+            return self._start(lambda: self._deal(station_cities.Cities(self._cities, Reply, self._luck.choice)))
         topic = station_riddles.topic_of(said) if self._riddles and self._riddles.entries else None
         if topic is not None:
             self._again, self._game = None, station_riddles.Riddles(self._riddles, topic, Reply)
