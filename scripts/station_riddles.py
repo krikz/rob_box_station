@@ -87,7 +87,8 @@ class Riddles:
         """Отгадка, «подскажи», «сдаюсь», «ещё одну» — или ``None``: сказали о другом."""
         words, line = said.words, words_of(said.text)
         clear = not self._offered and (self._fits(line) or words & (_HINT | _GIVE_UP | _AGAIN))
-        if said.aside and not clear:  # после анекдота «ещё один» — не о загадке
+        anew = topic_of(said.text) is not None and not words & _SKIP  # «загадай загадку» — начать сначала
+        if anew or said.aside and not clear:  # после анекдота «ещё один» — не о загадке
             return None
         if self._offered:
             about = _ABOUT.fullmatch(" ".join(line))

@@ -137,6 +137,27 @@ def split_goods(text: str) -> list:
     return [" ".join(_nominative(group))[:ITEM_CHARS] for group in merged]
 
 
+#: Кому подарок: «маме шарф папе носки» — это два.
+_WHOM = frozenset("маме мамочке папе папочке бабушке бабуле дедушке деду сыну дочке дочери жене мужу брату сестре дяде "
+                  "тете внуку внучке другу подруге коллеге коллегам детям малышу учителю учительнице воспитательнице "
+                  "соседу соседке свекрови теще зятю невестке племяннику племяннице крестнику крестнице мне ему "
+                  "ей".split())
+
+
+def split_gifts(text: str) -> list:
+    """Подарки по одному, хотя распознавание запятых не ставит: делим там, где назвали следующего."""
+    gifts = []
+    for part in split_deeds(text):
+        words = part.split()
+        named = [at for at, word in enumerate(words) if _norm(word) in _WHOM]
+        if len(named) < 2 or named[0] not in (0, 1, 2, 3):
+            gifts.append(part)
+            continue
+        cuts = named[1:] if not named[0] else [at + 1 for at in named[:-1]]  # «маме шарф…» или «шарф маме…»
+        gifts += [" ".join(words[one:two]) for one, two in zip([0, *cuts], [*cuts, len(words)])]
+    return gifts
+
+
 def split_deeds(text: str) -> list:
     """Дела и всё, что не товары: делит только «и» да запятая."""
     parts = re.split(r"\s*,\s*(?:и\s+)?|\s+и\s+|\s+(?:а также|потом)\s+", text)
@@ -270,7 +291,8 @@ class Lists:
         if {_norm(token) for token in tokens} <= _THAT:  # «добавь всё это»: что именно, знает модель
             return None
         text = " ".join(tokens)
-        return Order(do, name, tuple((split_goods if (name or self._name) == SHOPPING else split_deeds)(text)))
+        split = {SHOPPING: split_goods, "подарков": split_gifts}.get(name or self._name, split_deeds)
+        return Order(do, name, tuple(split(text)))
 
     # ---------------------------------------------------------------- дело
 
