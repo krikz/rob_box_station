@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_media  # noqa: E402
 import station_player  # noqa: E402
 import station_radio  # noqa: E402
-from station_media import BOOK, PODCAST, RADIO, TALE, Item, Show  # noqa: E402
+from station_media import BOOK, PODCAST, RADIO, SONG, TALE, Item, Show  # noqa: E402
 from station_media_ask import Order  # noqa: E402
 
 BYTES = 1600  # столько байт потока в куске: 128 кбит/с
@@ -21,6 +21,8 @@ SHOW, OTHER = Show(PODCAST, "Запуск завтра", "https://feed/1"), Show
 FM, JAZZ = Show(RADIO, "Наше Радио", "http://nashe"), Show(RADIO, "Джаз", "http://jazz")
 NUTS, TALES = Show(BOOK, "Щелкунчик", "nuts"), Show(TALE, "Папины сказки", "https://feed/3")
 KOREA, PYONGYANG = Show(RADIO, "Voice of Korea", "http://vok"), Show(RADIO, "Pyongyang FM Radio", "http://pfm")
+FIRE = Show(SONG, "Firestarter", "https://apple/1.m4a", "The Prodigy")
+LIVE = Show(SONG, "Firestarter (Live)", "https://apple/2.m4a", "The Prodigy")
 
 
 def _items(show: Show, count: int = 3, seconds: int = 60) -> list:
@@ -39,7 +41,7 @@ class _Catalogue:
         self.fetched += 1
         if self.down:
             raise station_media.Offline("нет сети")
-        yield from ([Item(show.title, show.link, show.link)] if show.kind == RADIO else self.shows[show.link])
+        yield from [Item(show.title, show.link, show.link)] if show.kind in (RADIO, SONG) else self.shows[show.link]
 
     def known_podcasts(self, folder, words, topic=False):
         return [] if words == "вязание" else [SHOW, OTHER]
@@ -55,6 +57,9 @@ class _Catalogue:
 
     def tales(self, folder, words):
         return [(TALES, self.shows[TALES.link][1])] if words else [(TALES, None)]
+
+    def songs(self, words):
+        return [FIRE, LIVE] if "Firestarter" in words else []
 
     def known_radio(self, folder, words):
         return words == "джаз"
@@ -299,6 +304,32 @@ def test_tale_ends_with_silence(stand):
     assert stand.do("next") == "«Папины сказки, часть 3»."
 
 
+def test_song_is_half_a_minute_and_then_silence(stand):
+    """28.12: «включи коффин дэнс» — и через шестнадцать секунд «такого радио я не нашёл»."""
+    _Stream.length = 30
+    said = stand.do("start", SONG, "The Prodigy Firestarter")
+    assert "«Firestarter», The Prodigy" in said and "телевизор" not in said, "телевизора дома нет"
+    assert stand.do("now") == "Песня «Firestarter», The Prodigy."
+    stand.heard(30)
+    assert stand.until(lambda: not stand.player.playing) and _Stream.opened == [("https://apple/1.m4a", 0)]
+    assert stand.told == [] and stand.book()["places"] == {}, "места в отрывке не помним"
+    seen = stand.player.about()
+    assert (seen["playing"], seen["title"], seen["show"]) == (False, "Firestarter", "Отрывок песни, The Prodigy")
+    assert stand.do("next") == "Дальше ничего нет: это последнее."
+    assert "«Firestarter», The Prodigy" in stand.do("other"), "другая запись той же песни"
+
+
+def test_whole_song_is_for_the_tv(stand):
+    stand.player.screen = lambda: True
+    said = {stand.do("start", SONG, "Firestarter") for _ in range(40)}
+    assert len(said) == 4 and all("телевизоре" in line for line in said)
+
+
+def test_song_that_is_not_there_or_was_not_named(stand):
+    assert stand.do("start", SONG, "квадратура круга") == "Такой песни я не нашёл."
+    assert stand.do("start", SONG) == "Какую песню включить?"
+
+
 def test_next_previous_and_other(stand):
     stand.do("start", PODCAST, "запуск завтра")
     assert stand.do("previous") == "Раньше ничего нет: это первое."
@@ -515,6 +546,7 @@ def test_tool_of_the_model(stand):
     play = getattr(table.tools, f"_t_{station_player.PLAY_TOOL}")
     done, outcome = play({"do": "start", "kind": "radio", "what": "джаз"})
     assert done and outcome == {"status": "done", "say": "Включаю радио «Джаз»."}
+    assert "«Firestarter»" in play({"do": "start", "kind": "song", "what": "The Prodigy Firestarter"})[1]["say"]
     for nonsense in ({}, {"do": "dance"}, {"do": "start", "kind": "video"}, {"do": "back", "seconds": "много"}):
         assert play(nonsense)[0] is False
 

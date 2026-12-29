@@ -729,13 +729,13 @@ def test_model_can_show_something_on_the_tv(contract):
 
 
 def test_model_can_turn_on_a_podcast(contract):
-    """Просьбу своими словами разбирает модель, а включает и отвечает колонка (#7275). Факты больше не говорят, что
-    радио нет, но песен по названию по-прежнему нет."""
+    """Просьбу своими словами разбирает модель, а включает и отвечает колонка (#7275). Из фактов она знает, что песня по
+    названию — это полминуты."""
     turn = _turn(contract, "podcast")
     assert "play" in turn["offered"] and turn["model_calls"] == 1 and turn["said"] == ["start podcast: космос"]
     # предел ядра — двенадцать тулов за ход, и свои в него не упёрлись
     assert {"alarm", "lamp", "play"} <= set(turn["offered"])
-    assert "songs on demand by title or artist" in contract["facts"]
+    assert "One song by its title is `song`" in contract["facts"]
 
 
 def test_host_sees_that_the_model_has_asked(contract):
@@ -763,7 +763,7 @@ def test_model_can_sing(contract):
     assert turn["said"] == ["Мотив — «Калинка», слова мои."]
     assert "SINGING" in contract["facts"]
     refused = _turn(contract, "foreign_song")
-    assert len(refused["said"]) == 1 and refused["said"][0].startswith("Нот «Токката и фуга ре минор» у меня нет. ")
+    assert len(refused["said"]) == 1 and refused["said"][0].startswith("Нот «Токката и фуга ре минор» у меня нет")
     by_chimera = _turn(contract, "chimera_words")
     assert by_chimera["said"] == [] and "скажи химерой" in by_chimera["asked"]  # говорит она, и модель это слышит
     assert [title for title, _ in contract["sung"]] == ["«Калинка»", "Химера говорит: Доброе утро"]

@@ -177,6 +177,8 @@ class Singer:
         self.last: "tuple | None" = None
         #: спетые песни без повторов, последняя — в конце
         self.sung: list = []
+        #: умеет ли колонка включить саму песню: нот нет — предложит её
+        self.plays = False
 
     def song(self, key: str) -> Song:
         """Песня по ключу. У мелодии из библиотеки ключ — её номер."""
@@ -284,7 +286,10 @@ class Singer:
                 titles.append(title)
             if len(titles) == 3:
                 break
-        return f"Нот «{name}» у меня нет. Есть " + ", ".join(f"«{title}»" for title in titles) + "."
+        others = ", ".join(f"«{title}»" for title in titles)
+        if self.plays:  # 28.12 «Coffin Dance» просили пять раз подряд — и спеть, и включить
+            return f"Нот «{name}» у меня нет, но саму песню включить могу: скажи «включи её». А спеть — {others}."
+        return f"Нот «{name}» у меня нет. Есть {others}."
 
     def sing(self, key: str, lines=(), voice: str = "", choir: bool = False) -> "tuple[str, Render]":
         """Начать считать песню: её название и заказ в работе. Не споёт — ``ValueError`` с причиной."""
