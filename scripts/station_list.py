@@ -283,6 +283,16 @@ class Lists:
         self._log(f"🛒 {order.do}: {quoted(self.told)}")
         return self.told
 
+    def note(self, name: str, text: str) -> None:
+        """Записать молча и речи о списке не заводить: так сюда ложатся желания Деду Морозу (:mod:`station_guest`)."""
+        rows = self.items.get(name, [])
+        for item in split_deeds(text):
+            words = item.split()
+            item = " ".join(_nominative(words)) if len(words) < 4 else item
+            if len(rows) < MOST and not any(alike(words_of(item), words_of(row)) for row in rows):
+                rows = [*rows, item]
+        self._keep(name, rows)
+
     def written(self, text: str) -> str:
         """«Отправь маме список покупок»: в письме — сам список, а не эти два слова."""
         words = [word for word in words_of(text) if word not in _FILL]

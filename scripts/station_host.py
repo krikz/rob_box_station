@@ -84,6 +84,7 @@ import station_face  # noqa: E402  (лицо в рамке: сценки и жи
 import station_follow  # noqa: E402  (лампа под то, что играет)
 import station_frame  # noqa: E402  (настенная рамка Игортрет)
 import station_games  # noqa: E402  (угадай число, кубик, камень-ножницы-бумага)
+import station_guest  # noqa: E402  (Дед Мороз и другие гости по телефону)
 import station_hearing  # noqa: E402  (обработка микрофонов: эхо, шум, направление; заводские слова)
 import station_jokes  # noqa: E402  (анекдоты из книжки)
 import station_kws  # noqa: E402  (записи обращений — учить свою модель)
@@ -692,13 +693,14 @@ class Voice:
     def manner(self, voice: str | None) -> dict:
         """Чьим голосом и как звучит ответ: темп и тон — как просили («говори медленнее»), а шёпотом — ещё и голосом,
         который это умеет."""
-        manner = {"voice": voice, "speed": station_tts.SPEED.now(), "pitch": int(station_tts.PITCH.now())}
+        manner = station_guest.manner(voice) or {
+            "voice": voice, "speed": station_tts.SPEED.now(), "pitch": int(station_tts.PITCH.now())}
         if not self.whispers():
             return manner
         from rob_box_dialog_host import tts_voice_registry as voices  # noqa: PLC0415
 
         provider = voices.ROBOT_DEFAULT_PROVIDER
-        whose = voices.gender_of(provider, voice or voices.default_voice_for(provider))
+        whose = voices.gender_of(provider, manner["voice"] or voices.default_voice_for(provider))
         return {**manner, **station_whisper.manner(whose)}
 
     def softly(self, pcm: bytes) -> bytes:
@@ -1116,7 +1118,8 @@ def device_facts(offered=()) -> str:
             "сказку шёпотом» (this answer only).\n"
             + (HUSH_FACT if hears else BUTTON_FACT) + known + report + station_mail.MAIL_FACTS + phone + not_here
             + alarms + station_midnight.facts(time.time(), bool(lamp)) + lamp + vacuum
-            + station_tv.TV_FACTS * shows + listening + singing + station_games.GAME_FACTS + JOKE_RULES)
+            + station_tv.TV_FACTS * shows + listening + singing + station_games.GAME_FACTS + station_guest.FACTS
+            + JOKE_RULES)
 
 
 #: Слова человека — это то, что расслышало облако. Робот знает, насколько оно уверено, и ядро об ошибках слуха больше
@@ -1944,6 +1947,15 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         await live.drain()
         return True
     routines, alarms = getattr(live, "routines", None), getattr(live, "alarms", None)
+    call = None if getattr(alarms, "ringing", ()) else getattr(live, "call", None)
+    guest = call.asked(rest) if call else None
+    if guest:  # «позвони Деду Морозу», «передай Деду Морозу, что…», «Дед Мороз настоящий?»
+        live.earcon()
+        await station_guest.greet(live, rest, guest)
+        return True
+    if call and call.takes(rest, live.called) and not live.wordless():  # он на проводе — слова ему
+        await station_guest.answer(live, rest)
+        return True
     games = getattr(live, "games", None)
     move = games.answered(rest) if games and not getattr(alarms, "ringing", ()) else None
     if move:  # «пятьдесят», «меньше», «камень» — ход в игре: ни лампе, ни громкости они сейчас не о том
@@ -2146,6 +2158,9 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         if off:
             live.say_offline("quiet")
         await live.drain()
+        return True
+    if call and call.takes(rest) and not live.wordless():  # «Игорёк, я Маша» — тоже ему: дела для кода в этом нет
+        await station_guest.answer(live, rest)
         return True
     return False
 
@@ -2636,6 +2651,9 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     asyncio.ensure_future(log_keeper(setup.LOG_PATH))  # лог в /tmp (ОЗУ) не растёт без предела
     asyncio.ensure_future(mail_carrier(live, lambda: bool(hfp and hfp.in_call),
                                        expect=lambda: mic.flush() or expect_answer(buttons, ring)))
+    asyncio.ensure_future(station_guest.wait_for_words(
+        live, expect=lambda: mic.flush() or expect_answer(buttons, ring, live.patience()),
+        talking=lambda: not vad.idle))
     if os.environ.get("RBX_NET_GUARD", "1") != "0":  # у пробы рядом с рабочей колонкой сторож не нужен
         await setup.bring_networks_back(log)
         threading.Thread(target=guard.run, daemon=True).start()
@@ -2738,7 +2756,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             if await safe_code_command(answer_to_bell(live, text), live, updater, reporter, bt, mic, hfp):
                 mic.flush()
                 if live.asking():
-                    expect_answer(buttons, ring)
+                    expect_answer(buttons, ring, live.patience())
                 continue
             log(f"🧠 окно до хода: записей {len(stand.engine.log.window())}, токенов {stand.engine.log.tokens()}")
             if station_name.alone(text, WAKE_WORDS):
@@ -2822,6 +2840,8 @@ class LiveOut:
     #: если просили из чата.
     page: "station_page.Page | None" = None
     routines: "station_routine.Routines | None" = None
+    #: Гость по телефону.
+    call: "station_guest.Call | None" = None
     _letter: "list | None" = None
     _aloud, _paged, _called, _writer = True, 0.0, 0.0, ""
     #: Фраза, на которую отвечаем, как она прозвучала (написанная — пусто), и назвали ли в ней колонку по имени.
@@ -2845,6 +2865,8 @@ class LiveOut:
         self.countdown, self.jokes = station_midnight.Countdown(), getattr(stand, "rbx_jokes", None)
         self.games, self.lists = getattr(stand, "rbx_games", None), getattr(stand, "rbx_lists", None)
         self.speaker = station_memory.Speaker()
+        self.call = station_guest.Call(log, offer=self.offer.make, wish=lambda what: self.lists and self.lists.note(
+            station_guest.WISHES, what))
         if self.player:
             self.player.offer = self.offer.make
         loop = asyncio.get_running_loop()
@@ -3023,6 +3045,10 @@ class LiveOut:
         save_setting(station_whisper.SETTING, f"{station_whisper.morning(time.time()):.0f}" if on else "")
         self.speak(random.choice(station_whisper.STARTED if on else station_whisper.ENDED))
 
+    def speak_as(self, text: str, voice: str) -> None:
+        """То же, но чужим голосом: гостя (:mod:`station_guest`)."""
+        self._put(text, voice, "")
+
     def speak(self, text: str, key: str = "") -> None:
         """Фраза кода (не хода модели) — в ту же очередь динамика; ``key`` — офлайн-фраза, если она уже есть."""
         self._put(text, self.voice(), key)
@@ -3164,7 +3190,11 @@ class LiveOut:
     def asking(self) -> bool:
         """Спросила ли колонка сама, а не моделью: «на когда поставить?», «запустить пылесос?». Второй раз — уже нет."""
         return any([one.asking() for one in (self.alarms, self.vacuum, self.memory, self.mail, self.offer, self.games,
-                                             self.lists) if one])
+                                             self.lists, self.call) if one])
+
+    def patience(self) -> float:
+        """Сколько ждать ответа без имени: гость у трубки терпеливее, чем колонка с вопросом."""
+        return station_guest.PATIENCE_S if self.call.on else ANSWER_S
 
     @property
     def doing(self) -> str:
@@ -3179,6 +3209,8 @@ class LiveOut:
         """Кнопка Алисы во время речи: оборвать реплику и всё, что стоит в очереди. Песню — и пока она считается.
         Что не дали досказать, помним: :meth:`go_on`. ``asked`` — просили замолчать, а не просто назвали по имени."""
         self.hushes += asked
+        if asked and self.call:
+            self.call.hang_up()
         self._queue_held()
         left = [self._now] if self._now and not isinstance(self._now[2], _PartyClip) else []
         while not self._queue.empty():
@@ -3689,10 +3721,10 @@ def wordless_tail(ring: "Ring | None", result, buttons: "Buttons | None" = None)
     return True
 
 
-def expect_answer(buttons: "Buttons", ring: "Ring | None") -> None:
+def expect_answer(buttons: "Buttons", ring: "Ring | None", seconds: float = ANSWER_S) -> None:
     """Колонка спросила: ответ на это говорят без имени."""
-    buttons.arm(ring, ANSWER_S)
-    log(f"🎤 колонка спросила — ответ жду без имени {ANSWER_S:.0f} с")
+    buttons.arm(ring, seconds)
+    log(f"🎤 колонка спросила — ответ жду без имени {seconds:.0f} с")
 
 
 async def finish_turn(live: "LiveOut", mic: Mic, ring: "Ring | None", result, buttons: "Buttons | None",
@@ -3710,7 +3742,7 @@ async def finish_turn(live: "LiveOut", mic: Mic, ring: "Ring | None", result, bu
         return
     mic.flush()
     if asks and buttons is not None:
-        expect_answer(buttons, ring)
+        expect_answer(buttons, ring, live.patience())
 
 
 async def serve_setup_only() -> None:

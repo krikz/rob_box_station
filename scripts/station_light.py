@@ -56,6 +56,8 @@ FRESH_S = 600.0
 MOMENT_S = 240.0
 #: И столько — к броску кубика или к победе.
 GLIMPSE_S = 12.0
+#: А гость по телефону — пока не положит трубку, но не дольше.
+GUEST_S = 900.0
 #: «Сделай её красной» — о картинке, если последним делом показали её, и о самой лампе, если её включили.
 _PICTURES, _ITSELF = ("draw", "effect", "next"), ("on", "off")
 #: Человек выбрал, что гореть: оно и горит, пока он не выберет другое, а сама колонка картинок больше не меняет.
@@ -330,7 +332,14 @@ class Light:
             {"name": "Победа", "show": "fireworks"}, self._figures)}
         self._visitor(show, wake, lambda job: not self._put_up(job, picture), GLIMPSE_S)
 
-    def _visitor(self, what: str, wake: bool, stage: Callable[[_Job], bool], seconds: float) -> None:
+    def guest(self, sheet: dict, wake: bool, stays: Callable[[], bool]) -> None:
+        """Тот, кому позвонили (:mod:`station_guest`): стоит на лампе, пока у трубки, — ``stays``."""
+        picture = {"name": sheet["name"], "line": f"На лампе — {sheet['name']}.",
+                   "source": scene.compose(sheet, self._figures)}
+        self._visitor(sheet["name"], wake, lambda job: not self._put_up(job, picture), GUEST_S, stays)
+
+    def _visitor(self, what: str, wake: bool, stage: Callable[[_Job], bool], seconds: float,
+                 stays: Optional[Callable[[], bool]] = None) -> None:
         """Показать и вернуть то, что было. Снимок и номер берём вместе: за время рисования могут попросить другое. Две
         радости подряд — вернуться к тому, что было до обеих. Ждёт — звать из своего потока."""
         try:
@@ -355,7 +364,10 @@ class Light:
                 shown = stage(job)
                 if shown and not self._stale(job):
                     self.log(f"💡 к случаю: {quoted(what)}")
-                    self._pause(seconds)
+                    while seconds > 0 and (not stays or stays()):
+                        step = 1.0 if stays else seconds
+                        self._pause(step)
+                        seconds -= step
             finally:
                 if shown or visiting:
                     self._end_visit(job, dark, was)
