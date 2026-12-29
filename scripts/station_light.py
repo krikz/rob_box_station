@@ -20,6 +20,7 @@ from typing import Callable, Iterator, NamedTuple, Optional
 import station_deepseek
 import station_dice
 import station_fields
+import station_flags as flags
 import station_lux as lux
 import station_scene as scene
 from station_artist import Artist
@@ -205,7 +206,7 @@ class Light:
         self._own_ip, self._transport, self._find = own_ip, transport, find
         self._clock, self._pause = clock, pause
         self._path, self._shelf, folder = base / "lamp.json", base / "lamp_pictures", base / "assets" / "lamp"
-        self._figures, self._letters = folder / "figures.txt", folder / "art.txt"
+        self._figures, self._letters, self._flags = folder / "figures.txt", folder / "art.txt", folder / "flags.txt"
         self._pictures = lux.load_pictures(folder)
         self._shows = [lux.Picture(names[0], names[1:], source) for names, source in scene.shows(self._figures)]
         self._kept = lux.load_pictures(self._shelf)
@@ -615,6 +616,8 @@ class Light:
             ready = found([*map(_dancer, self._kept), *self._living()], whole=True)
         else:
             ready = found(list(self._all(loose=lamp is not None)), whole=True)
+        if not ready and (known := flags.find(self._flags, what)):
+            ready = _named(flags.titled(known), source=flags.show(known))
         if ready or not lamp:
             return ready
         if kept:
