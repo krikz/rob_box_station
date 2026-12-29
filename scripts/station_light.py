@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Callable, Iterator, NamedTuple, Optional
 
 import station_deepseek
+import station_dice
 import station_fields
 import station_lux as lux
 import station_scene as scene
@@ -53,6 +54,8 @@ _BY_ITSELF, _DAY_S = 20, 24 * 60 * MINUTE
 FRESH_S = 600.0
 #: Столько секунд гостит картинка к случаю (:meth:`Light.moment`).
 MOMENT_S = 240.0
+#: И столько — к броску кубика или к победе.
+GLIMPSE_S = 12.0
 #: «Сделай её красной» — о картинке, если последним делом показали её, и о самой лампе, если её включили.
 _PICTURES, _ITSELF = ("draw", "effect", "next"), ("on", "off")
 #: Человек выбрал, что гореть: оно и горит, пока он не выберет другое, а сама колонка картинок больше не меняет.
@@ -318,8 +321,18 @@ class Light:
         return "" if self._stage(job) else "failed"
 
     def moment(self, what: str, wake: bool) -> None:
-        """Временный рисунок (:mod:`station_mood`). Снимок и номер берём вместе: за время рисования могут попросить
-        другое. Две радости подряд — вернуться к тому, что было до обеих. Ждёт — звать из своего потока."""
+        """Временный рисунок к случаю (:mod:`station_mood`)."""
+        self._visitor(what, wake, self._stage, MOMENT_S)
+
+    def glimpse(self, show: str, wake: bool) -> None:
+        """К игре (:mod:`station_games`): кубик, монетка или салют победителю — на несколько секунд."""
+        picture = {"name": "Кубик", "line": "На лампе — игра.", "source": station_dice.picture(show) or scene.compose(
+            {"name": "Победа", "show": "fireworks"}, self._figures)}
+        self._visitor(show, wake, lambda job: not self._put_up(job, picture), GLIMPSE_S)
+
+    def _visitor(self, what: str, wake: bool, stage: Callable[[_Job], bool], seconds: float) -> None:
+        """Показать и вернуть то, что было. Снимок и номер берём вместе: за время рисования могут попросить другое. Две
+        радости подряд — вернуться к тому, что было до обеих. Ждёт — звать из своего потока."""
         try:
             with self._lock:
                 if self._painting or self._on_loan() or self._book.get("dawned"):
@@ -339,10 +352,10 @@ class Light:
                 self._visit = (job.ticket, dark, was)
             shown = False
             try:
-                shown = self._stage(job)
+                shown = stage(job)
                 if shown and not self._stale(job):
                     self.log(f"💡 к случаю: {quoted(what)}")
-                    self._pause(MOMENT_S)
+                    self._pause(seconds)
             finally:
                 if shown or visiting:
                     self._end_visit(job, dark, was)

@@ -83,6 +83,7 @@ import station_ear  # noqa: E402  (своё ухо: имя и «стоп» бе�
 import station_face  # noqa: E402  (лицо в рамке: сценки и жизнь вместе с колонкой)
 import station_follow  # noqa: E402  (лампа под то, что играет)
 import station_frame  # noqa: E402  (настенная рамка Игортрет)
+import station_games  # noqa: E402  (угадай число, кубик, камень-ножницы-бумага)
 import station_hearing  # noqa: E402  (обработка микрофонов: эхо, шум, направление; заводские слова)
 import station_jokes  # noqa: E402  (анекдоты из книжки)
 import station_kws  # noqa: E402  (записи обращений — учить свою модель)
@@ -1114,7 +1115,7 @@ def device_facts(offered=()) -> str:
             "сказку шёпотом» (this answer only).\n"
             + (HUSH_FACT if hears else BUTTON_FACT) + known + report + station_mail.MAIL_FACTS + phone + not_here
             + alarms + station_midnight.facts(time.time(), bool(lamp)) + lamp + vacuum
-            + station_tv.TV_FACTS * shows + listening + singing + JOKE_RULES)
+            + station_tv.TV_FACTS * shows + listening + singing + station_games.GAME_FACTS + JOKE_RULES)
 
 
 #: Слова человека — это то, что расслышало облако. Робот знает, насколько оно уверено, и ядро об ошибках слуха больше
@@ -1738,7 +1739,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
         player.screen = tv.known
         if singer:
             singer.plays = True
-    stand.rbx_jokes = station_jokes.Jokes(BASE, log)
+    stand.rbx_jokes, stand.rbx_games = station_jokes.Jokes(BASE, log), station_games.Games(log)
     stand.rbx_routines = station_routine.Routines(BASE, log)
     station_routine.install_tool(stand, stand.rbx_routines, lambda words: without_wake(words) or words)
     devices = [device for device in (light, vacuum, tv, player, stand.rbx_routines) if device]
@@ -1848,6 +1849,17 @@ async def sing_now(live: "LiveOut", order: tuple, asked: str) -> None:
     await live.drain()
 
 
+async def play_move(live: "LiveOut", asked: str, move: "station_games.Reply") -> bool:
+    """Ход игры: слова — сразу, а кубик, монетка или салют — на лампу, если она есть."""
+    live.earcon()
+    live.answer(asked, move.say)
+    light = getattr(live, "light", None)
+    if move.show and light and light.known():
+        threading.Thread(target=light.glimpse, args=(move.show, station_mood.awake()), daemon=True).start()
+    await live.drain()
+    return True
+
+
 #: Ищется дольше — сказать, что ищем: тишина похожа на «не расслышал».
 SEARCH_S = 1.5
 
@@ -1924,6 +1936,10 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         await live.drain()
         return True
     routines, alarms = getattr(live, "routines", None), getattr(live, "alarms", None)
+    games = getattr(live, "games", None)
+    move = games.answered(rest) if games and not getattr(alarms, "ringing", ()) else None
+    if move:  # «пятьдесят», «меньше», «камень» — ход в игре: ни лампе, ни громкости они сейчас не о том
+        return await play_move(live, rest, move)
     routine = routines.asked(rest) if routines else None
     if routine:  # «спокойной ночи» — и всё, что на эти слова назначено; а «забудь сценарий…» — забыть
         if alarms:
@@ -2069,6 +2085,9 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         live.answer(rest, joke)
         await live.drain()
         return True
+    move = games.asked(rest) if games else None
+    if move:  # «загадай число», «брось кубик», «давай поиграем»
+        return await play_move(live, rest, move)
     singer = getattr(live, "singer", None)
     ordered = singer.asked(rest) if singer else None
     if ordered:  # «спой ёлочку», «что-нибудь новогоднее», «ещё одну» — ни модель, ни сеть не нужны
@@ -2799,6 +2818,7 @@ class LiveOut:
         self.routines, self.spent = getattr(stand, "rbx_routines", None), getattr(voice, "spent", None)
         self.player, self.offer = getattr(stand, "rbx_player", None), station_offer.Offer()
         self.countdown, self.jokes = station_midnight.Countdown(), getattr(stand, "rbx_jokes", None)
+        self.games = getattr(stand, "rbx_games", None)
         if self.player:
             self.player.offer = self.offer.make
         loop = asyncio.get_running_loop()
@@ -3109,7 +3129,8 @@ class LiveOut:
 
     def asking(self) -> bool:
         """Спросила ли колонка сама, а не моделью: «на когда поставить?», «запустить пылесос?». Второй раз — уже нет."""
-        return any([one.asking() for one in (self.alarms, self.vacuum, self.memory, self.mail, self.offer) if one])
+        return any([one.asking() for one in (self.alarms, self.vacuum, self.memory, self.mail, self.offer, self.games)
+                    if one])
 
     @property
     def doing(self) -> str:

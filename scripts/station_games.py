@@ -1,0 +1,312 @@
+"""Игры голосом: угадай число (и наоборот), камень-ножницы-бумага, кубик и монетка.
+
+Правила держит код (ADR-0148): модель, загадав число, тут же называла его вслух («Пусть будет сорок семь. Загадал!»,
+29.12), а «случайное» у неё всякий раз одно и то же. Ответа колонка ждёт без имени, а к броску и к победе на лампе —
+картинка (``station_dice``)."""
+from __future__ import annotations
+
+import random
+import re
+import time
+from typing import Callable, NamedTuple, Optional
+
+from station_when import Phrase
+from station_words import numeral, words_of
+
+#: Столько игра ждёт следующего хода, а «ещё раз» после броска — ещё о нём.
+FRESH_S = 300.0
+#: «Горячо» — не дальше.
+HOT = 3
+LOW, HIGH, BIGGEST = 1, 100, 10 ** 6
+
+_STOP = frozenset("сдаюсь сдаемся хватит надоело стоп конец закончим закончили".split())
+_ASIDE = frozenset("а и ну или же это может быть наверное думаю число мое твое моя у меня я ты тогда пусть будет "
+                   "скажем попробую версия ответ еще чуть немного намного чем оно выбираю беру теперь нет да не так "
+                   "вот".split())
+_MORE = frozenset("больше выше мало маловато побольше бери".split())
+_LESS = frozenset("меньше ниже много многовато поменьше бери".split())
+_YES = frozenset("да ага угадал угадала верно точно правильно попал попала".split())
+_FILL = r"(?:(?:а|и|ну|ка|же|ты|давай|давайте|мне|нам|пожалуйста|теперь|тогда|хочу|хотим|можешь|можно|еще) )*"
+_AGAIN = re.compile(r"(?:(?:а|и|ну|давай|можно) )*(?:еще|снова|опять|заново|повтори|да|давай)"
+                    r"(?: (?:раз|разок|давай|один|одну|пожалуйста))*")
+_THROW = r"(?:(?:под)?брось(?:те)?|(?:под)?бросай|кинь(?:те)?|кидай|метни|(?:под)?бросить|кинуть)"
+_DICE = re.compile(rf"{_FILL}(?P<throw>{_THROW} )?(?P<two>(?:2|пару|оба) )?(?:игральн\w+ )?"
+                   r"(?:(?P<sides>\w+)гранн\w+ )?(?P<what>кубик(?:а|и|ов)?|кости|кость)(?: игральн\w+)?")
+_COIN = re.compile(rf"{_FILL}(?:{_THROW} )?(?:монет(?:к[уаи]|у|а)|орел или решка)")
+_ANY = re.compile(rf"{_FILL}(?:назови|скажи|выбери|придумай)(?: мне| нам)?"
+                  r"(?: (?:любое|случайное|какое нибудь|наугад))+ число(?P<range> .+)?")
+_PLAY = r"(?:сыгра\w+|поигра\w+|игра\w+)(?: со мной| с нами)?"
+_GUESS = re.compile(rf"{_FILL}(?:загада(?:й|йте|ешь)(?: мне| нам)?(?: любое| какое нибудь)? число(?P<range> .+)?"
+                    rf"|{_PLAY}(?: в)? (?:угад\w+|отгад\w+|числа)(?: число)?"
+                    r"|я буду (?:угадывать|отгадывать)(?: число)?)")
+_THINK = re.compile(rf"{_FILL}(?:я (?:загадала?|загадаю|задумала?|задумаю)(?: число)?(?P<range> .+)?"
+                    r"|(?:угадай|отгадай)(?: мое| какое)? число(?: я загадала?| которое я загадала?)?"
+                    r"|(?:ты )?(?:угадывай|отгадывай)(?: ты| число)*)")
+_RPS = re.compile(rf"{_FILL}(?:{_PLAY} )?(?:в )?(?:камень ножницы(?: и)? бумаг[ау]|цуефа|цу е фа)")
+_MENU = re.compile(rf"{_FILL}(?:играем|играть|поиграем|поиграй|поиграть|сыграем|сыграть)"
+                   r"(?: со мной| с нами| во что нибудь)*"
+                   r"|(?:во что|в какие игры) (?:(?:мы|ты|можем|будем|умеешь|можно) )*(?:игра|поигра|сыгра)\w+"
+                   r"|какие (?:ты )?(?:знаешь |умеешь )?игры(?: ты)?(?: знаешь| умеешь| есть)?")
+_SIDES = {"четырех": 4, "шести": 6, "восьми": 8, "десяти": 10, "двенадцати": 12, "двадцати": 20}
+#: Кого бьёт — и как об этом сказать.
+_HANDS = {"камень": ("ножницы", "Камень тупит ножницы"), "ножницы": ("бумага", "Ножницы режут бумагу"),
+          "бумага": ("камень", "Бумага накрывает камень")}
+_ENDS = {0: "нуля", 1: "одного", 5: "пяти", 9: "девяти", 10: "десяти", 20: "двадцати", 50: "пятидесяти", 100: "ста",
+         1000: "тысячи"}
+
+#: Что об играх знает модель: в слова играет она, а где тайна или случай — код.
+GAME_FACTS = (
+    "- GAMES: riddles, cities («города»), words, quizzes you play yourself, gladly and by the rules. Only those with a "
+    "secret or a chance in them are your code's: «загадай число» (they guess), «угадай моё число» (you guess), "
+    "«камень, ножницы, бумага», «брось кубик», «подбрось монетку». Asked for one of these five in other words, tell "
+    "the person these exact words, and never think of a number or throw a die yourself: all you say is heard.\n")
+
+
+class Reply(NamedTuple):
+    """Что сказать, что показать на лампе (``dice 3 5``, ``coin 1``, ``won``) и ждать ли ответа без имени."""
+
+    say: str
+    show: str = ""
+    asks: bool = False
+
+
+class Said:
+    """Ход игрока: слова и числа в нём, и нет ли лишних — «поставь таймер на пять минут» — не ход."""
+
+    def __init__(self, text: str) -> None:
+        self.words, self.numbers = set(words_of(text)), numbers_in(text)
+        self.beside = {word.said for word in Phrase(text).words if not word.said.isdigit()}
+
+    def only(self, *known: frozenset) -> bool:
+        return bool(self.words) and self.beside <= _ASIDE.union(*known)
+
+
+class Guess:
+    """Загадала колонка, угадывает человек."""
+
+    over = False
+
+    def __init__(self, low: int, high: int, secret: int) -> None:
+        self.low, self.high, self.secret, self.tries = low, high, secret, 0
+
+    def begin(self) -> Reply:
+        span = f"от {_ENDS.get(self.low, self.low)} до {_ENDS.get(self.high, self.high)}"
+        return Reply(random.choice((f"Загадал число {span}. Угадывай!", f"Есть! Оно {span}. Какое?")), asks=True)
+
+    def take(self, said: Said) -> Optional[Reply]:
+        if said.words & _STOP or said.words >= {"не", "знаю"}:
+            self.over = True
+            return Reply(f"Это было {numeral(self.secret)}.")
+        if said.words & {"подскажи", "подсказку", "подсказка"}:
+            return Reply("Оно чётное." if self.secret % 2 == 0 else "Оно нечётное.", asks=True)
+        if len(said.numbers) != 1 or not said.only():
+            return None
+        number, self.tries = said.numbers[0], self.tries + 1
+        if number == self.secret:
+            self.over = True
+            praise = "Вот это чутьё! " if self.tries < 5 else ""
+            return Reply(f"Верно! Это {numeral(number)}. {praise}Попыток — {numeral(self.tries)}.", "won")
+        more = number < self.secret
+        if abs(number - self.secret) <= HOT:
+            return Reply(f"Горячо! Чуть {'больше' if more else 'меньше'}.", asks=True)
+        return Reply(random.choice(("Больше.", "Моё больше.", "Нет, бери выше.") if more else (
+            "Меньше.", "Моё меньше.", "Нет, бери ниже.")), asks=True)
+
+
+class Think:
+    """Загадал человек, угадывает колонка — делит пополам."""
+
+    over = False
+
+    def __init__(self, low: int, high: int) -> None:
+        self.low, self.high, self.tries = low, high, 0
+
+    def begin(self) -> Reply:
+        return Reply(f"Отвечай «больше», «меньше» или «да». {self._next()}", asks=True)
+
+    def _next(self) -> str:
+        self.tries, self.number = self.tries + 1, (self.low + self.high) // 2
+        return f"{numeral(self.number).capitalize()}?"
+
+    def take(self, said: Said) -> Optional[Reply]:
+        if said.words & _STOP:
+            self.over = True
+            return Reply("Хорошо, сдаюсь: не угадал.")
+        if not said.only(_MORE, _LESS, _YES):
+            return None
+        more, less = bool(said.words & (_MORE - _LESS)), bool(said.words & (_LESS - _MORE))
+        if more == less:
+            if "не" in said.words or not said.words & _YES:
+                return Reply("Больше или меньше?", asks=True)
+            return self._won(self.number)
+        if more:
+            self.low = self.number + 1
+        else:
+            self.high = self.number - 1
+        if self.low > self.high:
+            self.over = True
+            return Reply("Так не бывает: ответы не сходятся. Признавайся, какое оно!")
+        if self.low == self.high:  # остаётся одно — спрашивать не о чем
+            self.tries += 1
+            return self._won(self.low)
+        return Reply(self._next(), asks=True)
+
+    def _won(self, number: int) -> Reply:
+        self.over = True
+        return Reply(f"Ура, угадал: это {numeral(number)}! Попыток — {numeral(self.tries)}.", "won")
+
+
+class Hands:
+    """Камень, ножницы, бумага: колонка выбирает раньше, чем человек скажет своё."""
+
+    over = False
+
+    def __init__(self, choose: Callable[[list], str]) -> None:
+        self._choose, self.mine, self.theirs = choose, 0, 0
+        self.hand = choose(list(_HANDS))
+
+    def begin(self) -> Reply:
+        return Reply("Раз, два, три! Я уже выбрал. А у тебя что?", asks=True)
+
+    def take(self, said: Said) -> Optional[Reply]:
+        if said.words & _STOP or said.words and said.words <= {"нет", "не", "хочу", "буду", "больше", "спасибо"}:
+            self.over = True
+            return Reply(self._score(), "won" if self.theirs > self.mine else "")
+        named = [hand for hand in _HANDS if any(word.startswith(hand[:5]) for word in said.words)]
+        if len(named) != 1 or not said.only(frozenset(word for word in said.words if word.startswith(named[0][:5]))):
+            again = said.words and said.words <= {"да", "давай", "еще", "раз", "ну"}
+            return Reply("Камень, ножницы или бумага?", asks=True) if again else None
+        their, mine, self.hand = named[0], self.hand, self._choose(list(_HANDS))
+        if their == mine:
+            return Reply(f"И у меня {mine}. Ничья! Ещё раз? Я уже выбрал.", asks=True)
+        won = _HANDS[their][0] == mine
+        self.theirs, self.mine = self.theirs + won, self.mine + (not won)
+        why = _HANDS[their if won else mine][1]
+        return Reply(f"У меня {mine}. {why} — очко {'твоё' if won else 'моё'}. {self._score()} Ещё раз? Я уже выбрал.",
+                     asks=True)
+
+    def _score(self) -> str:
+        ahead = "" if self.mine == self.theirs else ", впереди я" if self.mine > self.theirs else ", впереди ты"
+        most, least = max(self.mine, self.theirs), min(self.mine, self.theirs)
+        return f"Счёт: {numeral(most)} — {numeral(least)}{ahead}."
+
+
+class Menu:
+    """«Давай поиграем»: спросить, во что."""
+
+    over = False
+
+    def begin(self) -> Reply:
+        return Reply("Давай! Могу загадать число или загадку, сыграть в города или в камень-ножницы-бумагу, бросить "
+                     "кубик или монетку. Во что?", asks=True)
+
+    def take(self, said: Said) -> Optional[Reply]:
+        return None
+
+
+#: Чем отвечают на «во что?».
+_CHOSEN = (("мое", "я загадал число"), ("твое", "загадай число"), ("числ", "загадай число"), ("угад", "загадай число"),
+           ("камен", "камень ножницы бумага"), ("ножниц", "камень ножницы бумага"), ("кубик", "брось кубик"),
+           ("монет", "брось монетку"))
+
+
+class Games:
+    """Одна игра за раз. :meth:`answered` — ход в ней: такой ни с чем не спутать, спрашивать первой; :meth:`asked` —
+    новая игра или бросок."""
+
+    def __init__(self, log: Callable[[str], None], clock: Callable[[], float] = time.monotonic,
+                 luck: Optional[random.Random] = None) -> None:
+        self._log, self._clock, self._luck = log, clock, luck or random.SystemRandom()
+        #: Идёт ли игра и как начать такую же — «ещё раз»: после партии или броска.
+        self._game, self._again, self._at = None, None, float("-inf")
+        self._asks = self._aside = False
+
+    def asking(self) -> bool:
+        """Ждут ли ответа без имени. Второй раз — уже нет."""
+        asks, self._asks = self._asks, False
+        return asks
+
+    def answered(self, text: str) -> Optional[Reply]:
+        """Ход в начатой игре или ``None``: фраза не о ней. Поговорили о другом — «хватит» уже о том."""
+        if self._game is None or not self._near():
+            return None
+        said = Said(text)
+        reply = None if self._aside and said.words & _STOP else self._game.take(said)
+        self._aside = reply is None
+        if reply is None:
+            return None
+        self._game = None if self._game.over else self._game
+        return self._told(reply)
+
+    def asked(self, text: str) -> Optional[Reply]:
+        """Начать игру или бросить. ``None`` — просят не об этом."""
+        said, near = re.sub(r"\bцифр[ауы]\b", "число от 0 до 9", " ".join(words_of(text))), self._near()
+        again, self._again = self._again, self._game and self._again
+        if near and again and self._game is None and _AGAIN.fullmatch(said):
+            return self._start(again)
+        if near and isinstance(self._game, Menu) and len(said.split()) < 5:
+            said = next((order for word, order in _CHOSEN if word in said), said)
+        dice = _DICE.fullmatch(Phrase(said).line)
+        if dice and (dice["throw"] or dice["what"].startswith("кубик")):
+            sides = _SIDES.get(dice["sides"] or "шести", 6)
+            many = 2 if dice["two"] or dice["what"] in ("кости", "кубики") else 1
+            return self._start(lambda: self._dice(many, sides))
+        if _COIN.fullmatch(said):
+            return self._start(self._coin)
+        number, guess, think = _ANY.fullmatch(said), _GUESS.fullmatch(said), _THINK.fullmatch(said)
+        if number:
+            low, high = _range(number["range"])
+            return self._start(lambda: Reply(f"{numeral(self._luck.randint(low, high)).capitalize()}."))
+        if guess:
+            low, high = _range(guess["range"])
+            return self._start(lambda: self._deal(Guess(low, high, self._luck.randint(low, high))))
+        if think:
+            return self._start(lambda: self._deal(Think(*_range(think["range"]))))
+        if _RPS.fullmatch(said):
+            return self._start(lambda: self._deal(Hands(self._luck.choice)))
+        return self._start(lambda: self._deal(Menu())) if _MENU.fullmatch(said) else None
+
+    def _near(self) -> bool:
+        return self._clock() - self._at < FRESH_S
+
+    def _start(self, begin: Callable[[], Reply]) -> Reply:
+        self._game, self._again = None, begin
+        return self._told(begin())
+
+    def _deal(self, game) -> Reply:
+        self._game = game
+        return game.begin()
+
+    def _told(self, reply: Reply) -> Reply:
+        self._at, self._asks, self._aside = self._clock(), reply.asks, False
+        self._log(f"🎲 {reply.say}")
+        return reply
+
+    def _dice(self, many: int, sides: int) -> Reply:
+        thrown = [self._luck.randint(1, sides) for _ in range(many)]
+        show = " ".join(map(str, ("dice", *thrown))) if sides == 6 else ""
+        if many == 1:
+            return Reply(random.choice(("Выпало {}.", "На кубике — {}.")).format(numeral(thrown[0])), show)
+        return Reply(f"{numeral(thrown[0]).capitalize()} и {numeral(thrown[1])}. Всего — {numeral(sum(thrown))}.", show)
+
+    def _coin(self) -> Reply:
+        eagle = self._luck.random() < 0.5
+        return Reply("Орёл!" if eagle else "Решка!", f"coin {int(eagle)}")
+
+
+def numbers_in(text: str) -> list:
+    """Числа из фразы. «Сто двадцать» — одно, а «6 и 7» — два."""
+    found, last = [], None
+    for word in Phrase(text).words:
+        if word.said.isdigit():
+            hundred = last and last.said == "100" and text[last.end:word.start].isspace() and int(word.said) < 100
+            found[-1:] = [100 + int(word.said)] if hundred else [*found[-1:], int(word.said)]
+        last = word
+    return found
+
+
+def _range(words: Optional[str]) -> tuple:
+    """«От одного до десяти» → ``(1, 10)``; не сказали или непонятно — от одного до ста."""
+    numbers = numbers_in(re.sub(r"\bтысяч[аи]?\b", "1000", re.sub(r"\bста\b", "сто", words or "")))
+    numbers = [LOW, *numbers] if len(numbers) == 1 else numbers
+    return tuple(numbers) if len(numbers) == 2 and 0 <= numbers[0] < numbers[1] <= BIGGEST else (LOW, HIGH)
