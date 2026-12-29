@@ -1406,6 +1406,23 @@ def test_picture_for_the_moment_comes_and_goes_silently(home, asleep):
     assert home.lamp.now["activePresetId"] == "rain"
 
 
+@pytest.mark.parametrize("show, title", [("dice 5", "Кубик"), ("coin 1", "Монетка"), ("won", "Победа")])
+@pytest.mark.parametrize("asleep", [False, True])
+def test_throw_visits_the_lamp_without_the_model(home, asleep, show, title):
+    """Кубик покатился, полежал — и на лампе опять то, что было."""
+    home.do("effect", "дождь")
+    if asleep:
+        home.do("off")
+    home.answers, seen = [], []
+    home.light._pause = lambda seconds: (seen.append((seconds, str(home.lamp.source))), home.clock.go(seconds))
+    home.light.glimpse(show, wake=True)
+    assert [f'effect "{title}"' in source for seconds, source in seen if seconds == station_light.GLIMPSE_S] == [True]
+    assert not home.told
+    if asleep:
+        assert home.lamp.source == DARK and home.do("on") in PHRASES["lamp_on"]
+    assert home.lamp.now["activePresetId"] == "rain"
+
+
 def test_picture_for_the_moment_gives_way(home):
     home.answers = [JOY]
     home.light._pause = lambda seconds: seconds == station_light.MOMENT_S and home.do("color", "зелёный")
