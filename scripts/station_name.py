@@ -6,6 +6,7 @@
 * облако записало имя или почти имя — звали;
 * имя слышно (:data:`MAYBE`), а облако записало на его месте слово с тем же концом («Кошелёк, нарисуй…») — звали; это
   слово и было именем, в просьбу оно не идёт;
+* имя слышно ясно (:data:`CLEAR`), первое слово на него не похоже, а сразу за ним — просьба («Греб нарисуй…») — то же;
 * имя слышно уверенно (:data:`SURE`), а в тексте его нет вовсе («Нарисуй…») — звали, текст остаётся целиком.
 """
 from __future__ import annotations
@@ -14,11 +15,13 @@ import audioop  # в 3.12 ещё есть (удалён в 3.13), как и в s
 import re
 from typing import Callable, Iterable
 
+from station_words import ORDERS
+
 RATE = 16000
 #: Как слова зовёт модель: имя и «стоп» (ещё она знает «громче» и «тише»).
 NAME, STOP = "igorek", "stop"
-#: Имя слышно наверняка; слышно; похоже на имя. Как часто ошибается каждое — ``training/kws/README.md``.
-SURE, HEARD, MAYBE = 0.95, 0.8, 0.5
+#: Имя слышно наверняка; ясно; слышно; похоже на имя. Как часто ошибается каждое — ``training/kws/README.md``.
+SURE, CLEAR, HEARD, MAYBE = 0.95, 0.9, 0.8, 0.5
 #: Имя ищется в начале фразы: запас до неё (``station_host.LEAD_S``) и две секунды её самой.
 HEAD_S = 3.2
 #: Пик (из 32768), тише которого имя без слов облака — шум комнаты. Замер 23.12 на записях ``10.1.1.13``: из 65 «имён»
@@ -92,6 +95,8 @@ def called(text: str, wake_words: list, name: float, log: Callable[[str], None])
             return _named(words, count, wake_words, f"по созвучию, правок {edits}", name, log)
     if name >= MAYBE and ENDS_LIKE_NAME.search(clean[0]):
         return _named(words, 1, wake_words, "по звуку и концу слова", name, log)
+    if name >= CLEAR and len(clean[0]) > 2 and clean[0] not in ORDERS and clean[1:] and clean[1] in ORDERS:
+        return _named(words, 1, wake_words, "по звуку и просьбе следом", name, log)
     if name >= SURE:
         return _named(words, 0, wake_words, "по звуку", name, log)
     return text
