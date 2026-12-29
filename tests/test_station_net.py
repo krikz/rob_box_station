@@ -15,27 +15,31 @@ import station_stt as st  # noqa: E402
 
 
 class _Cloud:
-    """Клиент ``httpx``: помнит, сколько раз его спросили."""
+    """Клиент ``httpx``: помнит, сколько раз его спросили. ``dies`` — сколько первых соединений умрёт под грузом."""
 
-    def __init__(self, broken: bool = False) -> None:
-        self.asked, self.broken = 0, broken
+    def __init__(self, dies: int = 0) -> None:
+        self.asked, self.dies = 0, dies
 
-    async def head(self, url: str) -> None:
+    async def head(self, url: str, headers: dict) -> None:
+        self._opened(headers)
+
+    def _opened(self, headers: dict) -> None:
         self.asked += 1
-        if self.broken:
+        assert sum(map(len, headers.values())) > 20000, "четырнадцать килобайт проходит и то, что замрёт"
+        if self.asked <= self.dies:
             raise OSError("сети нет")
 
 
 class _ThreadCloud(_Cloud):
-    def head(self, url: str) -> None:  # распознавание ходит в сеть из потока
+    def head(self, url: str, headers: dict) -> None:  # распознавание ходит в сеть из потока
         assert threading.current_thread() is not threading.main_thread()
-        self.asked += 1
+        self._opened(headers)
 
 
 def test_connections_are_opened_once_for_a_run_of_questions(monkeypatch):
     clock = [1000.0]
     monkeypatch.setattr(net.time, "monotonic", lambda: clock[0])
-    clouds = [_Cloud(), _ThreadCloud(), _Cloud(broken=True)]
+    clouds = [_Cloud(), _ThreadCloud(), _Cloud()]
 
     async def names(*pauses) -> None:
         ready = net.Ready((cloud, "https://cloud") for cloud in clouds)
@@ -50,12 +54,46 @@ def test_connections_are_opened_once_for_a_run_of_questions(monkeypatch):
     assert [cloud.asked for cloud in clouds] == [3, 3, 3]
 
 
+def test_line_that_died_under_load_is_opened_again():
+    """29.12 каждое десятое соединение с облаком замирало на четырнадцатом килобайте — пусть сейчас, а не на вопросе."""
+    clouds = [_Cloud(dies=1), _ThreadCloud(dies=1), _Cloud(dies=9)]
+
+    async def name() -> None:
+        ready = net.Ready((cloud, "https://cloud") for cloud in clouds)
+        ready.open()
+        await asyncio.gather(*ready.tasks)
+
+    asyncio.run(name())
+    assert [cloud.asked for cloud in clouds] == [2, 2, 2], "а сети нет совсем — не долбимся"
+
+
+def test_proven_connection_is_the_one_the_question_goes_by(server):
+    pytest.importorskip("httpx")
+    cloud, connections = server
+    url = f"http://127.0.0.1:{cloud.server_port}/v1"
+
+    async def talk() -> None:
+        async with net.steady("AsyncClient", 5) as client:
+            ready = net.Ready([(client, url)])
+            ready.open()
+            await asyncio.gather(*ready.tasks)
+            await client.post(url, content=b"x" * 85000)
+
+    asyncio.run(talk())
+    assert len(connections) == 1
+
+
 @pytest.fixture
 def server():
     """Облако распознавания: считает соединения."""
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         connections: set = set()
+
+        def do_HEAD(self) -> None:
+            self.connections.add(self.client_address)
+            self.send_response(404)
+            self.end_headers()
 
         def do_POST(self) -> None:
             self.connections.add(self.client_address)
