@@ -1831,8 +1831,8 @@ def volume_question(text: str) -> bool:
     return about_volume and bool(words & VOLUME_ASK) and words <= VOLUME_ASK | VOLUME_REST
 
 
-async def sing_now(live: "LiveOut", order: tuple) -> None:
-    """Песня по прямой просьбе. Пока колонка говорит, что сейчас споёт, программа уже считает."""
+async def sing_now(live: "LiveOut", order: tuple, asked: str) -> None:
+    """Песня по прямой просьбе ``asked``. Пока колонка говорит, что сейчас споёт, программа уже считает."""
     live.earcon()
     try:
         title, render = await asyncio.to_thread(live.singer.sing, *order)
@@ -1842,6 +1842,7 @@ async def sing_now(live: "LiveOut", order: tuple) -> None:
     else:
         live.hold(title, render)
         live.say_offline("sing")
+        live.did(asked, station_song.SING_TOOL, {"piece": title}, f"Пою {title}.")
     await live.drain()
 
 
@@ -2059,8 +2060,8 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         return True
     singer = getattr(live, "singer", None)
     ordered = singer.asked(rest) if singer else None
-    if ordered:  # «спой ёлочку», «что-нибудь новогоднее», «ещё раз» — ни модель, ни сеть не нужны
-        await sing_now(live, ordered)
+    if ordered:  # «спой ёлочку», «что-нибудь новогоднее», «ещё одну» — ни модель, ни сеть не нужны
+        await sing_now(live, ordered, rest)
         return True
     action, complaint = station_report.report_command(rest)
     if action:  # жалоба по фразе: быстрее и надёжнее модели; иначе — тул модели report_issue

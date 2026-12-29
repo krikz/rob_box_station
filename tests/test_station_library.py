@@ -344,6 +344,10 @@ def test_songbook_goes_first(singer, piece, by, key):
     ({"mood": "из кино"}, {"6"}),
     ({"piece": "Рок"}, {"2", "3", "4", "5", "14"}),  # «спой рок» — не название
     ({"piece": "Ноктюрн", "by": "Рахманинов"}, {""}),
+    ({"piece": "Nirvana"}, {"5"}),  # 29.12 «что-нибудь из Моцарта»: модель отдала автора названием
+    ({"piece": "Нирвана", "by": "Nirvana"}, {"5"}),
+    ({"piece": "Nirvana Live"}, {""}),  # а это уже не он
+    ({"piece": "Nirvana", "by": "Рахманинов"}, {""}),  # и это: у Рахманинова такой пьесы нет
 ])
 def test_any_song_of_a_kind(singer, asked, keys):
     assert {singer.choose(**asked) for _ in range(200)} == keys

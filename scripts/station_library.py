@@ -363,6 +363,15 @@ class Library:
             fits = (number for number, in rows if works is None or number in works)
             return list(itertools.islice(fits, self._CHOICE))
 
+    def is_author(self, name: str, by: str = "") -> bool:
+        """Назвали не пьесу, а того, кто её написал: «Queen» — да, «Dancing Queen» — нет. ``by`` — кого назвали
+        автором: это должен быть он же."""
+        asked = [_nominative(word) for word in name_key(name).split()]
+        with self._open() as db:
+            his = {number for known, songs in db.execute("SELECT name, songs FROM authors")
+                   if asked and all(forms.intersection(known.split()) for forms in asked) for number in songs.split()}
+            return bool(his if not by else his & set(map(str, self._works(db, by))))
+
     def _works(self, db, by: str) -> set:
         """Пьесы автора. Назван целиком — его и берём, иначе ищем по фамилии, потом по любому слову имени: «Баха» —
         это Бах, а не Baha Men. Нет и такого — берём похожего. «John Williams» — не Robbie Williams."""

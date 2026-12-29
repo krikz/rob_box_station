@@ -342,6 +342,33 @@ def test_once_more(text, order):
     assert singer.asked(text) == order
 
 
+@pytest.mark.parametrize("text, another", [
+    ("ещё одну", True), ("давай другую", True), ("а ещё песню", True), ("ещё", True), ("следующую песню", True),
+    ("ещё раз", False), ("на бис", False), ("повтори", False), ("ну давай ещё раз", False)])
+def test_right_after_a_song_it_is_about_songs(text, another):
+    """29.12: «спой новогоднюю песню» — спела; «ещё одну» — и рассказала анекдот."""
+    singer = _Singer()
+    assert singer.asked(text) is None  # ещё ничего не пела
+    first = singer.asked("спой новогоднюю песню хором")
+    singer.sing(*first)
+    key, words, _voice, choir = singer.asked(text)
+    assert (key != first[0]) == another and choir and words == () and "новогодняя" in SONGS[key].mood
+
+
+@pytest.mark.parametrize("between", ["расскажи анекдот", "спой токкату баха", "который час"])
+def test_after_other_talk_one_more_is_not_a_song(between):
+    singer = _Singer()
+    singer.sing("kalinka")
+    assert singer.asked(between) is None and singer.asked("ещё одну") is None
+
+
+def test_one_more_is_not_about_yesterday(monkeypatch):
+    singer = _Singer()
+    singer.sing("kalinka")
+    monkeypatch.setattr(ss.time, "monotonic", lambda now=time.monotonic(): now + ss.NEAR_S + 60)
+    assert singer.asked("ещё одну") is None
+
+
 @pytest.mark.parametrize("piece, original, by, key", [
     ("Jingle Bells (Джингл белс)", "", "", "jingle_bells"),
     ("Калинка — русская народная песня", "", "", "kalinka"),
@@ -840,7 +867,9 @@ class _Bluetooth:
         return None
 
 
-def _ask(monkeypatch, tmp_path, text, singer):
+def _ask(monkeypatch, tmp_path, text, singer, deeds=None):
+    monkeypatch.setattr(sh, "remember_deed", lambda stand, *told: (deeds if deeds is not None else []).append(told))
+
     async def scenario(live):
         return await sh.code_command(f"{sh.WAKE_WORDS[0]}, {text}", live, None, None, _Bluetooth(), None)
 
@@ -853,9 +882,10 @@ def _ask(monkeypatch, tmp_path, text, singer):
 ])
 def test_known_song_needs_no_model(monkeypatch, tmp_path, text, order):
     """«Спой ёлочку» код исполняет сам: фраза «сейчас спою», а за ней песня."""
-    singer = _Singer()
-    done, heard, _shown = _ask(monkeypatch, tmp_path, text, singer)
+    singer, deeds = _Singer(), []
+    done, heard, _shown = _ask(monkeypatch, tmp_path, text, singer, deeds)
     assert done and singer.last == order
+    assert [(asked, tool) for asked, tool, *_ in deeds] == [(text, "sing")]  # модель о песне знает
     assert heard[0] in station_offline.PHRASES["sing"] and heard[1:] == [singer.render]
 
 
