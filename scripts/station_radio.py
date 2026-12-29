@@ -23,6 +23,7 @@ from typing import Callable, Iterable, NamedTuple, Optional
 
 import station_media as media
 from station_hls import is_list
+from station_keep import keep_json
 from station_media import RADIO, Offline, Show
 from station_stream import listed
 from station_words import akin, words_of
@@ -376,9 +377,7 @@ class Finder:
         return kept if isinstance(kept, dict) else {}
 
     def _keep(self, kept: dict) -> None:
-        spare = self._path.with_suffix(".tmp")
         try:
-            spare.write_text(json.dumps(dict(list(kept.items())[-REMEMBERED:]), ensure_ascii=False), encoding="utf-8")
-            spare.replace(self._path)
+            keep_json(self._path, dict(list(kept.items())[-REMEMBERED:]))
         except OSError as exc:  # не записалось — найдём ещё раз
             self._log(f"📻 radio_found.json не записан: {exc}")

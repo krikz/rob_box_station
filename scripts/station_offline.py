@@ -15,11 +15,12 @@ import audioop  # в 3.12 ещё есть (удалён в 3.13), как и в s
 import hashlib
 import json
 import math
-import os
 import random
 import struct
 from pathlib import Path
 from typing import Awaitable, Callable, Dict, List, Optional, Tuple
+
+from station_keep import keep, keep_json
 
 RATE = 24000
 
@@ -178,7 +179,7 @@ class OfflinePhrases:
     def _save_last(self) -> None:
         try:
             if self.folder.is_dir():
-                (self.folder / "last.json").write_text(json.dumps(self._last), encoding="utf-8")
+                keep_json(self.folder / "last.json", self._last)
         except OSError:
             pass  # не записалось — повтор варианта не беда
 
@@ -212,9 +213,7 @@ class OfflinePhrases:
             self.log(f"📦 офлайн-фразы сжаты, свободного места больше на {freed / 2 ** 20:.1f} МБ")
 
     def _put(self, vid: str, small: bytes) -> None:
-        spare = self.folder / f"{vid}.ima.tmp"
-        spare.write_bytes(small)
-        os.replace(spare, self._file(vid))
+        keep(self._file(vid), small)
 
     def _index(self) -> dict:
         try:
@@ -223,9 +222,7 @@ class OfflinePhrases:
             return {}
 
     def _save_index(self, index: dict) -> None:
-        tmp = self.folder / "index.json.tmp"
-        tmp.write_text(json.dumps(index, ensure_ascii=False, indent=1), encoding="utf-8")
-        os.replace(tmp, self.folder / "index.json")
+        keep(self.folder / "index.json", json.dumps(index, ensure_ascii=False, indent=1))
 
     def pcm(self, key_or_vid: str) -> Optional[bytes]:
         """Звук варианта (``started.2``) или случайного готового варианта ключа (``started``); старый голос лучше

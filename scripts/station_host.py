@@ -89,6 +89,7 @@ import station_games  # noqa: E402  (угадай число, кубик, кам
 import station_guest  # noqa: E402  (Дед Мороз и другие гости по телефону)
 import station_hearing  # noqa: E402  (обработка микрофонов: эхо, шум, направление; заводские слова)
 import station_jokes  # noqa: E402  (анекдоты из книжки)
+import station_keep  # noqa: E402  (запись, которая переживает обрыв питания)
 import station_kws  # noqa: E402  (записи обращений — учить свою модель)
 import station_light  # noqa: E402  (лампа mylamp в домашней сети)
 import station_list  # noqa: E402  (списки покупок и дел)
@@ -1029,7 +1030,7 @@ def save_setting(name: str, value: str) -> None:
     except (OSError, ValueError):
         data = {}
     data[name] = value
-    SETTINGS.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    station_keep.keep(SETTINGS, json.dumps(data, ensure_ascii=False, indent=1))
     os.environ[name] = value
     log(f"⚙ {name} = {value!r} сохранено")
 

@@ -8,6 +8,7 @@ import random
 from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
+from station_keep import keep_json
 from station_words import same, words_of
 
 
@@ -57,9 +58,7 @@ class Book:
 
     def _remember(self, entry: Entry) -> None:
         self._told = [key for key in self._told if key != entry.key] + [entry.key]
-        spare = self._path.with_suffix(".tmp")
         try:
-            spare.write_text(json.dumps(self._told[-len(self.entries):]), encoding="utf-8")
-            spare.replace(self._path)
+            keep_json(self._path, self._told[-len(self.entries):])
         except OSError as exc:  # не записалось — повторится после перезапуска
             self._log(f"📖 {self._path.name} не записан: {exc}")

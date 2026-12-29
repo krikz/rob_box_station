@@ -31,6 +31,7 @@ from pathlib import Path, PurePosixPath
 from time import monotonic, sleep
 from typing import Callable, Iterator, Optional, Tuple
 
+from station_keep import settle
 from station_words import words_of
 
 REPO = os.environ.get("RBX_UPDATE_REPO", "krikz/rob_box_station")
@@ -132,6 +133,8 @@ def _put(dest: Path, data: bytes) -> None:
     fresh = dest.with_name(f"{dest.name}.new")
     try:
         fresh.write_bytes(data)
+        with open(fresh, "rb+") as file:
+            os.fsync(file.fileno())  # иначе после обрыва питания вместо кода — пустой файл: station_keep
         if dest.exists():
             shutil.copymode(dest, fresh)
         fresh.replace(dest)
@@ -228,6 +231,7 @@ class Updater:
         if env.is_file() and env != candidate / CORE_ENV:
             (candidate / CORE_ENV).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(env, candidate / CORE_ENV)
+        settle()  # ядро и ключи — на флешку раньше, чем их имена поменяются местами
         with tempfile.TemporaryDirectory(prefix=".core-swap-", dir=self.base) as scratch:
             saved = Path(scratch) / "previous"
             if previous.exists():
@@ -331,6 +335,7 @@ class Updater:
             self._undo(prev, touched)
             self.log(f"⬆ {tag} не поставлена: {type(exc).__name__}: {exc} — прежние файлы возвращены")
             return "Не смог поставить обновление: архив не распаковался. Осталась прежняя версия."
+        settle()  # и ``prev/``: из него колонка вернётся, если новая версия не поднимется
         OK_MARK.unlink(missing_ok=True)
         self.log(f"⬆ поставлена {tag}: {count} файлов, старое — в prev/")
         return f"Обновляюсь до {tag}, через минуту вернусь."

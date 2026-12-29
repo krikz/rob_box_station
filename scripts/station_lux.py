@@ -11,6 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Iterable, Iterator, NamedTuple, Optional, Tuple
 
+from station_keep import keep
 from station_words import alike, stem, words_of
 
 Colour = Tuple[int, int, int]
@@ -261,9 +262,7 @@ def keep_picture(folder: Path, name: str, asked: str, source: str) -> None:
     заменит."""
     folder.mkdir(exist_ok=True)
     path = folder / (hashlib.sha256(name.lower().encode("utf-8")).hexdigest()[:12] + ".lux")
-    spare = path.with_suffix(".new")
-    spare.write_text(f"// {name} | {' '.join(words_of(asked))}\n{source}\n", encoding="utf-8")
-    spare.replace(path)
+    keep(path, f"// {name} | {' '.join(words_of(asked))}\n{source}\n")
 
 
 # ------------------------------------------------------------------ фигурки

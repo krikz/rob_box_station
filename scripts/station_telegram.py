@@ -18,7 +18,6 @@ import collections
 import contextlib
 import json
 import logging
-import os
 import re
 import secrets
 import struct
@@ -30,6 +29,7 @@ from typing import Callable, NamedTuple, Optional
 
 import station_net
 import station_smiles
+from station_keep import keep_json
 from station_mail import CREW_TO, DAY, LETTERS_MOST, Mail, asked, whom_of
 from station_words import quoted
 
@@ -450,11 +450,7 @@ class Chat:
         """Токен и чаты — личное: файл только хозяину."""
         with self._lock:
             self._book.update(news)
-            fresh = self._path.with_suffix(".new")
-            fresh.unlink(missing_ok=True)
-            with os.fdopen(os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as file:
-                json.dump(self._book, file, ensure_ascii=False)
-            os.replace(fresh, self._path)
+            keep_json(self._path, self._book, 0o600)
             self._share()
 
 

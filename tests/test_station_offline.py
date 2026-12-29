@@ -92,7 +92,7 @@ def test_phrases_that_are_gone_free_the_room(tmp_path):
 
 def test_no_room_to_shrink_is_not_silence(tmp_path):
     _older(tmp_path, {"a": "Раз."})
-    (tmp_path / "a.ima.tmp").mkdir()  # записать негде
+    (tmp_path / "a.ima.new").mkdir()  # записать негде
     cache = so.OfflinePhrases(tmp_path, print, {"a": "Раз."})
     asyncio.run(cache.refresh(_synth([]), "V"))
     assert _sounds_like(cache.pcm("a"), "V", "Раз.")

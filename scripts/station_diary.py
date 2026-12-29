@@ -13,6 +13,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
+from station_keep import keep_json
 from station_when import day_words
 from station_words import numeral, plural, words_of
 
@@ -80,11 +81,9 @@ class Diary:
         self._keep()
 
     def _keep(self) -> None:
-        spare = self._path.with_suffix(".tmp")
         calls = dict(sorted(self._calls.items())[-DAYS:])
         try:
-            spare.write_text(json.dumps({"calls": calls, "deeds": self._deeds}, ensure_ascii=False), encoding="utf-8")
-            spare.replace(self._path)
+            keep_json(self._path, {"calls": calls, "deeds": self._deeds})
         except OSError as exc:  # места нет — расскажем хоть то, что в памяти
             self._log(f"📔 дневник не записан: {exc}")
 

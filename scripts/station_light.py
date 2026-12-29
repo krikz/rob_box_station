@@ -24,6 +24,7 @@ import station_flags as flags
 import station_lux as lux
 import station_scene as scene
 from station_artist import Artist
+from station_keep import keep_json
 from station_lamp import BRIGHTNESS_MAX, DARK, SLEEP_MAX_MIN, Lamp, LampError, find_lamp, is_lamp, lan_transport
 from station_lamp_ask import Order, amends, asked, complains, drawn_here, redraws
 from station_offline import PHRASES
@@ -510,10 +511,8 @@ class Light:
 
     def _keep(self, **news) -> None:
         self._book.update(news)
-        spare = self._path.with_suffix(".tmp")
         try:
-            spare.write_text(json.dumps(self._book, ensure_ascii=False), encoding="utf-8")
-            spare.replace(self._path)
+            keep_json(self._path, self._book)
         except OSError as exc:  # не записалось — забудем только после перезапуска
             self.log(f"💡 lamp.json не записан: {exc}")
 

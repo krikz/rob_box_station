@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Mapping, Optional, Tuple
 
 import station_midnight
+from station_keep import keep
 
 IMPROV_SERVICE = "00467768-6228-2272-4663-277478268000"
 CHAR_STATE = "00467768-6228-2272-4663-277478268001"
@@ -224,12 +225,8 @@ def networks_in(conf: Path) -> Dict[str, List[str]]:
 
 def remember_networks(log: Callable[[str], None]) -> None:
     """Обновить копию — после каждого ``save_config``. Внутри пароли: читать её может только хозяин файла."""
-    spare = NETWORKS.with_suffix(".tmp")
     try:
-        kept = WPA_CONF.read_bytes()
-        with open(os.open(spare, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as copy:
-            copy.write(kept)
-        spare.replace(NETWORKS)
+        keep(NETWORKS, WPA_CONF.read_bytes(), 0o600)
     except OSError as exc:
         log(f"📶 сети не запомнила: {type(exc).__name__}: {exc}")
 
@@ -357,10 +354,7 @@ def update_env(path: Path, changes: Dict[str, str]) -> List[str]:
             lines[i] = f"{name}={changes[name]}"
             seen.add(name)
     lines += [f"{k}={v}" for k, v in changes.items() if k not in seen]
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    keep(path, "\n".join(lines) + "\n", 0o600)
     return sorted(changes)
 
 
@@ -445,9 +439,9 @@ class Prompts:
             own.unlink(missing_ok=True)
             kind = "персона — заводская"
         else:
-            own.write_text(persona, encoding="utf-8")
+            keep(own, persona)
             kind = "персона — своя"
-        (self.own_dir / self.EXTRA).write_text(extra, encoding="utf-8")
+        keep(self.own_dir / self.EXTRA, extra)
         return f"{kind}, дополнение {len(extra.strip())} знаков"
 
 
@@ -1042,9 +1036,7 @@ class SettingsServer:
         # Дополняем файл, а не заменяем: в нём живут и настройки, которых нет в форме (RBX_HEDGE_S,
         # RBX_WINDOW_TOKENS, ROBBOX_LLM_PROVIDERS…), — до 07.12 «Сохранить» их молча стирало.
         merged = {**load_settings(self.settings_path), **new}
-        tmp = self.settings_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(merged, ensure_ascii=False, indent=1), encoding="utf-8")
-        os.replace(tmp, self.settings_path)
+        keep(self.settings_path, json.dumps(merged, ensure_ascii=False, indent=1))
         keys = update_env(self.env_path, form)
         self.log(f"⚙ настройки сохранены со страницы; ключи: {', '.join(keys) or 'без изменений'}")
         restarts = self.on_saved(new, keys)

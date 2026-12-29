@@ -26,6 +26,7 @@ import station_media as media
 import station_net
 import station_noise
 import station_radio
+from station_keep import keep_json
 from station_media import BOOK, NOISE, PODCAST, RADIO, SONG, TALE, Item, Offline, Show
 from station_media_ask import Order, asked
 from station_stream import HEAD, RATE, SOUND, Stream, pipe_size
@@ -459,10 +460,8 @@ class Player:
         self._write()
 
     def _write(self) -> None:
-        spare = self._path.with_suffix(".tmp")
         try:
-            spare.write_text(json.dumps(self._book, ensure_ascii=False), encoding="utf-8")
-            spare.replace(self._path)
+            keep_json(self._path, self._book)
         except OSError as exc:  # не записалось — забудем только после перезапуска
             self.log(f"📻 player.json не записан: {exc}")
 
