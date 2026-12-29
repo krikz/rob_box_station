@@ -166,6 +166,15 @@ def test_other_requests_are_not_an_answer(table, text):
     assert table.answered(answer).show, "загадка подождала"
 
 
+@pytest.mark.parametrize("text, answer", [
+    ("расскажи сказку про лису и волка", "волк"), ("который час", "часы"), ("включи свет", "свет")])
+def test_request_with_the_answer_in_it_is_still_a_request(table, text, answer):
+    """29.12: тест со случайной загадкой упал раз из ста — отгадкой был волк, а просили сказку о нём."""
+    table.say("загадай загадку")
+    table._game._answers = (answer,)
+    assert table.answered(text) is None and table.answered(f"это {answer}").show == f"figure {answer}"
+
+
 def test_after_other_talk_only_a_clear_answer_counts(table):
     """29.12: загадка ждала, рассказали анекдот — и на «ещё один» она ответила «Не то. Ещё попытка!»."""
     table.say("загадай загадку")
