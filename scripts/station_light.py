@@ -62,7 +62,7 @@ GUEST_S = 900.0
 #: «Сделай её красной» — о картинке, если последним делом показали её, и о самой лампе, если её включили.
 _PICTURES, _ITSELF = ("draw", "effect", "next"), ("on", "off")
 #: Человек выбрал, что гореть: оно и горит, пока он не выберет другое, а сама колонка картинок больше не меняет.
-_CHOSEN = (*_PICTURES, "color", "text", "put", "exhibit", "cycle")
+_CHOSEN = (*_PICTURES, "color", "text", "put", "exhibit", "cycle", "photo")
 _STAYS = "Сам картинки больше не меняю."
 #: На это лампа отвечает словами, а таймер сна у неё свой: в назначенный час исполнять тут нечего.
 _TOLD = ("now", "list", "climate", "studio", "address", "sleep")
@@ -101,6 +101,10 @@ _CYCLE, _CYCLE_MOST, _CYCLE_S = "igor-cycle", 15, 60
 _BY_HAND, _SHOW, _SHOW_S, _STUDIO_SINCE = "drawing-", "drawings", 20, (0, 3)
 _STUDIO = ("Рисуй на телефоне или планшете: открой мою страницу и нажми под лампой «Рисовать самим».",
            "Давай! Открой мою страницу на телефоне или планшете, под лампой там кнопка «Рисовать самим».")
+#: Картинку с телефона присылают со страницы колонки: как — тому, кто спросил вслух, и как она зовётся без имени.
+_SEND = ("Открой на телефоне мою страницу: под лампой там кнопка «Картинка с телефона».",
+         "Можно! На моей странице под лампой есть кнопка «Картинка с телефона»: выбери снимок, и он загорится.")
+_PHOTO = "Картинка с телефона"
 #: Столько секунд подряд таймера нет — значит, он отзвонил или его сняли: пора вернуть лампе её картинку.
 _RUNG = 3
 #: Столько помним, какие картинки в лампе: рисунок мог появиться минуту назад, мимо колонки.
@@ -296,6 +300,10 @@ class Light:
             return said
         self.follower.every(0)
         return f"{said} {_STAYS}"
+
+    def hang(self, name: str, source: str) -> str:
+        """Картинка с телефона: показать, а с именем — и запомнить."""
+        return self.do(Order("photo", json.dumps([name, source])))
 
     def answer(self, order: Order) -> str:
         """То же для тула модели: лампа задумалась — итог колонка скажет, когда он будет."""
@@ -921,6 +929,18 @@ class Light:
         """«Хочу порисовать на лампе»: где это делают."""
         return random.choice(_STUDIO) if _has_studio(seen) else "Чтобы рисовать руками, лампе нужна новая прошивка."
 
+    def _photo(self, lamp: Lamp, _seen: dict, what: str) -> str:
+        """Присланная картинка, а без неё — как её прислать."""
+        if not what:
+            return random.choice(_SEND)
+        name, source = json.loads(what)
+        said = self._show(lamp, {**_named(name or _PHOTO, source=source), "dances": True})
+        if not name:
+            return said
+        lux.keep_picture(self._shelf, name, "", source)
+        self._kept = lux.load_pictures(self._shelf)
+        return f"На лампе — {name}. Запомнил: попросишь вслух — покажу."
+
     def _address(self, lamp: Lamp, seen: dict, _what: str) -> str:
         """«Какой адрес у лампы?» — его набирают на телефоне, поэтому числами: имя ``mylamp.local`` знает не каждый."""
         numbers = ", ".join(lamp.base_url.rpartition("/")[2].partition(":")[0].split("."))
@@ -1217,7 +1237,8 @@ _DEEDS = {
               "playing or talked about right now («обновляй лампу раз в десять минут», «рисуй под радио»); 0 — stop "
               "that; empty — every 5",
     "dance": "1 — a drawn picture dances while music plays, as it does unless told otherwise; 0 — it does not",
-    "next": "", "cycle": "", "exhibit": "", "studio": "", "address": "", "list": "", "now": "", "climate": "",
+    "next": "", "cycle": "", "exhibit": "", "studio": "", "photo": "", "address": "", "list": "", "now": "",
+    "climate": "",
     "save": "the name to remember the present picture by; empty — what it was asked for with",
 }
 #: Чего нет в описании тула: как лампе попасть в домашнюю сеть. Имя и пароль её собственной сети — из её README.
@@ -1241,9 +1262,10 @@ def tool_row(light: Light) -> tuple:
         "side); «Песочные часы» shows how much is left of the timer set with `alarm`. "
         "`next` — the next ready picture, `cycle` — all of them in turn, `exhibit` — in turn those that "
         "people of this home drew by hand on the lamp's own page («покажи, что дети нарисовали»), `studio` — tell how "
-        "to draw by hand there («хочу порисовать»), `address` — its address in the home network, to open its page "
-        "from a phone, `list` — which there are, `now` — what is on the lamp, `save` — remember the present "
-        "picture, to show it by its name later, `climate` — temperature and humidity in the room by its sensor.")
+        "to draw by hand there («хочу порисовать»), `photo` — tell how to send it a picture from a phone («как тебе "
+        "передать картинку?»), `address` — its address in the home network, to open its page from a phone, `list` — "
+        "which there are, `now` — what is on the lamp, `save` — remember the present picture, to show it by its name "
+        "later, `climate` — temperature and humidity in the room by its sensor.")
     what = "; ".join(f"`{do}` — {meaning}" for do, meaning in _DEEDS.items() if meaning)
     return LAMP_TOOL, text, {"type": "object", "required": ["do"], "properties": {
         "do": {"type": "string", "enum": list(_DEEDS)},

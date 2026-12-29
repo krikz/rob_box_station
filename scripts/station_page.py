@@ -6,12 +6,14 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import re
 import time
 from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
 import station_light
+import station_lux
 import station_media_ask
 import station_routine
 import station_tv
@@ -77,8 +79,8 @@ class Page:
         self.chat: Callable[[str, str, bool], None] = lambda who, line, lamp: None
         self._swept, self._swept_at, self._net, self._net_at = "", -GLANCE_S, "", -60.0
 
-    def html(self) -> str:
-        return self._path.read_text(encoding="utf-8")
+    def html(self, name: str = "index") -> str:
+        return self._path.with_name(f"{name}.html").read_text(encoding="utf-8")
 
     def note(self, line: str) -> None:
         """Сказать тому, кто на странице, что выяснилось позже ответа: «Готово: кот на крыше»."""
@@ -125,7 +127,7 @@ class Page:
         """Выполнить нажатое и сказать, что вышло. Непонятное — ``ValueError``."""
         deeds = {"volume": self._to_volume, "mic": self._to_mic, "player": self._to_player, "play": self._to_play,
                  "lamp": self._to_lamp, "alarm": self._to_alarm, "routine": self._to_routine,
-                 "vacuum": self._to_vacuum, "tv": self._to_tv, "mail": self._to_mail}
+                 "vacuum": self._to_vacuum, "tv": self._to_tv, "mail": self._to_mail, "picture": self._to_picture}
         deed = deeds.get(str(wish.get("what")))
         if deed is None:
             raise ValueError("страница просит то, чего колонка не умеет")
@@ -168,6 +170,15 @@ class Page:
             raise ValueError("такой кнопки у лампы нет")
         order = station_light.Order(do, str(wish.get("text", ""))[:LETTER_CHARS])
         return await asyncio.to_thread(self._live.light.do, order)
+
+    async def _to_picture(self, wish: dict) -> str:
+        """Картинка с телефона: в точки её перевела страница (``picture.html``), здесь — программа для лампы."""
+        if not self._live.light:
+            raise ValueError("лампы в доме нет")
+        name = station_lux.titled(str(wish.get("name") or ""))
+        source = station_lux.photo(name, int(wish["wide"]), [base64.b64decode(shot) for shot in wish["frames"]],
+                                   float(wish.get("seconds") or 0))
+        return await asyncio.to_thread(self._live.light.hang, name, source)
 
     async def _to_alarm(self, wish: dict) -> str:
         alarms = self._live.alarms

@@ -1120,6 +1120,23 @@ def test_drawing_is_kept_and_found_by_the_beginning_of_its_name(home):
     assert home.light.names()[0] == "Жираф ест листья"
 
 
+def test_picture_from_a_phone_is_kept_by_its_name(home):
+    """С именем её потом попросят вслух, без имени — просто горит."""
+    dots = lux.photo("Барсик", 16, [b"\xff\0\0" * 256])
+    assert home.light.hang("", dots) == "На лампе — Картинка с телефона." and "sprite photo " in home.lamp.source
+    assert home.light.hang("Барсик", dots).startswith("На лампе — Барсик. Запомнил")
+    home.do("color", "синий")
+    home.restarted()
+    assert home.do("draw", "барсика") == "На лампе — Барсик." and "sprite photo " in home.lamp.source
+    assert home.questions == []
+
+
+def test_how_to_send_a_picture(home):
+    home.do("now")  # лампа в доме есть
+    order, said = home.say("как тебе передать картинку")
+    assert order == ("photo", "") and "«Картинка с телефона»" in said and home.lamp.source is None
+
+
 def test_drawing_that_was_kept_is_corrected_too(home):
     home.answers = [GIRAFFE] * 2
     home.say("нарисуй на лампе жирафа")

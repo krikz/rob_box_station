@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#16120f">
+<title>Картинка на лампу</title>
+<style>
+:root{--bg:#16120f;--card:#221c18;--line:#3a3029;--text:#f3ebe3;--dim:#a99a8c;--warm:#ffa552;--warm-ink:#2a1804}
+@media(prefers-color-scheme:light){:root{--bg:#f4efe8;--card:#fffdfa;--line:#e4dacd;--text:#2a221b;--dim:#7d6f61;--warm:#e87f1e;--warm-ink:#fff}}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-tap-highlight-color:transparent}
+main{max-width:520px;margin:0 auto;padding:max(12px,env(safe-area-inset-top)) 12px calc(28px + env(safe-area-inset-bottom))}
+header{display:flex;align-items:center;gap:12px;padding:6px 4px 16px}
+h1{font-size:22px;margin:0;line-height:1.15}
+header a{color:var(--dim);text-decoration:none;border:1px solid var(--line);border-radius:14px;padding:9px 14px}
+section{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:16px;margin:0 0 12px}
+button,input,.pick{font:inherit;color:inherit}
+button,.pick{border:1px solid var(--line);background:transparent;border-radius:14px;min-height:48px;padding:10px 14px;cursor:pointer;touch-action:manipulation}
+.pick{display:block;text-align:center;position:relative;margin:0 0 12px}
+.pick input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%}
+.main{background:var(--warm);border-color:var(--warm);color:var(--warm-ink);font-weight:600;width:100%}
+button[disabled]{opacity:.4;cursor:default}
+button:focus-visible,input:focus-visible,.pick:focus-within{outline:2px solid var(--warm);outline-offset:2px}
+canvas{display:block;width:100%;border-radius:14px;background:#080605}
+#crop{touch-action:none;cursor:grab}
+.sub{color:var(--dim);font-size:14px;margin:6px 2px 14px}
+.pair{display:flex;gap:8px;margin:0 0 10px}
+.pair button{flex:1;min-height:44px;padding:6px 8px}
+.pair button[aria-pressed=true]{border-color:var(--warm);box-shadow:inset 0 0 0 1px var(--warm);font-weight:600}
+input[type=text]{background:transparent;border:1px solid var(--line);border-radius:14px;min-height:48px;padding:8px 14px;width:100%;margin:0 0 10px}
+input[type=text]::placeholder{color:var(--dim)}
+input[type=range]{width:100%;height:40px;margin:0 0 8px;accent-color:var(--warm)}
+#said{min-height:24px;margin:12px 2px 0;font-weight:600}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<header><a href="/">← Игорёк</a><h1>Картинка на лампу</h1></header>
+<section>
+  <label class="pick main" id="pick"><span id="pick-name">Выбрать картинку</span><input type="file" id="file" accept="image/*"></label>
+  <p class="sub" id="hint">Фото, рисунок или гифка с телефона. На лампе всего 16 точек в высоту: лучше всего видно лицо или одну
+    вещь крупно, на простом фоне.</p>
+  <div id="work" hidden>
+    <canvas id="crop" role="img" aria-label="Картинка: двигай её пальцем"></canvas>
+    <p class="sub">Двигай пальцем, приближай ползунком — в рамке то, что попадёт на лампу.</p>
+    <input type="range" id="zoom" min="0" max="100" value="0" aria-label="Приблизить">
+    <canvas id="dots" role="img" aria-label="Как это будет на лампе"></canvas>
+    <p class="sub">Так это будет на лампе.</p>
+    <div class="pair" id="wide"><button data-is="16">С двух сторон</button><button data-is="32">Вокруг лампы</button></div>
+    <div class="pair" id="soft"><button data-is="0">Рисунок</button><button data-is="1">Фото</button></div>
+    <div class="pair" id="bare" hidden><button data-is="1">Без фона</button><button data-is="0">С фоном</button></div>
+    <input type="text" id="name" maxlength="40" autocomplete="off" placeholder="Имя — и колонка её запомнит" aria-label="Как назвать картинку">
+    <button class="main" id="send">Показать на лампе</button>
+  </div>
+  <p id="said" role="status"></p>
+</section>
+</main>
+<script>
+"use strict";
+//: Точек в высоту, клеток-проб на сторону точки, красок в картинке и кадров в мультике — не больше.
+const HIGH = 16, FINE = 8, PAINTS = 22, SHOTS = 24, KEEP = 480;
+
+// ---------------------------------------------------------------- гифка: браузер отдаёт только первый её кадр
+function unpacked(least, data, size) {  // LZW
+  const found = new Uint8Array(size), prefix = new Uint16Array(4096), suffix = new Uint8Array(4096);
+  const pile = new Uint8Array(4097), reset = 1 << least, end = reset + 1;
+  let width = least + 1, next = end + 1, before = -1, first = 0, bits = 0, count = 0, out = 0, at = 0;
+  for (let code = 0; code < reset; code++) suffix[code] = code;
+  while (out < size) {
+    while (count < width && at < data.length) { bits |= data[at++] << count; count += 8; }
+    if (count < width) break;
+    let code = bits & (1 << width) - 1;
+    bits >>>= width; count -= width;
+    if (code === reset) { width = least + 1; next = end + 1; before = -1; continue; }
+    if (code === end || code > next) break;
+    if (before < 0) { found[out++] = first = suffix[code]; before = code; continue; }
+    let top = 0;
+    const seen = code;
+    if (code === next) { pile[top++] = first; code = before; }
+    while (code > end) { pile[top++] = suffix[code]; code = prefix[code]; }
+    pile[top++] = first = suffix[code];
+    if (next < 4096) { prefix[next] = before; suffix[next++] = first; if (next === 1 << width && width < 12) width++; }
+    before = seen;
+    while (top) found[out++] = pile[--top];
+  }
+  return found;
+}
+function gif(bytes, most) {  // кадры целиком и сколько каждый стоит, мс; одинаково редкие, если их больше most
+  const u16 = at => bytes[at] | bytes[at + 1] << 8;
+  if (String.fromCharCode(...bytes.subarray(0, 3)) !== "GIF") return null;
+  const wide = u16(6), high = u16(8), screen = new Uint8ClampedArray(4 * wide * high), waits = [];
+  const walk = act => {
+    let at = 13, common = null, wait = 100, clear = -1, after = 0;
+    const paints = flags => { const size = 3 * (2 << (flags & 7)); at += size; return bytes.subarray(at - size, at); };
+    const blocks = () => { const found = []; while (bytes[at]) { found.push(bytes.subarray(at + 1, at + 1 + bytes[at])); at += bytes[at] + 1; } at++; return found; };
+    if (bytes[10] & 128) common = paints(bytes[10]);
+    for (let number = 0; at < bytes.length;) {
+      const kind = bytes[at++];
+      if (kind === 0x21) {
+        if (bytes[at] === 0xf9) {
+          const flags = bytes[at + 2];
+          after = flags >> 2 & 7; wait = 10 * u16(at + 3) || 100; clear = flags & 1 ? bytes[at + 5] : -1;
+        }
+        at++; blocks();
+      } else if (kind === 0x2c) {
+        const box = [u16(at), u16(at + 2), u16(at + 4), u16(at + 6)], flags = bytes[at + 8];
+        at += 9;
+        const own = flags & 128 ? paints(flags) : common, least = bytes[at++];
+        act(number++, {box, laced: !!(flags & 64), paints: own, least, blocks: blocks(), wait, clear, after});
+        wait = 100; clear = -1; after = 0;
+      } else break;
+    }
+  };
+  walk((_number, shot) => waits.push(shot.wait));
+  const step = Math.max(1, waits.length / most), wanted = new Set(Array.from({length: Math.min(most, waits.length)}, (_, one) => Math.floor(one * step)));
+  const shots = [];
+  walk((number, {box: [left, top, w, h], laced, paints, least, blocks, clear, after}) => {
+    const before = after === 3 ? screen.slice() : null, data = new Uint8Array(blocks.reduce((sum, one) => sum + one.length, 0));
+    blocks.reduce((at, one) => { data.set(one, at); return at + one.length; }, 0);
+    const dots = unpacked(least, data, w * h), rows = Array.from({length: h}, (_, row) => row);
+    const order = laced ? [...rows.filter(row => row % 8 === 0), ...rows.filter(row => row % 8 === 4), ...rows.filter(row => row % 4 === 2), ...rows.filter(row => row % 2)] : rows;
+    order.forEach((row, place) => {
+      for (let x = 0; x < w; x++) {
+        const dot = dots[place * w + x], at = 4 * ((top + row) * wide + left + x);
+        if (dot !== clear && left + x < wide && top + row < high) { screen.set(paints.subarray(3 * dot, 3 * dot + 3), at); screen[at + 3] = 255; }
+      }
+    });
+    if (wanted.has(number)) shots.push(screen.slice());
+    if (after === 2) for (let row = top; row < Math.min(high, top + h); row++) screen.fill(0, 4 * (row * wide + left), 4 * (row * wide + Math.min(wide, left + w)));
+    if (before) screen.set(before);
+  });
+  return {wide, high, shots, long: waits.reduce((sum, wait) => sum + wait, 0)};
+}
+
+// ---------------------------------------------------------------- картинка → точки
+function lab([red, green, blue]) {  // расстояние в Lab похоже на то, как краски различает глаз
+  const line = part => { part /= 255; return part <= .04045 ? part / 12.92 : ((part + .055) / 1.055) ** 2.4; };
+  const bend = part => part > .008856 ? Math.cbrt(part) : 7.787 * part + 16 / 116;
+  const [r, g, b] = [line(red), line(green), line(blue)];
+  const x = bend((.4124 * r + .3576 * g + .1805 * b) / .9505), y = bend(.2126 * r + .7152 * g + .0722 * b), z = bend((.0193 * r + .1192 * g + .9505 * b) / 1.089);
+  return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+}
+const apart = (one, other) => (one[0] - other[0]) ** 2 + (one[1] - other[1]) ** 2 + (one[2] - other[2]) ** 2;
+function ground(shots, wide) {  // ровный светлый фон: по краю его больше половины. Нет такого — null
+  const w = wide * FINE, h = HIGH * FINE, seen = new Map(), edge = [];
+  for (let x = 0; x < w; x++) edge.push(x, (h - 1) * w + x);
+  for (let y = 1; y < h - 1; y++) edge.push(y * w, y * w + w - 1);
+  const looks = edge.map(at => lab(shots[0].subarray(4 * at, 4 * at + 3)));
+  for (const look of looks) { const key = look.map(part => Math.round(part / 12)).join(); seen.set(key, [...(seen.get(key) || []), look]); }
+  const [most] = [...seen.values()].sort((one, other) => other.length - one.length), back = most[0];
+  return back[0] > 35 && looks.filter(look => apart(look, back) < 300).length > .55 * looks.length ? {back, edge} : null;
+}
+function cleared(shots, wide, {back, edge}) {  // фон — от краёв внутрь, пока он похож на себя: белая рубашка внутри контура останется
+  const w = wide * FINE, h = HIGH * FINE;
+  for (const dots of shots) {
+    const line = [...edge], been = new Uint8Array(w * h);
+    while (line.length) {
+      const at = line.pop();
+      if (been[at]) continue;
+      been[at] = 1;
+      if (apart(lab(dots.subarray(4 * at, 4 * at + 3)), back) > 300) continue;
+      dots.fill(0, 4 * at, 4 * at + 3);
+      const x = at % w;
+      if (x) line.push(at - 1);
+      if (x < w - 1) line.push(at + 1);
+      if (at >= w) line.push(at - w);
+      if (at < w * (h - 1)) line.push(at + w);
+    }
+  }
+}
+function levels(shots) {  // тёмное фото — ярче, серое — контрастнее, но не больше чем вдвое
+  const seen = new Uint32Array(256);
+  for (const dots of shots) for (let at = 0; at < dots.length; at += 4) seen[Math.max(dots[at], dots[at + 1], dots[at + 2])]++;
+  const all = seen.reduce((sum, one) => sum + one, 0), edge = share => { let sum = 0, at = 0; while (at < 255 && (sum += seen[at]) < share * all) at++; return at; };
+  const low = Math.min(60, edge(.02)), top = Math.max(low + 100, edge(.98)), gain = Math.min(2, 255 / (top - low));
+  return part => Math.max(0, Math.min(255, (part - low) * gain));
+}
+const nearest = (look, looks) => { let best = 0; for (let one = 1; one < looks.length; one++) if (apart(look, looks[one]) < apart(look, looks[best])) best = one; return best; };
+function palette(shots) {  // краски, которых больше всего, и чтобы их было не спутать
+  const seen = new Map();
+  for (const dots of shots) for (let at = 0; at < dots.length; at += 4) {
+    const key = dots[at] >> 4 << 8 | dots[at + 1] >> 4 << 4 | dots[at + 2] >> 4;
+    seen.set(key, (seen.get(key) || 0) + 1);
+  }
+  const all = [...seen.entries()].sort((one, other) => other[1] - one[1]).map(([key, count]) => ({key, count, look: lab([(key >> 8) * 17, (key >> 4 & 15) * 17, (key & 15) * 17])}));
+  const total = all.reduce((sum, one) => sum + one.count, 0), looks = [];
+  for (const one of all) if (looks.length < PAINTS && one.count > .0006 * total && looks.every(look => apart(look, one.look) > 130)) looks.push(one.look);
+  const near = new Map(), share = looks.map(() => 0), sums = looks.map(() => [0, 0, 0]);
+  let blur = 0;
+  for (const {key, count, look} of all) {
+    const paint = nearest(look, looks);
+    near.set(key, paint); share[paint] += count / total; blur += apart(look, looks[paint]) * count / total;
+    [key >> 8, key >> 4 & 15, key & 15].forEach((part, place) => { sums[paint][place] += part * 17 * count; });
+  }
+  return {near, share, blur, looks, paints: sums.map((sum, one) => sum.map(part => Math.round(part / (share[one] * total))))};
+}
+function crisp(shots, wide, {near, share, looks, paints}) {  // в клетке — краска, которой в ней больше: средняя вышла бы грязью
+  const loud = share.map(one => (1 / (one + .03)) ** .3), akin = looks.map(one => looks.map(other => Math.exp(-apart(one, other) / 288)));
+  return shots.map(dots => {
+    const found = new Uint8Array(3 * wide * HIGH);
+    for (let row = 0; row < HIGH; row++) for (let column = 0; column < wide; column++) {
+      const here = new Map();
+      for (let y = 0; y < FINE; y++) for (let x = 0; x < FINE; x++) {
+        const at = 4 * ((row * FINE + y) * wide * FINE + column * FINE + x), paint = near.get(dots[at] >> 4 << 8 | dots[at + 1] >> 4 << 4 | dots[at + 2] >> 4);
+        here.set(paint, (here.get(paint) || 0) + 1);
+      }
+      let best = 0, most = -1;
+      for (const [paint, count] of here) {
+        if (count < 4) continue;
+        let votes = 0;
+        for (const [other, many] of here) votes += many * loud[other] * akin[other][paint];
+        if (votes > most) { most = votes; best = paint; }
+      }
+      found.set(paints[best], 3 * (row * wide + column));
+    }
+    return found;
+  });
+}
+function mild(shots, wide) {  // лицу на фото нужны полутона: в клетке — средняя краска, посочнее
+  const means = shots.map(dots => {
+    const found = new Uint8Array(3 * wide * HIGH);
+    for (let row = 0; row < HIGH; row++) for (let column = 0; column < wide; column++) {
+      const sum = [0, 0, 0];
+      for (let y = 0; y < FINE; y++) for (let x = 0; x < FINE; x++) for (let part = 0; part < 3; part++) sum[part] += dots[4 * ((row * FINE + y) * wide * FINE + column * FINE + x) + part] ** 2;
+      const paint = sum.map(part => Math.sqrt(part / FINE ** 2)), grey = (paint[0] + paint[1] + paint[2]) / 3;
+      paint.forEach((part, place) => { found[3 * (row * wide + column) + place] = Math.max(0, Math.min(255, 128 + 1.15 * (grey + 1.25 * (part - grey) - 128))); });
+    }
+    return found;
+  });
+  return few(means);
+}
+function few(shots) {  // красок у лампы не больше PAINTS: похожие — одной
+  const dots = shots.flatMap(one => Array.from({length: one.length / 3}, (_, at) => [...one.subarray(3 * at, 3 * at + 3)])), looks = dots.map(lab);
+  const heart = [looks[0]];
+  while (heart.length < PAINTS) {  // начать с самых непохожих
+    let far = 0, most = -1;
+    const away = looks.map(look => Math.min(...heart.map(one => apart(look, one))));
+    away.forEach((one, at) => { if (one > most) { most = one; far = at; } });
+    if (most < 9) break;
+    heart.push(looks[far]);
+  }
+  let near = [];
+  for (let turn = 0; turn < 6; turn++) {
+    near = looks.map(look => nearest(look, heart));
+    heart.forEach((_, one) => {
+      const own = looks.filter((_look, at) => near[at] === one);
+      if (own.length) heart[one] = [0, 1, 2].map(part => own.reduce((sum, look) => sum + look[part], 0) / own.length);
+    });
+  }
+  const sums = heart.map(() => [0, 0, 0, 0]);
+  dots.forEach((dot, at) => { dot.forEach((part, place) => { sums[near[at]][place] += part; }); sums[near[at]][3]++; });
+  let at = 0;
+  return shots.map(one => Uint8Array.from({length: one.length / 3}, () => near[at++])).map(one => Uint8Array.from([...one].flatMap(paint => sums[paint].slice(0, 3).map(part => Math.round(part / sums[paint][3])))));
+}
+if (typeof module !== "undefined") module.exports = {gif, ground, cleared, levels, palette, crisp, mild, lab, HIGH, FINE, PAINTS};
+
+// ---------------------------------------------------------------- страница
+if (typeof document !== "undefined") (() => {
+  const $ = id => document.getElementById(id);
+  let shots = [], long = 0, size = [1, 1], wide = 16, soft = null, bare = 1, zoom = 1, middle = [.5, .5], made = [], beat = 0, timer = 0;
+
+  const sheet = (w, h) => Object.assign(document.createElement("canvas"), {width: w, height: h});
+  async function read(file) {
+    const bytes = new Uint8Array(await file.arrayBuffer()), moving = gif(bytes, SHOTS);
+    if (moving && moving.shots.length) {
+      const fit = Math.min(1, KEEP / Math.max(moving.wide, moving.high));
+      shots = moving.shots.map(dots => {
+        const whole = sheet(moving.wide, moving.high), small = sheet(Math.max(1, moving.wide * fit), Math.max(1, moving.high * fit));
+        whole.getContext("2d").putImageData(new ImageData(dots, moving.wide, moving.high), 0, 0);
+        small.getContext("2d").drawImage(whole, 0, 0, small.width, small.height);
+        return small;
+      });
+      long = shots.length > 1 ? moving.long : 0;
+    } else {
+      const image = new Image(), link = URL.createObjectURL(file);
+      image.src = link;
+      await image.decode();
+      const fit = Math.min(1, 2 * KEEP / Math.max(image.naturalWidth, image.naturalHeight)), one = sheet(Math.max(1, Math.round(image.naturalWidth * fit)), Math.max(1, Math.round(image.naturalHeight * fit)));
+      one.getContext("2d").drawImage(image, 0, 0, one.width, one.height);
+      URL.revokeObjectURL(link);
+      shots = [one]; long = 0;
+    }
+    size = [shots[0].width, shots[0].height];
+    zoom = 1; $("zoom").value = 0; soft = null; bare = 1;
+    middle = [.5, size[1] > size[0] ? .4 : .5];  // лицо на снимке в рост — выше середины
+  }
+  function frame() {  // что в рамке: левый верхний угол и стороны, в точках картинки
+    const across = Math.min(size[0], size[1] * wide / HIGH) / zoom, down = across * HIGH / wide;
+    middle = [[0, across], [1, down]].map(([axis, side]) => { const half = side / size[axis] / 2; return Math.max(half, Math.min(1 - half, middle[axis])); });
+    return [middle[0] * size[0] - across / 2, middle[1] * size[1] - down / 2, across, down];
+  }
+  function make() {
+    const work = sheet(wide * FINE, HIGH * FINE), pen = work.getContext("2d", {willReadFrequently: true}), box = frame();
+    pen.imageSmoothingQuality = "high";
+    const seen = shots.map(shot => { pen.fillStyle = "#000"; pen.fillRect(0, 0, work.width, work.height); pen.drawImage(shot, ...box, 0, 0, work.width, work.height); return pen.getImageData(0, 0, work.width, work.height).data; });
+    const back = ground(seen, wide);
+    $("bare").hidden = !back;
+    if (back && bare) cleared(seen, wide, back);
+    const lift = levels(seen);
+    for (const dots of seen) for (let at = 0; at < dots.length; at++) if (at % 4 !== 3) dots[at] = lift(dots[at]);
+    const paints = palette(seen);
+    if (soft === null) soft = paints.blur > 60;
+    made = soft ? mild(seen, wide) : crisp(seen, wide, paints);
+  }
+  function paint() {
+    const crop = $("crop"), box = frame(), side = crop.clientWidth * (window.devicePixelRatio || 1), pen = crop.getContext("2d");
+    crop.width = side; crop.height = side * HIGH / wide;
+    pen.drawImage(shots[beat % shots.length], ...box, 0, 0, crop.width, crop.height);
+    const dots = $("dots"), cell = Math.floor(side / wide), ink = dots.getContext("2d"), now = made[beat % made.length];
+    dots.width = cell * wide; dots.height = cell * HIGH;
+    for (let at = 0; at < wide * HIGH; at++) {
+      const [red, green, blue] = now.subarray(3 * at, 3 * at + 3);
+      ink.fillStyle = Math.max(red, green, blue) < 24 ? "#15100d" : `rgb(${red},${green},${blue})`;
+      ink.beginPath(); ink.arc((at % wide + .5) * cell, (Math.floor(at / wide) + .5) * cell, cell * .46, 0, 7); ink.fill();
+    }
+    for (const [id, value] of [["wide", wide], ["soft", +soft], ["bare", bare]]) for (const key of $(id).children) key.setAttribute("aria-pressed", +key.dataset.is === value);
+  }
+  function play() {
+    clearInterval(timer);
+    if (made.length > 1) timer = setInterval(() => { beat++; paint(); }, Math.max(60, long / made.length));
+  }
+  let late = 0;
+  function again() {  // пока двигают, точки считаем не на каждый сдвиг
+    paint();
+    clearTimeout(late);
+    late = setTimeout(() => { make(); paint(); }, shots.length > 1 ? 180 : 40);
+  }
+  $("file").onchange = async event => {
+    const [file] = event.target.files;
+    if (!file) return;
+    $("said").textContent = "Смотрю…";
+    try { await read(file); } catch { $("said").textContent = "Эту картинку не открыть. Попробуй другую: PNG, JPEG или GIF."; return; }
+    $("said").textContent = ""; $("pick-name").textContent = "Выбрать другую"; $("hint").hidden = true; $("work").hidden = false;
+    $("pick").classList.remove("main"); $("name").value = "";
+    beat = 0; make(); paint(); play();
+  };
+  $("zoom").oninput = event => { zoom = 8 ** (event.target.value / 100); again(); };
+  let grab = null;
+  $("crop").onpointerdown = event => { grab = [event.clientX, event.clientY, ...middle]; $("crop").setPointerCapture(event.pointerId); };
+  $("crop").onpointermove = event => {
+    if (!grab) return;
+    const [, , across, down] = frame(), {clientWidth, clientHeight} = $("crop");
+    middle = [grab[2] - (event.clientX - grab[0]) / clientWidth * across / size[0], grab[3] - (event.clientY - grab[1]) / clientHeight * down / size[1]];
+    again();
+  };
+  $("crop").onpointerup = $("crop").onpointercancel = () => { grab = null; };
+  for (const key of $("wide").children) key.onclick = () => { wide = +key.dataset.is; make(); paint(); };
+  for (const key of $("soft").children) key.onclick = () => { soft = key.dataset.is === "1"; make(); paint(); };
+  for (const key of $("bare").children) key.onclick = () => { bare = +key.dataset.is; make(); paint(); };
+  $("send").onclick = async () => {
+    make();
+    const wish = {what: "picture", name: $("name").value.trim(), wide, seconds: long / 1000, frames: made.map(one => btoa(String.fromCharCode(...one)))};
+    $("send").disabled = true; $("said").textContent = "Отправляю…";
+    try {
+      const reply = await fetch("/do", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(wish)});
+      if (!reply.ok) throw new Error(await reply.text());
+      $("said").textContent = (await reply.json()).said;
+    } catch (error) { $("said").textContent = "Не вышло: " + (error.message || "колонка не отвечает"); }
+    $("send").disabled = false;
+  };
+  addEventListener("resize", () => { if (shots.length) paint(); });
+})();
+</script>
+</body>
+</html>

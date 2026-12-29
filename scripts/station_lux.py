@@ -147,6 +147,44 @@ def ticker(text: str) -> str:
     return head + "".join(parts)
 
 
+# ------------------------------------------------------------------ картинка с телефона
+
+#: Рядов на экране, красок в картинке и кадров в ней — не больше: краска — буква, а память у лампы не бездонная.
+_HIGH, _PHOTO_PAINTS, _PHOTO_SHOTS = 16, 26, 24
+#: Темнее — точка не горит. У диодов нет гаммы: краска экрана на них бледнее.
+_NIGHT, _LEDS = 24, bytes(round(255 * (part / 255) ** 1.8) for part in range(256))
+#: Сколько кадров в секунду у гифки, самое меньшее и самое большее.
+_PACE = 1, 15
+
+
+def photo(title: str, wide: int, shots: list, seconds: float = 0) -> str:
+    """Картинка, которую прислали с телефона (``assets/page/picture.html``): точки R, G, B красками экрана, ``wide``
+    столбцов на 16 рядов, кадр за кадром; круг длится ``seconds``. Узкая стоит с обеих сторон лампы. Прислали не
+    картинку — ``ValueError``."""
+    if wide not in (_HALF, _AROUND) or not 1 <= len(shots) <= _PHOTO_SHOTS or any(
+            len(shot) != 3 * wide * _HIGH for shot in shots):
+        raise ValueError("картинка не того размера")
+    paints = {shot[at:at + 3] for shot in shots for at in range(0, len(shot), 3)}
+    paints = sorted(paint for paint in paints if max(paint) > _NIGHT)
+    if len(paints) > _PHOTO_PAINTS:
+        raise ValueError("в картинке слишком много красок")
+    letters = {paint: chr(65 + place) for place, paint in enumerate(paints)}
+    frames = []
+    for number, shot in enumerate(shots):
+        dots = "".join(letters.get(shot[at:at + 3], ".") for at in range(0, len(shot), 3))
+        rows = "".join(f"  {dots[at:at + wide]}\n" for at in range(0, len(dots), wide))
+        frames.append(f'  frame shot{number} {{\n  bitmap """\n{rows}  """\n  }}\n')
+    palette = "".join(f"  {letter} = rgb({', '.join(map(str, paint.translate(_LEDS)))})\n"
+                      for paint, letter in letters.items())
+    slow, fast = _PACE
+    pace = max(slow, min(fast, len(shots) / seconds)) if seconds > 0 else slow
+    turn = [f"frame = floor(fmod(t * {pace:.3g}, {len(shots)}))"] if len(shots) > 1 else []
+    name = re.sub(r'["\\\n]', " ", title).strip() or "Картинка"
+    sides = [layer(f"side{left}", "photo", f"x = {left}", "y = 0", *turn) for left in range(0, _AROUND, wide)]
+    return "".join([f'effect "{name}"\n\n{NO_CLOCK}\npalette photo {{\n{palette}}}\n',
+                    "sprite photo palette photo {\n", *frames, "}\n", *sides])
+
+
 # ------------------------------------------------------------------ цвет словами
 
 _WHITE, _WARM, _COLD = (255, 255, 255), (255, 150, 60), (200, 220, 255)
