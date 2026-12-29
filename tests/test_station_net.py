@@ -96,6 +96,45 @@ def test_no_network_is_offline_and_not_a_crash(monkeypatch):
     assert failed.value.kind == "offline"
 
 
+@pytest.fixture
+def minded():
+    """Соединения этого процесса — под присмотром."""
+    net.mind_dead_lines()
+    net.mind_dead_lines()  # второй раз ничего не меняет
+    yield
+    if "connect" in vars(socket.socket):
+        del socket.socket.connect
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="ждать подтверждения не дольше умеет Linux, как на колонке")
+def test_dead_line_is_noticed_in_seconds(server, minded):
+    """Одно место на всех: и библиотеки, которые ждут, и те, что на asyncio, открывают соединения одинаково."""
+    port = server[0].server_port
+
+    def patience(line) -> int:
+        return line.getsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT)
+
+    async def opened() -> int:
+        _, writer = await asyncio.open_connection("127.0.0.1", port)
+        try:
+            return patience(writer.get_extra_info("socket"))
+        finally:
+            writer.close()
+
+    with socket.create_connection(("127.0.0.1", port), 5) as line:
+        assert patience(line) == net.DEAD_MS
+    assert asyncio.run(opened()) == net.DEAD_MS
+
+
+def test_other_lines_work_as_before(server, minded):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as line:
+        line.connect(("127.0.0.1", 9))  # UDP подтверждений не ждёт
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as line, pytest.raises(OSError):
+        line.connect(("127.0.0.1", 9))
+    pytest.importorskip("httpx")
+    assert net.steady("Client", 5).post(f"http://127.0.0.1:{server[0].server_port}/", content=b"x" * 85000).is_success
+
+
 class _Router:
     """Кто отвечает на имена: сразу, отказом или молчит, пока его не отпустят."""
 

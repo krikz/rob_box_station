@@ -39,8 +39,8 @@ PATIENCE_S = 1.2
 LOOK_S = 0.4
 #: О новой картинке ответ лампы о себе узнаёт за секунду. Столько верим книге, а не ему.
 SETTLE_S = 2.0
-#: Сколько раз модель берётся за один рисунок.
-TRIES = 3
+#: Сколько раз модель берётся за один рисунок и сколько ждать листа, с: приходит он за две, а замолчит — спросим снова.
+TRIES, _SHEET_S = 3, 20
 #: Лампа не ответила, когда рисунок уже готов: показать его ещё раз через столько секунд.
 SHOW_AGAIN_S = (2.0, 5.0)
 #: Сколько неудачных листов и поправок помнить о картинке и скольких нарисованных дома героев назвать режиссёру.
@@ -1204,7 +1204,7 @@ def open_light(base: Path, log: Callable[[str], None], own_ip: Callable[[], str]
     except OSError as exc:
         log(f"💡 лампы нет: {exc}")
         return None
-    director, painter = (station_deepseek.asker(rules, timeout=60, temperature=0.7, max_tokens=limit)
-                         for rules, limit in ((play, 1500), (language, 4000)))
+    director, painter = (station_deepseek.asker(rules, timeout=wait, temperature=0.7, max_tokens=limit)
+                         for rules, wait, limit in ((play, _SHEET_S, 1500), (language, 60, 4000)))
     thinker = station_deepseek.asker(language, timeout=150, max_tokens=20000, thinking=True)
     return Light(base, log, own_ip, director, painter, thinker, artist_here(base, log))

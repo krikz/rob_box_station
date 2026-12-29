@@ -2,7 +2,8 @@
 
 Вопрос колонке — три облака подряд: распознавание, модель, голос. Новое соединение с каждым — имя, TCP, TLS — стоит
 0,13–0,18 с (замер 26.12 на колонке), а библиотеки рвут его через пять секунд тишины: платил каждый вопрос.
-Адрес облака помнится (:class:`Names`): перестал роутер отвечать на имена — разговор не кончается.
+Адрес облака помнится (:class:`Names`): перестал роутер отвечать на имена — разговор не кончается. А умерло соединение
+посреди вопроса — это видно через две секунды (:func:`mind_dead_lines`).
 """
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ import os
 import secrets
 import socket
 import struct
+import sys
 import threading
 import time
 from typing import Callable, Iterable
@@ -21,6 +23,8 @@ from typing import Callable, Iterable
 KEEP_S = 100.0
 #: Столько ждём, по какому адресу облако сейчас, если прежний адрес известен, с. Обычно ответ — за 0,02 с.
 ASK_S = 1.5
+#: Столько отправленному можно оставаться без подтверждения, мс: обычно оно приходит за 50. Дольше — там уже никого.
+DEAD_MS = 1500
 #: Имена ``*.ts.net`` знает сам Tailscale (MagicDNS), а роутер и резолвер колонки — нет: 28.12 адрес DuckSidian был ей
 #: неизвестен, хотя туннель работал.
 TAILNET_DNS, TAILNET = ("100.100.100.100", 53), ".ts.net"
@@ -117,6 +121,24 @@ def remember_names(log: Callable[[str], None]) -> None:
     os.environ.setdefault("RES_OPTIONS", "timeout:1 attempts:6")
     if not isinstance(socket.getaddrinfo, Names):
         socket.getaddrinfo = Names(with_tailnet(socket.getaddrinfo), log)
+
+
+def mind_dead_lines() -> None:
+    """Соединение умерло посреди вопроса — ошибка через две секунды, а не через минуту. Звать до первого из них.
+
+    29.12 из дома каждое пятое новое соединение с ``api.minimax.io``, а в другой час — ни одно, замирало, приняв ровно
+    13 950 байт: дальше ни подтверждений, ни ответа. Вопрос модели и звук фразы длиннее. Linux сдался бы минут через
+    пятнадцать, библиотеки ждали от 15 с до минуты, и столько же молчала колонка. Новое соединение тут же работает, и
+    библиотеки открывают его сами — нужно только сказать им об ошибке."""
+    plain = socket.socket.connect
+
+    def connect(line: socket.socket, address) -> None:
+        if line.type == socket.SOCK_STREAM and line.family in (socket.AF_INET, socket.AF_INET6):
+            line.setsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, DEAD_MS)
+        plain(line, address)
+
+    if sys.platform == "linux" and "connect" not in vars(socket.socket):
+        socket.socket.connect = connect
 
 
 def online(clouds: Iterable[tuple] = (("stt.api.cloud.yandex.net", 443), ("api.deepseek.com", 443)),
