@@ -4,9 +4,10 @@
   автора, как у любого приложения подкастов;
 * радио — свой список (``radio.txt``), а чего там нет — ``station_radio``;
 * книга — LibriVox (``books.txt``: русские книги, начитанные добровольцами) и подкасты, где читают вслух;
-* сказка — выпуск детской передачи: ищется по названиям выпусков.
+* сказка — выпуск детской передачи: ищется по названиям выпусков;
+* песня — полминуты, которые даёт послушать магазин Apple: целиком её бесплатно не отдаёт никто.
 
-Выпуски берём только в MP3: место в них помнится по байту. Станции — в любом виде, какой знает ``tools/player``.
+Выпуски берём только в MP3: место в них помнится по байту. Станции и песни — в любом виде, какой знает ``tools/player``.
 """
 from __future__ import annotations
 
@@ -31,7 +32,7 @@ from typing import Callable, Iterator, NamedTuple, Optional
 
 from station_words import akin, alike, same, words_of
 
-PODCAST, RADIO, BOOK, TALE = "podcast", "radio", "book", "tale"
+PODCAST, RADIO, BOOK, TALE, SONG = "podcast", "radio", "book", "tale", "song"
 AGENT = "rob_box_station (+https://github.com/krikz/rob_box_station)"
 #: Сеть у колонки домашняя: имя сервера находится не с первого раза, ответ иногда теряется. Ждём одного ответа столько,
 #: а повторяем, пока не прошло столько: человек ждёт. Но второй раз пробуем всегда.
@@ -50,6 +51,9 @@ _ITUNES = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
 #: двадцать три.
 _TOPICS = {"искусственный интеллект": "ИИ", "искусственном интеллекте": "ИИ", "нейросетях": "ИИ", "нейросети": "ИИ",
            "айти": "IT", "машины": "автомобили"}
+#: Переделки чужих песен. Просили песню — нужна она сама, а таких в магазине бывает больше, чем её.
+_REMAKE = re.compile(r"karaoke|караоке|remix|ремикс|cover|кавер|tribute|instrumental|минусовк|originally performed"
+                     r"|made famous|in the style of|8.?bit|lullab|ringtone|рингтон|sped up|slowed|nightcore", re.I)
 #: Что спросить у модели о передачах, найденных по теме. 28.12 на «рукоделие» Apple отдал три, и колонка взяла ту, что
 #: ещё выходит, — тру-крайм с выпуском «Коробка для рукоделия».
 ABOUT = """Человек попросил умную колонку включить подкаст на тему. Каталог нашёл передачи, но ищет он по словам — и в
@@ -332,6 +336,23 @@ def tales(folder: Path, words: str) -> list:
     return [(show, item) for _, show, item in sorted(found, key=lambda row: -row[0])]
 
 
+def songs(words: str) -> list:
+    """Песня по названию, с исполнителем или без: ``link`` — отрывок, ``by`` — чья. Переделки и то, что магазин пометил
+    как не для детей, — в конце."""
+    asked, rows = words_of(words), []
+    if not asked:
+        return []
+    found = _json(SEARCH, term=words, media="music", entity="song", country="RU", limit=15).get("results", [])
+    for place, item in enumerate(found):
+        title, by, link = (" ".join((item.get(key) or "").split()) for key in ("trackName", "artistName", "previewUrl"))
+        if title and link:
+            whole = f"{title} {by} {item.get('collectionName') or ''}"
+            rank = (not _REMAKE.search(words) and bool(_REMAKE.search(whole)),
+                    item.get("trackExplicitness") == "explicit", -_named(asked, f"{by} {title}"), place)
+            rows.append((rank, Show(SONG, title, link, by)))
+    return [show for _, show in sorted(rows, key=lambda row: row[0])]
+
+
 def _chapter(title: str, number: int) -> str:
     """Как назвать главу вслух: у русских книг названия глав бывают и английские — «First Night» в «Белых ночах»."""
     own, name = re.fullmatch(r"(?:(\d+)\s*[-–—.]\s*)?(.*)", title.strip()).groups()
@@ -354,7 +375,7 @@ def _chapters(link: str) -> list:
 def items(show: Show) -> Iterator[Item]:
     """Что в ней играть, по порядку: у передачи — от свежего выпуска к старым, у книги и рассказа по частям — с
     начала."""
-    if show.kind == RADIO:
+    if show.kind in (RADIO, SONG):
         yield Item(show.title, show.link, show.link)
     elif show.kind == BOOK:
         yield from _chapters(show.link)

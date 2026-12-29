@@ -588,6 +588,14 @@ def test_song_without_notes_is_refused_honestly(args):
     assert stand.rbx_live.held is None and singer.started == []
 
 
+def test_song_without_notes_can_be_turned_on():
+    """28.12 «Coffin Dance» просили пять раз: нот нет, а что саму песню можно включить, колонка не сказала."""
+    singer = _Singer()
+    singer.plays = True
+    said = _tools(singer).tools._t_sing({"piece": "Coffin Dance"})[1]["say"]
+    assert said.startswith("Нот «Coffin Dance» у меня нет, но саму песню включить могу") and "«включи её»" in said
+
+
 def test_say_tool_speaks_with_the_same_throat():
     singer = _Singer()
     stand = _tools(singer)

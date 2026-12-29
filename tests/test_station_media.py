@@ -287,3 +287,46 @@ def test_old_server_that_does_not_speak_http(monkeypatch, status, headers):
         with media.fetch(f"http://127.0.0.1:{server.getsockname()[1]}/", headers={"Icy-MetaData": "1"}) as answer:
             name, value = next(iter(headers.items()))
             assert answer.status == 200 and answer.headers[name] == value and answer.read1(100) == b"sound"
+
+
+# ------------------------------------------------------------------ песни
+
+
+def _sold(*rows) -> str:
+    return json.dumps({"results": [
+        {"trackName": title, "artistName": by, "collectionName": album, "trackExplicitness": mark,
+         "previewUrl": f"https://apple/{number}.m4a"} for number, (title, by, album, mark) in enumerate(rows)]})
+
+
+def _sung(served, words: str, *rows) -> list:
+    served[media.SEARCH] = _sold(*rows)
+    return [f"{show.by} — {show.title}" for show in media.songs(words)]
+
+
+def test_song_is_the_song_itself_and_not_its_remake(served):
+    rows = [("Firestarter (Karaoke Version)", "The Prodigy", "Hits", "notExplicit"),
+            ("Firestarter", "Piano Ensemble", "A Tribute to The Prodigy", "notExplicit"),
+            ("Breathe", "The Prodigy", "The Fat of the Land", "notExplicit"),
+            ("Firestarter", "The Prodigy", "The Fat of the Land", "notExplicit"),
+            ("Firestarter (Empirion Mix)", "The Prodigy", "Single", "explicit")]
+    assert _sung(served, "The Prodigy Firestarter", *rows)[:2] == ["The Prodigy — Firestarter", "The Prodigy — Breathe"]
+    assert _sung(served, "Firestarter karaoke", *rows)[0] == "The Prodigy — Firestarter (Karaoke Version)"
+    assert "media=music" in served["asked"][0] and "term=The+Prodigy+Firestarter" in served["asked"][0]
+
+
+def test_clean_version_goes_before_the_other(served):
+    """Дома дети: пометка магазина — не запрет, но без неё лучше."""
+    rows = [("Песня", "Кто-то", "Альбом", "explicit"), ("Песня", "Кто-то", "Альбом (чистая)", "cleaned")]
+    served[media.SEARCH] = _sold(*rows)
+    assert [show.link for show in media.songs("песня")] == ["https://apple/1.m4a", "https://apple/0.m4a"]
+
+
+def test_song_without_sound_is_not_a_song(served):
+    served[media.SEARCH] = json.dumps({"results": [{"trackName": "Тишина", "artistName": "Никто"}, {}]})
+    assert media.songs("тишина") == []
+    assert media.songs(" ") == [] and len(served["asked"]) == 1, "без названия и не спрашиваем"
+
+
+def test_song_is_its_only_item():
+    show = media.Show(media.SONG, "Firestarter", "https://apple/1.m4a", "The Prodigy")
+    assert list(media.items(show)) == [media.Item("Firestarter", "https://apple/1.m4a", "https://apple/1.m4a")]

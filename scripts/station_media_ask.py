@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import NamedTuple, Optional
 
-from station_media import BOOK, PODCAST, RADIO, TALE
+from station_media import BOOK, PODCAST, RADIO, SONG, TALE
 from station_when import Phrase, spans
 from station_words import words_of
 
@@ -74,7 +74,7 @@ _CONTROLS = [(Order(do, seconds=seconds), re.compile(rule), free) for do, second
 
 #: Что продолжить: «продолжи книгу».
 _KINDS = {PODCAST: "подкаст|передачу|выпуск", BOOK: "книгу|аудиокнигу|главу", TALE: "сказку",
-          RADIO: "радио|станцию|музыку"}
+          RADIO: "радио|станцию|музыку", SONG: "песню|трек"}
 
 
 def _kind_in(line: str) -> str:

@@ -1,4 +1,4 @@
-"""Подкасты, радио, книги и сказки: играет поток из интернета, пока колонка молчит.
+"""Подкасты, радио, книги, сказки и песни: играет поток из интернета, пока колонка молчит.
 
 * Колонку назвали, она заговорила, звонит будильник — передача замолкает (:meth:`Player.hold`) и сама идёт дальше, когда
   снова тихо: с того же слова. «Пауза» и «хватит» — до «продолжи».
@@ -12,6 +12,7 @@ import collections
 import itertools
 import json
 import os
+import random
 import re
 import subprocess
 import threading
@@ -24,7 +25,7 @@ import station_deepseek
 import station_media as media
 import station_net
 import station_radio
-from station_media import BOOK, PODCAST, RADIO, TALE, Item, Offline, Show
+from station_media import BOOK, PODCAST, RADIO, SONG, TALE, Item, Offline, Show
 from station_media_ask import Order, asked
 from station_stream import HEAD, RATE, SOUND, Stream, pipe_size
 from station_when import span_words
@@ -56,8 +57,13 @@ PATIENCE_S = 3.0
 
 _WHAT = {PODCAST: "подкаст", BOOK: "книгу", TALE: "сказку"}
 _NONE = {PODCAST: "Такого подкаста я не нашёл.", RADIO: "Такого радио я не нашёл.", BOOK: "Такой книги я не нашёл.",
-         TALE: "Такой сказки я не нашёл."}
+         TALE: "Такой сказки я не нашёл.", SONG: "Такой песни я не нашёл."}
+#: Отрывок песни: что включили и, если дома есть телевизор, где её можно послушать всю.
+_PIECE = "Включаю отрывок: «{title}», {by}.", "«{title}», {by}. У меня — полминуты."
+_WHOLE = " Целиком могу на телевизоре.", " А целиком — на телевизоре, только скажи."
 IDLE = "Сейчас ничего не играет."
+#: В них места не помним: эфир идёт сам, а песня — полминуты.
+_WHOLE_AT_ONCE = RADIO, SONG
 
 
 class Player:
@@ -65,9 +71,11 @@ class Player:
     :meth:`near` — откуда угодно."""
 
     #: Пока звучим, микрофон заглушён (``media``); ``quiet`` — никто не говорит, и колонке сказать нечего; ``tell`` —
-    #: сказать человеку то, что выяснилось уже после ответа. Даёт их хост, когда начал слушать.
+    #: сказать человеку то, что выяснилось уже после ответа; ``screen`` — есть ли дома телевизор. Даёт их хост, когда
+    #: начал слушать.
     mic = None
     quiet: Callable[[], bool] = staticmethod(lambda: True)
+    screen: Callable[[], bool] = staticmethod(lambda: False)
     tell: Callable[[str], object] = staticmethod(lambda said: None)
 
     def __init__(self, base: Path, log: Callable[[str], None], command: list, finder=None, judge=None, *,
@@ -135,7 +143,8 @@ class Player:
         if show.kind == RADIO:
             return {"playing": self.playing, "title": self.song or show.title,
                     "show": f"Радио «{show.title}»" if self.song else "Радио"}
-        whose = {BOOK: f"Книга «{show.title}»", PODCAST: f"Подкаст «{show.title}»"}.get(show.kind, "Сказка")
+        whose = {BOOK: f"Книга «{show.title}»", PODCAST: f"Подкаст «{show.title}»",
+                 SONG: f"Отрывок песни, {show.by}"}.get(show.kind, "Сказка")
         long = self._size() / self._tempo() if self._size() else item.seconds
         return {"playing": self.playing, "title": item.title, "show": whose, "at": round(self._at / self._tempo()),
                 "long": round(long)}
@@ -206,6 +215,8 @@ class Player:
 
     def _start(self, order: Order) -> str:
         kind = order.kind or PODCAST
+        if kind == SONG and not order.what:
+            return "Какую песню включить?"
         if not order.what and self._unfinished(kind):  # «включи подкаст» — тот, что не дослушан
             return self._go_on(kind)
         found = self._find(kind, order.what, order.topic)
@@ -225,6 +236,8 @@ class Player:
             found = look.known_podcasts(self._folder, what, topic) or look.podcasts(what, topic, judge=self._judge)
         elif kind == RADIO:
             found = look.radios(self._folder, what) or (self._finder(what) if self._finder and what else [])
+        elif kind == SONG:
+            found = look.songs(what)
         else:
             found = look.books(self._folder, what)
         return [(show, None) for show in found]
@@ -238,8 +251,11 @@ class Player:
             item = next((one for one in items if not places.get(one.key, {}).get("done")), items[0] if items else None)
         if item is None:
             return f"В передаче «{spoken(show.title)}» нечего играть."
-        place = 0 if show.kind == RADIO else places.get(item.key, {}).get("at", 0)
+        place = 0 if show.kind in _WHOLE_AT_ONCE else places.get(item.key, {}).get("at", 0)
         self._begin(show, item, place)
+        if show.kind == SONG:
+            said = random.choice(_PIECE).format(title=spoken(show.title), by=spoken(show.by) or "исполнителя не знаю")
+            return said + random.choice(_WHOLE) * self.screen()
         begin = "Продолжаю" if place else "Включаю"
         if show.kind == RADIO:
             return f"{begin} {'' if 'радио' in show.title.lower() else 'радио '}«{show.title}»."
@@ -350,6 +366,8 @@ class Player:
         if self.show.kind == RADIO:
             return f"Радио «{self.show.title}»" + (f", в эфире — {self.song}." if self.song else ".")
         left = self._left()
+        if self.show.kind == SONG:
+            return f"Песня «{spoken(self.show.title)}», {spoken(self.show.by)}."
         name = {BOOK: f"Книга «{spoken(self.show.title)}», ", PODCAST: f"Подкаст «{spoken(self.show.title)}», "}.get(
             self.show.kind, "Сказка ")
         return f"{name}«{spoken(self.item.title)}»" + (f". До конца — {span_words(left, left=True)}." if left else ".")
@@ -389,7 +407,7 @@ class Player:
     def _save(self) -> None:
         """Записать место этого выпуска."""
         self._saved = self._clock()
-        if self._source is None or self.show.kind == RADIO:
+        if self._source is None or self.show.kind in _WHOLE_AT_ONCE:
             return  # поток закрыт — место уже записано
         places, done = self._book["places"], bool(self._size()) and self._at >= self._size() * DONE_SHARE
         places.pop(self.item.key, None)  # последний — в конец: забываем самые давние
@@ -559,10 +577,11 @@ class Player:
                 self._save()
             else:
                 self.log(f"📻 доиграно: {self._line()}")
-                self._book["places"][item.key] = {"done": True}
-                self._write()
+                if show.kind != SONG:
+                    self._book["places"][item.key] = {"done": True}
+                    self._write()
             self._drop()
-            if source.trouble or show.kind == TALE:  # после сказки — тишина: могли и уснуть
+            if source.trouble or show.kind in (TALE, SONG):  # после сказки — тишина: могли и уснуть
                 self.playing, self._since = False, self._clock()
         if source.trouble:
             self.tell(self._troubled(show, source.trouble))
@@ -636,28 +655,32 @@ _DEEDS = {
     "sleep": "fall silent in `seconds`",
 }
 PLAYER_FACTS = (
-    f"- You play podcasts, internet radio, audiobooks and children's tales from the internet: the `{PLAY_TOOL}` tool; "
-    "never say you cannot. Any station of the world: the tool finds it by name, country, language or genre and sets "
-    "the stream up itself. Music is radio: there are no songs on demand by title or artist. Your name makes it wait: "
-    "you answer, and it goes on by itself.\n")
+    f"- You play podcasts, internet radio, audiobooks, children's tales and songs from the internet: the `{PLAY_TOOL}` "
+    "tool; never say you cannot. Any station of the world: the tool finds it by name, country, language or genre and "
+    "sets the stream up itself. One song by its title is `song`, and it is half a minute of it: no more is free. Music "
+    "without a title — a genre, an artist, a mood — is radio. Your name makes it wait: you answer, and it goes on by "
+    "itself.\n")
 
 
 def tool_row() -> tuple:
     """Тул в каталог ядра, как в :func:`station_song.tool_table`."""
     text = (
         "Plays from the internet: a podcast, a radio station, an audiobook (Russian classics), a fairy tale for "
-        "children. Call it whenever the person wants something to listen to, however they put it («включи что-нибудь "
-        "про космос», «поставь музыку для работы», «ребёнку бы сказку»), or wants something of what is playing, and "
-        "say nothing yourself: the speaker does it and answers. Never call it for a song the person wants you to sing, "
-        "or for a story you are asked to tell yourself.")
+        "children, half a minute of a song by its title. Call it whenever the person wants something to listen to, "
+        "however they put it («включи что-нибудь про космос», «поставь музыку для работы», «ребёнку бы сказку», "
+        "«включи песню про коня»), or wants something of what is playing, and say nothing yourself: the speaker does "
+        "it and answers. Never call it for a song the person wants you to sing, or for a story you are asked to tell "
+        "yourself.")
     deeds = "; ".join(f"`{do}` — {meaning}" for do, meaning in _DEEDS.items() if meaning)
     return PLAY_TOOL, text, {"type": "object", "required": ["do"], "properties": {
         "do": {"type": "string", "enum": list(_DEEDS), "description": deeds},
-        "kind": {"type": "string", "enum": [PODCAST, RADIO, BOOK, TALE], "description": "for `start`"},
+        "kind": {"type": "string", "enum": [PODCAST, RADIO, BOOK, TALE, SONG], "description": "for `start`"},
         "what": {"type": "string", "description": (
             "for `start`: the name the person said, in Russian, or the subject in one or two words («космос», "
             "«нейросети»); for the radio — a station, a genre («джаз», «спокойная»), a country or a language "
-            "(«Японии», «на испанском»); empty — whatever was on last")},
+            "(«Японии», «на испанском»); for a song — its artist and title as they are spelled in a shop, whether it was "
+            "misheard («коффин дернс» — «Coffin Dance») or only described («про коня» — «Любэ Конь»); empty — whatever "
+            "was on last")},
         "about": {"type": "boolean", "description": "`what` is a subject, not a name"},
         "seconds": {"type": "integer", "description": "for `back`, `ahead`, `sleep`"}}}, "action.local", "say"
 
@@ -667,7 +690,7 @@ def install_tool(stand, player: Player) -> None:
 
     def play(args: dict) -> tuple:
         do, kind = str(args.get("do") or ""), str(args.get("kind") or "")
-        if do not in _DEEDS or kind not in ("", PODCAST, RADIO, BOOK, TALE):
+        if do not in _DEEDS or kind not in ("", PODCAST, RADIO, BOOK, TALE, SONG):
             return False, {"status": "rejected", "detail": f"проигрыватель не умеет «{do} {kind}»"}
         try:
             seconds = int(args.get("seconds") or 30)

@@ -1731,6 +1731,9 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     stand.rbx_player = player
     if player:
         station_player.install_tool(stand, player)
+        player.screen = tv.known
+        if singer:
+            singer.plays = True
     stand.rbx_routines = station_routine.Routines(BASE, log)
     station_routine.install_tool(stand, stand.rbx_routines, lambda words: without_wake(words) or words)
     devices = [device for device in (light, vacuum, tv, player, stand.rbx_routines) if device]
