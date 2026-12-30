@@ -107,8 +107,12 @@ def compared(average: float, before: list) -> str:
 class Guard:
     """О чём сказать, не дожидаясь вопроса. Об одном и том же — не чаще, чем нужно: за рулём болтовня мешает."""
 
-    #: Горячо и перегрев, °C; напряжение при работающем двигателе, ниже и выше которого с зарядкой беда.
-    HOT_C, OVER_C, WEAK_V, STRONG_V = 110.0, 118.0, 12.8, 15.3
+    #: Горячо и перегрев, °C: у новых машин и 112 — обычное дело.
+    HOT_C, OVER_C = 115.0, 122.0
+    #: Напряжение при работающем двигателе: заряжает, не заряжает, совсем беда, перезаряжает. «Умный» генератор новых
+    #: машин держит от 12,2 до 15,5 В и отдыхает подолгу, пока аккумулятор полон: тревожиться — если ниже этого и без
+    #: зарядки столько секунд подряд.
+    CHARGES_V, WEAK_V, DEAD_V, STRONG_V, IDLE_S = 13.0, 12.2, 11.9, 15.8, 600.0
     #: Топлива мало и совсем мало, %.
     LOW, EMPTY = 12.0, 6.0
     #: Столько без остановки, с; остановка — это столько стоя, с.
@@ -119,6 +123,7 @@ class Guard:
         self._counts: dict = {}
         self._fuel: deque = deque(maxlen=5)
         self._runs_since = self._goes_since = self._stands_since = None
+        self._charged = float("-inf")  # когда генератор заряжал в последний раз
         self._rested = 1
 
     def _lasts(self, name: str, true: bool, times: int) -> bool:
@@ -145,7 +150,9 @@ class Guard:
                 said += self._say(now, "hot", 600)
         volts, settled = seen.get("volts"), running and now - self._runs_since > 120
         if volts is not None and settled:  # сразу после пуска напряжение ещё гуляет
-            said += self._say(now, "weak", 3600) if self._lasts("weak", volts < self.WEAK_V, 3) else []
+            self._charged = now if volts >= self.CHARGES_V else max(self._charged, self._runs_since)
+            weak = volts < self.DEAD_V or volts < self.WEAK_V and now - self._charged > self.IDLE_S
+            said += self._say(now, "weak", 3600) if self._lasts("weak", weak, 3) else []
             said += self._say(now, "strong", 3600) if self._lasts("strong", volts > self.STRONG_V, 3) else []
         if seen.get("fuel") is not None:
             self._fuel.append(seen["fuel"])

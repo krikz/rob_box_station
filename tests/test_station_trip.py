@@ -63,17 +63,30 @@ def _said(guard, seconds, seen, start=0):
 
 def test_overheating_is_told_at_once_and_repeated():
     guard = Guard()
-    assert guard.notice(0.0, {"rpm": 2000.0, "coolant": 119.0}) == []  # один раз датчику не верим
-    assert guard.notice(1.0, {"rpm": 2000.0, "coolant": 119.0}) == ["over"]
-    assert _said(guard, 300, {"rpm": 2000.0, "coolant": 119.0}, 2) == ["over", "over"]
-    assert _said(Guard(), 700, {"rpm": 2000.0, "coolant": 111.0}) == ["hot", "hot"]
+    assert guard.notice(0.0, {"rpm": 2000.0, "coolant": 123.0}) == []  # один раз датчику не верим
+    assert guard.notice(1.0, {"rpm": 2000.0, "coolant": 123.0}) == ["over"]
+    assert _said(guard, 300, {"rpm": 2000.0, "coolant": 123.0}, 2) == ["over", "over"]
+    assert _said(Guard(), 700, {"rpm": 2000.0, "coolant": 116.0}) == ["hot", "hot"]
+    assert _said(Guard(), 700, {"rpm": 2000.0, "coolant": 112.0}) == []  # у новых машин это обычная температура
 
 
 def test_battery_that_does_not_charge_is_noticed_only_on_a_running_engine():
     assert _said(Guard(), 1000, {"rpm": 0.0, "volts": 12.2}) == []
-    assert _said(Guard(), 119, {"rpm": 900.0, "volts": 12.2}) == []  # сразу после пуска ещё рано
-    assert _said(Guard(), 1000, {"rpm": 900.0, "volts": 12.2}) == ["weak"]
+    assert _said(Guard(), 119, {"rpm": 900.0, "volts": 11.5}) == []  # сразу после пуска ещё рано
+    assert _said(Guard(), 200, {"rpm": 900.0, "volts": 11.5}) == ["weak"]  # совсем плохо — ждать нечего
+    assert _said(Guard(), 1000, {"rpm": 900.0, "volts": 12.1}) == ["weak"]
     assert _said(Guard(), 1000, {"rpm": 900.0, "volts": 14.2}) == []
+    assert _said(Guard(), 1000, {"rpm": 900.0, "volts": 15.3}) == []  # мороз
+
+
+def test_clever_generator_that_rests_is_not_a_trouble():
+    """У новых машин он заряжает урывками: отпустили газ — 14,5 В, поехали — 12,4."""
+    guard, said = Guard(), []
+    for second in range(4 * 3600):
+        volts = 14.5 if second % 540 < 20 else 12.1
+        said += guard.notice(float(second), {"rpm": 1800.0, "volts": volts})
+    assert said == []
+    assert _said(Guard(), 3 * 3600, {"rpm": 1800.0, "volts": 12.4}) == []  # трасса, аккумулятор полон
 
 
 def test_low_fuel_is_told_once_and_then_when_it_is_almost_gone():
