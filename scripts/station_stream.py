@@ -202,6 +202,10 @@ class Stream(Blocks):
                     self.log(f"📻 поток: {exc}")
                     self.trouble = "format"
                     return
+                except media.Barred as exc:  # и через секунду будет нельзя
+                    self.log(f"📻 поток: {exc}")
+                    self.trouble = "offline"
+                    return
                 except (media.Offline, OSError) as exc:
                     self.log(f"📻 поток: {type(exc).__name__}: {exc}")
                 got = self._at - before

@@ -322,6 +322,19 @@ def test_when_the_net_is_gone_nobody_waits(server, minded, pace, monkeypatch):
         socket.create_connection(place, 5).close()
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="соединения помнятся там, где за ними присматривают")
+def test_a_pipe_that_took_the_number_is_not_kept_open(monkeypatch):
+    """Соединение закрылось, а его номер достался трубе к динамику. 30.12 обрыв сети оставил её копию открытой: динамик
+    не узнал, что звук кончился, и радио больше не заиграло."""
+    heard, told = net.os.pipe()
+    monkeypatch.setattr(net, "_LINES", {told: ("142.250.74.78", 443)})
+    assert net.hang_up() == 0 and not net._LINES
+    net.os.close(told)
+    net.os.set_blocking(heard, False)
+    assert net.os.read(heard, 1) == b""  # осталась бы копия — «ещё не готово»
+    net.os.close(heard)
+
+
 @pytest.mark.parametrize("address, cloud", [
     ("142.250.74.78", True), ("192.168.1.54", False), ("100.99.1.2", False), ("127.0.0.1", False), ("2a02:6b8::1", True),
     ("дом", False)])

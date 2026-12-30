@@ -551,6 +551,21 @@ def test_hears_its_name_while_the_sound_comes_drop_by_drop(stand, monkeypatch):
     assert stand.mic.media and stand.player._at == 130 * BYTES and not stand.told
 
 
+@pytest.mark.parametrize("stubborn, killed", [(False, False), (True, True)])
+def test_stuck_speaker_is_asked_first_and_killed_last(stubborn, killed):
+    """От SIGKILL ломается общий микшер, и молчит всё, что звучит после: 30.12 так смолкли и радио, и ответы."""
+    done: list = []
+
+    def wait(timeout) -> int:
+        if stubborn:
+            raise station_player.subprocess.TimeoutExpired("aplay", timeout)
+        return 0
+
+    station_player._put_down(types.SimpleNamespace(terminate=lambda: done.append("просьба"), wait=wait,
+                                                   kill=lambda: done.append("силой")))
+    assert done == ["просьба", "силой"][:1 + killed]
+
+
 def test_server_is_silent_though_there_is_a_net(stand):
     _into_a_dead_zone(stand, 100)
     stand.catalogue.down = False

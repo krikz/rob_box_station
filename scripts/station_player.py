@@ -763,7 +763,7 @@ class Player:
             out.wait(timeout=2.0)
         except subprocess.TimeoutExpired:
             self.log("📻 ⚠ aplay не вышел за 2 с — снимаю")
-            out.kill()
+            _put_down(out)
         if not finish:
             with self._lock:
                 self._save()
@@ -911,6 +911,15 @@ class Player:
             self.playing, self._since = False, self._clock()
         elif show.kind == PODCAST:
             self.tell(random.choice(PHRASES["next_part"]) if self.lost() else f"Дальше — {said}")
+
+
+def _put_down(out: subprocess.Popen) -> None:
+    """Снять ``aplay`` мягко: после SIGKILL общий микшер ломается, и следующий ``aplay`` висит (``station_host.stop_player``)."""
+    out.terminate()
+    try:
+        out.wait(timeout=1.0)
+    except subprocess.TimeoutExpired:
+        out.kill()
 
 
 def spoken(title: str) -> str:

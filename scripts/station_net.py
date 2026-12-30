@@ -216,12 +216,23 @@ def hang_up() -> int:
     cut = 0
     for number, address in list(_LINES.items()):
         _LINES.pop(number, None)
-        with contextlib.suppress(OSError), socket.socket(fileno=os.dup(number)) as line:
+        with contextlib.suppress(OSError), _same_line(number) as line:
             opening = line.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 1)[0] == _SYN_SENT
             if opening or line.getpeername()[:2] == address:  # номер мог достаться и другому
                 line.shutdown(socket.SHUT_RDWR)
                 cut += 1
     return cut
+
+
+def _same_line(number: int) -> socket.socket:
+    """Соединение с этим номером ещё раз. Номер мог достаться и трубе к динамику: забытая копия её конца 30.12 не дала
+    ни ему, ни проигрывателю узнать, что звук кончился, — радио смолкло и больше не заиграло."""
+    copy = os.dup(number)
+    try:
+        return socket.socket(fileno=copy)
+    except OSError:
+        os.close(copy)
+        raise
 
 
 def mind_dead_lines() -> None:
