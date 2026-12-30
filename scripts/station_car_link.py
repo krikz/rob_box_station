@@ -26,13 +26,16 @@ _NAMES = re.compile(r"obd|elm.?327|v-?link|vgate|\bi-?car\b|veepeak|konnwei|\bkw
                     r"|scan ?x|rokodil|lelink|car ?scanner|torque", re.I)
 PINS = ("1234", "0000", "6789", "1111")
 #: Столько ищем в эфире, ждём сопряжения и соединения, с. Имя старые адаптеры отдают только в самом конце поиска.
-FIND_S, PAIR_S, JOIN_S = 24, 25.0, 20.0
+#: Столько включается радио самой колонки.
+FIND_S, PAIR_S, JOIN_S, WAKE_S = 24, 25.0, 20.0, 10
 #: Где у адаптеров с Bluetooth LE труба: первые знаки службы. Прочие пробуем после них, а общие для всех — никогда.
 _TUBES = ("0000fff0", "0000ffe0", "000018f0", "e7810a71", "6e400001", "0000ffb0", "0000ae00")
 _NOT_TUBES = ("00001800", "00001801", "0000180a", "0000180f", "0000fe59")
 #: Не отозвался: так это зовёт BlueZ — и номера ошибок самого Linux (вышло время, выключен, не достать).
 _FAR = re.compile(r"page.?timeout|host is down|no route|timed? ?out|connectionattemptfailed", re.I)
 _AWAY = (110, 112, 113)
+#: Дело не в адаптере: Bluetooth самой колонки ещё поднимается (30.12, сразу после включения).
+_NOT_YET = re.compile(r"NotReady|not.?powered|create.?socket", re.I)
 
 
 def is_adapter(name: str) -> bool:
@@ -87,6 +90,12 @@ class Air:
         from dbus_next import Variant  # noqa: PLC0415
 
         return {name: Variant({bool: "b", str: "s", int: "q"}[type(value)], value) for name, value in options.items()}
+
+    async def power(self) -> None:
+        """Включить радио колонки."""
+        from dbus_next import Variant  # noqa: PLC0415
+
+        await self.call(HCI, "org.freedesktop.DBus.Properties", "Set", "ssv", ADAPTER, "Powered", Variant("b", True))
 
     async def objects(self) -> dict:
         """Всё, что BlueZ знает: ``{путь: {интерфейс: {свойство: значение}}}``."""
@@ -148,6 +157,14 @@ def by_channel(address: str, channel: int = 1) -> int:
         port.close()
         raise OSError(code, os.strerror(code))
     return port.detach()
+
+
+def channel_of(fd: int) -> int:
+    """На каком канале открылась труба: в другой раз — сразу туда."""
+    import ctypes  # noqa: PLC0415
+
+    place, size = ctypes.create_string_buffer(10), ctypes.c_uint(10)
+    return 1 if ctypes.CDLL(None).getpeername(fd, place, ctypes.byref(size)) else place.raw[8] or 1
 
 
 class Serial:
@@ -232,29 +249,57 @@ class Tube:
 class Link:
     """Адаптер машины: найти, спарить, соединить."""
 
-    def __init__(self, air, log: Callable[[str], None], *, channel=by_channel, serial=Serial,
+    def __init__(self, air, log: Callable[[str], None], *, channel=by_channel, serial=Serial, which=channel_of,
                  pause=asyncio.sleep) -> None:
         self._air, self._log, self._channel, self._serial, self._pause = air, log, channel, serial, pause
-        #: С кем соединились и какой он породы: это и помнить.
-        self.address, self.low_energy = "", False
+        self._which = which
+        #: С кем соединились, какой он породы и на каком канале его порт: это и помнить.
+        self.address, self.low_energy, self.channel = "", False, 1
 
-    async def open(self, known: str = "", low_energy: bool = False) -> Elm:
-        """Соединиться и убедиться, что это он. ``known`` — адрес того, с кем говорили раньше."""
+    async def open(self, known: str = "", low_energy: bool = False, channel: int = 1) -> Elm:
+        """Соединиться и убедиться, что это он. ``known`` — адрес того, с кем говорили раньше, ``channel`` — где тогда
+        был его порт."""
+        self.channel = channel if known else 1
         try:
-            elm = await self._straight(known) if known and not low_energy else None
-            if elm:
-                self.address, self.low_energy = known, False
-                return elm
-            path, device = await self._find(known)
+            await self._radio()
             try:
-                elm = await self._joined(path, device)
+                return await self._opened(known, low_energy)
             except CarError as exc:
-                if not known or exc.kind != "busy":
+                if exc.kind != "radio":
                     raise
-                path, device = await self._afresh(path, known, exc)
-                elm = await self._joined(path, device)
+                self._log(f"🚗 Bluetooth колонки ещё поднимается: {exc}")
+                await self._pause(3)
+                await self._radio()
+                return await self._opened(known, low_energy)
         except AirError as exc:
             raise CarError("absent" if _FAR.search(str(exc)) else "radio", str(exc)) from exc
+
+    async def _radio(self) -> None:
+        """Радио колонки включено. После перезагрузки оно поднимается не сразу: 30.12 она спросила раньше времени и
+        решила, что адаптер забыл ключ, — и зря забыла его сама."""
+        for _ in range(WAKE_S):
+            if (await self._air.objects()).get(HCI, {}).get(ADAPTER, {}).get("Powered"):
+                return
+            try:
+                await self._air.power()
+            except AirError as exc:
+                self._log(f"🚗 радио не включилось: {exc}")
+            await self._pause(1)
+        raise CarError("radio", "Bluetooth колонки не включается")
+
+    async def _opened(self, known: str, low_energy: bool) -> Elm:
+        elm = await self._straight(known) if known and not low_energy else None
+        if elm:
+            self.address, self.low_energy = known, False
+            return elm
+        path, device = await self._find(known)
+        try:
+            elm = await self._joined(path, device)
+        except CarError as exc:
+            if not known or exc.kind != "busy":
+                raise
+            path, device = await self._afresh(path, known, exc)
+            elm = await self._joined(path, device)
         self.address = device["Address"]
         return elm
 
@@ -296,7 +341,7 @@ class Link:
         """Прежний адаптер — сразу по адресу, без поиска: секунды вместо полуминуты. ``None`` — так не пускает: после
         перезагрузки колонка могла забыть ключ, и он просит спариться заново."""
         try:
-            fd = await asyncio.to_thread(self._channel, address)
+            fd = await asyncio.to_thread(self._channel, address, self.channel)
         except OSError as exc:
             if exc.errno in _AWAY:
                 raise CarError("absent", str(exc)) from exc
@@ -352,9 +397,11 @@ class Link:
         if not device.get("Paired"):
             await self._pair(path)
         why = ""
-        for way in (lambda: asyncio.to_thread(self._channel, device["Address"]), lambda: self._air.serial(path)):
+        for way in (lambda: asyncio.to_thread(self._channel, device["Address"], 1), lambda: self._air.serial(path)):
             try:
-                elm = await self._proven(await way())
+                fd = await way()
+                self.channel = self._which(fd)
+                elm = await self._proven(fd)
             except (AirError, OSError, asyncio.TimeoutError) as exc:
                 why = f"{type(exc).__name__}: {exc}"
                 self._log(f"🚗 порт не открылся: {why}")
@@ -362,7 +409,7 @@ class Link:
             if elm:
                 return elm
             why = "порт открыт, а отвечает не ELM327"
-        raise CarError("absent" if _FAR.search(why) else "busy", why)
+        raise CarError("radio" if _NOT_YET.search(why) else "absent" if _FAR.search(why) else "busy", why)
 
     async def _pair(self, path: str) -> None:
         """Сопряжение. Старые адаптеры спрашивают код; новым хватает согласия. Попытка срывается и без причины — той же

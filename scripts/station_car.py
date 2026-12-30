@@ -175,7 +175,8 @@ class Car:
                 await self._part()
                 if order.do == "leave":
                     return [(told.FREE,)]
-                self._keep(address=None, language=None, maker=None, told=None)
+                self._keep(address=None, language=None, maker=None, told=None, channel=None, volume=None, averages=None,
+                           signs=None)  # другой адаптер — скорее всего, и другая машина
                 return [(told.FORGOT,)]
             if order.do == "join":
                 await self._part()
@@ -234,9 +235,10 @@ class Car:
         for attempt in (1, 2):
             fresh = self._elm is None
             if fresh:
-                elm = await self._link.open(self._book.get("address") or "", bool(self._book.get("low_energy")))
+                elm = await self._link.open(self._book.get("address") or "", bool(self._book.get("low_energy")),
+                                            self._book.get("channel") or 1)
                 self._elm = elm
-                self._keep(address=self._link.address, low_energy=self._link.low_energy)
+                self._keep(address=self._link.address, low_energy=self._link.low_energy, channel=self._link.channel)
                 await elm.open(self._book.get("language") or "")
             try:
                 if self._parked and not asked and (await self._elm.volts() or RUNS_V) < RUNS_V:

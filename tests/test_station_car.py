@@ -21,10 +21,12 @@ ASSETS = Path(sc.__file__).resolve().parents[1] / "assets" / "car"
 class Link:
     """Bluetooth понарошку: соединяет с машиной ``car`` или отказывает (``trouble``)."""
 
+    channel = 2
+
     def __init__(self, car, trouble=""):
         self.car, self.trouble, self.address, self.low_energy, self.asked, self.pipe = car, trouble, "", False, [], None
 
-    async def open(self, known="", low_energy=False):
+    async def open(self, known="", low_energy=False, channel=1):
         self.asked.append(known)
         if self.trouble:
             raise CarError(self.trouble)
@@ -88,7 +90,7 @@ def test_first_meeting_is_remembered(station):
     assert car.do(car.asked("подключись к машине")) == [told.KNOWN, "Ошибок нет.", "Двигатель прогрет.",
                                                         "В баке половина."]
     book = json.loads(station.path.read_text(encoding="utf-8"))
-    assert (book["address"], book["language"], book["maker"]) == (ADDRESS, "6", "Lada")
+    assert (book["address"], book["language"], book["maker"], book["channel"]) == (ADDRESS, "6", "Lada", 2)
     assert "2766389" not in station.path.read_text(encoding="utf-8") + "".join(station.log)  # номер кузова — личное
     assert car.known() and station.learnt and car.asked("какой расход").do == "burn"
 

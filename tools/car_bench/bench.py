@@ -229,6 +229,13 @@ async def main(args):
     await ask("engine", "Двигатель прогрет.", "Девяносто градусов.")  # отпустили — значит, пустит снова
     if args.kind == "classic":
         assert args.modern or dongle.asked >= 1, "код не спрашивали"
+        assert json.loads((base / "car.json").read_text(encoding="utf-8"))["channel"] == args.channel
+        await ask("leave", told.FREE)
+        await asyncio.sleep(3)
+        manage(0, (POWER, 0))  # колонку только что включили, и радио её ещё спит
+        codes = dongle.asked
+        await ask("fuel", "В баке половина.")
+        assert dongle.asked == codes, "знакомились заново, а ключ был цел"
         dongle.pulled_out()
         await asyncio.sleep(2)
         await ask("fuel", "В баке половина.")  # вставили обратно
