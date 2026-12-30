@@ -2878,6 +2878,35 @@ def test_late_news_goes_where_it_was_asked_from(monkeypatch):
                     ("страница", "Готово: кит.")]
 
 
+@pytest.mark.parametrize("took, online, reason, asked", [
+    (0.1, [False, False, True], "search_unavailable", 2),  # сеть вернулась через секунду
+    (0.1, [False] * 99, "search_unavailable", 1),  # не вернулась: дальше ждать незачем, не ждёт и модель
+    (7.0, [True], "search_unavailable", 1),  # искали долго: второй раз — уже слишком
+    (0.1, [True], "empty_query", 1),
+])
+def test_search_that_missed_the_net_is_tried_once_more(monkeypatch, took, online, reason, asked):
+    """31.12, проба: «какая погода в Самаре» попала на пять секунд без сети, и колонка сдалась: «поиск не отвечает»."""
+    now, queries, seen = [0.0], [], list(online)
+
+    def find(query: str, most: int):
+        queries.append((query, most))
+        now[0] += took
+        done = len(queries) > 1
+        return types.SimpleNamespace(success=done, note="", data={"results": ["снег"]} if done else {"reason": reason})
+
+    def nap(seconds: float) -> None:
+        now[0] += seconds
+
+    monkeypatch.setattr(sh, "_tell_the_home", lambda: None)
+    monkeypatch.setattr(sh, "_searcher", lambda: types.SimpleNamespace(find=find))
+    monkeypatch.setattr(sh, "steady", lambda: now[0])
+    monkeypatch.setattr(sh.time, "sleep", nap)
+    monkeypatch.setattr(sh.station_net, "online", lambda: seen.pop(0) if seen else False)
+    done, found = sh.web_search({"query": "погода в самаре", "max_results": 3})
+    assert queries == [("погода в самаре", 3)] * asked and done == (asked == 2)
+    assert found == ({"results": ["снег"]} if done else {"reason": reason})
+
+
 def test_core_that_gave_up_does_not_ask_to_repeat(monkeypatch):
     """«deepseek не ответил — повтори, пожалуйста»: слов этих никто не услышит, а что делать дальше, решит хост."""
     monkeypatch.setattr(sh, "log", lambda line: None)
