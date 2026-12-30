@@ -140,6 +140,7 @@ class Player:
         self.waiting = False
         self._loaded, self._checked, self._provided = 0, 0.0, 0.0
         self._fed = 0.0  # когда динамик в последний раз получил кусок
+        self._told_of_net = float("-inf")  # когда сказали, что интернет вернулся
         #: Что ещё нашлось на ту же просьбу — «другой подкаст», «другая станция»: передача и выпуск или ``None``.
         self._others: list = []
         #: Станцию на эту просьбу нашли в комплекте, а по миру ещё не искали: слова просьбы.
@@ -691,6 +692,10 @@ class Player:
         self.playing, self.waiting, self._loaded = True, True, loaded
         self._since = self._checked = self._clock()
 
+    def tells_of_net(self) -> bool:
+        """Что интернет вернулся, скажет — или только что сказала — сама передача."""
+        return self.waiting or self._clock() - self._told_of_net < 180.0
+
     def _await_net(self) -> None:
         """Ждать интернета. Вернулся — продолжить с того же места и сказать об этом."""
         self._nap(1.0)
@@ -712,6 +717,7 @@ class Player:
                 self._drop()
                 self._larder.clear()
         if back:
+            self._told_of_net = now
             self.log(f"📻 интернет вернулся через {now - self._since:.0f} с")
             self.tell(random.choice(PHRASES["goes_on"]))
 

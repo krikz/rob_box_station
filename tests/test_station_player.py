@@ -520,6 +520,7 @@ def test_what_was_loaded_ends_and_the_show_goes_on_by_itself(stand):
     _Stream.stored = 100 + station_player.ENOUGH // BYTES + 1
     stand.heard(50)
     assert len(stand.told) == 2 and stand.told[1] in station_player.PHRASES["goes_on"] and not stand.player.waiting
+    assert stand.player.tells_of_net()  # второй раз о том же колонка не скажет
     assert _Stream.opened == [("https://feed/1/1.mp3", 0)]  # поток тот же: ни повтора, ни пропуска
     assert stand.player._at == 150 * BYTES
 
