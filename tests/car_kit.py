@@ -25,6 +25,7 @@ class Car:
         self.deaf, self.asked, self.stuck = set(deaf), [], ""
         self.echo, self.spaces, self.headers = True, True, False
         self.wide = wide  # короткий адрес блока печатает четырьмя цифрами: «07E8»
+        self.fixed = ""  # какой язык велели, пусто — ищет сам; «A6» он понимает как «A», грузовой, — так и копия
         self.main = {"7": "18DAF110", "9": "18DAF110"}.get(protocol, "7E8" if protocol in "68" else "486B10")
 
     def answer(self, command: str) -> str:
@@ -45,8 +46,11 @@ class Car:
             return [self.name]
         if command == "RV":
             return [self.volts]
+        if command.startswith("SP"):
+            self.fixed = command[2:3].strip("0")
+            return ["OK"]
         if command == "DPN":
-            return [f"A{self.protocol}" if self.ignition else "A0"]
+            return [self.fixed or (f"A{self.protocol}" if self.ignition else "A0")]
         for start, name in (("E", "echo"), ("S", "spaces"), ("H", "headers")):
             if command in (f"{start}0", f"{start}1"):
                 setattr(self, name, command.endswith("1"))
@@ -57,6 +61,8 @@ class Car:
     def _car(self, question: str) -> list:
         if not self.ignition:
             return ["SEARCHING...", "UNABLE TO CONNECT"]
+        if self.fixed not in ("", self.protocol):
+            return ["CAN ERROR"]
         asked = bytes.fromhex(question)
         answers = {}
         if asked[0] == 0x01:
