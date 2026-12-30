@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import station_car_told as told
-from station_car_ask import Order, asked
+from station_car_ask import Order, again, asked
 from station_car_link import Air, Link, is_adapter
 from station_doctor import Doctor
 from station_elm import LANGUAGE, SENSORS, CarError, Elm
@@ -89,6 +89,8 @@ class Car:
         #: До какого часа «а бензин?» — о машине, а «два литра» — ответ о двигателе; ждёт ли колонка этого ответа.
         self._until = self._wonders = 0.0
         self._asks = False
+        #: О чём спросили в прошлый раз: «попробуй ещё раз» — об этом.
+        self._last: Optional[Order] = None
         self._free = self._greeted = self._parked = False
         self._seek_until = clock() + SEEK_S
         #: Показания: последние, какие были, — и какие из них спросили в этот взгляд.
@@ -118,7 +120,9 @@ class Car:
         order = asked(text, near=self._clock() < self._until or self.here, volumes=self._clock() < self._wonders)
         if order and order.guess and not self.known():
             order = None
-        self._until = self._clock() + NEAR_S if order else 0.0
+        if order is None and self._clock() < self._until and again(text):
+            order = self._last
+        self._until, self._last = self._clock() + NEAR_S if order else 0.0, order
         return order
 
     def asking(self) -> bool:
@@ -184,11 +188,10 @@ class Car:
                 self._keep(address=None, language=None, maker=None, told=None, channel=None, volume=None, averages=None,
                            signs=None)  # другой адаптер — скорее всего, и другая машина
                 return [(told.FORGOT,)]
-            if order.do == "join":
-                await self._part()
-                self._keep(address=None)
             met, self._free = not self.known(), False
             try:
+                if order.do == "join":
+                    met = await self._rejoin()
                 await self._reach()
             except CarError as exc:
                 if met:  # адаптера ещё не видели, но он будет: ответы озвучить, пока есть сеть
@@ -272,6 +275,28 @@ class Car:
             self._resume()
             await self._read("fuel_kind")
             self._voice()
+
+    async def _rejoin(self) -> bool:
+        """«Подключись к машине» → новый ли это адаптер. Сперва — прежний; не отозвался — может быть, купили другой:
+        ищем любой. Не нашли — помним прежний: забытого в дороге колонка больше не поищет."""
+        await self._part()
+        old = {name: self._book.get(name) for name in ("address", "low_energy", "channel")}
+        if old["address"]:
+            try:
+                await self._reach()
+                return False
+            except CarError as exc:
+                if self._elm is not None:  # он на месте, а молчит машина
+                    raise
+                self.log(f"🚗 прежний адаптер не отозвался: {exc}; ищу любой")
+                self._keep(address=None, low_energy=None, channel=None)
+        try:
+            await self._reach()
+        except CarError:
+            if self._elm is None and old["address"]:
+                self._keep(**old)
+            raise
+        return self._book.get("address") != old["address"]
 
     async def _part(self) -> None:
         """Отпустить адаптер: он говорит только с одним."""

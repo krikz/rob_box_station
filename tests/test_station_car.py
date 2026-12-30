@@ -118,6 +118,39 @@ def test_in_the_car_one_word_is_a_question(station):
     assert car.asked("громче") is None and car.asked("бензин") is None
 
 
+def test_try_again_is_about_the_last_question(station):
+    clock = Clock()
+    car = station(book=KNOWN, clock=clock, trouble="absent")
+    assert car.asked("попробуй ещё раз") is None
+    assert car.do(car.asked("сколько бензина")) == [told.TROUBLE["absent"]]
+    car._link.trouble = ""
+    assert car.do(car.asked("попробуй ещё раз")) == ["В баке половина."]
+    assert car.asked("включи радио") is None and car.asked("попробуй ещё раз") is None  # это уже о радио
+
+
+def test_asked_to_join_once_more_the_speaker_does_not_lose_the_old_adapter(station):
+    """Связь в дороге пропала, «подключись к машине» не вышло — и колонка забыла адаптер: больше сама не искала."""
+    car = station(book={**KNOWN, "channel": 2}, trouble="absent")
+    assert car.do(car.asked("подключись к машине")) == [told.TROUBLE["absent"]]
+    assert car._link.asked == [ADDRESS, ""] and (car._book["address"], car._book["channel"]) == (ADDRESS, 2)
+    car._link.trouble, car._link.asked = "", []
+    assert car.do(car.asked("подключись к машине"))[0] == "Ошибок нет." and car._link.asked == [ADDRESS]
+
+
+def test_another_adapter_is_met_when_the_old_one_is_gone(station):
+    car = station(book={**KNOWN, "address": "AA:00:00:00:00:99"})
+    ready = car._link.open
+
+    async def open_only_the_new(known="", *more):
+        if known:
+            car._link.asked.append(known)
+            raise CarError("absent")
+        return await ready(known, *more)
+
+    car._link.open = open_only_the_new
+    assert car.do(car.asked("подключись к машине"))[0] == told.KNOWN and car._book["address"] == ADDRESS
+
+
 @pytest.mark.parametrize("question, reply", [
     ("какая температура двигателя", ["Двигатель прогрет.", "Девяносто градусов."]),
     ("сколько бензина", ["В баке половина."]),

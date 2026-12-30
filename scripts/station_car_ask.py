@@ -33,24 +33,30 @@ _SENSE = re.compile("|".join(f"(?P<{sense}>{words})" for sense, words in {
     "check": "проверь(?:те)?|проверить|посмотри(?:те)?|посмотреть|глянь|погляди|узнай|опроси|считай|прочитай|прочти",
     "exam": "диагностик(?:а|и|у|е|ой)|проверк[ау]|продиагностируй|диагноз",
     "trouble": r"проблем\w*|неполадк\w+|болит|барахлит|здоров(?:а|ый)?",
+    "cat": "катализатор(?:а|у|ом|е)?",
     "tell": "расскажи(?:те)?|скажи(?:те)?|покажи(?:те)?|доложи",
     "how": "что|че|чо|как|чего|почему|отчего|зачем",
     "is": "есть|нет|нету|какие|какая|какой|каков[аы]?|какое|какую|сколько|много|мало",
     "za": "за",
     "not": "не",
     "state": r"состояни\w+|дела|самочувствие|чувствует|порядке?|норме|нормально|жив[аы]?|случилось|происходит|творится"
-             r"|показани\w+|данные|работает|исправн\w+",
+             r"|показывает|говорит|работает|исправн\w+",
+    "data": r"показани\w+|данны[ех]",
     "temp": r"температур\w+|градус(?:ов|а)?|прогрел(?:ся|ась|ось)?|нагрел(?:ся|ась)|перегрел(?:ся|ась)|греется"
             r"|перегревается|прогрет\w?|горяч\w+|холодн\w+|теплы[йе]|теплая|остыл[аи]?",
     "fuel": r"бензин(?:а|у|ом|е)?|топлив[аоу]|топливом|солярк[аиу]|горюч\w+|бак(?:е|а)?",
     "left": "осталось|остался|полный|полон|хватит|хватает",
     "burn": "расход(?:а|у|ом|е)?",
-    "eats": "жрет|ест|кушает|расходует|тратит",
-    "save": r"совет\w*|посоветуй|уменьшить|снизить|сократить|экономи\w+|сэкономить",
+    "eats": "жр(?:ет|ем)|ест|едим|куша(?:ет|ем)|расходу(?:ет|ем)|трат(?:ит|им)",
+    "litres": "литр(?:а|ов|ы)?",
+    "per": r"сто|сотн\w+|100",
+    "km": r"километр\w*|км",
+    "save": r"совет\w*|посоветуй|порекомендуй|рекомендаци\w+|уменьшить|снизить|сократить|экономи\w+|сэкономить",
     "rpm": "оборот(?:ы|ов|ах|ами|ам)",
     "speed": "скорост(?:ь|и|ью)|быстро",
     "go": "едем|едет|летим|движемся|едешь",
-    "trip": r"проехали|поездк\w+|статистик\w+",
+    "ride": "ехать",
+    "trip": r"проехали|поездк\w+|пути|статистик\w+",
     "battery": "аккумулятор(?:а|у|е|ом)?|ак+ум(?:а|у|е|ом)?|напряжени(?:е|я|ю|ем)|вольт(?:аж)?"
                "|генератор(?:а|у|е|ом)?",
     "charges": "заряжен|заряжается|заряжает|заряда?|зарядк[аи]",
@@ -58,8 +64,8 @@ _SENSE = re.compile("|".join(f"(?P<{sense}>{words})" for sense, words in {
     "level": "уровень|уровня",
     "board": "бортом?|борту",
     "mileage": "пробег(?:а|е|ом)?|накатал[аи]?|намотал[аи]?",
-    "join": "подключи(?:те|сь|тесь|ть|ться)?|подключайся|соединись|соединиться|найди|настрой|привяжи|познакомься"
-            "|свяжись",
+    "join": "(?:пере)?подключи(?:те|сь|тесь|ть|ться)?|подключайся|соединись|соединиться|найди|настрой|привяжи"
+            "|познакомься|свяжись",
     "joined": "подключил(?:ся|ась|ись)|подключен[аы]?|соединил(?:ся|ась)|связи",
     "leave": "отключи(?:те|сь|тесь|ть|ться)?|отключайся|отсоединись|отцепись",
     "forget": "забудь|отвяжи",
@@ -69,18 +75,19 @@ _SENSE = re.compile("|".join(f"(?P<{sense}>{words})" for sense, words in {
     "begin": "начни(?:те)?|начинай|веди|включи",
     "stop": "останови(?:те)?|закончи(?:те)?|заканчивай|прекрати(?:те)?|заверши|выключи|стоп|достаточно",
     "send": "пришли(?:те)?|прислать|отправь(?:те)?|отправить|отправляй|скинь(?:те)?|вышли|перешли",
-    "chart": r"график(?:и|ов|ами)?|таблиц(?:а|у|ы)|диаграмм\w+|csv|цсв",
+    "chart": r"график(?:и|ов|ами)?|таблиц(?:а|у|ы)|отчет(?:ы|ом)?|диаграмм\w+|csv|цсв",
     "there": r"телег(?:а|у|е)|телеграм\w*|тг",
 }.items()))
 _FILLERS = set("а и ну ка же да ли то на в во по у к ко с со от из до о об про мне нам меня тебя мой моя моей мою "
                "моего моему моем нас наш наша нашей нашу нашего нашему себя там тут он она его ее ей ему ты сейчас "
                "теперь давай дай можешь можно нужно надо уже еще раз опять снова тогда пожалуйста все это этот эта мы "
                "вот сделай проведи попробуй быстренько слушай средний блютуз блютус блютузу блютуза bluetooth модуль "
-               "модулю 2 два ту текущий мгновенный".split())
+               "модулю 2 два ту текущий мгновенный через говорю заново был такой большой высокий значит означает этим "
+               "дальше".split())
 #: «Какой сейчас расход» — не за поездку, а за последнюю минуту.
 _NOW = {"сейчас", "текущий", "мгновенный"}
 _ASKS = "how is za check tell"
-_BESIDE = "car engine adapter state trip write record begin send chart there tell"
+_BESIDE = "car engine adapter data trip write record begin send chart there tell"
 #: Смыслы, без которых это не вопрос; те, что рядом ничего не меняют; что узнать. Порядок важен: первое совпадение.
 _RULES = [(set(needed.split()), set(f"{needed} {beside}".split()), do) for needed, beside, do in (
     ("erase error", "car engine light", "erase"),
@@ -90,35 +97,40 @@ _RULES = [(set(needed.split()), set(f"{needed} {beside}".split()), do) for neede
     ("join exam", "car", "join"),
     ("joined car", "adapter how is", "check"), ("joined adapter", "how is computer", "check"),
     ("oil", f"{_ASKS} temp level car engine state", "oil"),
-    ("burn", f"{_ASKS} fuel car engine go save", "burn"), ("eats car", f"{_ASKS} fuel", "burn"),
-    ("eats fuel", f"{_ASKS} engine", "burn"), ("save fuel", f"{_ASKS} car engine go", "burn"),
+    ("burn", f"{_ASKS} fuel car engine go save trip litres per km", "burn"),
+    ("eats car", f"{_ASKS} fuel litres per km", "burn"), ("eats fuel", f"{_ASKS} engine litres per km", "burn"),
+    ("save fuel", f"{_ASKS} car engine go", "burn"), ("litres per is", "car go eats km", "burn"),
     ("board temp", f"{_ASKS} car", "outside"),
     ("engine temp", f"{_ASKS} car state not", "engine"), ("car temp", f"{_ASKS} engine not", "engine"),
     ("fuel", f"{_ASKS} left level car", "fuel"),
     ("rpm", f"{_ASKS} engine car", "rpm"),
     ("speed", f"{_ASKS} go car", "speed"),
-    ("trip", f"{_ASKS} go car state", "trip"), ("go is", "", "trip"),
+    ("trip", f"{_ASKS} go car state km", "trip"), ("go is", "", "trip"),
     ("battery", f"{_ASKS} charges state car engine", "battery"), ("charges car", _ASKS, "battery"),
     ("mileage", f"{_ASKS} car", "mileage"),
-    ("error", f"{_ASKS} light state car engine", "errors"),
+    ("error", f"{_ASKS} light state data car engine", "errors"), ("cat", f"{_ASKS} car state error not", "doctor"),
     ("exam", "check car engine", "doctor"), ("trouble car", f"{_ASKS} engine not", "doctor"),
     ("trouble engine", f"{_ASKS} not", "doctor"),
     ("car how", "tell state check", "check"), ("car check", "state", "check"), ("car state", "tell is", "check"),
+    ("car data", _ASKS, "check"),
     ("engine how", "tell state check", "check"), ("engine check", "state", "check"),
     ("engine state", "tell is", "check"),
     ("adapter how", "state check car", "check"), ("adapter check", "car", "check"),
     # чёрный ящик: «запиши показания», «сделай запись поездки», «хватит записывать», «пришли графики в телегу»
-    *(("write " + what, _BESIDE, "record") for what in ("state", "trip")),
+    *(("write " + what, _BESIDE, "record") for what in ("data", "trip")),
     *((f"{enough} {what}", _BESIDE, "enough") for enough in ("stop", "left") for what in ("write", "record")),
-    *((f"send {what}", _BESIDE, "charts") for what in ("chart", "record", "state", "trip")),
+    *((f"send {what}", _BESIDE, "charts") for what in ("chart", "record", "data", "trip")),
     ("chart tell", _BESIDE, "charts"), ("chart car", _BESIDE, "charts"), ("chart trip", _BESIDE, "charts"),
-    ("record state", _BESIDE, "record"), ("record car", _BESIDE, "record"), ("record trip", _BESIDE, "record"),
+    ("record data", _BESIDE, "record"), ("record car", _BESIDE, "record"), ("record trip", _BESIDE, "record"),
 )]
 #: То же одним словом — сразу после разговора о машине: «а бензин?», «а сколько градусов?».
 _NEAR = [(set(needed.split()), set(f"{needed} {beside}".split()), do) for needed, beside, do in (
-    ("temp", _ASKS, "engine"), ("car", _ASKS, "check"), ("trouble", _ASKS, "doctor"), ("chart", _BESIDE, "charts"),
-    ("record", "begin", "record"),
+    ("temp", _ASKS, "engine"), ("car", _ASKS, "check"), ("data", _ASKS, "check"), ("trouble", _ASKS, "doctor"),
+    ("eats", f"{_ASKS} litres per km", "burn"), ("litres", f"{_ASKS} per km", "burn"), ("ride", "", "errors"),
+    ("join", "", "join"), ("chart", _BESIDE, "charts"), ("record", "begin", "record"),
 )]
+#: «Попробуй ещё раз» — сразу после ответа о машине: спросить её снова.
+_AGAIN = set("а и ну ка давай попробуй проверь спроси скажи посмотри еще раз разок снова опять заново повтори".split())
 #: «Двигатель один и шесть», «объём двигателя 1,6», «мотор полтора литра». Десятые называют и без «и».
 _VOLUME = re.compile(r"(?:(?:у меня|об[ъь]?ем|в машине|стоит|машина|машины|двигател[ья]|мотора?) ?)+"
                      r"(?P<whole>\w+)(?: (?:и )?(?P<tenth>\w+))?(?: литр\w*)?")
@@ -130,6 +142,8 @@ def asked(text: str, near: bool = False, volumes: bool = False) -> Optional[Orde
     """Фраза без имени колонки → вопрос или ``None``: решит модель. ``near`` — о машине только что говорили,
     ``volumes`` — колонка спросила об объёме двигателя, и ответ — просто «два литра»."""
     line = " ".join(words_of(text))
+    if " не так" in line:  # «что с машиной не так»
+        return asked(re.sub(r"\bне так\b", "проблемы", line), near)
     volume = _volume(line) or volumes and _volume(f"двигатель {line}")
     if volume:
         return Order("volume", litres=volume)
@@ -148,6 +162,12 @@ def asked(text: str, near: bool = False, volumes: bool = False) -> Optional[Orde
     do = next((do for needed, allowed, do in _RULES + _NEAR * near if needed <= senses <= allowed), "")
     now = do == "burn" and bool(_NOW & set(words_of(text)))
     return Order(do, guess=not near and not senses & _NAMED, now=now) if do else None
+
+
+def again(text: str) -> bool:
+    """«Попробуй ещё раз», «проверь снова»: о чём — понятно из прошлого вопроса."""
+    words = set(words_of(text))
+    return words <= _AGAIN and bool(words & {"раз", "разок", "снова", "опять", "заново", "повтори"})
 
 
 def _volume(line: str) -> float:
