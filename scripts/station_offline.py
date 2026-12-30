@@ -1,12 +1,11 @@
 """Офлайн-фразы колонки: синтезируются заранее, пока сеть есть, и звучат, когда облака нет (Шифу 09.11).
 
 Без них колонка при сбое сети, STT или модели просто молчала, и было непонятно, работает она или нет. Фразы
-синтезирует тот же MiniMax тем же голосом, что говорит колонка, и кладёт в ``BASE/offline/<ключ>.ima`` (24 кГц моно,
-IMA ADPCM: вчетверо меньше ``.raw``, а места на колонке восемь мегабайт); ``index.json`` помнит текст и голос каждого
-файла — сменился голос или текст, фраза пересинтезируется в фоне, старая звучит до замены. Каталог не в ``assets/``: его
-не трогает обновление.
-
-Фразы, которых просят сотнями (:meth:`OfflinePhrases.learn` — ответы о машине), лежат ещё втрое меньше: ``.ogg``, Opus.
+синтезирует тот же MiniMax тем же голосом, что говорит колонка, и кладёт в ``BASE/offline/<ключ>.ogg`` — Opus, девять
+килобайт на фразу, а места на колонке восемь мегабайт; нет программы, которая его считает, — ``.ima``, втрое больше.
+``index.json`` помнит текст и голос каждого файла — сменился голос или текст, фраза пересинтезируется в фоне, старая
+звучит до замены. Каталог не в ``assets/``: его не трогает обновление. Ответы о машине (:meth:`OfflinePhrases.learn`)
+лежат здесь же: их две сотни.
 
 Тоны (:func:`tone`) считает код — они звучат даже на чистой колонке, где ни одной фразы ещё нет.
 """
@@ -168,7 +167,7 @@ class OfflinePhrases:
     def __init__(self, folder: Path, log: Callable[[str], None], phrases: Optional[Dict[str, object]] = None, *,
                  opus=None) -> None:
         self.folder, self.log = Path(folder), log
-        #: Программа, которая сжимает втрое сильнее (:class:`station_opus.Opus`), и ключи фраз, что ей отданы.
+        #: Программа, которая сжимает (:class:`station_opus.Opus`), и ключи фраз, которых сотни.
         self._opus, self._many = opus, set()
         #: Озвучка оборвалась: пропала сеть.
         self.cut = False
@@ -242,37 +241,38 @@ class OfflinePhrases:
         return self.folder / f"{vid}.ima"
 
     def _sound(self, vid: str) -> Optional[Path]:
-        """Где лежит звук варианта. Несжатый — от версии до 26.12, пока до него не дошёл :meth:`_shrink`."""
-        return next((path for path in (self._file(vid), self.folder / f"{vid}.ogg", self.folder / f"{vid}.raw")
+        """Где лежит звук варианта. В IMA и несжатый — от прежних версий, пока до него не дошёл :meth:`_shrink`."""
+        return next((path for path in (self.folder / f"{vid}.ogg", self._file(vid), self.folder / f"{vid}.raw")
                      if path.exists()), None)
 
     def _shrink(self) -> None:
-        """Сжать то, что озвучила прежняя версия: синтезировать заново незачем."""
+        """Сжать то, что озвучили прежние версии: синтезировать заново незачем. 30.12 полторы сотни фраз в IMA занимали
+        четыре мегабайта из семи свободных."""
         freed = 0
-        for path in self.folder.glob("*.raw"):
-            pcm = path.read_bytes()
-            self._put(path.stem, packed(pcm))
+        for path in [*self.folder.glob("*.raw"), *(self.folder.glob("*.ima") if self._opus else ())]:
+            data = path.read_bytes()
+            small = self._put(path.stem, data if path.suffix == ".raw" else audioop.adpcm2lin(data, 2, None)[0])
+            if small.suffix == path.suffix:  # программы нет: лежать этому как лежало
+                break
             path.unlink()
-            freed += len(pcm) - self._file(path.stem).stat().st_size
+            freed += len(data) - small.stat().st_size
         if freed:
             self.log(f"📦 офлайн-фразы сжаты, свободного места больше на {freed / 2 ** 20:.1f} МБ")
 
-    def _put(self, vid: str, small: bytes) -> None:
-        keep(self._file(vid), small)
+    def _put(self, vid: str, pcm: bytes) -> Path:
+        """Записать звук: в Opus, а нет программы — в IMA."""
+        small = self._opus.pack(audioop.ratecv(pcm, 2, 1, RATE, PACK_RATE, None)[0]) if self._opus else b""
+        path = self.folder / f"{vid}.ogg" if small else self._file(vid)
+        keep(path, small or packed(pcm))
+        return path
 
     def _store(self, vid: str, pcm: bytes, text: str, voice: str) -> None:
         """Записать звук фразы — и что это за фраза."""
-        small = b""
-        if vid in self._many and self._opus:
-            small = self._opus.pack(audioop.ratecv(pcm, 2, 1, RATE, PACK_RATE, None)[0])
-        if small:
-            keep(self.folder / f"{vid}.ogg", small)
+        path = self._put(vid, pcm)
+        if path.suffix == ".ogg":
             self._file(vid).unlink(missing_ok=True)  # прежний голос, если был
-        else:
-            small = packed(pcm)
-            self._put(vid, small)
         index = self._index()
-        index[vid] = {"sha": _digest(text, voice), "voice": voice, "text": text, "bytes": len(small)}
+        index[vid] = {"sha": _digest(text, voice), "voice": voice, "text": text, "bytes": path.stat().st_size}
         self._save_index(index)
 
     def _roomy(self) -> bool:
