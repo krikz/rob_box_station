@@ -100,12 +100,13 @@ class Player:
     #: Колонка предлагает сделать и другое: просьба словами и ждать ли ответа сразу (``station_offer``).
     offer: Callable[..., object] = staticmethod(lambda phrase, asks=False: None)
 
-    def __init__(self, base: Path, log: Callable[[str], None], command: list, finder=None, judge=None, *,
+    def __init__(self, base: Path, log: Callable[[str], None], command: list, finder=None, judge=None, hint=None, *,
                  catalogue=media, stream=Stream, online=station_net.online, clock=time.monotonic,
                  nap=time.sleep) -> None:
         """``command`` — чем играть звук: s16le моно 48 кГц; ``finder`` — кто ищет станции, которых нет в комплекте;
-        ``judge`` — кто решает, о том ли подкаст, что просили (``station_media.ABOUT``)."""
-        self.log, self._command, self._finder, self._judge = log, command, finder, judge
+        ``judge`` — кто решает, тот ли подкаст, что просили (``station_media.ABOUT``), ``hint`` — кто подскажет, какими
+        словами его искать (``station_media.TERMS``)."""
+        self.log, self._command, self._finder, self._judge, self._hint = log, command, finder, judge, hint
         self._folder, self._catalogue, self._stream = base / "assets" / "player", catalogue, stream
         self._online = online
         self._program, self._path = str(base / PROGRAM), base / "player.json"
@@ -304,7 +305,8 @@ class Player:
         if kind == TALE:
             return look.tales(self._folder, what)
         if kind == PODCAST:
-            found = look.known_podcasts(self._folder, what, topic) or look.podcasts(what, topic, judge=self._judge)
+            found = look.known_podcasts(self._folder, what, topic) or look.podcasts(
+                what, topic, judge=self._judge, hint=self._hint)
             found = [show for show in found if show.link not in self._empty]
         elif kind == RADIO:
             found = look.radios(self._folder, what)
@@ -836,8 +838,9 @@ def open_player(base: Path, log: Callable[[str], None], command: list,
         program.chmod(0o755)  # обновление кладёт файлы без права запуска
     think = station_deepseek.asker(station_radio.ASK, timeout=15, temperature=0, max_tokens=200)
     judge = station_deepseek.asker(media.ABOUT, timeout=8, temperature=0, max_tokens=120)
+    hint = station_deepseek.asker(media.TERMS, timeout=6, temperature=0, max_tokens=80)
     return Player(base, log, command, station_radio.Finder(
-        base / "radio_found.json", log, think, search, lambda link: Stream(str(program), link, 0, True, log)), judge)
+        base / "radio_found.json", log, think, search, lambda link: Stream(str(program), link, 0, True, log)), judge, hint)
 
 
 # ------------------------------------------------------------------ тул модели
