@@ -202,15 +202,14 @@ def test_device_facts_do_not_promise_tools_the_model_lacks(monkeypatch):
     assert sh.device_facts() == facts  # без сведений о срезе — как будто тулов нет
 
 
-@pytest.mark.parametrize("place, city, gate, ear", [
-    ("Тверь", "Home city: Тверь. ", "1", True), ("", "Home city: Самара (a guess by the time zone)", "0", False)])
-def test_device_facts_know_the_city_and_the_ear(monkeypatch, place, city, gate, ear):
-    """29.12: «будет ли снег на Новый год?» — «а в каком городе?»; «ты подслушиваешь?» — отвечала наугад."""
+@pytest.mark.parametrize("gate, ear", [("1", True), ("0", False)])
+def test_device_facts_know_the_city_and_the_ear(monkeypatch, gate, ear):
+    """29.12: «будет ли снег на Новый год?» — «а в каком городе?»; «ты подслушиваешь?» — отвечала наугад. Сам город — в
+    каждом ходе: в поездке он другой."""
     monkeypatch.setattr(sh, "wifi_now", lambda: {"ssid": "home", "ip": "10.0.0.2"})
-    for name, value in (("RBX_PLACE", place), ("RBX_TZ", "SAMT-4"), ("RBX_EAR_GATE", gate)):
-        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("RBX_EAR_GATE", gate)
     facts = sh.device_facts()
-    assert city in facts and (sh.EARS_FACT in facts) is ear and "Игорёк, перезагрузись" in facts
+    assert sh.PLACE_FACT in facts and (sh.EARS_FACT in facts) is ear and "Игорёк, перезагрузись" in facts
 
 
 def test_device_facts_point_to_the_state_tool(monkeypatch):
@@ -1689,13 +1688,13 @@ def test_what_the_lamp_says_later_is_said_in_the_event_loop(monkeypatch):
 def test_what_the_code_asked_is_asked_once():
     """Спросил будильник, пылесос, память, почта, проигрыватель, игра или список — ответ без имени; второй раз его не
     ждём, даже если спросили разом."""
-    asks = [True] * 8
+    asks = [True] * 9
     device = types.SimpleNamespace(asking=lambda: asks.pop() if asks else False)
     live = types.SimpleNamespace(alarms=device, vacuum=device, memory=device, mail=device, offer=device, games=device,
-                                 lists=device, call=device)
+                                 lists=device, call=device, place=device)
     assert sh.LiveOut.asking(live) and not sh.LiveOut.asking(live)
     assert not sh.LiveOut.asking(types.SimpleNamespace(
-        alarms=None, vacuum=None, memory=None, mail=None, offer=None, games=None, lists=None, call=None))
+        alarms=None, vacuum=None, memory=None, mail=None, offer=None, games=None, lists=None, call=None, place=None))
 
 
 class _Proc:

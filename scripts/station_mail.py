@@ -447,4 +447,6 @@ MAIL_FACTS = (
     "Стапель, Селезень) and to people of this home who have a Telegram chat with you: your code (not you) takes them "
     "when the person says «Игорёк, передай Бурану, что …», «передай маме, что …» or «ответь ему, что …», and reads "
     "theirs on «есть письма?». Never say yourself that you passed something on. Asked to pass something to anybody "
-    "else, say that on your page «Телеграм» the owner can add them.\n")
+    "else, say that on your page «Телеграм» the owner can add them.\n"
+    "- «Скажи маме, что она самая красивая» is not a letter: she is in the room. Turn to her and say it aloud yourself "
+    "(«Мама, ты у нас самая красивая!»), not a word about letters.\n")

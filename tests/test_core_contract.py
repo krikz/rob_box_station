@@ -37,8 +37,8 @@ REQUIRED_TOOLS = {"get_current_time", "search_web", "memory_save", "set_volume",
                   "get_battery_level"}
 #: Тулы хоста: будильник, лампа, жалоба и звонок — всегда, пылесос и телевизор — если подключены, пение — если комплект
 #: цел (на Windows подмена программы не запускается).
-HOST_TOOLS = ["alarm", "chimera_perform", "forget_record", "home_list", "lamp", "mood", "phone_call", "play",
-              "report_issue", "routine", "tv", "vacuum"]
+HOST_TOOLS = ["alarm", "chimera_perform", "forget_record", "home_city", "home_list", "lamp", "mood", "phone_call",
+              "play", "report_issue", "routine", "tv", "vacuum"]
 if os.name != "nt":
     HOST_TOOLS = sorted([*HOST_TOOLS, "chimera_say", "sing"])
 #: Движение, лицо, камера, музыка — владельцев у колонки нет (ADR-0160 §8 К3): модель этих тулов видеть не должна.
@@ -52,6 +52,7 @@ PROBE = r'''
 import argparse
 import asyncio
 import contextlib
+import io
 import json
 import os
 import re
@@ -227,6 +228,20 @@ forecast = {"ahead": list(went), "told": sh.web_search({"query": "какая п�
 forecast["asked_again"], os.environ["RBX_TZ"] = went[len(forecast["ahead"]):], "MSK-3"
 sh.web_search = slow_search
 searched["pages"] = [page["title"] for page in sh.station_pages("голос кореи")]
+
+
+# Куда приехали, ищем на той же карте, что и погоду.
+def atlas(url, **limits):
+    name = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("name", [""])[0]
+    town = {"name": "Красная Поляна", "country": "Россия", "admin1": "Краснодарский край", "latitude": 43.5,
+            "longitude": 40}
+    told = {"results": [town] * (name.lower() == "красная поляна")} if name else {
+        **json.loads(internet("GET", url, {}, None, 0)[1]), "utc_offset_seconds": 10800}
+    return contextlib.nullcontext(io.BytesIO(json.dumps(told).encode()))
+
+
+sh.station_media.fetch = atlas
+searched["spot"] = [sh.on_the_map(said) for said in ("красную поляну", "альпийск")]
 run, mixer = sh.subprocess.run, []
 sh.subprocess.run = lambda command, *rest, **given: (
     mixer.append(command[-1]) if command[0] == "amixer" else run(command, *rest, **given))
@@ -406,6 +421,9 @@ async def turns():
     out["aside_at_last"] = await turn("Который час в Риме", [], later + 400)
     stand.backlog.note_addressed(later + 403)  # после имени говорят дальше — host.name_alone
     out["name_before_request"] = await turn("Игорёк", [], later + 403)
+    out["came"] = await turn("Игорёк, ну всё, доехали наконец, Красная Поляна, ура", [
+        ToolCall("c1", "home_city", {"do": "came", "town": "Красная Поляна"})], later + 900)
+    out["where"] = await turn("Игорёк, а где мы?", [ToolCall("c1", "command", {"speech": "В горах."})], later + 960)
     return out
 
 
@@ -427,7 +445,8 @@ offered = sorted(sh.offered_tools(owners))
 host_tools = (sh.REPORT_TOOL, sh.PHONE_TOOL, sh.station_alarm.ALARM_TOOL, sh.station_light.LAMP_TOOL,
               sh.station_memory.FORGET_TOOL, sh.station_player.PLAY_TOOL, sh.station_chimera.CRY_TOOL,
               sh.station_tv.TV_TOOL, sh.station_vacuum.VACUUM_TOOL, sh.station_routine.ROUTINE_TOOL,
-              sh.station_mood.MOOD_TOOL, sh.station_list.LIST_TOOL, *sh.station_song.TOOLS)
+              sh.station_mood.MOOD_TOOL, sh.station_list.LIST_TOOL, sh.station_place.PLACE_TOOL,
+              *sh.station_song.TOOLS)
 source = dict(line.split(" ", 1) for line in (base / "core" / "SOURCE").read_text(encoding="utf-8").splitlines())
 words = yaml.safe_load(
     (base / "core/src/rob_box_dialog/rob_box_dialog/phrases/ru.yaml").read_text(encoding="utf-8"))
@@ -556,7 +575,7 @@ def test_what_could_sound_instead_of_an_answer_is_opened_by_words(contract):
     """27.12: на «чем отличается крокодил от аллигатора?» — рёв вместо ответа, на вопрос о калориях — жалоба в GitHub,
     о которой никто не просил. Такие тулы модель видит, когда о них сказали слово."""
     opened = {"complaint": "report_issue", "dial_contact": "phone_call", "dial_said_number": "phone_call",
-              "cry_louder": "chimera_perform", "routine": "routine"}
+              "cry_louder": "chimera_perform", "routine": "routine", "came": "home_city"}
     if "chimera_say" in contract["offered"]:
         opened.update(chimera_words="chimera_say")
     for name, tool in opened.items():
@@ -621,7 +640,17 @@ def test_weather_is_asked_for_the_home_place(contract):
     """Город — со страницы или по часовому поясу: поиск ядра берёт его из ``HOME_PLACE``."""
     assert contract["searched"] == {
         "query": "погода завтра", "place": "Самара", "answer": [True, {"results": [], "note": "пусто"}],
-        "pages": ["голос кореи"]}  # и страницы станций ищет он же
+        "pages": ["голос кореи"],  # и страницы станций ищет он же
+        "spot": [["Красная Поляна", "Краснодарский край", 180, "минус пять, пасмурно", False], None]}
+
+
+def test_model_moves_the_speaker_too(contract):
+    """«Ну всё, доехали наконец, Красная Поляна» код не разберёт, а тул у модели есть. Где мы теперь, она видит в каждом
+    вопросе."""
+    came, where = _turn(contract, "came"), _turn(contract, "where")
+    assert "Красная Поляна, Краснодарский край." in came["said"][0] and came["model_calls"] == 1
+    assert "home_city" not in where["offered"]
+    assert '<position>{"city":"Красная Поляна","home":"Москва","trip":"they took you along"}</position>' in where["asked"]
 
 
 def test_forecast_of_the_home_place_is_always_at_hand(contract):
