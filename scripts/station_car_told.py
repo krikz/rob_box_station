@@ -66,6 +66,23 @@ HABITS = {
 }
 _USUAL = {"more": "Это больше обычного. Проверь давление в шинах и груз на крыше.",
           "less": "Это меньше обычного.", "same": "Это как обычно."}
+#: Что видно по датчикам, хотя лампа молчит (:class:`station_doctor.Doctor`): что это и что с этим делать.
+SIGNS = {
+    "worn": ("Датчик за катализатором повторяет передний: похоже, отработал сам катализатор.",),
+    "copes": ("Сейчас катализатор справляется: может быть, дело в датчике за ним.",),
+    "lean": ("По датчикам двигателю не хватает топлива, и он доливает его сам.",
+             "Пусть в сервисе проверят подсос воздуха и давление топлива."),
+    "leak": ("По датчикам на холостых двигатель подсасывает лишний воздух.",
+             "Пусть в сервисе проверят патрубки и прокладку впуска."),
+    "rich": ("По датчикам топлива слишком много, и двигатель убавляет его сам.",
+             "Пусть в сервисе проверят форсунки и воздушный фильтр."),
+    "thermostat": ("В дороге двигатель не прогревается как надо: похоже, термостат не закрывается.",
+                   "Ехать можно, но расход выше, а печка слабее."),
+    "idle_high": ("Холостые обороты выше обычного.", "Пусть в сервисе проверят дроссельную заслонку."),
+    "idle_rough": ("На холостых обороты плавают.", "Пусть в сервисе проверят свечи и дроссельную заслонку."),
+}
+SENSORS_FINE, REST_FINE = "По датчикам всё в порядке: смесь, прогрев, холостой ход.", "По датчикам остальное в порядке."
+SENSORS_LATER = "Чтобы судить по датчикам, мне нужно минут пять дороги с прогретым двигателем."
 #: О чём скажет сама (:class:`station_trip.Guard`).
 ALARMS = {"over": _ENGINE[0][1], "hot": _ENGINE[1][1], "weak": _CHARGING[-1][1], "strong": _CHARGING[0][1],
           "empty": _TANK[-1][1], "low": _TANK[-2][1],
@@ -225,13 +242,25 @@ def burn(average: Optional[float], habits: list, usual: str = "", why: str = "")
     return lines + [(HABITS[name],) for name in advice]
 
 
-def check(seen: dict, faults: Faults) -> list:
-    """Всё сразу и коротко: ошибки, а из показаний — тепло, топливо и то, что не в порядке."""
+def check(seen: dict, faults: Faults, signs: list = ()) -> list:
+    """Всё сразу и коротко: ошибки, а из показаний — тепло, топливо и то, что не в порядке, вместе с первым из
+    подозрений (:data:`SIGNS`)."""
     lines = errors(seen.get("errors", []), seen.get("maybe", []), faults)
     power = battery(seen)[0] if seen.get("volts") is not None else ()
     fine = power and power[0] in (_CHARGING[1][1], _CHARGING[2][1], _RESTING[0][1])
     return (lines + (engine(seen)[:1] if seen.get("coolant") is not None else [])
-            + (fuel(seen) if seen.get("fuel") is not None else []) + ([power] if power and not fine else []))
+            + (fuel(seen) if seen.get("fuel") is not None else []) + ([power] if power and not fine else [])
+            + [SIGNS[name][:1] for name in signs[:1]])
+
+
+def doctor(seen: dict, faults: Faults, signs: list, ready: bool) -> list:
+    """Диагностика: ошибки, а за ними — что видно по датчикам. Больше двух подозрений вслух не запомнить."""
+    codes = [*seen.get("errors", []), *seen.get("maybe", [])]
+    lines = errors(seen.get("errors", []), seen.get("maybe", []), faults)
+    lines += [(words,) for name in signs[:2] for words in SIGNS[name]]
+    if not ready:
+        return lines + [(SENSORS_LATER,)]
+    return lines + ([] if set(signs) - {"worn", "copes"} else [(REST_FINE if codes else SENSORS_FINE,)])
 
 
 def rpm(seen: dict) -> list:
@@ -290,6 +319,7 @@ def phrases(faults: Faults, codes: list = ()) -> dict:
         said += table.values()
     said += [words for rungs in (_ENGINE, _TANK, _CHARGING, _RESTING, _AREAS) for _, words in rungs]
     said += [NOT_TOLD[name] for name in ("engine", "fuel", "battery", "burn", "diesel")]
+    said += [SENSORS_FINE, REST_FINE, SENSORS_LATER, *(words for sign in SIGNS.values() for words in sign)]
     said += [degrees(value) for value in range(-30, 131, 5)] + [volts(value / 2) for value in range(22, 32)]
     said += [litres(value / 2) for value in range(6, 31)] + [litres(value) for value in range(16, 26)]
     for fault in map(faults.find, dict.fromkeys([*codes, *COMMON])):  # номер кода в дороге ни к чему

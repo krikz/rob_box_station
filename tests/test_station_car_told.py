@@ -92,6 +92,14 @@ def test_consumption_comes_with_advice():
     assert _line(told.burn(None, [])) == told.EARLY and "объём двигателя" in _line(told.burn(None, [], why="burn"))
 
 
+def test_check_up_joins_errors_and_what_the_sensors_show():
+    worn = _line(told.doctor({"errors": ["P0420"], "maybe": []}, FAULTS, ["worn"], True))
+    assert worn.startswith("Есть ошибка. Катализатор плохо чистит выхлоп.") and worn.endswith(
+        f"похоже, отработал сам катализатор. {told.REST_FINE}")
+    many = _line(told.doctor({"errors": [], "maybe": []}, FAULTS, ["lean", "thermostat", "idle_rough"], True))
+    assert "не хватает топлива" in many and "термостат" in many and "плавают" not in many and "в порядке" not in many
+
+
 def _offline(lines):
     """Без интернета звучит хоть один вариант каждой строки."""
     return [line for line in lines if not BOOK & set(line)]
@@ -112,6 +120,9 @@ def test_everything_the_driver_needs_sounds_without_the_internet():
         assert [line[0][:4] for line in _offline(told.errors([code], [], FAULTS))] == ["Код "] or FAULTS.find(code).hint
     for table in (told.ALARMS, told.TROUBLE):
         assert not set(table.values()) - BOOK
+    for sign in told.SIGNS:
+        assert not _offline(told.doctor({}, FAULTS, [sign], True) + told.doctor({}, FAULTS, [sign], False))
+    assert not _offline(told.doctor({"errors": ["P0420"]}, FAULTS, [], True)[:-1][:2])
     assert {told.HELLO, told.OLD_ERROR, told.NEW_ERROR, told.CLEAN, told.ONLINE_ONLY} <= BOOK
 
 
@@ -122,5 +133,5 @@ def test_an_error_met_once_is_voiced_whole():
 
 def test_voiced_phrases_fit_the_speaker():
     """30.12 на флешке колонки свободно семь мегабайт. Секунда речи в Opus — 4 КБ, в секунде букв четырнадцать."""
-    assert sum(map(len, BOOK)) / 14 * 4 / 1024 < 2.2
+    assert sum(map(len, BOOK)) / 14 * 4 / 1024 < 2.5
     assert len(told.phrases(FAULTS)) == len(BOOK)
