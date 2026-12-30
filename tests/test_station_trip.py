@@ -26,6 +26,13 @@ def test_average_of_a_steady_road():
     assert trip.km == pytest.approx(90) and trip.average == pytest.approx(5.84, abs=0.02) and trip.habits() == []
 
 
+def test_consumption_of_the_last_minute():
+    trip = _drive(_drive(Trip(), 1200), 90, speed=60.0, air=24.0)
+    assert trip.lately == pytest.approx(13.1, abs=0.1) and trip.average < 7
+    assert _drive(trip, 90, speed=0.0, rpm=800.0, air=2.5).lately is None  # на светофоре литров на сто нет
+    assert _drive(Trip(), 5).lately is None
+
+
 def test_too_early_to_judge():
     assert _drive(Trip(), 60).average is None and Trip().habits() == []
 

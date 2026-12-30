@@ -39,12 +39,15 @@ class Trip:
 
     #: Быстро — это сколько км/ч; высокие обороты; рывок — на столько км/ч за две секунды, вперёд и назад.
     FAST_KMH, REVS_RPM, JERK_KMH, BRAKE_KMH = 115.0, 3000.0, 15.0, -18.0
+    #: «Сейчас» — это последние столько секунд, и за них проехали хоть столько, км: на светофоре литров на сто нет.
+    LATELY_S, LATELY_KM = 60.0, 0.3
 
     def __init__(self) -> None:
         self.km = self.litres = self.counted_km = 0.0
         self.seconds = self.idle_s = self.cold_s = self.revs_s = self.moving_s = self.fast_km = 0.0
         self.jerks = self.brakes = 0
         self._speeds: deque = deque()  # (секунда поездки, км/ч) за последние две секунды
+        self._burnt: deque = deque()  # (секунда поездки, литры, км) за последнюю минуту
 
     def feed(self, passed: float, seen: dict, volume: float = 0.0) -> None:
         """Ещё ``passed`` секунд с такими показаниями. Без скорости и оборотов считать нечего."""
@@ -59,6 +62,7 @@ class Trip:
         if burn is not None:
             self.litres += burn * passed / 3600
             self.counted_km += road
+            self._burnt.append((self.seconds, burn * passed / 3600, road))
         self.cold_s += passed if (seen.get("coolant") or COLD_C) < COLD_C else 0.0
         if speed < GOES_KMH:
             self.idle_s += passed
@@ -66,6 +70,8 @@ class Trip:
             self.moving_s += passed
             self.revs_s += passed if rpm > self.REVS_RPM else 0.0
             self.fast_km += road if speed > self.FAST_KMH else 0.0
+        while self._burnt and self.seconds - self._burnt[0][0] > self.LATELY_S:
+            self._burnt.popleft()
         while self._speeds and self.seconds - self._speeds[0][0] > 2.5:
             self._speeds.popleft()
         gained = speed - self._speeds[0][1] if self._speeds else 0.0
@@ -78,6 +84,12 @@ class Trip:
     def average(self) -> Optional[float]:
         """Средний расход, л на 100 км; рано судить или не из чего считать — ``None``."""
         return self.litres / self.counted_km * 100 if self.counted_km >= FAIR_KM and self.litres else None
+
+    @property
+    def lately(self) -> Optional[float]:
+        """То же за последнюю минуту; стоим или считать не из чего — ``None``."""
+        km = sum(road for _, _, road in self._burnt)
+        return sum(litres for _, litres, _ in self._burnt) / km * 100 if km >= self.LATELY_KM else None
 
     def habits(self) -> list:
         """На что уходит лишнее, главное — первым: ``idle``, ``fast``, ``revs``, ``jerks``, ``brakes``, ``cold``."""
@@ -93,6 +105,11 @@ class Trip:
             "cold": self.cold_s / max(self.seconds, 1) / 0.5,
         }
         return [name for name, weight in sorted(weights.items(), key=lambda one: -one[1]) if weight >= 1]
+
+
+def usually(before: list) -> Optional[float]:
+    """Привычный расход — по прошлым поездкам."""
+    return median(before) if before else None
 
 
 def compared(average: float, before: list) -> str:

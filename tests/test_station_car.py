@@ -171,10 +171,28 @@ def test_adapter_is_let_go_and_forgotten(station):
 
 def test_volume_of_the_engine_makes_consumption_possible(station):
     pids = {pid: value for pid, value in car_kit.CRUISE.items() if pid != 0x10}
-    car = station(car_kit.Car(pids=pids), KNOWN)
-    assert car.do(car.asked("какой расход")) == [told.NOT_TOLD["burn"]]
-    assert car.do(car.asked("двигатель один и шесть")) == [told.NOTED]
-    assert car.do(car.asked("какой расход")) == [told.EARLY] and car._book["volume"] == 1.6
+    clock = Clock()
+    car = station(car_kit.Car(pids=pids), KNOWN, clock=clock)
+    assert car.asked("один и шесть") is None and not car.asking()
+    assert car.do(car.asked("какой расход")) == [told.NOT_TOLD["burn"]] and car.asking() and not car.asking()
+    clock.now += 10
+    assert car.do(car.asked("один и шесть")) == [told.NOTED]  # спросила — и двигатель называть уже не нужно
+    assert car.do(car.asked("какой расход")) == [told.EARLY] and car._book["volume"] == 1.6 and not car.asking()
+    assert car.do(car.asked("двигатель два литра")) == [told.NOTED] and car._book["volume"] == 2.0
+    assert car.asked("один и шесть") is None
+
+
+def test_consumption_now_and_the_usual_one(station):
+    """30.12, из машины: «расход автомобиля какой сейчас?»"""
+    clock = Clock(until=600)
+    car = station(book={**KNOWN, "averages": [7.9, 8.1, 9.0]}, clock=clock)
+    car.do(sc.Order("speed"))
+    early = car.do(car.asked("какой расход"))  # только что сели: о прошлых поездках сказать уже можно
+    assert early == [told.EARLY, told.USUALLY, "Восемь литров на сто."]
+    _drive(car)
+    now = asyncio.run(car._answer(car.asked("расход автомобиля какой сейчас")))
+    assert now == [(told.LATELY,), ("Шесть литров на сто.",), (told.MEAN,), ("Шесть литров на сто.",),
+                   (told._USUAL["less"],)]
 
 
 # ---------------------------------------------------------------- без интернета

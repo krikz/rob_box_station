@@ -11,12 +11,14 @@ from station_words import VALUES, words_of
 
 class Order(NamedTuple):
     """Что узнать или сделать. ``guess`` — машину не назвали («сколько бензина?»): отвечать, только если колонка с ней
-    уже знакома. ``litres`` — объём двигателя, если его и назвали, ``minutes`` — сколько записывать."""
+    уже знакома. ``litres`` — объём двигателя, если его и назвали, ``minutes`` — сколько записывать, ``now`` — расход
+    спросили не за поездку, а сейчас."""
 
     do: str
     guess: bool = False
     litres: float = 0.0
     minutes: float = 0.0
+    now: bool = False
 
 
 #: Слово → его смысл. Незнакомое слово, кроме :data:`_FILLERS`, — вопрос не отсюда: «сколько стоит бензин». «Машинки»
@@ -74,7 +76,9 @@ _FILLERS = set("а и ну ка же да ли то на в во по у к ко
                "моего моему моем нас наш наша нашей нашу нашего нашему себя там тут он она его ее ей ему ты сейчас "
                "теперь давай дай можешь можно нужно надо уже еще раз опять снова тогда пожалуйста все это этот эта мы "
                "вот сделай проведи попробуй быстренько слушай средний блютуз блютус блютузу блютуза bluetooth модуль "
-               "модулю 2 два ту".split())
+               "модулю 2 два ту текущий мгновенный".split())
+#: «Какой сейчас расход» — не за поездку, а за последнюю минуту.
+_NOW = {"сейчас", "текущий", "мгновенный"}
 _ASKS = "how is za check tell"
 _BESIDE = "car engine adapter state trip write record begin send chart there tell"
 #: Смыслы, без которых это не вопрос; те, что рядом ничего не меняют; что узнать. Порядок важен: первое совпадение.
@@ -122,9 +126,11 @@ _VOLUME = re.compile(r"(?:(?:у меня|об[ъь]?ем|в машине|сто�
 _NAMED = {"car", "engine", "adapter"}
 
 
-def asked(text: str, near: bool = False) -> Optional[Order]:
-    """Фраза без имени колонки → вопрос или ``None``: решит модель. ``near`` — о машине только что говорили."""
-    volume = _volume(" ".join(words_of(text)))
+def asked(text: str, near: bool = False, volumes: bool = False) -> Optional[Order]:
+    """Фраза без имени колонки → вопрос или ``None``: решит модель. ``near`` — о машине только что говорили,
+    ``volumes`` — колонка спросила об объёме двигателя, и ответ — просто «два литра»."""
+    line = " ".join(words_of(text))
+    volume = _volume(line) or volumes and _volume(f"двигатель {line}")
     if volume:
         return Order("volume", litres=volume)
     whole = Phrase(text)
@@ -140,7 +146,8 @@ def asked(text: str, near: bool = False) -> Optional[Order]:
     if len(senses) == 1 and not near and senses != {"exam"}:
         return None  # «бензин» или «ошибка» сами по себе — ещё не вопрос
     do = next((do for needed, allowed, do in _RULES + _NEAR * near if needed <= senses <= allowed), "")
-    return Order(do, guess=not near and not senses & _NAMED) if do else None
+    now = do == "burn" and bool(_NOW & set(words_of(text)))
+    return Order(do, guess=not near and not senses & _NAMED, now=now) if do else None
 
 
 def _volume(line: str) -> float:
