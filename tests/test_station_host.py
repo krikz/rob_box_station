@@ -287,6 +287,15 @@ def test_device_facts_know_new_years_eve_when_it_is_near(monkeypatch, now, offer
     assert ("на Новый год поздравь нас громко" in facts) is known and ("a salute on the lamp" in facts) is lamp
 
 
+@pytest.mark.parametrize("about, lamp, doing", [
+    ({}, "", {}), ({"playing": False, "show": "Радио", "title": "Маяк"}, "", {}),
+    ({"playing": True, "show": "Радио «Маяк»", "title": "Любэ - Конь"}, "every 5 min you yourself draw",
+     {"plays": "Радио «Маяк»: Любэ - Конь", "lamp": "every 5 min you yourself draw"})])
+def test_model_is_told_what_goes_on_by_itself(about, lamp, doing):
+    player, light = types.SimpleNamespace(about=lambda: about), types.SimpleNamespace(doing=lambda: lamp)
+    assert sh.doing_now(player, light) == doing and sh.doing_now(None, None) == {}
+
+
 def test_device_facts_know_the_alarm_only_with_its_tool(monkeypatch):
     monkeypatch.setattr(sh, "wifi_now", lambda: {"ssid": "net", "ip": "10.1.1.13"})
     able, unable = sh.device_facts({"alarm"}), sh.device_facts({"search_web"})
