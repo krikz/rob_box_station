@@ -407,6 +407,8 @@ def test_chain_sends_the_amplified_phrase_to_every_provider():
     quiet = _voice(1200, seconds=1.3)
     chain = st.SttChain([_Ear("minimax"), _Ear("yandex")], hedge_s=5)
     assert chain.hear(quiet, rush=True).text == "игорёк"
+    while "minimax" not in got:  # ответил Яндекс, а второй поток мог ещё и не начаться
+        time.sleep(0.01)
     assert got["minimax"][0] >= 28500 and got["yandex"][0] >= 28500
 
     off = st.SttChain([_Ear("minimax")], hedge_s=5, gain_max=0)

@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from typing import Callable, List, Optional, Sequence
 
 import station_net
+from station_clock import steady
 
 RATE = 16000
 YANDEX_URL = "https://stt.api.cloud.yandex.net/speech/v1/stt:recognize"
@@ -296,7 +297,7 @@ class SttChain:
 
     def hear(self, pcm: bytes, rush: bool = False) -> Heard:
         """Распознать фразу. ``rush`` — колонку звали, человек ждёт ответа: первые двое спрошены сразу."""
-        t0 = time.time()
+        t0 = steady()
         if not self.providers:
             return Heard(error="error", notes=("нет ни одного провайдера STT",))
         notes: list = []
@@ -315,7 +316,7 @@ class SttChain:
         def heard(text: str, provider: str) -> Heard:
             for other in futures:  # проигравший: результат не нужен (поток досчитает сам)
                 other.cancel()
-            return Heard(text=text, provider=provider, seconds=time.time() - t0, notes=tuple(notes))
+            return Heard(text=text, provider=provider, seconds=steady() - t0, notes=tuple(notes))
 
         launch()
         length = seconds_of(pcm)
@@ -326,7 +327,7 @@ class SttChain:
             launch()
         while futures:
             if empty:
-                wait = max(0.0, empty_until - time.time())
+                wait = max(0.0, empty_until - steady())
             else:
                 wait = self.hedge_s if queue and self.hedge_s > 0 else None
             done, _ = cf.wait(list(futures), timeout=wait, return_when=cf.FIRST_COMPLETED)
@@ -362,7 +363,7 @@ class SttChain:
                 if not futures:  # пусто, и больше никто не спрошен — тишина (запасного ради неё не зовём)
                     return heard("", empty or provider.name)
                 if not empty:  # пусто, но запрос второму уже ушёл — дождаться его слов
-                    empty, empty_until = provider.name, time.time() + self.empty_wait_s
+                    empty, empty_until = provider.name, steady() + self.empty_wait_s
         if empty:  # первый ответил пусто, остальные отказали — всё равно тишина, а не сбой
             return heard("", empty)
         if errors and all(e == "limited" for e in errors):
@@ -371,4 +372,4 @@ class SttChain:
             kind = "offline"
         else:
             kind = "error"
-        return Heard(error=kind, seconds=time.time() - t0, notes=tuple(notes))
+        return Heard(error=kind, seconds=steady() - t0, notes=tuple(notes))

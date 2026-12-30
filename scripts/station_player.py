@@ -365,6 +365,11 @@ class Player:
         self._beyond = Show(*show).title if kind == RADIO else ""
         return self._open(Show(*show), Item(*item))
 
+    def can_resume(self, order: Order) -> bool:
+        """Есть ли что продолжить."""
+        kind = order.kind or self._book.get("kind")
+        return self.show is not None and kind == self.show.kind or kind in self._book["last"]
+
     def _resume(self, order: Order) -> str:
         kind = order.kind or self._book.get("kind")
         if self.show is None or kind != self.show.kind:  # после перезапуска; «продолжи книгу», когда играло радио
