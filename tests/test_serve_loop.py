@@ -9,6 +9,7 @@
 import array
 import asyncio
 import contextlib
+import json
 import queue
 import sys
 import threading
@@ -857,6 +858,8 @@ def test_own_ear_does_not_wait_for_a_slow_cloud(room, monkeypatch, wish, able, a
     room.mic.phrase(1.5)
     _serve(room)
     assert done == asked and room.live.said == said and len(room.phrases) == 1
+    kept = [json.loads(line) for line in (sh.KWS_DIR / "index.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [(row["text"], row.get("own")) for row in kept] == ([("", wish[0])] if not said else [("Игорёк, как дела", None)])
 
 
 @pytest.mark.parametrize("here, skipped", [
