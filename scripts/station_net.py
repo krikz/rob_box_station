@@ -325,20 +325,19 @@ def steady_brains() -> list:
     ядро само уйдёт к запасному; проверка заранее экономила ему один отказ.
 
     Звать до сборки стенда. Ответ — список: при сборке в него ляжет соединение основной модели, для :class:`Ready`."""
-    import openai.resources.chat.completions  # noqa: PLC0415, F401  (иначе эти 0,4 с импорта — в первом вопросе)
     import station_deepseek  # noqa: PLC0415
-    from openai import _constants  # noqa: PLC0415
     from rob_box_harness.core import assembly  # noqa: PLC0415
 
-    _constants.DEFAULT_CONNECTION_LIMITS.keepalive_expiry = KEEP_S
     assembly._default_balance_checkers = lambda spec: {}  # noqa: SLF001
     lines, build = [], assembly.build_provider
 
     def noticed(name):
         provider = station_deepseek.brain(name) or build(name)
         client = getattr(getattr(provider, "_inner", provider), "_client", None)
-        if client is not None and not lines:
-            lines.append((client._client, str(client.base_url)))  # noqa: SLF001
+        if client is not None:
+            client._client = steady("AsyncClient", client.timeout)  # noqa: SLF001
+            if not lines:
+                lines.append((client._client, client.base_url))  # noqa: SLF001
         return provider
 
     assembly.build_provider = noticed

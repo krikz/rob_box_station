@@ -3563,7 +3563,6 @@ class LiveOut:
             return ref
 
         stand.ports.stage, stand.speech.say = live_stage, live_say
-        stand.mumbled = lambda: self.say_offline("not_heard")
 
     def voice(self) -> str | None:
         """Голос беседы (``set_voice`` хода) для MiniMax; ``None`` — голос провайдера по умолчанию."""

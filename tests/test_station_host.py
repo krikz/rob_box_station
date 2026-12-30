@@ -1835,8 +1835,8 @@ def test_a_guest_has_a_voice_of_his_own(monkeypatch, whispers):
 
 
 def test_a_label_instead_of_an_answer_is_not_read_aloud(monkeypatch):
-    """Модель повторила метку ядра («[ответ действием: …]»): вслух её не читаем. Ход спросит её ещё раз, а не вышло и
-    тогда — просим повторить."""
+    """Модель повторила метку ядра («[ответ действием: …]») рядом со словами: вслух её не читаем. Одну метку вместо
+    ответа ядро не пропустит само."""
     put = []
     monkeypatch.setattr(sh, "log", lambda line: None)
     monkeypatch.setattr(sh.LiveOut, "_put", lambda _self, line, voice, key: put.append((line, key)))
@@ -1849,11 +1849,10 @@ def test_a_label_instead_of_an_answer_is_not_read_aloud(monkeypatch):
         live = sh.LiveOut(stand, None, None)
         for line in ("[ответ действием: осёл не в списке — говорю сам]", "И-а! [ответ действием: сделано]", " "):
             stand.speech.say("t", 0, line, None)
-        stand.mumbled()
         live.close()
 
     asyncio.run(answers())
-    assert put == [("И-а!", ""), ("", "not_heard")]
+    assert put == [("И-а!", "")]
 
 
 def test_what_the_lamp_says_later_is_said_in_the_event_loop(monkeypatch):

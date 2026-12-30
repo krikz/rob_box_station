@@ -21,27 +21,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import station_host as sh  # noqa: E402  (кладёт пути ядра в sys.path)
 
 sh.load_env()
-import openai.resources.chat.completions as occ  # noqa: E402
+from rob_box_llm.chat_api import ChatClient  # noqa: E402
 
 PHRASES = sys.argv[1:] or ["Игорёк, как дела?", "Игорёк, который час?", "Игорёк, расскажи короткий анекдот."]
 CALLS: list = []
-_create = occ.AsyncCompletions.create
+_create = ChatClient.create
 
 
-async def _timed(self, *args, **asked):
+async def _timed(self, **asked):
     began = time.time()
-    answer = await _create(self, *args, **asked)
-    usage = answer.usage
-    extra = (getattr(usage, "model_extra", None) or {}) if usage else {}
+    answer = await _create(self, **asked)
+    usage = getattr(answer, "usage", None) or {}
     chars, tools = sum(len(str(m.get("content") or "")) for m in asked["messages"]), len(str(asked.get("tools", "")))
-    CALLS.append(f"{time.time() - began:.2f} с {asked.get('model')}: вопрос {getattr(usage, 'prompt_tokens', None)} "
-                 f"токенов, из кэша {extra.get('prompt_cache_hit_tokens')}, ответ "
-                 f"{getattr(usage, 'completion_tokens', None)}; знаков {chars}, тулы {tools}")
+    CALLS.append(f"{time.time() - began:.2f} с {asked.get('model')}: вопрос {usage.get('prompt_tokens')} "
+                 f"токенов, из кэша {usage.get('prompt_cache_hit_tokens')}, ответ {usage.get('completion_tokens')}; "
+                 f"знаков {chars}, тулы {tools}")
     return answer
 
 
 async def main() -> None:
-    occ.AsyncCompletions.create = _timed
+    ChatClient.create = _timed
     with tempfile.TemporaryDirectory(prefix="probe_") as folder:
         stand = sh.make_stand(argparse.Namespace(db=os.environ.get("RBX_DB", ""), workdir=folder))
         try:
