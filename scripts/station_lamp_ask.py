@@ -7,7 +7,7 @@ from typing import NamedTuple, Optional
 
 from station_lux import colour
 from station_when import MINUTE, Phrase, spans
-from station_words import TENS, UNITS, words_of
+from station_words import VALUES, words_of
 
 
 class Order(NamedTuple):
@@ -77,10 +77,6 @@ _RULES = [(set(needed.split()), set((needed + " " + beside).split()), order) for
     ("address lamp", "ask tell net", Order("address")),
 )]
 
-_VALUES = {word: value for value, word in enumerate(UNITS)}
-for _tens in (TENS, "двадцати тридцати сорока пятидесяти шестидесяти семидесяти восьмидесяти девяноста".split()):
-    _VALUES.update((word, 10 * place) for place, word in enumerate(_tens, 2))
-_VALUES.update({"десяти": 10, "сто": 100, "ста": 100})
 _LEVELS = {"most": 100, "half": 50, "least": 1}
 
 
@@ -97,8 +93,8 @@ def _painted(words: list) -> tuple:
 def _closed(text: str, near: bool) -> Optional[Order]:
     """Просьба, в которой понятно каждое слово."""
     named, words = _painted(words_of(text))
-    numbers = [int(word) if word.isdigit() else _VALUES[word] for word in words if word.isdigit() or word in _VALUES]
-    found = [_SENSE.fullmatch(word) for word in words if not (word.isdigit() or word in _VALUES or word in _FILLERS)]
+    numbers = [int(word) if word.isdigit() else VALUES[word] for word in words if word.isdigit() or word in VALUES]
+    found = [_SENSE.fullmatch(word) for word in words if not (word.isdigit() or word in VALUES or word in _FILLERS)]
     if not all(found):
         return None
     senses = {match.lastgroup for match in found}
