@@ -1527,15 +1527,33 @@ def test_words_of_a_person_do_not_leave_with_a_complaint(tmp_path):
         "⏰ reminder: «…»", "🎬 save: «…»", "ход 1.20 с: «…»", "ход 1.30 с: «…»", "ход 1.10 с: ['Полдень.']"]
 
 
-@pytest.mark.parametrize("key", [sh.KEY_ACTION, sh.KEY_VOL_UP, sh.KEY_VOL_DOWN, sh.KEY_MUTE])
+@pytest.mark.parametrize("key", [sh.KEY_ACTION, sh.KEY_VOL_UP, sh.KEY_VOL_DOWN])
 def test_any_button_stops_the_bell_and_does_nothing_else(monkeypatch, key):
-    """Спросонья попадают в любую: громкость и микрофон остаются как были."""
+    """Спросонья попадают в любую: громкость остаётся как была."""
     monkeypatch.setitem(sh.STATION_STATE, "volume", 200)
-    mic, stopped = types.SimpleNamespace(user_muted=False), []
+    mic, stopped = _mic_key(), []
     live = types.SimpleNamespace(alarms=_Alarms(ringing=("будильник",)), stop=lambda: stopped.append(True))
     sh.Buttons(mic, _Ring(), live).on_key(key)
     assert stopped == [True] and live.alarms.ringing == ()
-    assert sh.STATION_STATE["volume"] == 200 and not mic.user_muted
+    assert sh.STATION_STATE["volume"] == 200 and not mic.cut
+
+
+def test_bell_stopped_by_the_microphone_button_leaves_a_deaf_speaker_and_it_says_so(monkeypatch):
+    """Кнопка уже отрезала микрофон, хотя хотели лишь тишины: промолчать — и колонка до вечера глухая."""
+    monkeypatch.setitem(sh.STATION_STATE, "mic_muted", False)
+    mic, said = _mic_key(), []
+    live = types.SimpleNamespace(alarms=_Alarms(ringing=("будильник",)), stop=lambda: None, busy=lambda: False,
+                                 say_offline=said.append)
+
+    async def press() -> None:
+        sh.Buttons(mic, types.SimpleNamespace(idle=lambda: None), live).on_key(sh.KEY_MUTE)
+
+    asyncio.run(press())
+    assert live.alarms.ringing == () and mic.cut and sh.STATION_STATE["mic_muted"] and said == ["mic_off"]
+
+
+def _mic_key(cut: bool = False) -> types.SimpleNamespace:
+    return types.SimpleNamespace(cut=cut, hushed=False, flush=lambda: None)
 
 
 def test_bell_is_not_quieter_than_a_sleeper_needs(monkeypatch):
@@ -2855,13 +2873,22 @@ def test_volume_is_turned_and_not_promised(monkeypatch):
 
 
 def test_microphone_is_put_out_silently_from_the_page():
-    said, mic = [], types.SimpleNamespace(user_muted=False, flush=lambda: None)
+    said, mic = [], _mic_key()
     live = types.SimpleNamespace(busy=lambda: False, say_offline=said.append)
     buttons = sh.Buttons(mic, types.SimpleNamespace(idle=lambda: None), live)
-    buttons.mute(True)
-    assert mic.user_muted and sh.STATION_STATE["mic_muted"] and not said
+    assert not buttons.mute(True) and mic.hushed and sh.STATION_STATE["mic_muted"]
+    assert buttons.mute(False) and not mic.hushed and not sh.STATION_STATE["mic_muted"] and not said
+
+
+def test_microphone_put_out_by_the_button_is_not_brought_back_from_the_page():
+    """30.12: «говорит, что слушает, а горит красным и не слышит». Питание микрофонам рвёт сама кнопка, и вернуть его
+    программе нечем: обещать «снова слушаю» — обман."""
+    said = []
+    buttons = sh.Buttons(_mic_key(cut=True), types.SimpleNamespace(idle=lambda: None),
+                         types.SimpleNamespace(busy=lambda: False, say_offline=said.append))
+    assert not buttons.mute(False) and buttons.deaf() and sh.STATION_STATE["mic_muted"]
     buttons.on_key(sh.KEY_MUTE)
-    assert not mic.user_muted and not sh.STATION_STATE["mic_muted"] and said == ["mic_on"]
+    assert not buttons.deaf() and not sh.STATION_STATE["mic_muted"] and said == ["mic_on"]
 
 
 @pytest.mark.parametrize("riding, back_on, told", [
@@ -2871,7 +2898,7 @@ def test_microphone_put_out_by_the_button_is_told_of_at_once(monkeypatch, riding
     """30.12 за рулём: нажал посреди письма, письмо читали ещё полминуты, а потом «горит красный светодиод, и он ни на
     что не реагирует». Теперь письмо обрывается, а через минуту в машине колонка напомнит; дома — нет, там нарочно."""
     said, talks = [], [True]
-    mic = types.SimpleNamespace(user_muted=False, flush=lambda: None)
+    mic = _mic_key()
     live = types.SimpleNamespace(busy=lambda: talks[0], say_offline=said.append, car=types.SimpleNamespace(here=riding),
                                  stop=lambda asked: said.append("stop") or talks.__setitem__(0, asked))
     monkeypatch.setattr(sh, "REMIND_S", 0.02)
@@ -2888,27 +2915,80 @@ def test_microphone_put_out_by_the_button_is_told_of_at_once(monkeypatch, riding
     assert said == told
 
 
-def test_listen_button_turns_the_microphone_on():
-    """«Слушай» рукой — это и есть согласие. Прежде кнопка при выключенном микрофоне молчала, и он снял питание."""
-    did = []
+@pytest.mark.parametrize("cut, heard, told", [(True, False, ["mic_off"] * 2), (False, True, ["listen"] * 2)],
+                         ids=["кнопкой", "со страницы"])
+def test_listen_button_tells_why_the_speaker_is_deaf(monkeypatch, cut, heard, told):
+    """Прежде «слушай» при выключенном микрофоне молчала, и он снял питание. Выключен со страницы — включит сама, кнопкой —
+    скажет, какой, и столько раз, сколько спросят."""
+    monkeypatch.setattr(sh, "click", lambda: None)
 
-    async def drain() -> None:
-        did.append("договорила")
-
-    async def press() -> bool:
-        mic = types.SimpleNamespace(user_muted=True, flush=lambda: None)
+    async def press() -> tuple:
+        did, mic = [], _mic_key(cut)
+        mic.hushed = not cut
         ring = types.SimpleNamespace(set=did.append, idle=lambda: None, state="muted")
-        buttons = sh.Buttons(mic, ring, types.SimpleNamespace(busy=lambda: False, say_offline=did.append, drain=drain))
-        buttons.on_key(sh.KEY_ACTION)
-        await asyncio.sleep(0.02)
-        return buttons.armed() and not mic.user_muted
+        buttons = sh.Buttons(mic, ring, types.SimpleNamespace(busy=lambda: False, say_offline=did.append))
+        for _ in range(2):
+            buttons.on_key(sh.KEY_ACTION)
+        return buttons.armed(), did
 
-    assert asyncio.run(press()) and did == ["mic_on", "договорила", "listen"]
+    assert asyncio.run(press()) == (heard, told)
+
+
+def test_microphone_button_is_never_taken_for_a_double_touch(monkeypatch):
+    """Палец накрыл две кнопки: вторую не считаем, но микрофон кнопка выключает сама — не заметить нельзя."""
+    clock, presses = _Clock(), []
+    monkeypatch.setattr(sh.time, "monotonic", clock.monotonic)
+    keys = _keys(clock, presses.append, lambda code: None, 20.0)
+    for code in (sh.KEY_ACTION, sh.KEY_VOL_DOWN, sh.KEY_MUTE):
+        keys._press(code)
+    assert presses == [sh.KEY_ACTION, sh.KEY_MUTE]
+
+
+def test_restart_does_not_forget_that_the_microphone_is_off(monkeypatch, tmp_path):
+    """Обновилась и сказала «Слушаю», а микрофон отрезан ещё до обновления."""
+    said = []
+    monkeypatch.setattr(sh, "MIC_CUT", tmp_path / "cut")
+    monkeypatch.setattr(sh, "BASE", tmp_path)
+    monkeypatch.setattr(sh, "log", lambda line: None)
+    monkeypatch.setattr(sh, "nobody_waits", lambda: False)
+    mic = object.__new__(sh.Mic)
+    mic.cut = True
+    assert sh.MIC_CUT.exists() and mic.user_muted
+    live = types.SimpleNamespace(begin=lambda t1: None, speak=said.append, say_offline=said.append)
+    for version in ("v1", "v2"):
+        sh.announce_start(live, version, deaf=True)
+    assert said == ["mic_off", "Обновился до версии v2.", "mic_off"]
+    mic.cut = False
+    assert not sh.MIC_CUT.exists() and not mic.user_muted
+
+
+@pytest.mark.parametrize("night, told", [(False, ["mic_off"]), (True, [])])
+def test_microphone_without_power_is_noticed_by_its_silence(monkeypatch, tmp_path, night, told):
+    """Нажали, пока хост поднимался: событие пропущено, а с микрофона — ни шороха. Живой шумит и в пустой комнате."""
+    monkeypatch.setattr(sh, "MIC_CUT", tmp_path / "cut")
+    monkeypatch.setattr(sh, "nobody_waits", lambda: night)
+    mic, said = object.__new__(sh.Mic), []
+    mic.fronts, mic.tap, mic.q, mic._muted, mic._released = [], None, sh.queue.Queue(), False, False
+    live = types.SimpleNamespace(busy=lambda: False, say_offline=said.append, stop=lambda: None)
+    hum, dead = b"\x05\x00\xfb\xff" * (sh.FRAME_IN // 4), bytes(sh.FRAME_IN)
+
+    async def run() -> list:
+        buttons, seen = sh.Buttons(mic, types.SimpleNamespace(idle=lambda: None), live), []
+        watch = asyncio.ensure_future(sh.deaf_watchdog(mic, live, every=0.01, buttons=buttons))
+        for sound in (hum, dead):
+            for _ in range(int(sh.FLAT_S / sh.FRAME_S) + 1):
+                mic._take(sound, 0.0)
+            await asyncio.sleep(0.05)
+            seen.append(mic.cut)
+        watch.cancel()
+        return seen
+
+    assert asyncio.run(run()) == [False, True] and said == told
 
 
 def test_question_to_a_deaf_speaker_is_not_waited_for_in_silence():
     said, armed = [], []
-    mic = types.SimpleNamespace(user_muted=True, flush=lambda: None)
+    mic = _mic_key(cut=True)
     buttons = sh.Buttons(mic, types.SimpleNamespace(set=armed.append), types.SimpleNamespace(say_offline=said.append))
     for _ in range(2):  # сказано только что — не повторять
         sh.expect_answer(buttons, None)

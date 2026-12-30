@@ -70,7 +70,7 @@ class Page:
     ``wifi()`` — имя её сети."""
 
     def __init__(self, live, letters: Letters, state: dict, *, percent: Callable[[], int],
-                 volume: Callable[[int], None], mute: Callable[[bool], None], wifi: Callable[[], str], version: str,
+                 volume: Callable[[int], None], mute: Callable[[bool], bool], wifi: Callable[[], str], version: str,
                  path: Path) -> None:
         self._live, self._letters, self._state, self._percent = live, letters, state, percent
         self._volume, self._mute, self._wifi, self._version, self._path = volume, mute, wifi, version, path
@@ -146,8 +146,11 @@ class Page:
         return ""
 
     async def _to_mic(self, wish: dict) -> str:
-        self._mute(not wish["on"])
-        return "Снова слушаю." if wish["on"] else "Микрофон выключен: меня не позвать, пока не включишь."
+        hears = self._mute(not wish["on"])
+        if wish["on"]:
+            return "Снова слушаю." if hears else ("Микрофон выключен кнопкой на самой колонке, и включить его можно только "
+                                                  "ею: отсюда питания ему не дать.")
+        return "Микрофон выключен: меня не позвать, пока не включишь."
 
     async def _to_player(self, wish: dict) -> str:
         do = str(wish.get("do"))

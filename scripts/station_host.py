@@ -231,6 +231,12 @@ def wav_bytes(pcm: bytes, rate: int = RATE) -> bytes:
     return buf.getvalue()
 
 
+#: Микрофон выключен кнопкой: файл в ОЗУ живёт столько же, сколько это помнит сама кнопка, — до розетки.
+MIC_CUT = Path("/tmp/rbx_mic_cut")
+#: Живой микрофон шумит и в пустой комнате, ±20. Размах не больше ``FLAT_MOST`` столько секунд подряд — он без питания.
+FLAT_S, FLAT_MOST = 3.0, 2
+
+
 class Mic:
     """Кадры 30 мс, 16 кГц моно, канал 0 ``multi_capture``. Читает отдельный поток в очередь: пока ход ждёт STT или LLM,
     ``arecord`` не переполняется (overrun). ``muted`` — кадры выбрасываются (полудуплекс).
@@ -254,6 +260,8 @@ class Mic:
     _media = False
     #: Лицо в рамке (``station_face.Together``): пока оно говорит, ему нужна громкость своего голоса в каждом кадре.
     face = None
+    #: Выключен кнопкой (:attr:`cut`); не слушать велели со страницы; сколько кадров подряд с микрофона ни звука.
+    _cut, hushed, _flat = False, False, 0
 
     def __init__(self) -> None:
         # plughw:0,1 — PDM-микрофоны; ALSA сама отдаёт 16 кГц моно (канал 0). Резать 6 каналов и ресемплить на Питоне
@@ -264,7 +272,7 @@ class Mic:
         self.proc = self._open()
         self.state = None
         self._muted, self.muted_since = False, 0.0
-        self.user_muted = False  # кнопка «микрофон выкл»: кадры не идут в VAD, пока не включат
+        self._cut = MIC_CUT.exists()
         #: Звонок по телефону: кадры уходят собеседнику, а не в VAD (вейк в разговоре не слушаем).
         self.tap = None
         self._released = False  # микрофон отпущен: arecord остановлен, fd устройства закрыт (#5027)
@@ -291,6 +299,31 @@ class Mic:
 
     def _channels(self) -> int:
         return self.fronts[0].channels if self.fronts else 1
+
+    @property
+    def cut(self) -> bool:
+        """Выключен кнопкой на колонке. У Станций она сама рвёт микрофонам питание и сама зажигает красный: процессору
+        включить их нечем (Яндекс, habr.com/ru/companies/yandex/articles/799737), нам приходит лишь нажатие. Вернёт
+        их она же или розетка — поэтому и помним об этом в ОЗУ: наш перезапуск его не включает."""
+        return self._cut
+
+    @cut.setter
+    def cut(self, value: bool) -> None:
+        self._cut = bool(value)
+        try:
+            MIC_CUT.touch() if value else MIC_CUT.unlink(missing_ok=True)
+        except OSError as exc:
+            log(f"⚠ выключен ли микрофон, после перезапуска не вспомню: {exc}")
+
+    @property
+    def user_muted(self) -> bool:
+        """Слушать не велели: выключен кнопкой или со страницы (``hushed``) — кадры дальше не идут."""
+        return self._cut or self.hushed
+
+    @property
+    def flat(self) -> bool:
+        """С микрофона ни звука, даже шума: питания у него нет."""
+        return self._flat * FRAME_S >= FLAT_S
 
     @property
     def levels(self) -> station_hearing.Levels:
@@ -360,6 +393,8 @@ class Mic:
     def _take(self, block: bytes, at: float) -> None:
         """Кадр — куда ему сейчас: собеседнику по телефону, уху поверх своего голоса или в очередь."""
         channels, tap = self._channels(), self.tap
+        low, high = audioop.minmax(station_hearing.channel(block, channels - 1, channels), 2)
+        self._flat = self._flat + 1 if high - low <= FLAT_MOST else 0
         if self.face and self.face.speaks:  # последний канал — сырой: из других свой голос вычтен
             self.face.voice(audioop.rms(station_hearing.channel(block, channels - 1, channels), 2))
         frame = station_hearing.channel(block, 0, channels)
@@ -2670,11 +2705,19 @@ async def typed_phrase(text: str, live, updater, reporter, bt, mic, hfp, stand, 
     await live.drain()
 
 
-async def deaf_watchdog(mic: Mic, live: "LiveOut", in_call=lambda: False, every: float = 5.0) -> None:
+async def deaf_watchdog(mic: Mic, live: "LiveOut", in_call=lambda: False, every: float = 5.0,
+                        buttons: "Buttons | None" = None) -> None:
     """Сторож глухоты: 09.11 колонка 35 мин не слышала ничего — висел ``aplay``, а микрофон ждал конца речи.
-    Длиннее ``DEAF_MAX_S`` своей речи не бывает (анекдот — 20 с): обрываем звук и снимаем заглушку."""
+    Длиннее ``DEAF_MAX_S`` своей речи не бывает (анекдот — 20 с): обрываем звук и снимаем заглушку. И микрофон, который
+    выключили, когда мы этого не видели: с него ни звука."""
+    flat = False
     while True:
         await asyncio.sleep(every)
+        if buttons and mic.flat != flat:
+            flat = mic.flat
+            log("🎤 с микрофона ни звука: питания у него нет" if flat else "🎤 микрофон снова даёт звук")
+            if flat and not mic.cut:
+                buttons.found_cut()
         if getattr(mic, "released", False):  # отпущен нарочно (#5027) — не зависшая речь, заглушку не снимаем
             continue
         if getattr(mic, "media", False):  # играет передача: она и длиннее, и проигрыватель не виснет
@@ -2821,11 +2864,12 @@ def nobody_waits(uptime: Path = Path("/proc/uptime")) -> bool:
         return False
 
 
-def announce_start(live: "LiveOut", version: str) -> bool:
+def announce_start(live: "LiveOut", version: str, deaf: bool = False) -> bool:
     """Голосом сказать, что колонка поднялась (#15: «когда стартуешь, ничего не говоришь, непонятно, запустился ли»).
     Сказала — ``True``: рядом кто-то есть.
 
-    Новая версия — «Обновился до …» (синтезом: версия меняется, заранее её не запишешь), иначе офлайн-фраза.
+    Новая версия — «Обновился до …» (синтезом: версия меняется, заранее её не запишешь), иначе офлайн-фраза. ``deaf`` —
+    микрофон выключен: «слушаю» было бы неправдой (30.12: «говорит, что слушает, а горит красным»).
     """
     mark = BASE / "announced_version"
     live.begin(steady())  # отсчёт задержки — от старта, а не от нуля эпохи
@@ -2837,9 +2881,11 @@ def announce_start(live: "LiveOut", version: str) -> bool:
     if silent:
         log("🔊 о запуске молчу: ночь или так просили")
     elif before and version and before != version:
-        live.speak(f"Обновился до версии {version}. Слушаю.")
+        live.speak(f"Обновился до версии {version}." + " Слушаю." * (not deaf))
+        if deaf:
+            live.say_offline("mic_off")
     else:
-        live.say_offline("started")
+        live.say_offline("mic_off" if deaf else "started")
     try:
         mark.write_text(version, encoding="utf-8")
     except OSError:
@@ -3018,7 +3064,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         duck.start(lambda line, until, asked: asyncio.run_coroutine_threadsafe(
             live.deliver(line, until, asked, lambda: bool(hfp and hfp.in_call)), loop).result(),
             chat.card if chat else lambda _chat, _words: False)
-    asyncio.ensure_future(deaf_watchdog(mic, live, lambda: bool(hfp and hfp.in_call)))
+    asyncio.ensure_future(deaf_watchdog(mic, live, lambda: bool(hfp and hfp.in_call), buttons=buttons))
     asyncio.ensure_future(log_keeper(setup.LOG_PATH))  # лог в /tmp (ОЗУ) не растёт без предела
     asyncio.ensure_future(mail_carrier(live, lambda: bool(hfp and hfp.in_call),
                                        expect=lambda: mic.flush() or expect_answer(buttons, ring)))
@@ -3032,7 +3078,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         threading.Thread(target=station_clock.keep_right, args=(log,), daemon=True).start()
         asyncio.ensure_future(asyncio.to_thread(station_door.shut, log))
     fifo = open_mic_fifo()  # None, пока нет явного RBX_MIC_FIFO: живой хост не меняется (#5027)
-    greeted = announce_start(live, version)
+    greeted = announce_start(live, version, buttons.deaf())
     live.refresh_offline(delay=8.0)  # пока сеть есть — досинтезировать фразы на случай, когда её не будет
     asyncio.ensure_future(place_keeper(live, greeted, lambda: mic.flush() or expect_answer(buttons, ring)))
     alarms = getattr(live, "alarms", None)
@@ -3982,8 +4028,8 @@ class Keys:
 
     def _press(self, code: int) -> None:
         now = time.monotonic()
-        if now - self._last < KEY_GUARD_S and code not in self._down:
-            return  # пара сенсорных кнопок в одну метку — второе нажатие не считаем
+        if now - self._last < KEY_GUARD_S and code not in self._down and code != KEY_MUTE:
+            return  # пара сенсорных кнопок в одну метку — второе нажатие не считаем; микрофон же кнопка уже выключила
         self._last = now
         self._down[code] = now
         self._loop.call_soon_threadsafe(self._handler, code)
@@ -4019,6 +4065,7 @@ class Buttons:
         self.improv = None  # Wi-Fi с телефона (там же): после каждого отключения объявляется заново
         self._reminder: asyncio.TimerHandle | None = None
         self._told_deaf = float("-inf")  # когда сказано, что микрофон выключен
+        STATION_STATE["mic_muted"] = self.deaf()
 
     def on_key(self, code: int) -> None:
         if self.auth is not None:
@@ -4030,13 +4077,15 @@ class Buttons:
             alarms.heard(button=True)
             self._live.stop()
             log("🔘 звонок остановлен кнопкой")
-            return
+            if code != KEY_MUTE:  # а эта уже выключила микрофон: промолчать — и колонка до вечера глухая
+                return
         if code in (KEY_VOL_UP, KEY_VOL_DOWN):
             self.louder(VOL_STEP if code == KEY_VOL_UP else -VOL_STEP)
         elif code == KEY_MUTE:
-            self.mute(not self._mic.user_muted)
+            self._mic.cut, self._mic.hushed = not self._mic.cut, False
+            self._mic_changed()
             # голосом, а не только красным кольцом: днём кольцо плохо видно (Шифу 09.11: «непонятно, что произошло»)
-            if self._mic.user_muted:
+            if self._mic.cut:
                 if self._live.busy():  # письмо читали ещё полминуты, и лишь потом колонка сказала, что её выключили
                     self._live.stop(asked=False)
                 self.say_deaf()
@@ -4047,28 +4096,40 @@ class Buttons:
             self._action()
 
     def deaf(self) -> bool:
-        """Микрофон выключен кнопкой: сказанного колонка не услышит."""
-        return bool(getattr(self._mic, "user_muted", False))
+        """Микрофон выключен — кнопкой или со страницы: сказанного колонка не услышит."""
+        return bool(getattr(self._mic, "cut", False) or getattr(self._mic, "hushed", False))
 
-    def say_deaf(self) -> None:
-        """Сказать, что микрофон выключен и как его включить. Только что сказано — промолчать."""
-        if steady() - self._told_deaf > JUST_TOLD_S:
+    def say_deaf(self, asked: bool = False) -> None:
+        """Сказать, что микрофон выключен и как его включить. Только что сказано — промолчать, если не спросили."""
+        if asked or steady() - self._told_deaf > JUST_TOLD_S:
             self._told_deaf = steady()
             self._live.say_offline("mic_off")
+
+    def found_cut(self) -> None:
+        """С микрофона ни звука: выключили его, пока мы не видели, — до запуска или пока перезапускались."""
+        self._mic.cut = True
+        self._mic_changed()
+        if not nobody_waits():
+            self.say_deaf()
 
     def _remind(self) -> None:
         if self.deaf() and getattr(getattr(self._live, "car", None), "here", False) and not self._live.busy():
             self.say_deaf()
 
-    def mute(self, on: bool) -> None:
-        """Выключить микрофон или включить: кнопкой на колонке или на странице."""
+    def mute(self, on: bool) -> bool:
+        """Не слушать или слушать снова — со страницы. Слушает ли теперь: выключенный кнопкой отсюда не включить."""
+        self._mic.hushed = on
+        self._mic_changed()
+        return not self.deaf()
+
+    def _mic_changed(self) -> None:
         if self._reminder:
             self._reminder.cancel()
-        self._mic.user_muted = STATION_STATE["mic_muted"] = on
+        STATION_STATE["mic_muted"] = self.deaf()
         self._mic.flush()
         if not self._live.busy():
             self._ring.idle()
-        log(f"🔘 микрофон {'выключен' if on else 'включён'}")
+        log(f"🔘 микрофон {'выключен' if self.deaf() else 'включён'}")
 
     def louder(self, step: int) -> None:
         """Прибавить громкости или убавить. Прежняя — из общего состояния: голосом её мог поменять ``set_volume``."""
@@ -4098,20 +4159,16 @@ class Buttons:
         if player and player.playing:
             player.pause()
             log("🔘 передача на паузе")
-        if self.deaf():  # нажал «слушай» — значит, хочет, чтобы слышала: 30.12 кнопка при этом молчала, и он снял питание
-            asyncio.ensure_future(self._hear_again())
+        if self._mic.hushed:  # выключен со страницы — включить можем и сами
+            self.mute(False)
+        if self.deaf():  # нажал «слушай» — пусть знает, почему не слышит: 30.12 кнопка молчала, и он снял питание
+            self.say_deaf(asked=True)
         else:
             self.armed_until, self.doubted = steady() + ARM_S, 0.0
             self._click()
             self._ring.set("listen")
             asyncio.get_running_loop().call_later(ARM_S, self._disarm)
             log(f"🔘 слушаю без вейка {ARM_S:.0f} с")
-
-    async def _hear_again(self) -> None:
-        self.mute(False)
-        self._live.say_offline("mic_on")
-        await self._live.drain()
-        self.arm()
 
     def _click(self) -> None:
         """Щелчок отклика при заглушённом микрофоне: свой звук не должен уйти в VAD и облачный STT (07.11: каждый
