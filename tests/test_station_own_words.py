@@ -46,7 +46,7 @@ def _program(base: Path, text: str) -> None:
 @pytest.mark.parametrize("answers, own, wish", [
     ("mashina 0.100 rashod 0.200\nmashina 0.030 rashod 0.950", {}, sw.MEANT["rashod"]),
     ("benzin 0.990 rashod 0.850\nbenzin 0.100 rashod 0.100", {}, sw.MEANT["rashod"]),  # «расход бензина»
-    ("benzin 0.100 rashod 0.697", {}, sw.MEANT["rashod"]),  # так «расход покажи» прозвучало 30.12 на трассе
+    ("benzin 0.100 rashod 0.620", {}, sw.MEANT["rashod"]),
     ("benzin 0.590 rashod 0.550", {}, ()),
     ("prodolzhai 0.800 benzin 0.100", {}, ()),
     ("benzin 0.100 rashod 0.100", {"igorek": 0.99, "louder": 0.9}, ("громче",)),
@@ -62,6 +62,13 @@ def test_words_about_the_car_are_not_trusted_at_home(base):
     _program(base, SPEAKS.format(answers="temperatura 0.950 prodolzhai 0.900"))
     assert sw.asked(base, SECOND, {}, print, sw.CAR) == sw.MEANT["prodolzhai"]
     assert sw.asked(base, SECOND, {}, print) == sw.MEANT["temperatura"]
+
+
+def test_while_the_cloud_may_still_answer_only_a_clear_word_counts(base):
+    """Облако думает — оно и расслышит лучше; облака нет — выбирать не из чего."""
+    _program(base, SPEAKS.format(answers="rashod 0.650"))
+    assert sw.asked(base, SECOND, {}, print) == sw.MEANT["rashod"]
+    assert sw.asked(base, SECOND, {}, print, hasty=True) == ()
 
 
 def test_a_long_talk_is_not_a_request(base):
@@ -89,7 +96,9 @@ def test_code_understands_every_request():
     assert station_media_ask.asked(paused, True).do == station_media_ask.asked(long_ago, False).do == "resume"
     assert station_media_ask.asked(sw.MEANT["sleduyushchii"][0], True).do == "next"
     wanted = {"rashod": "burn", "oshibki": "errors", "temperatura": "engine", "akkumulyator": "battery",
-              "benzin": "fuel", "mashina": "check"}
+              "benzin": "fuel", "toplivo": "fuel", "mashina": "check", "avtomobil": "check", "dvigatel": "check",
+              "skorost": "speed", "oboroty": "rpm", "podklyuchis": "join", "diagnostika": "doctor"}
+    assert set(wanted) == sw.CAR
     assert {word: station_car_ask.asked(sw.MEANT[word][0]).do for word in wanted} == wanted
 
 
@@ -125,7 +134,9 @@ ANSWERS = {
     "rashod": [told.EARLY], "benzin": ["В баке половина."], "oshibki": ["Ошибок нет."],
     "temperatura": ["Двигатель прогрет.", "Девяносто градусов."], "mashina": ["Ошибок нет.", "Двигатель прогрет.",
                                                                              "В баке половина."],
-    "akkumulyator": ["Аккумулятор заряжается.", "Около четырнадцати вольт."],
+    "akkumulyator": ["Аккумулятор заряжается.", "Около четырнадцати вольт."], "skorost": ["Девяносто километров в час."],
+    "podklyuchis": ["Ошибок нет.", "Двигатель прогрет.", "В баке половина."], "diagnostika": ["Ошибок нет.",
+                                                                                              told.SENSORS_LATER],
 }
 
 
