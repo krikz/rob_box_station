@@ -1179,6 +1179,7 @@ def test_question_about_the_car_is_answered_by_the_code(monkeypatch, tmp_path):
     stand, voice, went = _with_routine(monkeypatch, tmp_path, ())
     net, deeds = [], []
     car = types.SimpleNamespace(asked=lambda text: "расход" if "расход" in text else None, known=lambda: True,
+                                trace=types.SimpleNamespace(deliver=None),
                                 do=lambda order: ["Средний расход за поездку.", "Семь литров на сто."])
     stand.rbx_car = car
     monkeypatch.setattr(sh.station_car, "answer", _car_answer(sh.station_car.answer))

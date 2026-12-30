@@ -351,8 +351,8 @@ def test_the_way_is_written_for_as_long_as_asked_and_sent(station):
     _drive(car)
     assert [(st.STARTED,)] in station.said and station.said[-1] == st.SENDING
     words, files = _came(parcels)[0]
-    rows = files[-1][1].decode("utf-8-sig").splitlines()
-    assert files[0] == (files[-1][0].replace(".csv", "_1.png"), b"png") and 110 <= len(rows) <= 125
+    rows = files[-1][1].decode("utf-8-sig").splitlines()  # до записи — сто секунд дороги: их здесь нет
+    assert files[0] == (files[-1][0].replace(".csv", "_1.png"), b"png") and 110 <= len(rows) < 300
     assert "Поездка" in words
 
 

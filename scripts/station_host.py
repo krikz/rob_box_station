@@ -3264,7 +3264,8 @@ class LiveOut:
             self.car.learn = lambda phrases: loop.call_soon_threadsafe(self.learn, phrases)
             self.car.ready, self.car.online = lambda line: self.offline.ready(line), station_net.online
             trace, chat = self.car.trace, getattr(stand, "rbx_chat", None)  # чёрный ящик: графики — в Телеграм
-            trace.tell, trace.deliver = self.car.tell, chat.parcel if chat else trace.deliver
+            trace.tell = self.car.tell
+            trace.deliver = chat.parcel if chat else trace.deliver
         #: (текст, голос, офлайн-ключ | Render песни | готовый звук)
         self._queue: asyncio.Queue = asyncio.Queue()
         self._ahead: dict = {}  # какие из них уже озвучиваются: ``id`` фразы в очереди → ``station_tts.Ahead``
