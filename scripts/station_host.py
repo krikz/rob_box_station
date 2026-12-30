@@ -1521,8 +1521,8 @@ REPORT_TOOL_DESCRIPTION = (
 #: С этих слов начинают просьбу пожаловаться: без них тула у модели нет. 27.12 она собралась пожаловаться сама — на свой
 #: же прошлый ответ, когда её спросили о калориях, — а жалоба с журналом уходит в открытый GitHub.
 REPORT_WORDS = tuple(
-    "пожалуйся пожалуйтесь пожалова пожалуюсь жалоб жалу баг ошибк поломк слома разработ создател "
-    "гитхаб github ишью issue тикет почин исправ".split())
+    "пожалуйся пожалуйтесь пожалова пожалуюсь жалоб жалу баг ошибк поломк слома гитхаб github ишью issue тикет почин "
+    "исправ".split())
 REPORT_TOOL_PARAMETERS = {
     "type": "object",
     "properties": {
@@ -1878,7 +1878,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     tv = station_tv.Tv(BASE, log, lambda: wifi_now()["ip"])
     player = station_player.open_player(BASE, log, aplay_cmd(station_player.RATE), station_pages)
     rows = [station_alarm.tool_row(), station_memory.tool_row(), station_routine.tool_row(), station_list.tool_row(),
-            station_place.tool_row(), station_car.tool_row(),
+            station_place.tool_row(), station_car.tool_row(), station_mail.tool_row(),
             *(station_song.tool_table(singer.songs, singer.library) if singer else ())]
     rows += [station_light.tool_row(light)] if light else []
     rows += [station_frame.tool_row()] if frame.known() else []
@@ -1901,6 +1901,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
                         (station_mood.MOOD_TOOL, station_mood.MOOD_WORDS),
                         (station_frame.FRAME_TOOL, station_frame.FRAME_WORDS),
                         (station_car.CAR_TOOL, station_car.CAR_WORDS),
+                        (station_mail.LETTER_TOOL, station_mail.LETTER_WORDS),
                         (station_chimera.CRY_TOOL, station_chimera.CRY_WORDS)):
         only_when_named(tool, words)
     reword_tool(station_chimera.CRY_TOOL, station_chimera.CRY_TOOL_DESCRIPTION)
@@ -1919,7 +1920,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     own = sorted({REPORT_TOOL, PHONE_TOOL, station_alarm.ALARM_TOOL, station_light.LAMP_TOOL, station_mood.MOOD_TOOL,
                   station_memory.FORGET_TOOL, station_player.PLAY_TOOL, station_chimera.CRY_TOOL, station_tv.TV_TOOL,
                   station_vacuum.VACUUM_TOOL, station_routine.ROUTINE_TOOL, station_frame.FRAME_TOOL,
-                  station_list.LIST_TOOL, station_place.PLACE_TOOL, station_car.CAR_TOOL,
+                  station_list.LIST_TOOL, station_place.PLACE_TOOL, station_car.CAR_TOOL, station_mail.LETTER_TOOL,
                   *station_song.TOOLS} & offered)
     log(f"🧰 тулы хоста у модели: {', '.join(own) if own else 'нет — жалобу и звонок делает код по словам'}")
     providers, lines = llm_chain(), station_net.steady_brains()
@@ -1959,6 +1960,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
         station_light.install_tool(stand, light)
     station_mood.install_tool(stand, light, frame)
     stand.rbx_mail = station_mail.Mail(BASE, log)
+    station_mail.install_tool(stand, stand.rbx_mail, lambda: getattr(getattr(stand, "rbx_live", None), "writer", ""))
     name = "игорёк" if "игорёк" in WAKE_WORDS else WAKE_WORDS[0]
     stand.rbx_chat = station_telegram.Chat(BASE, log, stand.rbx_mail, name=name.capitalize())
     stand.rbx_duck = station_duck.Duck(BASE, log)

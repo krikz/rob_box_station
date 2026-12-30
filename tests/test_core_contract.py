@@ -37,7 +37,8 @@ REQUIRED_TOOLS = {"get_current_time", "search_web", "memory_save", "set_volume",
                   "get_battery_level"}
 #: Тулы хоста: будильник, лампа, жалоба и звонок — всегда, пылесос и телевизор — если подключены, пение — если комплект
 #: цел (на Windows подмена программы не запускается).
-HOST_TOOLS = ["alarm", "car", "chimera_perform", "forget_record", "home_city", "home_list", "lamp", "mood",
+HOST_TOOLS = ["alarm", "car", "chimera_perform", "forget_record", "home_city", "home_list", "lamp", "letter_to_crew",
+              "mood",
               "phone_call", "play", "report_issue", "routine", "tv", "vacuum"]
 if os.name != "nt":
     HOST_TOOLS = sorted([*HOST_TOOLS, "chimera_say", "sing"])
@@ -449,6 +450,8 @@ async def turns():
     out["came"] = await turn("Игорёк, ну всё, доехали наконец, Красная Поляна, ура", [
         ToolCall("c1", "home_city", {"do": "came", "town": "Красная Поляна"})], later + 900)
     out["where"] = await turn("Игорёк, а где мы?", [ToolCall("c1", "command", {"speech": "В горах."})], later + 960)
+    out["letter"] = await turn("Игорёк, надо бы твоей бригаде научить тебя свистеть", [
+        ToolCall("c1", "letter_to_crew", {"text": "научить тебя свистеть"})], later + 1100)
     return out
 
 
@@ -471,7 +474,7 @@ host_tools = (sh.REPORT_TOOL, sh.PHONE_TOOL, sh.station_alarm.ALARM_TOOL, sh.sta
               sh.station_memory.FORGET_TOOL, sh.station_player.PLAY_TOOL, sh.station_chimera.CRY_TOOL,
               sh.station_tv.TV_TOOL, sh.station_vacuum.VACUUM_TOOL, sh.station_routine.ROUTINE_TOOL,
               sh.station_mood.MOOD_TOOL, sh.station_list.LIST_TOOL, sh.station_place.PLACE_TOOL,
-              sh.station_car.CAR_TOOL, *sh.station_song.TOOLS)
+              sh.station_car.CAR_TOOL, sh.station_mail.LETTER_TOOL, *sh.station_song.TOOLS)
 source = dict(line.split(" ", 1) for line in (base / "core" / "SOURCE").read_text(encoding="utf-8").splitlines())
 words = yaml.safe_load(
     (base / "core/src/rob_box_dialog/rob_box_dialog/phrases/ru.yaml").read_text(encoding="utf-8"))
@@ -600,7 +603,7 @@ def test_what_could_sound_instead_of_an_answer_is_opened_by_words(contract):
     """27.12: на «чем отличается крокодил от аллигатора?» — рёв вместо ответа, на вопрос о калориях — жалоба в GitHub,
     о которой никто не просил. Такие тулы модель видит, когда о них сказали слово."""
     opened = {"complaint": "report_issue", "dial_contact": "phone_call", "dial_said_number": "phone_call",
-              "cry_louder": "chimera_perform", "routine": "routine", "came": "home_city"}
+              "cry_louder": "chimera_perform", "routine": "routine", "came": "home_city", "letter": "letter_to_crew"}
     if "chimera_say" in contract["offered"]:
         opened.update(chimera_words="chimera_say")
     for name, tool in opened.items():
@@ -676,6 +679,12 @@ def test_model_moves_the_speaker_too(contract):
     assert "Красная Поляна, Краснодарский край." in came["said"][0] and came["model_calls"] == 1
     assert "home_city" not in where["offered"]
     assert '<position>{"city":"Красная Поляна","home":"Москва","trip":"they took you along"}</position>' in where["asked"]
+
+
+def test_model_writes_to_the_crew(contract):
+    """До 27.12 просьбы разработчикам она складывала в память дома: другого тула у неё не было."""
+    letter = _turn(contract, "letter")
+    assert letter["said"] == ["Передал бригаде: научить тебя свистеть"] and letter["model_calls"] == 1
 
 
 def test_forecast_of_the_home_place_is_always_at_hand(contract):

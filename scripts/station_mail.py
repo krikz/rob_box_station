@@ -56,12 +56,33 @@ _ENDINGS = ("", "у", "а", "ом", "е", "ь", "ю", "я", "ем", "ы", "ой"
 #: Имя, как его расслышало облако, — разберёт :func:`_member`. «Клод Вектор» — одно имя.
 _WHO = r"(?:кл\w{2,4} (?=вектор))?\w+"
 _SEND = re.compile(
-    r"(?:(?:а|и|ну|пожалуйста|ещ[её]|также|тоже|теперь|можешь|можно|надо|нужно|хочу),? )*"
-    r"(?P<verb>переда(?:й|ть)|скажи|сообщи|напиши|отправь|спросил?|ответь|жалоба|просьба|вопрос)(?:те)?"
+    r"(?:(?:а|и|ну|пожалуйста|ещ[её]|также|тоже|теперь|можешь|можно|надо|нужно|хочу|у (?:меня|нас)|есть),? )*"
+    r"(?P<verb>переда(?:й|ть)|скажи|сообщи|напиши|отправь|спросил?|попроси|ответь|жалоба|просьба|вопрос)(?:те)?"
     r"(?:,? (?:пожалуйста|ещ[её]|это|их))*,?(?: (?:письмо|сообщение|записку))?"
-    rf"(?: (?:у|всей|наш(?:ей|им)|сво(?:ей|им)|ребятам из))? (?P<to>{_WHO})"
+    rf"(?: (?:у|к|всей|наш(?:ей|им)|сво(?:ей|им|их)|ребят(?:ам)? из)){{0,2}} (?P<to>{_WHO})"
     r"(?:[,.:]* (?:(?:то,? )?что )?(?P<text>.*\w.*))?\W*",
     re.IGNORECASE)
+#: Всю бригаду сразу зовут и так: «кому», «кого» — и «кто», когда говорят уже не ей, а о ней.
+_THEM = (r"(?P<whom>(?:разработчик|программист)(?:у|ам)|разрабам|создател(?:ю|ям)|бригаде)"
+         r"|(?P<whose>(?:разработчик|программист)(?:а|ов)|разрабов|создател(?:я|ей)|бригад[ыу])"
+         r"|(?P<who>разработчики|программисты|разрабы|создатели|бригада)")
+#: И письмо ей начинают по-всякому: «запиши для разработчиков…», «спасибо создателям за лампу», «пусть программисты…».
+#: Перед ней — только эти слова; чужое, «кто твои разработчики?», — и речь о другом. До 27.12 такие просьбы модель
+#: складывала в память дома: ему отвечала «передано», а бригада их не видела.
+_ALL = re.compile(rf"\b(?:{_THEM}|(?P<those>тем,? кто тебя \w+|в (?:разработку|(?:тех)?поддержку)))\b[,.:]* *",
+                  re.IGNORECASE)
+_SENDING = frozenset("передай передать скажи сообщи напиши отправь просьба просьбу пожелание предложение идея идею "
+                     "вопрос задача задачу задачи замечание заявка заявку запрос сообщение жалоба жалобу благодарность "
+                     "спасибо привет".split())
+_NOTING, _SO = frozenset("запиши запомни оставь добавь есть".split()), frozenset("а и ну еще пожалуйста".split())
+_AROUND = _NOTING | _SO | frozenset(
+    "вот у меня нас это их одна одно один такая такое такой моя мою мое наша нашу нашим наших своему своим своих своей "
+    "твоему твоим твоих твоей всем всей к для в также тоже теперь можешь можно надо нужно хочу хотим хотел хотела бы "
+    "попроси поблагодари пусть чтобы чтоб поставь сделай задай письмо записку большое большой огромное новая "
+    "новую".split())
+_DO_IT = re.compile(r"\w+[йиь]те\b", re.IGNORECASE)
+_FROM_US = re.compile(r"\bот (?:меня|нас)(?: всех)?\b", re.IGNORECASE)
+_THAT = re.compile(r"(?:(?:переда(?:й|ть)|скажи|сообщи|напиши)(?:те)?,? )?(?:(?:(?:то|о том),? )?что )?", re.IGNORECASE)
 #: «Бригаде разработчикам, что…», «разработчикам колонки спасибо» — это всё ещё кому, а не о чём.
 _CREW_TOO = re.compile(
     r"(?:(?:разработчик|программист)(?:ам|ов)|ребятам|(?:колонки|лампы|рамки|робота)(?=[,.:]| что| спасибо| привет|$))"
@@ -85,7 +106,7 @@ _REPLY = re.compile(r"(?:(?:а|и|ну) )*ответь(?:те)?(?:[,.:]+ (?:чт
 _LETTER, _WROTE = re.compile(r"пис[ье]м\w*|сообщени\w+"), re.compile(r"(?:на)?писал\w*|пиш[еу]т|прислал\w*")
 _SAID = re.compile(r"ответил\w*|переда(?:л\w*|ет|ют)|сказал\w*|говорит")
 _BESIDE = set("есть ли нет не у меня мне нам для от из что чего кто нибудь какие какое там тут новые новое новых "
-              "нового последнее последние еще раз прочитай прочти почитай читай повтори покажи пришло пришли "
+              "нового новости последнее последние еще раз прочитай прочти почитай читай повтори покажи пришло пришли "
               "приходило приходили было были мои наши все вслух пожалуйста а и ну ка же".split())
 
 
@@ -134,6 +155,8 @@ def _member(said: str, family: Iterable[str] = ()) -> str:
     Правку прощаем только длинному имени и не «Вектору»: рядом с ним живут лектор и ректор, а рядом с «Кортиком» —
     котик и тортик."""
     word = _plain(said.split()[-1])
+    if re.fullmatch(_THEM, word):
+        return "Бригада"
     for name in family:
         start = re.sub("[аяеийоуыьюэ]$", "", _plain(name))
         if any(word == start + ending for ending in (*_ENDINGS, "и", "й", "ей")):
@@ -158,6 +181,8 @@ def asked(text: str, lately: str = "", family: Iterable[str] = ()) -> Optional[O
     send = _SEND.fullmatch(text)
     him = send["to"].lower() if send else ""
     to = lately if him in ("ему", "ей", "им", "обратно") else him and _member(him, family)
+    if him.endswith(("чики", "исты", "тели", "рабы")):  # «скажи: программисты тоже люди»
+        to = ""
     if to in family and send["verb"].lower() == "скажи" and _FACE_TO_FACE.match(send["text"] or ""):
         to = ""
     if to:
@@ -169,6 +194,9 @@ def asked(text: str, lately: str = "", family: Iterable[str] = ()) -> Optional[O
         if asks and line and re.search(r"\bчто $", text[:send.start("text")], re.I):  # «спроси, что ещё проверить»
             line = f"что {line}"
         return Order("send", to, _ASKED + line if line and asks else line)
+    everyone = _to_all(text)
+    if everyone:
+        return everyone
     if _plain(him) in _KIN_TO and send["text"] and not send["text"].lower().startswith("мороз") and (
             send["verb"].lower().startswith(("переда", "напиши", "отправь"))):  # «скажи маме…» — может, она рядом
         return Order("absent", _KIN_TO[_plain(him)])
@@ -176,6 +204,31 @@ def asked(text: str, lately: str = "", family: Iterable[str] = ()) -> Optional[O
     if reply:
         return Order("send", lately, reply["text"].strip())
     return Order("read") if _reads(words_of(text), family) else None
+
+
+def _to_all(text: str) -> Optional[Order]:
+    """Письмо всей бригаде, с чего бы его ни начали (:data:`_ALL`)."""
+    them = _ALL.search(text)
+    if not them:
+        return None
+    before, line = {*words_of(_FROM_US.sub("", text[:them.start()]))}, text[them.end():]
+    if before - _SENDING - _AROUND:
+        return None
+    if before & {"пусть", "чтобы", "чтоб"} or them["who"] and not before and _DO_IT.match(line):
+        return Order("send", "Бригада", text)  # не ей, а о ней: письмо — вся фраза
+    if them["whose"]:  # «попроси создателей», «запиши для разработчиков»
+        meant = before & {"попроси", "поблагодари"} or "для" in before and before & (_SENDING | _NOTING)
+    else:  # «просьба разработчикам», «а разработчикам привет»; но «запиши бригаде аванс» — это о строителях
+        noted = "запиши" in before and "бригад" not in them[0].lower()
+        meant = before & _SENDING or them["whom"] and (noted or before <= _SO)
+    if not meant or them["who"]:
+        return None
+    while more := _CREW_TOO.match(line):
+        line = line[more.end():]
+    line = "" if _UNSAID.fullmatch(line) else line[_THAT.match(line).end():]
+    kind = "спасибо" if before & {"спасибо", "благодарность", "поблагодари"} else "привет" * ("привет" in before)
+    line = f"{kind} {line}".strip()
+    return Order("send", "Бригада", _ASKED + line if line and "вопрос" in before else line)
 
 
 def _reads(words: list, family: Iterable[str]) -> bool:
@@ -441,12 +494,42 @@ def _aloud(rows: list) -> str:
     return " ".join(said + [f"Что ответить {asks}? Говори сразу, звать меня не нужно."] * bool(asks))
 
 
+#: Тул модели — для слов, которых код не узнал. Видит она его, только когда о бригаде заговорили.
+LETTER_TOOL = "letter_to_crew"
+LETTER_WORDS = ("разраб", "программист", "создател", "техподдержк", *(start for start in CREW if start not in
+                                                                    ("гром", "гроб", "разработчик")))
+
+
+def tool_row() -> tuple:
+    """Строка каталога: имя, описание, параметры, класс и поле, которое звучит."""
+    return LETTER_TOOL, (
+        "Write to the people who build you. Call it when the person wants something passed to them, asked of them or "
+        "done by them, in whatever words («надо бы твоим разработчикам научить тебя свистеть», «завтра расскажи "
+        "разработчикам, как ты пел»). Never for a talk about them and never on your own. Nothing else reaches them: a "
+        "record in your memory stays at home. Say nothing yourself: your code sends it and tells the result."), {
+        "type": "object", "required": ["text"], "properties": {
+            "text": {"type": "string", "description": (
+                "The wish, question or thanks in the person's own words. Said «это» — with what it is about.")},
+            "to": {"type": "string", "description": "Only when they gave a name: «Буран»."}}}, "action.local", "say"
+
+
+def install_tool(stand, mail: Mail, writer: Callable[[], str] = str) -> None:
+    """Обработчик тула: письмо отдаёт и говорит о нём сама колонка (``say``). ``writer`` — кто пишет из чата."""
+    def letter(args: dict) -> tuple:
+        to = _member(str(args.get("to") or "").strip() or "бригада") or "Бригада"
+        text = " ".join(str(args.get("text") or "").split())
+        return True, {"status": "done", "say": mail.do(Order("send", to, text), writer())}
+
+    setattr(stand.tools, f"_t_{LETTER_TOOL}", letter)
+
+
 #: Что о письмах знает модель: слова — для человека, делает код.
 MAIL_FACTS = (
     "- Letters to your developers («бригада»: Буран, Вольфрам, Кортик, Рентген, Гром, Кульман, Лоцман, Камертон, "
     "Стапель, Селезень) and to people of this home who have a Telegram chat with you: your code (not you) takes them "
     "when the person says «Игорёк, передай Бурану, что …», «передай маме, что …» or «ответь ему, что …», and reads "
-    "theirs on «есть письма?». Never say yourself that you passed something on. Asked to pass something to anybody "
-    "else, say that on your page «Телеграм» the owner can add them.\n"
+    "theirs on «есть письма?». What it did not take — «пусть твои ребята научат тебя свистеть» — goes to the developers "
+    "by the tool `letter_to_crew`, when you see it. Never say yourself that you passed something on. Asked to pass "
+    "something to anybody else, say that on your page «Телеграм» the owner can add them.\n"
     "- «Скажи маме, что она самая красивая» is not a letter: she is in the room. Turn to her and say it aloud yourself "
     "(«Мама, ты у нас самая красивая!»), not a word about letters.\n")
