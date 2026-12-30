@@ -838,6 +838,22 @@ def _update(text, updater, monkeypatch):
     return live.said
 
 
+def test_offers_are_told_one_by_one_and_more_is_not_for_the_lamp():
+    """Варианты — отдельными фразами: первый звучит, пока озвучиваются остальные. «Ещё» после них — о них, а не о лампе и
+    не о громкости."""
+    told = {"найди подкаст про китай": "Первый — «А».\nВторой — «Б».\nКакой включить?", "ещё": "Больше ничего нет."}
+    live = _Live()
+    live.player = types.SimpleNamespace(choice=types.SimpleNamespace(
+        asked=lambda rest: sh.station_choice.Wish("offer", "podcast", rest) if rest in told else None,
+        do=lambda wish: told[wish.what]))
+    live.light = live.loud = live.alarms = types.SimpleNamespace(
+        ringing=(), asked=lambda *_args, **_given: pytest.fail("просьба ушла другому"))
+    for phrase in told:
+        assert asyncio.run(sh.code_command(f"{sh.WAKE_WORDS[0]}, {phrase}", live, None, None, None, None))
+    assert live.said == ["Первый — «А».", "Второй — «Б».", "Какой включить?", "Больше ничего нет."]
+    assert live.done[0][2] == {"do": "suggest", "kind": "podcast", "what": "найди подкаст про китай"}
+
+
 def test_update_news_read_once_per_version(monkeypatch):
     """Шифу 09.11: «проверь» зачитал, «обновись» — то же самое ещё раз. Сводка по версии — один раз."""
     updater = _Updater()
@@ -1761,10 +1777,11 @@ def test_what_the_lamp_says_later_is_said_in_the_event_loop(monkeypatch):
 def test_what_the_code_asked_is_asked_once():
     """Спросил будильник, пылесос, память, почта, проигрыватель, игра или список — ответ без имени; второй раз его не
     ждём, даже если спросили разом."""
-    asks = [True] * 9
+    asks = [True] * 10
     device = types.SimpleNamespace(asking=lambda: asks.pop() if asks else False)
     live = types.SimpleNamespace(alarms=device, vacuum=device, memory=device, mail=device, offer=device, games=device,
-                                 lists=device, call=device, place=device)
+                                 lists=device, call=device, place=device,
+                                 player=types.SimpleNamespace(choice=device))
     assert sh.LiveOut.asking(live) and not sh.LiveOut.asking(live)
     assert not sh.LiveOut.asking(types.SimpleNamespace(
         alarms=None, vacuum=None, memory=None, mail=None, offer=None, games=None, lists=None, call=None, place=None))

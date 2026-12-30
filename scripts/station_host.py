@@ -80,6 +80,7 @@ import station_bell  # noqa: E402  (как они звонят)
 import station_book  # noqa: E402  (книжки анекдотов и загадок)
 import station_car  # noqa: E402  (машина через адаптер OBD2)
 import station_chimera  # noqa: E402  (крики зверей)
+import station_choice  # noqa: E402  (подкаст или радио на выбор)
 import station_clock  # noqa: E402  (время — у интернета, сроки — по часам, которые не прыгают)
 import station_diary  # noqa: E402  («что ты тут делал без меня?»)
 import station_door  # noqa: E402  (порт отладки — не для соседей по вайфаю)
@@ -2108,8 +2109,8 @@ async def reply_of(live: "LiveOut", work, *args, busy: str = "") -> str:
     if busy and not (await asyncio.wait({job}, timeout=SEARCH_S))[0]:
         live.say_offline(busy)
     said = await job
-    if said:
-        live.speak(said)
+    for line in said.splitlines():  # варианты — по одному: первый звучит, пока озвучиваются остальные
+        live.speak(line)
     await live.drain()
     return said
 
@@ -2199,6 +2200,12 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
     move = games.answered(rest) if games and not getattr(alarms, "ringing", ()) else None
     if move:  # «пятьдесят», «меньше», «камень» — ход в игре: ни лампе, ни громкости они сейчас не о том
         return await play_move(live, rest, move)
+    choice = getattr(getattr(live, "player", None), "choice", None)
+    pick = choice.asked(rest) if choice and not getattr(alarms, "ringing", ()) else None
+    if pick:  # «найди подкаст про Китай», «что послушать?», а на «какой включить?» — «второй», «ещё», «любой»
+        said = await reply_of(live, choice.do, pick, busy="searching")
+        live.did(rest, station_player.PLAY_TOOL, {"do": "suggest", "kind": pick.kind, "what": pick.what}, said)
+        return True
     routine = routines.asked(rest) if routines else None
     if routine:  # «спокойной ночи» — и всё, что на эти слова назначено; а «забудь сценарий…» — забыть
         if alarms:
@@ -2968,6 +2975,9 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     kws = station_kws.KwsCollector(KWS_DIR, log, peak=mic.levels.peak)
     loop.call_later(30, station_update.OK_MARK.touch)  # «здоров» — сторож отката не нужен
     loop.call_later(station_update.SETTLED_S, lambda: loop.run_in_executor(None, updater.settle))
+    choice = getattr(live.player, "choice", None)
+    if choice:  # на полку подкастов уходит секунда-другая: пусть не из ожидания человека
+        loop.call_later(60, lambda: loop.run_in_executor(None, choice.shelf.load))
     version = updater.current()
     log(f"версия колонки: {version}")
     try:
@@ -3647,8 +3657,9 @@ class LiveOut:
 
     def asking(self) -> bool:
         """Спросила ли колонка сама, а не моделью: «на когда поставить?», «запустить пылесос?». Второй раз — уже нет."""
+        choice = getattr(getattr(self, "player", None), "choice", None)
         return any([one.asking() for one in (self.alarms, self.vacuum, self.memory, self.mail, self.offer, self.games,
-                                             self.lists, self.call, self.place) if one])
+                                             self.lists, self.call, self.place, choice) if one])
 
     def patience(self) -> float:
         """Сколько ждать ответа без имени: гость у трубки терпеливее, чем колонка с вопросом."""

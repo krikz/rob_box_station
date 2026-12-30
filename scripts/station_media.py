@@ -432,6 +432,11 @@ def _bare(words: list) -> list:
     return [word for word in words if word not in ("радио", "фм", "fm", "radio", "станция", "станцию", "для")]
 
 
+def _of_station(asked: str, known: str) -> bool:
+    """Слово просьбы и слово о станции — одно. «Инди» — музыка, а не Индия."""
+    return asked == known if "инди" in (asked, known) else same(asked, known)
+
+
 def radios(folder: Path, words: str) -> list:
     """Станции из комплекта по имени или жанру; без слов или просто «музыка» — все. Слово с «!» в списке решает одно:
     «новогодние песни для детей» — новогодняя станция. Чего здесь нет, ищет ``station_radio``."""
@@ -439,12 +444,31 @@ def radios(folder: Path, words: str) -> list:
     music = any(map(_MUSIC.fullmatch, asked))
     genre = [word for word in asked if word not in _SMALL and not _MUSIC.fullmatch(word) and not _HOW.fullmatch(word)]
     rows = [([name.strip() for name in names.split(",")], link, words_of(known), re.findall(r"(\w+)!", known))
-            for names, link, known in _rows(folder / "radio.txt")]
+            for names, link, known, _ in _stations(folder)]
     named = [row for row in rows if asked and any(alike(asked, _bare(words_of(name))) for name in row[0])]
-    liked = [row for row in rows if asked and all(any(same(one, word) for word in row[2]) for one in genre or asked)]
+    liked = [row for row in rows if asked and all(
+        any(_of_station(one, word) for word in row[2]) for one in genre or asked)]
     main = [row for row in rows if any(same(one, word) for one in genre for word in row[3])]
-    some = [] if genre or asked and not music else rows  # «хорошее радио» — имя, «хорошая музыка» — любая станция
+    some = [] if genre or asked and not music else rows[:len(_rows(folder / "radio.txt"))]  # «хорошее радио» — имя,
+    # а «хорошая музыка» — любая станция из своих
     return list(dict.fromkeys(Show(RADIO, row[0][0], row[1]) for row in named + liked + main or some))
+
+
+def _stations(folder: Path) -> list:
+    """Станции комплекта: свои — первыми, за ними — со всего света."""
+    world = folder / "world.txt"
+    return _rows(folder / "radio.txt") + (_rows(world) if world.exists() else [])
+
+
+#: На «посоветуй радио» без темы — музыка: новости и разговоры просят сами.
+_TALK = re.compile(r"новост|разговор|дело|передач|армии|православн|вслух")
+
+
+def stations(folder: Path, words: str) -> list:
+    """Станции на выбор: ``(станция, что на ней)``."""
+    about = {link: told for _, link, _, told in _stations(folder)}
+    found = [(show, about[show.link]) for show in radios(folder, words)]
+    return found if words else [row for row in found if not _TALK.search(row[1])]
 
 
 def of_songs(folder: Path, words: str) -> list:
@@ -460,7 +484,7 @@ def known_radio(folder: Path, words: str) -> bool:
     return bool(asked) and any(
         all(any(same(one, word) for word in words_of(known)) for one in asked)
         or len(said) > 1 and any(alike(asked, _bare(words_of(name))) for name in names.split(","))
-        for names, _, known in _rows(folder / "radio.txt"))
+        for names, _, known, _ in _rows(folder / "radio.txt"))
 
 
 # ------------------------------------------------------------------ книги
