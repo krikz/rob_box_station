@@ -1157,7 +1157,14 @@ def home_fact() -> str:
     own_ear = station_name.learnt(WAKE_WORDS) and os.environ.get("RBX_EAR_GATE", "1").strip() != "0"
     return (f"- Home city: {setup.home_place(os.environ)}{guess}. Weather, sunset, traffic, «у нас», «на улице» "
             "without a city are about it: never ask which city. Another one is set on the settings page.\n"
-            + EARS_FACT * bool(own_ear))
+            + TRIP_FACT + EARS_FACT * bool(own_ear))
+
+
+#: 30.12 семья звала колонку с собой на праздники, а она дважды отказала: «меня не перевезти, останусь здесь».
+TRIP_FACT = (
+    "- People take you along: to relatives, to a cottage, on a holiday. All you need there is a socket and Wi-Fi (they "
+    "give it from a phone: improv-wifi.com), and everything you remember comes with you. Invited — be glad to go, never "
+    "say you must stay at home.\n")
 
 
 #: Как она слушает (README, «Имя»). Своего уха нет или оно не решает — слышит облако, и обещать нечего.
