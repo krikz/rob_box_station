@@ -11,6 +11,7 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Callable, NamedTuple, Optional
 
+from station_midnight import left_words
 from station_when import day_words, hour_words, span_words
 from station_words import alike, words_of
 
@@ -114,6 +115,11 @@ _PLACES = re.compile(
     rf"{_ASK}(?:где|в каких (?:странах|городах)|у кого|кто)(?: (?:сейчас|уже|там|следующим|следующий|первым|первыми"
     r"|раньше|всех|наступил|наступает|встретили?|встречает|встречают|празднуют|отмечают|самый|еще|не))* новый год"
     r"(?: (?:сейчас|уже|наступил|встретили?|встречают|первым|первыми|раньше|всех|следующим|еще|не))*")
+#: «Сколько времени ещё осталось до Нового года там, во Владивостоке?» — без слов, которые ничего не меняют.
+_IDLE = frozenset("а и ну же скажи подскажи посчитай интересно знаешь времени часов дней минут осталось остается еще там "
+                  "сейчас ждать им примерно".split())
+_LEFT = re.compile(rf"(?:сколько|скоро) до нового года {_WHERE}"
+                   rf"|{_WHERE.replace('where', 'there')} (?:сколько|скоро) до нового года")
 #: Не с большой буквы: «в Ростове-на-Дону», «в Рио-де-Жанейро».
 _LITTLE = frozenset("в во на де эш".split())
 #: Столько после ответа «а в Лондоне?» — ещё о времени.
@@ -180,15 +186,19 @@ class World:
     """Вопросы о времени там, где колонки нет. ``home`` — на сколько минут дом впереди Гринвича."""
 
     def __init__(self, clock: Callable[[], float] = time.time, home: Optional[Callable[[], int]] = None) -> None:
-        self._clock, self._told = clock, float("-inf")
+        self._clock, self._told, self._counted = clock, float("-inf"), False
         self._home = home or (lambda: time.localtime(clock()).tm_gmtoff // 60)
 
-    def asked(self, text: str) -> str:
-        """Ответ — или пусто: спросили о другом или о месте, которого здесь нет."""
+    def asked(self, text: str, eve: bool = False) -> str:
+        """Ответ — или пусто: спросили о другом или о месте, которого здесь нет. ``eve`` — только что спрашивали,
+        сколько до Нового года дома: «а в Лондоне?» — о том же."""
         said, now = " ".join(words_of(text)), self._clock()
         near, self._told = now - self._told < NEAR_S, float("-inf")
         moment = datetime.fromtimestamp(now, timezone.utc).replace(tzinfo=None)
-        answer = self._time(text, said, near, moment) or self._apart(said, moment) or self._new_year(text, said, moment)
+        left = self._left(text, said, eve or near and self._counted, moment)
+        self._counted = bool(left)
+        answer = left or self._time(text, said, near, moment) or self._apart(said, moment) or self._new_year(
+            text, said, moment)
         if answer:
             self._told = now
         return answer
@@ -239,6 +249,22 @@ class World:
             zone = find(where)
             return self._midnight(_spoken(self._named(text, where)), zone, moment) if zone else ""
         return self._parade(moment) if _PLACES.fullmatch(said) else ""
+
+    def _left(self, text: str, said: str, near: bool, moment: datetime) -> str:
+        """Сколько там до Нового года. 30.12 модель решила, что во Владивостоке осталось двадцать минут, а было больше
+        суток."""
+        match = _LEFT.fullmatch(" ".join(word for word in said.split() if word not in _IDLE))
+        match = match or (_NEXT.fullmatch(said) if near else None)
+        where = match and (match["where"] or match.groupdict().get("there"))
+        zone = find(where) if where else None
+        if not zone:
+            return ""
+        eve, named = self._eve(zone, moment), _spoken(self._named(text, where))
+        if eve <= moment:
+            return f"{named} Новый год уже наступил!"
+        here, today = eve + timedelta(minutes=self._home()), moment + timedelta(minutes=self._home())
+        return (f"{named} до Нового года — {left_words(int((eve - moment).total_seconds()))}: наступит "
+                f"{day_words(here.date(), today.date())} в {hour_words(here.hour, here.minute)} по нашему времени.")
 
     def _eve(self, zone: Zone, moment: datetime) -> datetime:
         """Полночь первого января там, по Гринвичу: ближайшая к этому дню."""

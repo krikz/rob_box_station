@@ -138,6 +138,9 @@ class _Live:
     def hush(self, text: str) -> str:
         return text
 
+    def dress(self, text: str) -> str:
+        return text
+
     def busy(self) -> bool:
         return False
 

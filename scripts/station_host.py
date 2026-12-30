@@ -1157,7 +1157,14 @@ def home_fact() -> str:
     own_ear = station_name.learnt(WAKE_WORDS) and os.environ.get("RBX_EAR_GATE", "1").strip() != "0"
     return (f"- Home city: {setup.home_place(os.environ)}{guess}. Weather, sunset, traffic, «у нас», «на улице» "
             "without a city are about it: never ask which city. Another one is set on the settings page.\n"
-            + EARS_FACT * bool(own_ear))
+            + TRIP_FACT + EARS_FACT * bool(own_ear))
+
+
+#: 30.12 семья звала колонку с собой на праздники, а она дважды отказала: «меня не перевезти, останусь здесь».
+TRIP_FACT = (
+    "- People take you along: to relatives, to a cottage, on a holiday. All you need there is a socket and Wi-Fi (they "
+    "give it from a phone: improv-wifi.com), and everything you remember comes with you. Invited — be glad to go, never "
+    "say you must stay at home.\n")
 
 
 #: Как она слушает (README, «Имя»). Своего уха нет или оно не решает — слышит облако, и обещать нечего.
@@ -2051,7 +2058,8 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         await live.drain()
         return True
     light = getattr(live, "light", None)
-    midnight = station_midnight.asked(rest)
+    will = getattr(live, "will", None)
+    midnight = will.asked(rest, os.environ.get(station_midnight.SETTING, "")) if will else ""
     if midnight:  # «на Новый год поздравь нас громко»: раньше будильника — «в полночь» у него сегодня
         live.earcon()
         save_setting(station_midnight.SETTING, midnight)
@@ -2144,7 +2152,7 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         live.did(rest, station_light.LAMP_TOOL, {"do": wish.do, "what": wish.what}, said)
         return True
     countdown, speaker = getattr(live, "countdown", None), getattr(live, "speaker", None)
-    known = countdown.asked(rest) or live.world.asked(rest) if countdown else ""
+    known = countdown.asked(rest) or live.world.asked(rest, countdown.near) if countdown else ""
     known = known or (speaker.asked(rest) if speaker and not writer else "")  # «меня зовут Маша» — «как меня зовут?»
     known = known or (f"Громкость {volume_percent(STATION_STATE['volume'])} из ста." if volume_question(rest) else (
         live.spent.told() if getattr(live, "spent", None) and station_spent.asked(rest) else ""))
@@ -2428,7 +2436,7 @@ async def answer_letter(letter: "station_page.Letter", live, updater, reporter, 
 
 async def typed_phrase(text: str, live, updater, reporter, bt, mic, hfp, stand, **writer) -> None:
     """Фраза текстом: команда кода, а нет — ход модели. Сбой хода хост не роняет. ``writer`` — для :func:`take_turn`."""
-    text = agreed(live, text)
+    text = agreed(live, live.dress(text))
     if await safe_code_command(text, live, updater, reporter, bt, mic, hfp):
         return
     remember_heard(text)
@@ -2841,7 +2849,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 tries = kws.promote_misses(now=t1)
                 if tries:
                     log(f"🔑 вейк с {tries + 1}-й попытки: до этого {tries} фраз(ы) без имени — в kws_real/miss")
-            text = agreed(live, live.hush(buttons.address(text)))
+            text = agreed(live, live.dress(live.hush(buttons.address(text))))
             if await safe_code_command(answer_to_bell(live, text), live, updater, reporter, bt, mic, hfp):
                 mic.flush()
                 if live.asking():
@@ -2935,6 +2943,8 @@ class LiveOut:
     _aloud, _paged, _called, _writer = True, 0.0, 0.0, ""
     #: Фраза, на которую отвечаем, как она прозвучала (написанная — пусто), и назвали ли в ней колонку по имени.
     phrase, called = b"", True
+    #: Чьим голосом просили ответить: «поздравь нас голосом Деда Мороза».
+    guise = ""
     #: Сколько раз просили замолчать — и праздник ли сейчас (``station_midnight``): он идёт и в паузах между криками.
     hushes, partying = 0, False
 
@@ -2954,6 +2964,7 @@ class LiveOut:
         self.loud = station_loud.Loud(lambda: volume_percent(STATION_STATE["volume"]),
                                       lambda percent, keep: set_volume(volume_at(percent), keep), log)
         self.countdown, self.world = station_midnight.Countdown(), station_world.World()
+        self.will = station_midnight.Will()
         self.jokes = getattr(stand, "rbx_jokes", None)
         self.games, self.lists = getattr(stand, "rbx_games", None), getattr(stand, "rbx_lists", None)
         self.diary = getattr(stand, "rbx_diary", None)
@@ -2974,6 +2985,8 @@ class LiveOut:
         self._refreshing: asyncio.Future | None = None
         stand.rbx_live = self
         self._player = asyncio.ensure_future(self._play())
+        doing = getattr(stand, "doing", dict)
+        stand.doing = lambda: {**doing(), **({"speak_as": station_guest.speaks_as(self.guise)} if self.guise else {})}
         stage, say = stand.ports.stage, stand.speech.say
 
         @functools.wraps(stage)
@@ -3136,6 +3149,11 @@ class LiveOut:
         self._voice.hushed = station_whisper.asked(without_wake(text) or "") == "once"
         return station_whisper.bare(text) if self._voice.hushed else text
 
+    def dress(self, text: str) -> str:
+        """«Поздравь нас голосом Деда Мороза»: весь ответ — им, а просьба дальше идёт без этих слов."""
+        self.guise, text = station_guest.borrowed(text)
+        return text
+
     def whisper(self, on: bool) -> None:
         """Шептать до утра — или снова говорить вслух."""
         self._voice.hushed = False
@@ -3158,7 +3176,7 @@ class LiveOut:
                 self._letter.append(line)
             if not self._aloud:
                 return
-        self._queue.put_nowait((line, voice, key))
+        self._queue.put_nowait((line, voice if key else self.guise or voice, key))
 
     @contextlib.contextmanager
     def letter(self, aloud: bool, who: str = ""):
@@ -3347,7 +3365,7 @@ class LiveOut:
         if self._following():
             return
         await self._queue.join()
-        self._voice.hushed = False
+        self._voice.hushed, self.guise = False, ""
         # Ход без реплики (адресовано, но `said` пуст) ничего не кладёт в очередь — `_play` не проснётся,
         # и кольцо останется в «думаю» навсегда (08.11: «Игорёк, задумался» — think висел 3 минуты).
         if self._ring and self._queue.empty() and self._ring.state != "error":
