@@ -34,8 +34,11 @@ ASK_S = 1.5
 DEAD_MS, TIMES, PATIENT_MS = 1500, 20, 10_000
 #: Соединение, которое прошло под грузом, дома не замирало ни разу — его ждём дольше, мс.
 PROVEN_MS = 5000
-#: Дома облако берёт трубку за 0,03–0,06 с, а в машине 30.12 — за 0,2–1,5. Дольше этого — связь медленная, с.
-SLOW_S = 0.15
+#: Дома облако берёт трубку за 0,03–0,06 с, а в машине 30.12 — за 0,2–1,5. Обычно дольше ``SLOW_S`` — связь медленная. И
+#: если за две минуты дважды взяло дольше ``JERK_S`` — тоже: в машине она то хороша, то нет.
+SLOW_S, JERK_S, JERKS = 0.15, 0.45, 2
+#: Фраза не дошла ни до одного облака, а трубку они берут быстро — связь узкая: столько секунд считаем её медленной.
+NARROW_S = 300.0
 #: Столько ждём облако, когда смотрим, есть ли интернет, с.
 ONLINE_S = 2.0
 #: Груз, который новое соединение проносит, пока человек договаривает. Замирает оно на четырнадцатом килобайте или
@@ -53,8 +56,9 @@ class Pace:
     30.12 в машине: пакет туда и обратно шёл от 0,2 до 1,5 с, и срок в полторы секунды, который спасал дома, рвал живые
     соединения — шесть просьб подряд услышали «распознавание не отвечает»."""
 
-    def __init__(self) -> None:
-        self._took: collections.deque = collections.deque(maxlen=4)
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._took: collections.deque = collections.deque(maxlen=12)  # две минуты: раз в двадцать секунд — по два
+        self._clock, self._narrow_until = clock, float("-inf")
         self.tell: Callable[[str], None] = lambda line: None  # журнал
         #: Интернета нет — говорит сторож (``station_netwatch``). Кто смотрит, не появился ли, — у того ``watcher.on``.
         self.lost, self.watcher = False, threading.local()
@@ -68,14 +72,21 @@ class Pace:
             self.tell("🌐 связь " + ("снова быстрая" if was else f"медленная: облако берёт трубку за {self.usual:.1f} с"
                                                                  " — жду дольше, шлю меньше"))
 
+    def strained(self) -> None:
+        """Фраза не прошла, хотя интернет есть: связь узкая. 30.12 трубку брали быстро, а фразы пропадали три подряд."""
+        if not self.slow:
+            self.tell("🌐 связь узкая: фраза не прошла — шлю меньше")
+        self._narrow_until = self._clock() + NARROW_S
+
     @property
     def usual(self) -> float:
-        took = sorted(self._took)
+        took = sorted(list(self._took)[-4:])
         return took[len(took) // 2] if took else 0.0
 
     @property
     def slow(self) -> bool:
-        return self.usual > SLOW_S
+        jerks = sum(took > JERK_S for took in list(self._took))
+        return self.usual > SLOW_S or jerks >= JERKS or self._clock() < self._narrow_until
 
     @property
     def gone(self) -> bool:
@@ -84,7 +95,7 @@ class Pace:
 
     def patience_ms(self) -> int:
         """Сколько отправленному оставаться без подтверждения, прежде чем соединение считать мёртвым."""
-        return min(PATIENT_MS, max(DEAD_MS, round(TIMES * self.usual * 1000)))
+        return min(PATIENT_MS, max(PROVEN_MS if self.slow else DEAD_MS, round(TIMES * self.usual * 1000)))
 
     def wait(self, seconds: float) -> float:
         """Столько ждать, прежде чем спросить ещё кого-то: на медленной связи второй вопрос только мешает первому."""

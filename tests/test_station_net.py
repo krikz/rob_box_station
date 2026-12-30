@@ -14,14 +14,6 @@ import station_net as net  # noqa: E402
 import station_stt as st  # noqa: E402
 
 
-@pytest.fixture(autouse=True)
-def pace(monkeypatch) -> "net.Pace":
-    """Связь у каждого теста своя, поначалу быстрая."""
-    fresh = net.Pace()
-    monkeypatch.setattr(net, "PACE", fresh)
-    return fresh
-
-
 #: Одна проверка интернета в машине 30.12: столько брали трубку два облака.
 ROAD = (0.47, 1.46)
 
@@ -41,9 +33,25 @@ def test_pace_of_home_and_of_the_road(pace):
     assert pace.slow and pace.patience_ms() == 9400 and pace.wait(2.0) == 6.0
     pace.note(1.5)
     assert pace.patience_ms() == net.PATIENT_MS
-    for _ in range(3):
+    for _ in range(4):
+        pace.note(0.03)
+    assert pace.slow and pace.usual < net.SLOW_S and pace.patience_ms() == net.PROVEN_MS  # хороша, но давно ли
+    for _ in range(9):  # две минуты без заминок
         pace.note(0.03)
     assert not pace.slow and len(told) == 2 and "за 0.5 с" in told[0] and "снова быстрая" in told[1]
+
+
+def test_net_where_a_phrase_did_not_get_through_is_narrow(monkeypatch):
+    """30.12, 16:34: трубку облака брали быстро, а три просьбы подряд до них не дошли."""
+    now, told = [100.0], []
+    pace = net.Pace(lambda: now[0])
+    pace.tell = told.append
+    pace.note(0.03)
+    pace.strained()
+    pace.strained()
+    assert pace.slow and pace.wait(2.0) == 6.0 and len(told) == 1 and "узкая" in told[0]
+    now[0] += net.NARROW_S
+    assert not pace.slow
 
 
 def test_one_lost_packet_is_not_a_slow_net(pace):

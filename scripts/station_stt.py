@@ -313,7 +313,14 @@ class SttChain:
         return done
 
     def hear(self, pcm: bytes, rush: bool = False) -> Heard:
-        """Распознать фразу. ``rush`` — колонку звали, человек ждёт ответа: первые двое спрошены сразу."""
+        """Распознать фразу. ``rush`` — колонку звали, человек ждёт ответа: первые двое спрошены сразу. Фраза не прошла ни
+        к кому, а связь казалась быстрой — следующая пойдёт сжатой."""
+        heard = self._heard(pcm, rush)
+        if heard.error == "offline" and not station_net.PACE.lost:
+            station_net.PACE.strained()
+        return heard
+
+    def _heard(self, pcm: bytes, rush: bool) -> Heard:
         t0 = steady()
         if not self.providers:
             return Heard(error="error", notes=("нет ни одного провайдера STT",))

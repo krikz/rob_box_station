@@ -124,6 +124,15 @@ def test_in_a_dead_zone_what_is_loaded_is_heard_and_then_it_is_dry():
     load.close()
 
 
+def test_server_that_gave_nothing_is_not_asked_twice_to_be_sure():
+    """Не пришло ни байта — ждать нечего: пусть включат другую передачу."""
+    net, told = _Net({"a": FILE}), []
+    net.down = True
+    load = ahead.Load("a", 0, told.append, net.fetch)
+    assert _until(lambda: load.dry) and _until(lambda: len(told) == 2) and "сети нет" in told[1]
+    load.close()
+
+
 def test_removed_file_and_a_file_that_became_shorter():
     net = _Net({"a": FILE})
     gone = ahead.Load("b", 0, lambda line: None, net.fetch)

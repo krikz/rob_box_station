@@ -1052,6 +1052,27 @@ BELL_HEARD = 0.8
 HINT_S = 3600.0
 
 
+#: Фраза, сказанная колонке, до облака не дошла: столько секунд посылать её снова самой, а не просить повторить.
+INSIST_S = 20.0
+
+
+async def insisted(voice: "Voice", live: "LiveOut", pcm: bytes, heard: "station_stt.Heard",
+                   lost: Callable[[], bool]) -> tuple:
+    """Фраза у колонки есть — повторять её должна она, а не человек. 30.12 в машине каждая вторая просьба пропадала по
+    дороге, и на каждую звучало «не получилось распознать, ещё раз?». Ответ — распознанное и чего нет (:func:`net_trouble`):
+    без Wi-Fi и без интернета повторять незачем."""
+    until, tries, trouble = steady() + INSIST_S, 0, ""
+    while heard.error == "offline" and not lost() and steady() < until:
+        trouble = await asyncio.to_thread(net_trouble)
+        if trouble:
+            break
+        if not tries:
+            live.say_offline("thinking")  # первая попытка — это уже секунд десять тишины
+        tries += 1
+        heard = await asyncio.to_thread(voice.hear, pcm, True)
+    return heard, trouble
+
+
 def net_trouble() -> str:
     """Чего нет: Wi-Fi (``no_net``) или интернета в нём (``no_internet``); пусто — всё есть. Зовётся только при
     сбое: ждёт до двух секунд, а на медленной связи — до шести."""
@@ -1951,6 +1972,16 @@ async def take_turn(stand, text: str, ended: float = 0.0, seconds: float = 0.0, 
     calls = getattr(getattr(stand, "tools", None), "calls", ())
     text = station_chimera.another(station_routine.bare(text), calls)
     return await stand.hear(text, ended - seconds, ended, **writer)
+
+
+async def turn_failed(stand, live: "LiveOut") -> None:
+    """Модель не ответила: сказать, почему, и закрыть просьбу в памяти разговора. 30.12 она осталась там без ответа, и
+    через четверть часа на вопрос о термодинамике модель включила радио, о котором просили раньше."""
+    key = await asyncio.to_thread(net_trouble) or "llm_fail"
+    past = stand.engine.log
+    turn = next(reversed(past._turns), "")  # noqa: SLF001  (номер хода знает только ядро)
+    past.said(turn, f"{turn}-failed", live.offline.text(key), delivered=True)
+    await live.trouble(key)
 
 
 async def say_again(stand, voice: Voice, before: list) -> None:
@@ -3034,6 +3065,11 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             heard = station_stt.Heard(error=trouble) if trouble else await (
                 asyncio.wrap_future(ahead) if ahead else asyncio.to_thread(
                     voice.hear, pcm, early or ringing or buttons.armed()))
+            wishes = None
+            if heard.error == "offline" and (early and loud or buttons.armed()) and not ringing and not guard.lost:
+                wishes = await asyncio.to_thread(station_own_words.asked, BASE, pcm, own, log)
+                if not wishes:  # своим ухом не разобрать
+                    heard, trouble = await insisted(voice, live, pcm, heard, lambda: guard.lost)
             text, t2 = heard.text, steady()
             log(f"🎤 {seconds:.1f} с → STT {heard.provider or heard.error} {t2 - asked:.2f} с: «{text}»"
                 + (f"  🔑 kws {station_name.loudest(own)}" if own else ""))
@@ -3047,9 +3083,12 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                     log(f"⏰ «стоп» звонку без облака: {station_name.loudest(own)}")
                     live.earcon() if alarms.heard() else live.say_offline("button_only")
                 elif (early and loud) or armed:
-                    wishes, why = await asyncio.gather(
-                        asyncio.to_thread(station_own_words.asked, BASE, pcm, own, log),
-                        asyncio.to_thread(why_deaf, heard, trouble))
+                    if wishes is None:
+                        wishes, why = await asyncio.gather(
+                            asyncio.to_thread(station_own_words.asked, BASE, pcm, own, log),
+                            asyncio.to_thread(why_deaf, heard, trouble))
+                    else:
+                        why = await asyncio.to_thread(why_deaf, heard, trouble)
                     mute = why in ("no_net", "no_internet")
                     if not wishes or not await own_deed(wishes, mute, live, buttons, updater, reporter, bt, mic, hfp):
                         await live.trouble(why)
@@ -3095,12 +3134,12 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 result = await asyncio.wait_for(take_turn(stand, text, t1, seconds), TURN_TIMEOUT_S)
             except asyncio.TimeoutError:
                 log(f"ход дольше {TURN_TIMEOUT_S:.0f} с — прерван")
-                await live.trouble(await asyncio.to_thread(net_trouble) or "llm_fail")
+                await turn_failed(stand, live)
                 mic.flush()
                 continue
             except Exception as exc:  # noqa: BLE001 — сбой хода не роняет хост (раньше — рестарт и тишина)
                 log(f"ход упал: {type(exc).__name__}: {str(exc)[:200]}")
-                await live.trouble(await asyncio.to_thread(net_trouble) or "llm_fail")
+                await turn_failed(stand, live)
                 mic.flush()
                 continue
             t3 = steady()

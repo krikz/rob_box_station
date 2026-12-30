@@ -254,6 +254,10 @@ def heard_as():
     return [how, how.pop("voice")]
 
 
+async def failure(key):
+    """Вместо фразы о сбое."""
+
+
 async def turns():
     out = {}
     out["clock"] = await turn("Игорёк, который час?", [])
@@ -264,6 +268,10 @@ async def turns():
     sh.remember_answer(stand, "который час", "Сейчас полдень.")  # ответил код
     out["after_code"] = await turn("Игорёк, а в Лондоне?", [ToolCall("c1", "command", {"speech": "Девять утра."})])
     out["after_code"]["shown"] = shown[-3:]
+    stand.engine.log.begin("lost", stand.session.snapshot.epoch, "включи радио заново")  # модель не ответила
+    await sh.turn_failed(stand, SimpleNamespace(offline=SimpleNamespace(text=lambda key: key), trouble=failure))
+    out["after_failure"] = await turn("Игорёк, а в Лондоне?", [ToolCall("c1", "command", {"speech": "Девять утра."})])
+    out["after_failure"]["shown"] = shown[-3:]
     sh.remember_deed(stand, "нарисуй ёжика", "lamp", {"do": "draw", "what": "ёжика"}, "Рисую.")  # нарисовал код
     out["after_deed"] = await turn("Игорёк, а теперь надень на него шляпу и очки", [
         ToolCall("c1", "lamp", {"do": "draw", "what": "ёжик в шляпе и очках"})])
@@ -683,6 +691,13 @@ def test_code_reads_the_forecast_before_the_model(contract):
     turn = _turn(contract, "weather")
     assert turn["executed"] == ["search_web"] and turn["model_calls"] == 1 and turn["said"][-1] == "Снег."
     assert "какая завтра погода" in turn["asked"] and "query_results" in turn["asked"]
+
+
+def test_request_the_model_did_not_answer_is_closed(contract):
+    """30.12: на вопрос о термодинамике колонка включила радио — просьба о нём висела без ответа с прошлого хода."""
+    question, answer, now = _turn(contract, "after_failure")["shown"]
+    assert question.endswith("включи радио заново") and answer in ("llm_fail", "no_internet", "no_net")
+    assert now.endswith("а в Лондоне?")
 
 
 def test_model_knows_what_the_code_has_answered(contract):

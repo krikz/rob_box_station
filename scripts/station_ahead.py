@@ -146,9 +146,10 @@ class Load:
                         self.log(f"📻 поток: {type(exc).__name__}: {exc}")
                         station_net.PACE.hurry()
                 failures = 0 if self.at > before else failures + 1
-                if failures == FAILURES:
+                enough = FAILURES if self.at > self.start else 1  # не пришло ни байта — и второй раз ждать незачем
+                if failures == enough:
                     self.log(f"📻 сети нет, впрок {self.held >> 10} КБ")
-                self.lost = failures >= FAILURES
+                self.lost = failures >= enough
                 self._stock.rest(min(RETRY_S, 0.5 * failures))
         finally:
             self._stock.end()
@@ -208,6 +209,11 @@ class Larder:
                 if url not in self._loads:
                     self._loads[url] = self._load(url, at)
                     return
+
+    def following(self) -> list:
+        """Что лежит за тем, что звучит: по порядку."""
+        with self._lock:
+            return list(self._loads.values())[1:]
 
     def clear(self) -> None:
         with self._lock:

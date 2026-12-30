@@ -286,9 +286,56 @@ def test_broken_feed_is_no_network(served):
         list(media.items(media.Show("podcast", "Передача", "https://feed")))
 
 
+def _episodes(*titles: str) -> str:
+    """Ответ Apple на вопрос о выпусках: первой строкой — сама передача."""
+    return json.dumps({"results": [{"wrapperType": "track", "kind": "podcast"}] + [
+        {"wrapperType": "podcastEpisode", "trackName": title, "episodeUrl": f"https://x.ru/{number}.mp3",
+         "episodeGuid": f"g{number}", "trackTimeMillis": 61500, "releaseDate": "2026-12-25T10:00:00Z",
+         "episodeFileExtension": "m4a" if title == "Видео" else "mp3"} for number, title in enumerate(titles)]},
+        ensure_ascii=False)
+
+
+def test_latest_episodes_are_known_to_apple(served):
+    served[media.LOOKUP] = _episodes("Свежий  выпуск", "Видео")
+    assert media.latest(media.Show("podcast", "Передача", "https://feed", apple=77), 5) == [
+        media.Item("Свежий выпуск", "https://x.ru/0.mp3", "g0", 61, "2026-12-25")]
+    assert "id=77" in served["asked"][0] and "limit=5" in served["asked"][0]
+
+
+def test_every_show_of_the_kit_is_known_to_apple():
+    """Лента молчит — выпуски подскажет он: 30.12 «Космос» в машине не открылся ни разу."""
+    rows = media._rows(FOLDER / "shows.txt")
+    assert all(len(row) == 4 and row[3].isdigit() for row in rows) and len({row[3] for row in rows}) == len(rows)
+    assert media.known_podcasts(FOLDER, "космос", topic=True)[0].apple
+
+
+def test_feed_that_breaks_off_is_read_on(monkeypatch):
+    """Соединение умерло посреди ленты: второе дочитывает, и ничего не приходит дважды."""
+    text = FEED.format(kind="<itunes:type>serial</itunes:type>").encode("utf-8")
+    class Torn(io.BytesIO):
+        status, headers = 200, {}
+
+        def read(self, size: int = -1) -> bytes:
+            if self.tell() >= text.index(b"<item><title>\xd0\x92\xd0\xb8"):  # до «Видео» дошло
+                raise TimeoutError("The read operation timed out")
+            return super().read(min(size, 64) if size > 0 else 64)
+
+    answers = [Torn(text), _answer(text)]
+    monkeypatch.setattr(media, "fetch", lambda *args, **given: answers.pop(0))
+    assert [piece if piece == "serial" else piece.key for piece in media._feed("https://feed")] == ["serial", "b", "a"]
+    answers += [Torn(text), Torn(text)]
+    with pytest.raises(media.Offline, match="лента feed: The read"):
+        list(media._feed("https://feed"))
+
+
+def test_tale_is_found_though_its_feed_is_silent(served):
+    served[media.LOOKUP] = _episodes("Колобок")
+    assert {item.title for show, item in media.tales(FOLDER, "колобок")} == {"Колобок"}
+
+
 def test_tale_is_found_by_the_title_of_an_episode(served):
     lines = (FOLDER / "shows.txt").read_text(encoding="utf-8").splitlines()
-    links = [line.split("|")[1] for line in lines if line.endswith("|сказки")]
+    links = [line.split("|")[1] for line in lines if "|сказки|" in line]
     served[links[1]] = FEED.format(kind="").replace("Второй\n  выпуск", "Золушка (Новая версия)")
     served[links[3]] = FEED.format(kind="").replace("Первый выпуск", "Золушка")
     found = media.tales(FOLDER, "золушку")
