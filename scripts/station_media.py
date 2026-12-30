@@ -54,13 +54,25 @@ _TOPICS = {"искусственный интеллект": "ИИ", "искус�
 #: Переделки чужих песен. Просили песню — нужна она сама, а таких в магазине бывает больше, чем её.
 _REMAKE = re.compile(r"karaoke|караоке|remix|ремикс|cover|кавер|tribute|instrumental|минусовк|originally performed"
                      r"|made famous|in the style of|8.?bit|lullab|ringtone|рингтон|sped up|slowed|nightcore", re.I)
-#: Что спросить у модели о передачах, найденных по теме. 28.12 на «рукоделие» Apple отдал три, и колонка взяла ту, что
-#: ещё выходит, — тру-крайм с выпуском «Коробка для рукоделия».
-ABOUT = """Человек попросил умную колонку включить подкаст на тему. Каталог нашёл передачи, но ищет он по словам — и в
-описании выпусков, — поэтому часть из них о другом. Верни только JSON, без пояснений: {"fits": []}
-fits — номера передач, которые правда об этой теме, лучшая первой. Лучшая — та, у которой тема главная, выпусков много
-и они ещё выходят; старая, но об этом — лучше новой не об этом. Проповеди, продажи и чужой язык — только если просили.
-Об этой теме нет ни одной — список пуст."""
+#: Что спросить у модели о найденных передачах, если просят не одну из них по имени. 28.12 на «рукоделие» Apple отдал
+#: три, и колонка взяла ту, что ещё выходит, — тру-крайм с выпуском «Коробка для рукоделия».
+ABOUT = """Человек попросил умную колонку включить подкаст. Каталог нашёл передачи, но ищет он по словам — и в описании
+выпусков, — поэтому часть из них о другом. Верни только JSON, без пояснений: {"fits": []}
+fits — до десяти номеров: передачи, которые он хотел бы услышать, лучшая первой. Назвал по имени — первой она. Назвал тему —
+те, что правда о ней: лучшая — у которой тема главная, выпусков много и они ещё выходят; старая, но об этом — лучше
+новой не об этом. Назвал язык — уроки этого языка. Проповеди, продажи и чужой язык — только если просили.
+Подходящей нет ни одной — список пуст."""
+#: По каким словам искать, если на сказанное каталог не нашёл почти ничего. 30.12 из семнадцати просьб об уроках
+#: китайского — «с китайским языком изучения», «на китайском», «уроки китайского» — он понял четыре.
+TERMS = """Человек попросил умную колонку включить подкаст. Каталог подкастов ищет только передачи, где есть все слова
+запроса, в любой форме: лишнее слово — и он не найдёт ничего. Скажи, что в нём набрать. Просьбу услышали на слух, в ней
+бывают ошибки. Верни только JSON, без пояснений: {"terms": []}
+terms — до трёх разных запросов по одному-два слова, самый верный первым: имя передачи, как она пишется, если назвали её,
+а если назвали, о чём, — то, что будет в названии такой передачи.
+Примеры:
+«с изучением японского языка» — {"terms": ["японский язык", "японский"]}
+«что-нибудь про космос для детей» — {"terms": ["космос детям", "космос"]}
+«подкаст арзамас» — {"terms": ["Arzamas", "Арзамас"]}"""
 
 
 class Offline(Exception):
@@ -220,32 +232,82 @@ def known_podcasts(folder: Path, words: str, topic: bool = False) -> list:
 
 
 def podcasts(words: str, topic: bool = False, only: Optional[set] = None, today: Optional[datetime] = None,
-             judge: Optional[Callable[[str], str]] = None) -> list:
-    """Передачи у Apple по имени или теме, лучшая — первой. ``topic`` — спросили «про что-то»: какие из найденных
-    правда об этом, решает модель (``judge``, вопрос — :data:`ABOUT`), а без неё важнее, чтобы выпуски выходили;
-    ``only`` — только из этих разделов, и тогда просьба — это имя, а похожего не надо."""
-    asked = words_of(words)
-    term = _TOPICS.get(" ".join(asked), words)
-    found = _json(SEARCH, term=term, media="podcast", country="RU", limit=25).get("results", [])
-    now = today or datetime.now(timezone.utc)
-    since = (now - timedelta(days=FRESH_DAYS)).strftime("%Y-%m-%d")
-    rows = []
-    for item in found:
+             judge: Optional[Callable[[str], str]] = None, hint: Optional[Callable[[str], str]] = None) -> list:
+    """Передачи у Apple по имени или теме, лучшая — первой. ``topic`` — спросили «про что-то». Названа не передача — по
+    каким словам ещё искать, подскажет модель (``hint``, вопрос — :data:`TERMS`), и она же решит, какие из найденных
+    подходят (``judge``, вопрос — :data:`ABOUT`), а без неё важнее, чтобы выпуски выходили; ``only`` — только из этих
+    разделов, и тогда просьба — это имя, а похожего не надо."""
+    asked, now = words_of(words), today or datetime.now(timezone.utc)
+    rows = _searched(_TOPICS.get(" ".join(asked), words), asked, topic, only, now)
+    if not only and not any(row.called for row in rows):
+        if hint and sum(row.near for row in rows) < FEW_ROWS:
+            rows = _also(rows, _terms(words, hint), asked, topic, now)
+        fits = _judged(f"{'Тема' if topic else 'Просьба'}: {words}\nСейчас: {now:%Y-%m}", [row.about for row in rows],
+                       judge) if judge and rows else None
+        if fits is not None:
+            return [rows[number].show for number in fits]
+    return [row.show for row in rows]
+
+
+#: Передач, в имени которых есть слова просьбы, нашлось меньше — искать и другими словами. Больше стольких модели не
+#: показываем: читать их она будет дольше, чем выбирать.
+FEW_ROWS, MOST_ROWS = 3, 40
+
+
+class _Row(NamedTuple):
+    """Найденная передача. ``place`` — чем меньше, тем раньше; ``near`` — слова просьбы есть в её имени; ``called`` — её и
+    назвали: имя целиком, а из одного слова — ещё и живой («китайский» — не имя «Китайские» 2014 года)."""
+
+    show: Show
+    place: tuple
+    near: bool
+    called: bool
+    about: str
+
+
+def _also(rows: list, terms: list, asked: list, topic: bool, now: datetime) -> list:
+    """Найденное — и то, что нашлось другими словами. Какой-то из поисков оборвался — хватит остальных."""
+    def look(term: str) -> list:
+        try:
+            return _searched(term, asked, topic, None, now)
+        except Offline:
+            return []
+
+    if not terms:
+        return rows
+    with ThreadPoolExecutor(len(terms)) as crew:
+        found = {row.show.link: row for row in itertools.chain(rows, *crew.map(look, terms))}
+    return sorted(found.values(), key=lambda row: row.place)[:MOST_ROWS]
+
+
+def _searched(term: str, asked: list, topic: bool, only: Optional[set], now: datetime) -> list:
+    """Что каталог нашёл по этим словам, лучшие — первыми."""
+    since, rows, typed = (now - timedelta(days=FRESH_DAYS)).strftime("%Y-%m-%d"), [], words_of(term)
+    for item in _json(SEARCH, term=term, media="podcast", country="RU", limit=25).get("results", []):
         title, link = item.get("collectionName") or "", item.get("feedUrl") or ""
         if not (title and link) or only and item.get("primaryGenreName") not in only:
             continue
-        alive = (item.get("releaseDate") or "") >= since and (item.get("trackCount") or 0) >= ENOUGH
-        name = 0 if topic else _named(asked, title)
+        count, name = item.get("trackCount") or 0, 0 if topic else _named(asked, title)
+        alive = (item.get("releaseDate") or "") >= since and count >= ENOUGH
         if only and name < 2:
             continue
         show = Show(PODCAST, title.strip(), link, (item.get("artistName") or "").strip())
-        about = (f"«{show.title[:90]}», {show.by[:40]}; {item.get('primaryGenreName')}; выпусков "
-                 f"{item.get('trackCount')}, последний {(item.get('releaseDate') or '')[:7]}")
-        rows.append(((-name, not alive, (item.get("trackCount") or 0) < ENOUGH), len(rows), show, about))
-    rows.sort(key=lambda row: row[:2])
-    shows, lines = [row[2] for row in rows], [row[3] for row in rows]
-    fits = _judged(f"Тема: {words}\nСейчас: {now:%Y-%m}", lines, judge) if topic and judge and rows else None
-    return shows if fits is None else [shows[number] for number in fits]
+        rows.append(_Row(
+            show, (-name, not alive, count < ENOUGH, len(rows)), bool(_named(typed, title)),
+            name == 3 and (alive or len(asked) > 1) or name == 2 and alive and len(asked) > 1,
+            f"«{show.title[:90]}», {show.by[:40]}; {item.get('primaryGenreName')}; выпусков {count}, последний "
+            f"{(item.get('releaseDate') or '')[:7]}"))
+    return sorted(rows, key=lambda row: row.place)
+
+
+def _terms(words: str, hint: Callable[[str], str]) -> list:
+    """Какими ещё словами искать, по мнению модели. Не ответила — никакими."""
+    try:
+        answer = hint(words)
+        terms = json.loads(answer[answer.find("{"):answer.rfind("}") + 1])["terms"]
+        return [str(term).strip() for term in dict.fromkeys(terms) if str(term).strip()][:3]
+    except Exception:  # noqa: BLE001 — чем бы модель ни удивила, есть то, что нашлось и без неё
+        return []
 
 
 def _judged(question: str, lines: list, judge: Callable[[str], str]) -> Optional[list]:

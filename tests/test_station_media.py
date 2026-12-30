@@ -8,6 +8,7 @@ import sys
 import threading
 import types
 import urllib.error
+import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -125,6 +126,55 @@ def test_what_is_on_the_subject_is_told_by_the_model(served, answer, titles):
 def test_the_model_is_not_asked_about_a_name(served):
     served[media.SEARCH] = HANDICRAFT
     assert media.podcasts("женская эволюция", judge=lambda _text: 1 / 0)[0].title == "Женская Эволюция"
+
+
+def _typed(term: str) -> str:
+    """Начало адреса поиска по этим словам."""
+    return f"{media.SEARCH}?{urllib.parse.urlencode({'term': term})}&"
+
+
+DIALOGUES, CHINA = "Диалоги на китайском языке", "ВЕЛИКИЙ КИТАЙСКИЙ ДИДЖИТАЛ"
+LESSONS = _found((CHINA, 21, "2026-12-09", "Маркетинг"), (DIALOGUES, 80, "2025-06-23", "Изучаем языки"))
+NOT_THAT = json.dumps({"results": [
+    {"collectionName": "Бок о бок с Китаем", "feedUrl": "https://feed/9", "trackCount": 40,
+     "releaseDate": "2026-12-20T10:00:00Z", "primaryGenreName": "Политика", "artistName": "Автор"}]}, ensure_ascii=False)
+
+
+def test_request_in_plain_words_is_searched_the_way_shows_are_called(served):
+    """30.12 Шифу никак не мог включить уроки китайского: каталогу нужны слова из названия, а не «с … изучения»."""
+    served[_typed("с китайским языком изучения")], served[_typed("китайский язык")] = NOT_THAT, LESSONS
+    heard, shown = [], []
+
+    def judge(question: str) -> str:
+        shown.extend(question.splitlines())
+        return '{"fits": [%s]}' % next(line for line in shown if DIALOGUES in line).split(".")[0]
+
+    def hint(words: str) -> str:
+        heard.append(words)
+        return '{"terms": ["китайский язык", "сеть оборвалась"]}'  # второй поиск не ответит: хватит и первого
+
+    found = media.podcasts("с китайским языком изучения", today=TODAY, judge=judge, hint=hint)
+    assert [show.title for show in found] == [DIALOGUES] and heard == ["с китайским языком изучения"]
+    assert shown[0] == "Просьба: с китайским языком изучения" and len(shown) == 5  # и то, что нашлось сразу
+
+
+@pytest.mark.parametrize("answer", ["", "не знаю", '{"terms": 5}', '{"terms": []}', None])
+def test_without_a_hint_there_is_what_was_found(served, answer):
+    served[_typed("для изучения китайского")] = NOT_THAT
+    found = media.podcasts("для изучения китайского", today=TODAY, hint=lambda _words: answer)
+    assert [show.title for show in found] == ["Бок о бок с Китаем"]
+
+
+@pytest.mark.parametrize("rows, words, asked", [
+    ([("Китайские", 18, "2014-12-08", "Образование")] * 4, "китайский", True),  # похоже на имя, но давно молчит
+    ([("Китайские", 18, "2026-12-08", "Образование")], "китайский", False),
+    ([("Читай Китай: китайский на слух", 8, "2026-12-23", "Изучаем языки")], "читай китай", False),
+    ([("Закат империи", 60, "2022-01-10", "История")], "закат империи", False)])  # кончился, но назвали его
+def test_when_the_name_is_enough(served, rows, words, asked):
+    served[media.SEARCH], calls = _found(*rows), []
+    media.podcasts(words, today=TODAY, judge=lambda text: calls.append(text) or '{"fits": [1]}',
+                   hint=lambda text: 1 / 0)
+    assert bool(calls) is asked
 
 
 def test_named_show_is_taken_even_if_it_is_over(served):

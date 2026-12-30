@@ -54,7 +54,7 @@ class _Catalogue:
     def known_podcasts(self, folder, words, topic=False):
         return [] if words == "вязание" else [SHOW, OTHER]
 
-    def podcasts(self, words, topic=False, judge=None):
+    def podcasts(self, words, topic=False, judge=None, hint=None):
         return []
 
     def radios(self, folder, words):
@@ -501,18 +501,18 @@ def test_another_podcast_is_chosen_by_meaning(stand, monkeypatch):
     stand.catalogue.shows[lessons.link] = _items(lessons)
     asked = []
 
-    def podcasts(words, topic=False, judge=None):
-        asked.append((words, topic, judge))
+    def podcasts(words, topic=False, judge=None, hint=None):
+        asked.append((words, topic, judge, hint))
         return [SHOW, lessons, OTHER] if topic else [SHOW, OTHER]
 
     monkeypatch.setattr(stand.catalogue, "known_podcasts", lambda *given: [])
     monkeypatch.setattr(stand.catalogue, "podcasts", podcasts)
-    stand.player._judge = judge = object()
+    stand.player._judge, stand.player._hint = judge, hint = object(), object()
     _gone(stand, "https://feed/1/")
     stand.do("start", PODCAST, "китайский")
     stand.heard(5)
     assert stand.told[1] == "Включаю подкаст «Читай Китай»: «Читай Китай, часть 1»."
-    assert asked == [("китайский", False, judge), ("китайский", True, judge)]
+    assert asked == [("китайский", False, judge, hint), ("китайский", True, judge, hint)]
     assert stand.do("other") == "Включаю подкаст «Синтетик»: «Синтетик, часть 1»."
 
 
