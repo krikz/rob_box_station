@@ -682,6 +682,36 @@ def test_log_page_is_rendered_off_the_event_loop(tmp_path, monkeypatch):
     assert seen and seen[0] is not threading.main_thread()
 
 
+@pytest.mark.parametrize("breaks", ["пока спрашивали", "пока отвечали"])
+def test_page_closed_halfway_is_not_a_crash(tmp_path, breaks):
+    """В машине связь рвётся посреди страницы: 30.12 каждый такой обрыв клал в журнал двадцать строк ошибки."""
+    import asyncio
+
+    closed = []
+
+    class _Line:
+        async def readuntil(self, _end: bytes) -> bytes:
+            if breaks == "пока спрашивали":
+                raise ConnectionResetError
+            return b"GET /log HTTP/1.0\r\n\r\n"
+
+        def get_extra_info(self, _what: str) -> tuple:
+            return "10.0.0.2", 5000
+
+        def write(self, data: bytes) -> None:
+            pass
+
+        async def drain(self) -> None:
+            raise ConnectionResetError
+
+        def close(self) -> None:
+            closed.append(True)
+
+    line = _Line()
+    asyncio.run(_server(tmp_path)._client(line, line))
+    assert closed == [True]
+
+
 # ---------------------------------------------------------------- смена сети Wi-Fi
 
 
