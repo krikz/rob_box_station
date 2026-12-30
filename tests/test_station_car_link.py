@@ -143,6 +143,29 @@ def test_known_adapter_that_forgot_the_speaker_is_paired_again():
     assert elm.name and air.done[0] == "channel" and "Pair" in air.done and link.address == ADAPTER["Address"]
 
 
+def test_key_lost_on_one_side_is_made_anew():
+    """Колонка его помнит, а он её — нет, и спаренным больше не пускает: забыть и познакомиться ещё раз."""
+    air = Air(car_kit.Car(), [dict(ADAPTER)], slips=["org.bluez.Error.AuthenticationFailed"] * len(sl.PINS))
+    link, elm = _open(air, known=ADAPTER["Address"], channel=None)
+    assert elm.name and air.done.count("Pair") == len(sl.PINS) + 1
+    assert air.done.index("RemoveDevice") < len(air.done) - 1 - air.done[::-1].index("Pair")
+
+
+def test_adapter_that_is_gone_meanwhile_is_still_called_busy():
+    air = Air(car_kit.Car(), [ADAPTER], code="7777")
+    forgotten = air.call
+
+    async def call(path, interface, member, *more, **options):
+        if member == "RemoveDevice":
+            air.devices = []
+        return await forgotten(path, interface, member, *more, **options)
+
+    air.call = call
+    with pytest.raises(CarError) as failed:
+        _open(air, known=ADAPTER["Address"])
+    assert failed.value.kind == "busy"
+
+
 def test_new_adapter_in_place_of_the_old_one():
     air = Air(car_kit.Car(), [ADAPTER], shown=2)
     link, _ = _open(air, known="AA:00:00:00:00:99")

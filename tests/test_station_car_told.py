@@ -86,7 +86,7 @@ def test_consumption_comes_with_advice():
     assert _line(told.burn(8.4, ["idle", "fast", "cold"], "more")) == (
         f"Средний расход за поездку. Восемь с половиной литров на сто. {told._USUAL['more']} {told.HABITS['idle']} "
         f"{told.HABITS['fast']}")
-    assert _line(told.burn(6.0, [], "same")).endswith("Это как обычно. Едешь экономно, так держать.")
+    assert _line(told.burn(6.0, [], "same")).endswith("Это как обычно. Расход небольшой, менять ничего не надо.")
     assert _line(told.burn(None, [])) == told.EARLY and "объём двигателя" in _line(told.burn(None, [], why="burn"))
 
 

@@ -246,12 +246,31 @@ class Link:
                 self.address, self.low_energy = known, False
                 return elm
             path, device = await self._find(known)
-            old = "Class" in device or SPP in device.get("UUIDs", ())
-            elm = await (self._classic if old else self._low_energy)(path, device)
+            try:
+                elm = await self._joined(path, device)
+            except CarError as exc:
+                if not known or exc.kind != "busy":
+                    raise
+                path, device = await self._afresh(path, known, exc)
+                elm = await self._joined(path, device)
         except AirError as exc:
             raise CarError("absent" if _FAR.search(str(exc)) else "radio", str(exc)) from exc
-        self.address, self.low_energy = device["Address"], not old
+        self.address, self.low_energy = device["Address"], not _classic(device)
         return elm
+
+    async def _joined(self, path: str, device: dict) -> Elm:
+        return await (self._classic if _classic(device) else self._low_energy)(path, device)
+
+    async def _afresh(self, path: str, known: str, why: CarError) -> tuple:
+        """Знакомый, а не пускает: один из двоих забыл ключ. Забыть и самой, а потом найти его как в первый раз."""
+        self._log(f"🚗 знакомлюсь заново: {why}")
+        try:
+            await self._air.call(HCI, ADAPTER, "RemoveDevice", "o", path)
+            await self._pause(3)  # пока прошлое соединение не закрылось, новое сорвётся
+            return await self._find(known)
+        except (AirError, CarError) as exc:
+            self._log(f"🚗 заново не вышло: {exc}")
+            raise why from exc
 
     async def _straight(self, address: str) -> Optional[Elm]:
         """Прежний адаптер — сразу по адресу, без поиска: секунды вместо полуминуты. ``None`` — так не пускает: после
@@ -380,6 +399,11 @@ class Link:
             await tube.leave()
         await self._quietly(path, "Disconnect")
         raise CarError("busy", "ни одна характеристика не отвечает как ELM327")
+
+
+def _classic(device: dict) -> bool:
+    """Обычный ли у него Bluetooth: у LE нет ни класса, ни последовательного порта."""
+    return "Class" in device or SPP in device.get("UUIDs", ())
 
 
 def _pick(objects: dict, known: str) -> Optional[tuple]:
