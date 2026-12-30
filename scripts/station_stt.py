@@ -14,6 +14,8 @@
 * пустой ответ, пока спрошен кто-то ещё, — не тишина: ждём второго до ``RBX_STT_EMPTY_WAIT_S`` (1,5 с);
 * перед отправкой фраза усиливается до полной шкалы (:func:`loud`, не больше чем в ``RBX_STT_GAIN_MAX`` раз, 60):
   на тихий звук MiniMax отвечает пусто;
+* связь медленная (``station_net.PACE``) — фраза уходит сжатой, ввосьмеро короче, и одному Яндексу: 30.12 в машине две
+  несжатые копии закупоривали дорогу, и пропадали обе. Остальные — если он отказал или молчит втрое дольше хеджа;
 * отказали все — :class:`Heard` с ``error`` (``limited`` — все упёрлись в лимит, ``offline`` — сеть, ``error``).
 
 Решает код (ADR-0148): что считать отказом и кого звать — здесь, а не в модели.
@@ -125,10 +127,12 @@ class YandexSTT:
     name = "yandex"
 
     def __init__(self, api_key: str, folder_id: str = "", transport: Optional[Callable] = None,
-                 timeout: float = 8.0, lang: str = "ru-RU", spent: Optional[Callable] = None) -> None:
-        """``spent(секунд)`` — записать распознанное в счёт (``station_spent``)."""
+                 timeout: float = 8.0, lang: str = "ru-RU", spent: Optional[Callable] = None,
+                 pack: Optional[Callable[[bytes], bytes]] = None) -> None:
+        """``spent(секунд)`` — записать распознанное в счёт (``station_spent``); ``pack`` — сжать звук в Ogg Opus для
+        медленной связи (``station_opus``), пусто — не вышло."""
         self.api_key, self.folder_id, self.lang = api_key.strip(), folder_id.strip(), lang
-        self.spent = spent or (lambda seconds: None)
+        self.spent, self.pack = spent or (lambda seconds: None), pack
         self.transport = transport or Line(timeout)
 
     @classmethod
@@ -145,10 +149,12 @@ class YandexSTT:
         if pcm[:4] == b"RIFF":  # пришёл WAV — заголовок Яндексу не нужен (format=lpcm)
             pcm = pcm[44:]
         pcm = pcm[:YANDEX_MAX_BYTES - (YANDEX_MAX_BYTES % 2)]
-        query = {"lang": self.lang, "format": "lpcm", "sampleRateHertz": str(RATE), "topic": "general"}
+        packed = self.pack(pcm) if self.pack and station_net.PACE.slow else b""
+        sound = {"format": "oggopus"} if packed else {"format": "lpcm", "sampleRateHertz": str(RATE)}
+        query = {"lang": self.lang, **sound, "topic": "general"}
         if self.folder_id:
             query["folderId"] = self.folder_id
-        status, body = self.transport(f"{YANDEX_URL}?{urllib.parse.urlencode(query)}", pcm,
+        status, body = self.transport(f"{YANDEX_URL}?{urllib.parse.urlencode(query)}", packed or pcm,
                                       {"Authorization": f"Api-Key {self.api_key}"})
         try:
             data = json.loads(body or b"{}")
@@ -308,6 +314,10 @@ class SttChain:
         empty_until = 0.0
 
         audio = loud(pcm, self.gain_max)  # облаку — погромче: на тихий звук MiniMax отвечает пусто
+        hedge_s = station_net.PACE.wait(self.hedge_s)
+        alone = station_net.PACE.slow and any(getattr(provider, "pack", None) for provider in queue)
+        if alone:
+            queue.sort(key=lambda provider: not getattr(provider, "pack", None))
 
         def launch() -> None:
             provider = queue.pop(0)
@@ -320,7 +330,9 @@ class SttChain:
 
         launch()
         length = seconds_of(pcm)
-        if queue and rush:
+        if alone:
+            notes.append("связь медленная: фраза сжата, спрошен один")
+        elif queue and rush:
             launch()
         elif queue and 0 < length <= self.short_s and self._early_allowed(notes):
             notes.append(f"короткая фраза {length:.1f} с: {queue[0].name} сразу")
@@ -329,14 +341,14 @@ class SttChain:
             if empty:
                 wait = max(0.0, empty_until - steady())
             else:
-                wait = self.hedge_s if queue and self.hedge_s > 0 else None
+                wait = hedge_s if queue and hedge_s > 0 else None
             done, _ = cf.wait(list(futures), timeout=wait, return_when=cf.FIRST_COMPLETED)
             if not done and empty:  # второй слов не дал за отведённое — тишина
                 late = ", ".join(provider.name for provider in futures.values())
                 notes.append(f"пусто у {empty}, {late} молчит {self.empty_wait_s:.1f} с — тишина")
                 return heard("", empty)
             if not done:  # первый молчит — зовём следующего параллельно, ждём того, кто ответит раньше
-                notes.append(f"хедж: {futures[next(iter(futures))].name} молчит {self.hedge_s:.1f} с → "
+                notes.append(f"хедж: {futures[next(iter(futures))].name} молчит {hedge_s:.1f} с → "
                              f"{queue[0].name}")
                 launch()
                 continue

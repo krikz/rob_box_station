@@ -80,6 +80,16 @@ def test_after_a_delay_the_spare_is_asked_sooner_and_then_as_usual():
     assert _speech(_Singer("M"), _Singer("Y"), voices=voices) == [b"M1", b"M2"] and voices.patience == usual
 
 
+def test_on_the_road_the_voice_is_waited_for(monkeypatch):
+    """В машине первый звук идёт дольше, а чужой голос посреди сказки хуже секунды тишины."""
+    pace = tts.station_net.Pace()
+    pace.note(0.5)
+    monkeypatch.setattr(tts.station_net, "PACE", pace)
+    monkeypatch.setattr(tts, "AHEAD_S", 0.4)
+    assert _speech(_Singer("M", delay=0.15), _Singer("Y")) == [b"M1", b"M2"]
+    assert _speech(_Singer("M", delay=5), _Singer("Y")) == [b"Y1", b"Y2"]
+
+
 def test_nobody_speaks():
     with pytest.raises(OSError, match="первый"):
         _speech(_Singer("M", error="первый"), _Singer("Y", error="второй"))
