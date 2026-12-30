@@ -303,7 +303,7 @@ def test_fifo_phrase_reaches_heard_text_branch():
             return types.SimpleNamespace(addressed=True, said=["хорошо"], reason="")
 
     buttons = types.SimpleNamespace(address=lambda text: text)
-    live = types.SimpleNamespace(drain=_async_none(), trouble=_async_none())
+    live = types.SimpleNamespace(drain=_async_none(), trouble=_async_none(), dress=lambda text: text)
 
     class _Bt:
         async def handle(self, rest):
