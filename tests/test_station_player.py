@@ -630,6 +630,43 @@ def test_model_does_not_wait_for_a_long_search(stand, monkeypatch):
     assert stand.player.answer(Order("pause")) == "Хорошо."
 
 
+@pytest.mark.parametrize("meanwhile, playing", [("stop", None), ("start", FM), ("now", TALES)])
+def test_what_was_found_too_late_does_not_interrupt(stand, monkeypatch, meanwhile, playing):
+    """30.12 сказку искали десять секунд, за это время попросили радио — и она его перебила."""
+    gate, tales = threading.Event(), stand.catalogue.tales
+    monkeypatch.setattr(station_player, "PATIENCE_S", 0.02)
+    monkeypatch.setattr(stand.catalogue, "tales", lambda *args: gate.wait(5) and tales(*args))
+    assert stand.player.answer(Order("start", TALE, "мороз иванович")) == "Ищу, сейчас включу."
+    stand.do(meanwhile, *([RADIO] if meanwhile == "start" else []))
+    gate.set()
+    stand.player._hand.submit(int).result(5)  # искать закончили
+    assert stand.player.show == playing and stand.player.playing is bool(playing)
+    assert stand.until(lambda: stand.told) if meanwhile == "now" else not stand.told
+
+
+def test_the_newer_of_two_long_searches_wins(stand, monkeypatch):
+    gate, tales = threading.Event(), stand.catalogue.tales
+    monkeypatch.setattr(station_player, "PATIENCE_S", 0.02)
+    monkeypatch.setattr(stand.catalogue, "tales", lambda *args: gate.wait(5) and tales(*args))
+    stand.player.answer(Order("start", TALE, "мороз иванович"))
+    stand.player.answer(Order("start", PODCAST, "запуск завтра"))
+    gate.set()
+    stand.player._hand.submit(int).result(5)
+    assert stand.until(lambda: stand.told) and stand.player.show == SHOW
+    assert len(stand.told) == 1 and stand.told[0].startswith("Включаю подкаст")
+
+
+def test_another_tale_is_any_other_one(stand, monkeypatch):
+    more = Show(TALE, "Кудрявые сказки", "https://feed/9")
+    stand.catalogue.shows[more.link] = _items(more)
+    shows = [(TALES, None), (more, None)]
+    monkeypatch.setattr(stand.catalogue, "tales",
+                        lambda folder, words: [(TALES, stand.catalogue.shows[TALES.link][1])] if words else shows)
+    stand.do("start", TALE, "мороз иванович")
+    assert stand.do("other") == "Включаю сказку «Кудрявые сказки, часть 1»."
+    assert stand.do("other") == "Включаю сказку «Папины сказки, часть 2»."
+
+
 def test_tool_of_the_model(stand):
     table = types.SimpleNamespace(tools=types.SimpleNamespace())
     station_player.install_tool(table, stand.player)

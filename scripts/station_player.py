@@ -71,6 +71,9 @@ _BY_HEART = " Хочешь, расскажу своими словами?", " А
 _PIECE = "Включаю отрывок: «{title}», {by}.", "«{title}», {by}. У меня — полминуты."
 _WHOLE = " Целиком могу на телевизоре.", " А целиком — на телевизоре, только скажи."
 IDLE = "Сейчас ничего не играет."
+_NO_OTHER = "Другого на эту просьбу я не нашёл."
+#: После этих просьб играть должно уже другое: то, что ищут до сих пор, опоздало.
+_TURNS_ON = frozenset("start other next previous resume again pause stop".split())
 #: У них нет ни конца, ни места: эфир идёт сам, а шум не кончается. Песня кончается, но она — полминуты.
 _ENDLESS = RADIO, NOISE
 _WHOLE_AT_ONCE = *_ENDLESS, SONG
@@ -122,6 +125,8 @@ class Player:
         self._beyond = ""
         #: Сколько раз включали и велели молчать: пока искали другую станцию, могли попросить о другом.
         self._turns = 0
+        #: О чём просили в последний раз; велели молчать — ни о чём.
+        self._wanted: Optional[Order] = None
         #: Выпуски этой передачи, которые уже видели: «следующий» сети не ждёт.
         self._items: list = []
         self._source: Optional[Stream] = None
@@ -196,6 +201,7 @@ class Player:
 
     def pause(self) -> None:
         """Замолчать до «продолжи»."""
+        self._wanted = None
         with self._lock:
             self._turns += 1
             if self.playing:
@@ -214,6 +220,21 @@ class Player:
 
     def do(self, order: Order) -> str:
         """Выполнить и сказать, что вышло; пусто — говорить нечего."""
+        self._want(order)
+        return self._carry_out(order)
+
+    def _want(self, order: Order) -> None:
+        self._wanted = order if order.do in _TURNS_ON else self._wanted
+
+    def _late(self, order: Order) -> bool:
+        """Искали долго, а просят уже о другом или велели молчать. 30.12 найденная через десять секунд сказка перебила
+        радио, которое включили после неё."""
+        late = self._wanted is not order
+        if late:
+            self.log(f"📻 опоздало: {quoted(order.what or order.do)}")
+        return late
+
+    def _carry_out(self, order: Order) -> str:
         try:
             said = self._deeds[order.do](order)
         except station_radio.Unheard as exc:
@@ -228,7 +249,8 @@ class Player:
 
     def answer(self, order: Order) -> str:
         """То же для тула модели: не нашлось сразу — итог колонка скажет, когда он будет."""
-        job = self._hand.submit(self.do, order)
+        self._want(order)
+        job = self._hand.submit(self._carry_out, order)
         try:
             return job.result(PATIENCE_S) or "Хорошо."
         except Slow:
@@ -242,6 +264,8 @@ class Player:
         if not order.what and self._unfinished(kind):  # «включи подкаст» — тот, что не дослушан
             return self._go_on(kind)
         found = self._find(kind, order.what, order.topic)
+        if self._late(order):
+            return ""
         if not found:
             return self._instead(kind, order.what)
         self._others = found
@@ -383,15 +407,21 @@ class Player:
         if self.show is None:
             return IDLE
         links = [(show.link, item and item.key) for show, item in self._others]
+        if len(links) < 2 and self.show.kind == TALE:  # «другую сказку», а с таким именем она одна, — любую
+            others = [row for row in self._find(TALE, "", False) if row[0].link != self.show.link]
+            self._others = [(self.show, self.item), *others]
+            return self._open(*others[0]) if others else _NO_OTHER
         if len(links) < 2 and self.show.kind in _ENDLESS:
             further = self._further()
+            if self._late(order):
+                return ""
             if further:
                 self._others = [(self.show, None), *further]
                 return self._open(*further[0])
             self._others = self._find(self.show.kind, "" if self.show.kind == RADIO else self.show.title, False)
             return self._other(order, step)
         if len(links) < 2:
-            return "Другого на эту просьбу я не нашёл."
+            return _NO_OTHER
         now = next((number for number, (link, key) in enumerate(links)
                     if link == self.show.link and key in (None, self.item.key)), -1)
         return self._open(*self._others[(now + step) % len(links)])
