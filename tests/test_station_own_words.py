@@ -46,7 +46,8 @@ def _program(base: Path, text: str) -> None:
 @pytest.mark.parametrize("answers, own, wish", [
     ("mashina 0.100 rashod 0.200\nmashina 0.030 rashod 0.950", {}, sw.MEANT["rashod"]),
     ("benzin 0.990 rashod 0.850\nbenzin 0.100 rashod 0.100", {}, sw.MEANT["rashod"]),  # «расход бензина»
-    ("benzin 0.650 rashod 0.690", {}, ()),
+    ("benzin 0.100 rashod 0.697", {}, sw.MEANT["rashod"]),  # так «расход покажи» прозвучало 30.12 на трассе
+    ("benzin 0.590 rashod 0.550", {}, ()),
     ("prodolzhai 0.800 benzin 0.100", {}, ()),
     ("benzin 0.100 rashod 0.100", {"igorek": 0.99, "louder": 0.9}, ("громче",)),
     ("prodolzhai 0.900 rashod 0.100", {"igorek": 0.99, "stop": 0.85}, sw.MEANT["prodolzhai"]),
@@ -55,6 +56,12 @@ def test_the_loudest_place_of_the_phrase_decides(base, answers, own, wish):
     _program(base, SPEAKS.format(answers=answers))
     assert sw.asked(base, 3 * SECOND, own, print) == wish
     assert (base / f"{station_ear.PROGRAM}.given").read_text() == f"{5 * len(SECOND)} {sw.EVERY}"  # и тишина вокруг
+
+
+def test_words_about_the_car_are_not_trusted_at_home(base):
+    _program(base, SPEAKS.format(answers="temperatura 0.950 prodolzhai 0.900"))
+    assert sw.asked(base, SECOND, {}, print, sw.CAR) == sw.MEANT["prodolzhai"]
+    assert sw.asked(base, SECOND, {}, print) == sw.MEANT["temperatura"]
 
 
 def test_a_long_talk_is_not_a_request(base):

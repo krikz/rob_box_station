@@ -1317,10 +1317,12 @@ def test_a_letter_from_the_crew_waits_for_a_free_moment(tmp_path, monkeypatch, s
     ({"player": types.SimpleNamespace(tells_of_net=lambda: True)}, []),
     ({"player": types.SimpleNamespace(tells_of_net=lambda: False)}, ["net_back"])])
 def test_station_tells_that_the_net_is_back_when_nobody_talks(monkeypatch, state, told):
-    """Говорит, думает, звонит или ночь — молчит. Передача, что ждала интернета, скажет о нём сама."""
-    said, naps = [], []
+    """Говорит, думает, звонит или ночь — молчит. Передача, что ждала интернета, скажет о нём сама. А недостающие фразы
+    озвучиваются сразу, и один раз: 30.12 в машине сеть появилась позже колонки, и без звука остались все."""
+    said, naps, voiced = [], [], []
     live = types.SimpleNamespace(**{"waiting": True, "busy": lambda: False, "alarms": None, "player": None, "_called": 0.0,
-                                    "say_offline": said.append, "hour": 12, **state})
+                                    "say_offline": said.append, "hour": 12, **state},
+                                 refresh_offline=lambda delay: voiced.append(sum(naps)))
     monkeypatch.setattr(sh.time, "localtime", lambda *_at: types.SimpleNamespace(tm_hour=live.hour))
     monkeypatch.setattr(sh, "steady", lambda: 3e9)
     guard = types.SimpleNamespace(lost=True)
@@ -1333,7 +1335,51 @@ def test_station_tells_that_the_net_is_back_when_nobody_talks(monkeypatch, state
 
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(sh.net_crier(live, guard, pause=pause, clock=lambda: sum(naps)))
-    assert said == told
+    assert said == told and voiced == [400]
+
+
+def test_phrases_are_voiced_ahead_only_while_nobody_talks(monkeypatch):
+    """В дороге сеть узкая: озвучить впрок можно и потом, а человек ждёт ответа сейчас."""
+    monkeypatch.setattr(sh, "ASIDE_S", 0.01)
+    live, voiced, talks = object.__new__(sh.LiveOut), [], [True]
+
+    async def synth(text, voice) -> bytes:
+        voiced.append((text, voice))
+        return b"pcm"
+
+    async def ride() -> list:
+        live._voice, live.busy, live.phrase = types.SimpleNamespace(synth_pcm=synth), lambda: talks[0], b"question"
+        ahead = asyncio.ensure_future(live._voice_ahead("Бак полон.", ""))
+        early = []
+        for live.phrase, talks[0] in ((b"question", False), (b"", True)):  # её слушают; она отвечает
+            await asyncio.sleep(0.03)
+            early += voiced
+        live.phrase, talks[0] = b"", False
+        assert await ahead == b"pcm"
+        return early
+
+    assert asyncio.run(ride()) == [] and voiced == [("Бак полон.", None)]
+
+
+def test_voicing_is_put_off_once_however_often_the_net_comes_back(monkeypatch, tmp_path):
+    """Сеть вернулась и снова пропала: следующая попытка — одна, а не по одной за каждое её возвращение."""
+    stand, voice, _ = _with_routine(monkeypatch, tmp_path, ())
+    monkeypatch.setattr(sh, "OFFLINE_DIR", tmp_path / "offline")
+
+    async def synth(_line, _voice) -> bytes:
+        raise OSError("тоннель")
+
+    async def ride() -> list:
+        voice.synth_pcm = synth
+        live, planned = sh.LiveOut(stand, voice, None), []
+        for _ in range(3):
+            live.refresh_offline()
+            await live._refreshing
+            planned.append(live._again)
+        live.close()
+        return [timer.cancelled() for timer in planned]
+
+    assert asyncio.run(ride()) == [True, True, False]
 
 
 def test_a_voice_from_the_chat_is_played_and_not_retold(tmp_path, monkeypatch):

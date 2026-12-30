@@ -6,7 +6,7 @@
 Теперь фразу, в которой её позвали, слушает ещё одна своя модель: восемь слов для той же программы, что слышит имя
 (:mod:`station_ear`; обучение — ``training/kws/words.py``). Слово становится просьбой, какой её записало бы облако, и
 дальше идёт обычным путём — ``station_host.code_command``. Спрашивают модель, только когда колонку назвали, а облака
-нет: в чужом разговоре она слов не ищет."""
+нет или оно долго молчит: в чужом разговоре она слов не ищет."""
 from __future__ import annotations
 
 import subprocess
@@ -29,20 +29,24 @@ MEANT = {
     "prodolzhai": ("продолжай", "продолжай слушать"),
     "sleduyushchii": ("следующий",),
 }
+#: Это о машине. Пока облако ещё думает, отвечать о ней стоит только в ней самой: дома «температура» — и на улице, и в
+#: духовке.
+CAR = frozenset(MEANT) - {"prodolzhai", "sleduyushchii"}
 #: Эти слышит модель имени — она уже послушала эту фразу.
 ALSO = {"stop": ("стоп",), "louder": ("громче",), "quieter": ("тише",)}
 #: Слышно не ниже — сказано. Ошибиться здесь не страшно, а не расслышать — это «интернета нет» в ответ: порог ниже, чем
-#: у имени (замер — ``training/kws/README.md``). «Продолжай» слышится и в чужих словах, но само звучит ясно.
-SURE, SURER = 0.7, {"prodolzhai": 0.85}
+#: у имени (замер — ``training/kws/README.md``). Был 0,7 — и 30.12 на трассе «расход покажи», 0,697, прошло мимо.
+#: «Продолжай» слышится и в чужих словах, но само звучит ясно.
+SURE, SURER = 0.65, {"prodolzhai": 0.85}
 #: Просьба коротка. Говорят дольше — рассказывают, и слово в рассказе — не просьба, с.
 LONG_S = 8.0
 #: Судить через раз: так вдвое быстрее. Столько ждём ответа, с; колонке на него хватает секунды.
 EVERY, ANSWER_S = 2, 5.0
 
 
-def asked(base: Path, pcm: bytes, own: dict, log: Callable[[str], None]) -> tuple:
+def asked(base: Path, pcm: bytes, own: dict, log: Callable[[str], None], skip: frozenset = frozenset()) -> tuple:
     """О чём просят во фразе — словами для ``code_command``; не разобрать — пусто. ``own`` — что в ней услышала модель
-    имени."""
+    имени, ``skip`` — слова, которым сейчас не верим."""
     if len(pcm) > LONG_S * 2 * station_ear.WINDOW:
         return ()
     heard = _listen(base, pcm, log)
@@ -50,7 +54,7 @@ def asked(base: Path, pcm: bytes, own: dict, log: Callable[[str], None]) -> tupl
         two = sorted(heard, key=heard.get, reverse=True)[:2]
         log("👂 своё ухо: " + ", ".join(f"{word} {heard[word]:.2f}" for word in two))
     return next((wish for wishes, told in ((MEANT, heard), (ALSO, own)) for word, wish in wishes.items()
-                 if told.get(word, 0.0) >= SURER.get(word, SURE)), ())
+                 if word not in skip and told.get(word, 0.0) >= SURER.get(word, SURE)), ())
 
 
 def _listen(base: Path, pcm: bytes, log: Callable[[str], None]) -> dict:
