@@ -1158,3 +1158,46 @@ def test_player_is_only_where_its_program_is(tmp_path):
 def test_it_knows_what_can_be_put_off(stand, deed, whole, can):
     """Таймер сна у проигрывателя свой, а «включи свет» — не станция."""
     assert stand.player.can(deed, whole) is can and not _Stream.opened
+
+
+KNIT = Show(PODCAST, "Петля за петлёй", "https://feed/4", "", 44)
+
+
+@pytest.fixture
+def shelf(stand) -> _Stand:
+    """На полке — одна передача: о вязании. В коротком списке комплекта такой нет."""
+    folder = stand.base / "assets" / "player"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "shelf.txt").write_text(
+        f"{KNIT.title}|{KNIT.apple}|{KNIT.link}|как связать первый шарф|вязание,рукоделие|все|уроки|4\n", encoding="utf-8")
+    stand.catalogue.shows[KNIT.link] = _items(KNIT)
+    return stand
+
+
+def test_podcast_from_the_shelf_is_not_searched_for(shelf, monkeypatch):
+    """30.12, машина: каталог Apple не отвечал, и подкаст «не находился»."""
+    monkeypatch.setattr(shelf.catalogue, "podcasts", lambda *_args, **_given: pytest.fail("Apple спрошен"))
+    assert shelf.do("start", PODCAST, "вязание", topic=True) == (
+        "Включаю подкаст «Петля за петлёй»: «Петля за петлёй, часть 1».")
+
+
+def test_something_near_from_the_shelf_when_the_search_is_silent(shelf, monkeypatch):
+    def silent(*_args, **_given):
+        raise station_media.Offline("нет сети")
+
+    monkeypatch.setattr(shelf.catalogue, "podcasts", silent)
+    assert "Петля за петлёй" in shelf.do("start", PODCAST, "вязание")
+
+
+def test_chosen_is_played_and_the_rest_are_for_another(shelf):
+    choice = shelf.player.choice
+    assert choice.do(choice.asked("найди подкаст про вязание")).startswith("Есть один вариант. «Петля за петлёй»")
+    assert choice.asking() and not shelf.player.playing
+    assert "«Петля за петлёй, часть 1»" in choice.do(choice.asked("давай"))
+    shelf.heard(3)
+    assert shelf.player.choose(SHOW, [KNIT]) == "Включаю подкаст «Запуск завтра»: «Запуск завтра, часть 1»."
+    assert "Петля за петлёй" in shelf.do("other")
+
+
+def test_model_asks_to_suggest(shelf):
+    assert shelf.do("suggest", PODCAST, "вязание").endswith("Включить?") and shelf.player.choice.asking()

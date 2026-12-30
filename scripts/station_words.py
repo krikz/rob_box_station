@@ -91,6 +91,12 @@ def _roots(word: str) -> tuple:
     return {whole, stem(word), cut.replace("ь", ""), stem(cut)}, {_FLEETING.sub("", whole), _GLIDING.sub("й", whole)}
 
 
+def roots(word: str) -> set:
+    """Все эти корни вместе: у слов, которые :func:`same`, есть общий."""
+    whole, short = _roots(word)
+    return whole | short
+
+
 def same(one: str, other: str) -> bool:
     """Одно слово в разных падежах: «замок» — «над замком», «лев» — «льва»."""
     (ones, short_one), (others, short_other) = _roots(one), _roots(other)

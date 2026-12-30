@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import station_ahead
+import station_choice
 import station_deepseek
 import station_feeds
 import station_media as media
@@ -146,7 +147,13 @@ class Player:
         self._deeds = {"start": self._start, "pause": self._stop, "stop": self._stop, "resume": self._resume,
                        "next": self._next, "previous": self._previous, "other": self._other, "back": self._back,
                        "ahead": self._ahead, "again": self._from_start, "now": self._now, "stock": self._stocked,
-                       "sleep": self._sleep}
+                       "sleep": self._sleep,
+                       "suggest": lambda order: self.choice.suggest(order.kind, order.what)}
+        #: «Найди подкаст про Китай»: три варианта — и «второй» в ответ.
+        self.choice = station_choice.Choice(
+            self._folder, log, self.choose, lambda what: self.do(Order("start", RADIO, what)),
+            lambda what: catalogue.podcasts(what, True, judge=judge, hint=hint),
+            lambda show: [spoken(item.title) for item in catalogue.latest(show, 2)], clock)
         #: Что включено: передача и выпуск.
         self.show: Optional[Show] = None
         self.item: Optional[Item] = None
@@ -343,7 +350,8 @@ class Player:
             return job.result(PATIENCE_S) or "Хорошо."
         except Slow:
             job.add_done_callback(lambda done: done.result() and self.tell(done.result()))
-            return "Ищу, сейчас включу." if order.do in ("start", "other") else "Хорошо."
+            return {"start": "Ищу, сейчас включу.", "other": "Ищу, сейчас включу.", "suggest": "Сейчас подберу."}.get(
+                order.do, "Хорошо.")
 
     def _start(self, order: Order) -> str:
         kind = order.kind or PODCAST
@@ -397,9 +405,7 @@ class Player:
         if kind == TALE:
             return look.tales(self._folder, what)
         if kind == PODCAST:
-            found = look.known_podcasts(self._folder, what, topic) or look.podcasts(
-                what, topic, judge=self._judge, hint=self._hint)
-            found = [show for show in found if show.link not in self._empty]
+            found = [show for show in self._podcasts(what, topic) if show.link not in self._empty]
         elif kind == RADIO:
             found = look.radios(self._folder, what)
             self._beyond = what if found else ""
@@ -412,6 +418,27 @@ class Player:
             if not found:  # «книгу Винни-Пух» читают в детской передаче
                 return look.tales(self._folder, what)
         return [(show, None) for show in found]
+
+    def _podcasts(self, what: str, topic: bool) -> list:
+        """С полки — не дожидаясь сети; нет там — у Apple, а молчит и он — похожее с полки."""
+        shelf = self.choice.shelf
+        found = self._catalogue.known_podcasts(self._folder, what, topic) or shelf.shows(what, topic)
+        try:
+            return found or self._catalogue.podcasts(what, topic, judge=self._judge, hint=self._hint)
+        except Offline:
+            found = shelf.shows(what, True)
+            if not found:
+                raise
+            return found
+
+    def choose(self, show: Show, others: list) -> str:
+        """Включить выбранное из предложенного. Остальное — на «другой»."""
+        order = Order("start", show.kind, show.title)
+        self._found = order, [(show, None)]
+        said = self.do(order)
+        if self.show == show:
+            self._others = [(one, None) for one in (show, *others)]
+        return said
 
     def _open(self, show: Show, item: Optional[Item] = None, items: Optional[list] = None) -> str:
         """Включить передачу: названный выпуск, а нет — первый недослушанный из ``items``."""
@@ -1125,6 +1152,8 @@ _DEEDS = {
     "other": "another show on the same subject", "back": "rewind by `seconds`", "ahead": "skip `seconds` forward",
     "again": "from the beginning", "now": "tell what is playing and how much is left",
     "stock": "tell for how many minutes it is loaded ahead", "sleep": "fall silent in `seconds`",
+    "suggest": "name three to choose from and ask which one: `kind` and `what`, a subject, a mood or for whom, empty — "
+               "anything good",
 }
 PLAYER_FACTS = (
     f"- You play podcasts, internet radio, audiobooks, children's tales and songs from the internet: the `{PLAY_TOOL}` "
@@ -1134,7 +1163,10 @@ PLAYER_FACTS = (
     "itself, endless: rain, sea, fire, a stream, crickets, wind, a fan, white noise, a hen house with all the farm, "
     "a forest with birds, a swamp with frogs. Your name makes it wait: you "
     "answer, and it goes on by itself. A podcast or a book is loaded ahead while there is the internet, some 25 minutes "
-    "and the next episodes, so on the road it goes on without it, paused or not; no separate download is needed.\n")
+    "and the next episodes, so on the road it goes on without it, paused or not; no separate download is needed. "
+    "Over a thousand Russian podcasts and three hundred stations of the world you know by meaning, without the internet: "
+    "when the person does not know what there is, asks to find, pick or advise («посоветуй», «что послушать», «что-нибудь "
+    "в дорогу»), use `suggest`, never a list of your own.\n")
 
 
 def tool_row() -> tuple:
@@ -1149,7 +1181,7 @@ def tool_row() -> tuple:
     deeds = "; ".join(f"`{do}` — {meaning}" for do, meaning in _DEEDS.items() if meaning)
     return PLAY_TOOL, text, {"type": "object", "required": ["do"], "properties": {
         "do": {"type": "string", "enum": list(_DEEDS), "description": deeds},
-        "kind": {"type": "string", "enum": list(_KINDS), "description": "for `start`"},
+        "kind": {"type": "string", "enum": list(_KINDS), "description": "for `start` and `suggest`"},
         "what": {"type": "string", "description": (
             "for `start`: the name the person said, in Russian, or the subject in one or two words («космос», "
             "«нейросети»); for the radio — a station, a genre («джаз», «спокойная»), a country or a language "

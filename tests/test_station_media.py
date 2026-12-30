@@ -3,6 +3,7 @@ import email.message
 import gzip
 import io
 import json
+import re
 import socket
 import sys
 import threading
@@ -222,7 +223,23 @@ def test_station_by_name_or_genre(words, title):
     assert found[0].title == title and len(found) == len(set(found))
 
 
-@pytest.mark.parametrize("words", ["эхо", "японская музыка", "песни о любви", "новое", "хорошее"])
+@pytest.mark.parametrize("words, known", [
+    ("Японии", "япон"), ("японская музыка", "япон"), ("на испанском", "испан"), ("аргентинское танго", "танго"),
+    ("Индии", "инди[йя]"), ("индийское", "индийская"), ("инди", "инди(?![йя])"), ("португальское фаду", "")])
+def test_station_of_a_far_country_is_in_the_kit(words, known):
+    """30.12 в машине «радио Индии» искали тридцать пять секунд: семь станций подряд молчали. А «инди» — не Индия."""
+    rows = {link: said for _, link, said, _ in media._rows(FOLDER / "world.txt")}
+    found = media.radios(FOLDER, words)
+    assert all(re.search(known, rows[show.link]) for show in found) and bool(found) == bool(known)
+
+
+def test_stations_to_choose_from_come_with_a_word_about_them():
+    assert all(about for _, about in media.stations(FOLDER, "джаз") + media.stations(FOLDER, "франции"))
+    assert {"Вести ФМ", "Звезда"}.isdisjoint(show.title for show, _ in media.stations(FOLDER, ""))
+    assert "Вести ФМ" in [show.title for show, _ in media.stations(FOLDER, "новости")]
+
+
+@pytest.mark.parametrize("words", ["эхо", "марсианская музыка", "песни о любви", "новое", "хорошее"])
 def test_station_that_is_not_in_the_kit_is_somebody_elses_work(words):
     assert media.radios(FOLDER, words) == []
 
