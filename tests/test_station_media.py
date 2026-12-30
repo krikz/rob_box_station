@@ -163,15 +163,26 @@ def test_any_show_is_not_a_tale():
     ("новогодние песни для детей", "Русская зима"), ("рождественские песни", "Рекорд Кристмас"),
     ("зарубежные новогодние хиты", "Рекорд Кристмас"), ("электронная музыка", "Радио Рекорд"),
     ("советские песни", "Советские песни"), ("музыка из фильмов", "Музыка кино"), ("хиты", "Хит ФМ"),
-    ("хит фм", "Хит ФМ"), ("песни для детей", "Детское радио")])
+    ("хит фм", "Хит ФМ"), ("песни для детей", "Детское радио"), ("приятная электронная музыка", "Радио Рекорд"),
+    ("хорошая музыка для гостей", "Европа Плюс"), ("старые советские", "Советские песни"),
+    ("старую музыку", "Ретро ФМ"), ("старое", "Старое радио"), ("весёлую музыку", "Русское Радио"),
+    ("песни из мультфильмов", "Детское радио"), ("музыку поспокойнее", "Релакс ФМ")])
 def test_station_by_name_or_genre(words, title):
     found = media.radios(FOLDER, words)
     assert found[0].title == title and len(found) == len(set(found))
 
 
-@pytest.mark.parametrize("words", ["эхо", "японская музыка", "песни о любви"])
+@pytest.mark.parametrize("words", ["эхо", "японская музыка", "песни о любви", "новое", "хорошее"])
 def test_station_that_is_not_in_the_kit_is_somebody_elses_work(words):
     assert media.radios(FOLDER, words) == []
+
+
+@pytest.mark.parametrize("words, title", [
+    ("новогодние песни для детей", "Русская зима"), ("детские песни", "Детское радио"), ("музыка", "Европа Плюс"),
+    ("песни цоя", ""), ("песню про ёлочку", ""), ("в лесу родилась ёлочка", ""), ("новогодняя", "")])
+def test_songs_are_a_station_and_a_song_is_a_song(words, title):
+    """30.12 на «новогодние песни для детей» играли полминуты одной песни из магазина."""
+    assert [show.title for show in media.of_songs(FOLDER, words)][:1] == [title] * bool(title)
 
 
 @pytest.mark.parametrize("words, known", [
@@ -264,7 +275,8 @@ def test_for_whom_is_not_a_part_of_the_title(served, words):
 
 def test_the_whole_title_goes_before_a_part_of_it(served):
     link = media.tales(FOLDER, "")[1][0].link
-    served[link] = FEED.format(kind="").replace("Второй\n  выпуск", "Золушка").replace("Первый выпуск", "Добрая Золушка")
+    feed = FEED.format(kind="").replace("Второй\n  выпуск", "Золушка")
+    served[link] = feed.replace("Первый выпуск", "Добрая Золушка")
     assert [item.title for _, item in media.tales(FOLDER, "добрую золушку")] == ["Добрая Золушка", "Золушка"]
 
 

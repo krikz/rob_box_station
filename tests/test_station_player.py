@@ -64,6 +64,9 @@ class _Catalogue:
     def songs(self, words):
         return [FIRE, LIVE] if "Firestarter" in words else []
 
+    def of_songs(self, folder, words):
+        return [JAZZ] if words == "песни про джаз" else []
+
     def known_radio(self, folder, words):
         return words == "джаз"
 
@@ -329,6 +332,11 @@ def test_whole_song_is_for_the_tv(stand):
     said = {stand.do("start", SONG, "Firestarter") for _ in range(40)}
     assert len(said) == 4 and all("телевизоре" in line for line in said)
     assert set(stand.offered) == {("включи на телевизоре The Prodigy Firestarter", False)}  # на «давай» — туда
+
+
+def test_songs_are_a_station(stand):
+    """30.12 модель попросила «новогодние песни для детей» песней — и заиграли полминуты одной."""
+    assert stand.do("start", SONG, "песни про джаз") == "Включаю радио «Джаз»." and stand.player.show == JAZZ
 
 
 def test_song_that_is_not_there_or_was_not_named(stand):

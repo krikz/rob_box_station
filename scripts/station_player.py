@@ -279,7 +279,7 @@ class Player:
             if not found and self._finder and what:
                 found = self._finder(what)
         elif kind == SONG:
-            found = look.songs(what)
+            found = look.of_songs(self._folder, what) or look.songs(what)
         else:
             found = look.books(self._folder, what)
             if not found:  # «книгу Винни-Пух» читают в детской передаче

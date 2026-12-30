@@ -298,6 +298,25 @@ def _feed(link: str) -> Iterator:
 #: Чем зовут музыку вообще: у станции записан жанр, а не «песни». 30.12 на «что-нибудь новогоднее, у нас гости» модель
 #: попросила «новогодние песни», и вместо «Русской зимы» заговорило американское радио.
 _MUSIC = re.compile(r"(?:музык|песн|песен|мелоди|композици|трек|плейлист|подборк|сборник|настроени)\w*|хит(?:ы|ов)?")
+#: Просят не песню, а песни: полминуты одной, какие отдаёт магазин, здесь ни к чему.
+_SONGS = re.compile(r"песн(?:и|ями)|песен(?:ки|ок)?|(?:музык|плейлист|подборк|сборник)\w*|мелодии|композиции|треки"
+                    r"|хит(?:ы|ов)")
+#: Какой музыке быть — тоже не жанр: «поприятнее», «погромче», «фоном», «другую».
+_LOUDER = re.compile(r"(?:по)?(?:громче|тише)|(?:не)?громко|тихо(?:нько)?")
+_HOW = re.compile(
+    _LOUDER.pattern + r"|(?:по)?(?:веселее|приятнее|бодрее|лучше)|фоном|фоне|какую|какие|нибудь|любую|любые|мне|нам|нас"
+    r"|(?:друг|нов|свеж|приятн|хорош|нормальн|классн|крут|кайфов|клев|интересн|разн|любим)(?:ую|ая|ое|ой|ие|ые|их|ых)"
+    r"|гост\w+")
+
+
+def taste(words: str) -> str:
+    """Просьба о музыке без слов, по которым её не найти: «электронную поприятнее» — «электронную»."""
+    return re.sub(r"(?:^| )для$", "", " ".join(word for word in words_of(words) if not _HOW.fullmatch(word)))
+
+
+def louder(words: str) -> bool:
+    """Просят о громкости: «погромче», «тихо»."""
+    return any(map(_LOUDER.fullmatch, words_of(words)))
 
 
 def _bare(words: list) -> list:
@@ -309,14 +328,20 @@ def radios(folder: Path, words: str) -> list:
     """Станции из комплекта по имени или жанру; без слов или просто «музыка» — все. Слово с «!» в списке решает одно:
     «новогодние песни для детей» — новогодняя станция. Чего здесь нет, ищет ``station_radio``."""
     asked = _bare(words_of(words))
-    genre = [word for word in asked if word not in _SMALL and not _MUSIC.fullmatch(word)]
+    music = any(map(_MUSIC.fullmatch, asked))
+    genre = [word for word in asked if word not in _SMALL and not _MUSIC.fullmatch(word) and not _HOW.fullmatch(word)]
     rows = [([name.strip() for name in names.split(",")], link, words_of(known), re.findall(r"(\w+)!", known))
             for names, link, known in _rows(folder / "radio.txt")]
     named = [row for row in rows if asked and any(alike(asked, _bare(words_of(name))) for name in row[0])]
     liked = [row for row in rows if asked and all(any(same(one, word) for word in row[2]) for one in genre or asked)]
     main = [row for row in rows if any(same(one, word) for one in genre for word in row[3])]
-    found = [Show(RADIO, row[0][0], row[1]) for row in named + liked + main or ([] if genre else rows)]
-    return list(dict.fromkeys(found))
+    some = [] if genre or asked and not music else rows  # «хорошее радио» — имя, «хорошая музыка» — любая станция
+    return list(dict.fromkeys(Show(RADIO, row[0][0], row[1]) for row in named + liked + main or some))
+
+
+def of_songs(folder: Path, words: str) -> list:
+    """Станции, когда просят не песню, а песни: «новогодние песни для детей»."""
+    return radios(folder, words) if any(map(_SONGS.fullmatch, words_of(words))) else []
 
 
 def known_radio(folder: Path, words: str) -> bool:
@@ -349,7 +374,7 @@ def books(folder: Path, words: str) -> list:
 _NOT_A_TITLE = re.compile(
     r"\bдля\b.*?(?=\b(?:про|о|об)\b|$)|\b(?:ребен(?:ку|очку)|ребят(?:ам|ишкам)|дет(?:ям|кам|ишкам)|малыш(?:у|ам|ке|кам)"
     r"|сын(?:у|очку|ишке|овьям)|доч(?:ке|ери|еньке|урке|кам|ерям)|внук(?:у|ам)|внучк(?:е|ам)|мальчик(?:у|ам)"
-    r"|девочк(?:е|ам)|(?:детск|добр|хорош|интересн|коротк|коротеньк|длинн|нов|любим|волшебн|красив|смешн|весел)"
+    r"|девочк(?:е|ам)|(?:детск|добр|хорош|интересн|коротк|коротеньк|длинн|нов|друг|любим|волшебн|красив|смешн|весел)"
     r"(?:ая|ую|ое|ой|ые|ых|енькую)|про|о|об)\b")
 
 
