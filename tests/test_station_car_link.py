@@ -21,14 +21,18 @@ class Air:
     def __init__(self, car, devices, shown=0, code="1234", port=True, services=None, slips=()):
         self.car, self.devices, self.shown, self.code, self.port = car, devices, shown, code, port
         self.services, self.pin, self.done, self.heard, self.pipe = services or {}, "", [], {}, None
-        #: На чём сорвутся первые попытки спариться.
-        self.slips = list(slips)
+        #: На чём сорвутся первые попытки спариться; включено ли радио самой колонки — и сколько раз ещё не включится.
+        self.slips, self.on, self.sleepy = list(slips), True, 0
+
+    async def power(self):
+        self.done.append("power")
+        self.on, self.sleepy = self.sleepy <= 0, self.sleepy - 1
 
     async def objects(self):
         self.shown -= "StartDiscovery" in self.done
         found = {f"/org/bluez/hci0/dev_{one['Address'].replace(':', '_')}": {sl.DEVICE: dict(one)}
                  for one in self.devices if self.shown <= 0 or not sl.is_adapter(one["Name"])}
-        return {**found, **self.services}
+        return {**found, **self.services, sl.HCI: {sl.ADAPTER: {"Powered": self.on}}}
 
     async def call(self, path, interface, member, signature="", *body, wait=0, to=""):
         self.done.append(member)
@@ -61,19 +65,21 @@ async def _no_wait(_seconds):
     return None
 
 
-def _open(air, known="", low_energy=False, channel=None):
+def _open(air, known="", low_energy=False, channel=None, place=1):
+    """``channel`` — что выйдет, если постучаться прямо в порт; ``place`` — на каком канале он был в прошлый раз."""
     told = []
 
-    def straight(address):
-        air.done.append("channel")
+    def straight(address, number):
+        air.done.append("channel" if number == 1 else f"channel {number}")
         if channel is None:
             raise OSError(111, "Connection refused")
         if isinstance(channel, OSError):
             raise channel
         return channel
 
-    link = sl.Link(air, told.append, channel=straight, serial=lambda fd: car_kit.Pipe(air.car), pause=_no_wait)
-    elm = asyncio.run(link.open(known, low_energy))
+    link = sl.Link(air, told.append, channel=straight, serial=lambda fd: car_kit.Pipe(air.car), pause=_no_wait,
+                   which={7: 2, 9: 1}.get)
+    elm = asyncio.run(link.open(known, low_energy, place))
     return link, elm
 
 
@@ -104,8 +110,38 @@ def test_the_nearest_of_two_adapters():
 
 def test_port_that_is_not_the_first_is_found_by_bluez():
     air = Air(car_kit.Car(), [ADAPTER])
-    _, elm = _open(air)
-    assert elm.name and air.done[-2:] == ["channel", "serial"]
+    link, elm = _open(air)
+    assert elm.name and air.done[-2:] == ["channel", "serial"] and link.channel == 2
+    air.done.clear()
+    link, elm = _open(air, known=ADAPTER["Address"], channel=7, place=2)  # во второй раз — сразу туда
+    assert elm.name and air.done == ["channel 2"] and link.channel == 2
+
+
+def test_radio_of_the_speaker_is_not_up_yet():
+    """30.12, сразу после включения колонки: «not-powered» — и она решила, что адаптер забыл ключ, и забыла его сама."""
+    air = Air(car_kit.Car(), [ADAPTER])
+    air.on, air.sleepy = False, 3
+    assert _open(air, known=ADAPTER["Address"], channel=9)[1].name and air.done == ["power"] * 4 + ["channel"]
+    air = Air(car_kit.Car(), [{**ADAPTER, "Paired": True}])
+    ready, times = air.serial, []
+
+    async def serial(path):
+        times.append(path)
+        if len(times) == 1:
+            raise sl.AirError("ConnectProfile: org.bluez.Error.NotReady br-connection-adapter-not-powered")
+        return await ready(path)
+
+    air.serial = serial
+    assert _open(air, known=ADAPTER["Address"])[1].name and len(times) == 2
+    assert not {"RemoveDevice", "Pair"} & set(air.done)
+
+
+def test_radio_that_never_comes_up_is_called_so():
+    air = Air(car_kit.Car(), [ADAPTER])
+    air.on, air.sleepy = False, 99
+    with pytest.raises(CarError) as failed:
+        _open(air, known=ADAPTER["Address"], channel=9)
+    assert failed.value.kind == "radio" and air.done == ["power"] * sl.WAKE_S
 
 
 @pytest.mark.parametrize("slips, tries", [
