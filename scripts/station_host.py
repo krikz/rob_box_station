@@ -113,6 +113,7 @@ import station_opus  # noqa: E402  (голосовые сообщения)
 import station_over  # noqa: E402  (имя поверх своего голоса)
 import station_own_words  # noqa: E402  (просьбы, понятные без облака)
 import station_page  # noqa: E402  (страница колонки: пульт и письма)
+import station_pending  # noqa: E402  (просьба, которую не застала связь)
 import station_place  # noqa: E402  («мы приехали в Казань»: город и часы)
 import station_player  # noqa: E402  (подкасты, радио, книги и сказки)
 import station_routine  # noqa: E402  (сценарии: «спокойной ночи» — и всё погасло)
@@ -1981,14 +1982,56 @@ async def take_turn(stand, text: str, ended: float = 0.0, seconds: float = 0.0, 
     return await stand.hear(text, ended - seconds, ended, **writer)
 
 
-async def turn_failed(stand, live: "LiveOut") -> None:
+async def turn_failed(stand, live: "LiveOut", text: str) -> None:
     """Модель не ответила: сказать, почему, и закрыть просьбу в памяти разговора. 30.12 она осталась там без ответа, и
-    через четверть часа на вопрос о термодинамике модель включила радио, о котором просили раньше."""
+    через четверть часа на вопрос о термодинамике модель включила радио, о котором просили раньше. Дело в связи — на
+    ``text`` ответит, когда та вернётся; пусто — писали на странице, там видно и так."""
     key = await asyncio.to_thread(net_trouble) or "llm_fail"
     past = stand.engine.log
     turn = next(reversed(past._turns), "")  # noqa: SLF001  (номер хода знает только ядро)
     past.said(turn, f"{turn}-failed", live.offline.text(key), delivered=True)
+    await unanswered(live, key, station_pending.Wish(text=text))
+
+
+async def unanswered(live: "LiveOut", key: str, wish: "station_pending.Wish") -> None:
+    """Просьба осталась без ответа: сказать, почему. Дело в связи — запомнить её: вернётся — ответит сама."""
+    if key in station_pending.NET and any(wish):
+        live.pending.keep(wish)
+        key = "will_answer" if live.ready("will_answer") else key
     await live.trouble(key)
+
+
+async def answer_pending(live: "LiveOut", voice: "Voice", guard: "station_netwatch.Guard",
+                         letters: "station_page.Letters", quiet: Callable[[], bool], pause=asyncio.sleep) -> None:
+    """Связь вернулась — ответить на просьбу, которая её не застала (:mod:`station_pending`). ``quiet`` — никто не
+    говорит, и колонка молчит: может, просят о том же сами."""
+    while True:
+        await pause(station_pending.LOOK_S)
+        wish = live.pending.wish
+        if not wish or guard.lost or not quiet():
+            continue
+        text = wish.text
+        if not text:
+            heard = await asyncio.to_thread(voice.hear, wish.pcm, True)
+            if live.pending.wish is not wish:  # тем временем попросили о другом
+                continue
+            if heard.error:
+                await pause(station_pending.AGAIN_S)
+                continue
+            text = station_name.called(heard.text, WAKE_WORDS, wish.name, log, wish.awaited) if heard.text else ""
+            named = station_name.in_text(text, WAKE_WORDS) != "none"
+            if not text or station_name.alone(text, WAKE_WORDS) or not (named or wish.awaited):
+                log(f"🕓 просьбы в той фразе не было: {quoted(text)}")
+                live.pending.drop()
+                continue
+            text = text if named else f"{WAKE_WORDS[0]}, {text}"
+            live.pending.heard(text)
+            if not quiet():
+                continue
+        live.say_offline("answers_now")
+        with contextlib.suppress(asyncio.TimeoutError):
+            await letters.ask(text, True, again=True)
+        await pause(station_pending.AGAIN_S)  # снова не вышло — не тут же
 
 
 async def say_again(stand, voice: Voice, before: list) -> None:
@@ -2498,6 +2541,7 @@ async def own_deed(wishes: tuple, mute: bool, live: "LiveOut", buttons: "Buttons
         for wish in wishes:
             log(f"👂 без облака: «{wish}»")
             if await safe_code_command(f"{WAKE_WORDS[0]}, {wish}", live, updater, reporter, bt, mic, hfp):
+                live.pending.drop()
                 return True
     finally:
         live.only_ready = False
@@ -2635,39 +2679,46 @@ async def fifo_phrase(fd, buttons, live, updater, reporter, bt, mic, hfp, stand)
 
 
 async def answer_letter(letter: "station_page.Letter", live, updater, reporter, bt, mic, hfp, stand) -> None:
-    """Фраза, написанная на странице: ответ на неё — туда же, текстом, а вслух — только если просили."""
+    """Фраза, написанная на странице: ответ на неё — туда же, текстом, а вслух — только если просили. Или сказанная
+    раньше, но связи тогда не было (``again``)."""
     live.called = station_name.in_text(letter.text, WAKE_WORDS) == "start"
     text = station_page.addressed(answer_to_bell(live, letter.text), WAKE_WORDS)
-    log(f"⌨ {'из чата' if letter.who else 'со страницы'}{' вслух' * letter.aloud}: «{text}»")
+    log(f"⌨ {'из чата' if letter.who else 'со страницы'}{' вслух' * letter.aloud}: «{text}»" if not letter.again
+        else f"🕓 связь вернулась, отвечаю на: «{text}»")
     live.begin(steady())
     with live.letter(letter.aloud, letter.who) as lines:
-        await typed_phrase(text, live, updater, reporter, bt, mic, hfp, stand,
-                           **({"who": letter.who, "aloud": letter.aloud} if letter.who else {}))
+        answered = await typed_phrase(text, live, updater, reporter, bt, mic, hfp, stand,
+                                      letter.text if letter.again else "",
+                                      **({"who": letter.who, "aloud": letter.aloud} if letter.who else {}))
+    if letter.again and answered:
+        live.pending.drop()
     if not letter.answer.done():  # страница могла и не дождаться
         letter.answer.set_result(station_page.told(lines) or "Готово.")
 
 
-async def typed_phrase(text: str, live, updater, reporter, bt, mic, hfp, stand, **writer) -> None:
-    """Фраза текстом: команда кода, а нет — ход модели. Сбой хода хост не роняет. ``writer`` — для :func:`take_turn`."""
+async def typed_phrase(text: str, live, updater, reporter, bt, mic, hfp, stand, wish: str = "", **writer) -> bool:
+    """Фраза текстом: команда кода, а нет — ход модели. Сбой хода хост не роняет: ответ — ``False``. ``wish`` — просьба,
+    на которую надо ответить, когда вернётся связь, ``writer`` — для :func:`take_turn`."""
     text = agreed(live, live.dress(text))
     if await safe_code_command(text, live, updater, reporter, bt, mic, hfp):
-        return
+        return True
     remember_heard(text)
     try:
         result = await asyncio.wait_for(take_turn(stand, text, **writer), TURN_TIMEOUT_S)
     except asyncio.TimeoutError:
         log(f"ход дольше {TURN_TIMEOUT_S:.0f} с — прерван")
-        await live.trouble(await asyncio.to_thread(net_trouble) or "llm_fail")
-        return
+        await turn_failed(stand, live, wish)
+        return False
     except Exception as exc:  # noqa: BLE001 — сбой хода не роняет хост
         log(f"ход упал: {type(exc).__name__}: {str(exc)[:200]}")
-        await live.trouble(await asyncio.to_thread(net_trouble) or "llm_fail")
-        return
+        await turn_failed(stand, live, wish)
+        return False
     if not result.addressed:
         log(f"… не адресовано ({result.reason})")
-        return
+        return True
     log(f"ход: {said_in_log(stand, result.said)}")
     await live.drain()
+    return True
 
 
 async def deaf_watchdog(mic: Mic, live: "LiveOut", in_call=lambda: False, every: float = 5.0) -> None:
@@ -2748,8 +2799,8 @@ def asleep(called: float) -> bool:
 async def net_crier(live: "LiveOut", guard: "station_netwatch.Guard", calling=lambda: False,
                     pause=asyncio.sleep, clock=time.monotonic) -> None:
     """Интернета долго не было, и вот он — сказать об этом (:mod:`station_back`). Передача, которая сама его ждала, сама
-    и скажет. А недостающие фразы — озвучить сейчас же: в машине раздача включается позже колонки, и первая попытка всегда
-    мимо, а следующая — через десять минут, когда уже приехали."""
+    и скажет, как и ответ на просьбу, которую он не застал. А недостающие фразы — озвучить сейчас же: в машине раздача
+    включается позже колонки, и первая попытка всегда мимо, а следующая — через десять минут, когда уже приехали."""
     back, gone = station_back.Back(clock), False
     while True:
         await pause(NET_SOON_S)
@@ -2761,7 +2812,7 @@ async def net_crier(live: "LiveOut", guard: "station_netwatch.Guard", calling=la
         if not back.news or live.busy() or not live.waiting or ringing or calling() or asleep(live._called):  # noqa: SLF001
             continue
         back.told()
-        if not (live.player and live.player.tells_of_net()):
+        if not live.pending.wish and not (live.player and live.player.tells_of_net()):
             live.say_offline("net_back")
 
 
@@ -3031,6 +3082,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         asyncio.ensure_future(net_crier(live, guard, lambda: bool(hfp and hfp.in_call)))
         threading.Thread(target=station_clock.keep_right, args=(log,), daemon=True).start()
         asyncio.ensure_future(asyncio.to_thread(station_door.shut, log))
+    asyncio.ensure_future(answer_pending(live, voice, guard, letters, quiet))
     fifo = open_mic_fifo()  # None, пока нет явного RBX_MIC_FIFO: живой хост не меняется (#5027)
     greeted = announce_start(live, version)
     live.refresh_offline(delay=8.0)  # пока сеть есть — досинтезировать фразы на случай, когда её не будет
@@ -3059,8 +3111,11 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             voice_heard = voice_heard or asyncio.ensure_future(asyncio.to_thread(vad.utterance, mic))
             letter = await letters.before(voice_heard)
             if letter:
-                live.waiting = False
+                live.waiting = stand.rbx_asked = False
                 await answer_letter(letter, live, updater, reporter, bt, mic, hfp, stand)
+                if letter.again and (live.asking() or stand.rbx_asked):
+                    mic.flush()
+                    expect_answer(buttons, ring, live.patience())
                 continue
             pcm, seconds, own, named, ahead = await voice_heard
             voice_heard = None
@@ -3130,7 +3185,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                         kws.unheard(pcm, name, wishes[0] if wishes else "")
                     mute = why in ("no_net", "no_internet")
                     if not wishes or not await own_deed(wishes, mute, live, buttons, updater, reporter, bt, mic, hfp):
-                        await live.trouble(why)
+                        await unanswered(live, why, station_pending.Wish(pcm, name, armed))
                 if ring.state == "think":
                     ring.idle()
                 if heard.error == "limited":
@@ -3153,6 +3208,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 continue  # очередь не чистим: после своего «Слушаю» её очистила озвучка, после шума в ней — человек
             text = station_name.called(text, WAKE_WORDS, name, log, awaited=armed)
             live.called = station_name.in_text(text, WAKE_WORDS) == "start"  # назвал человек, а не код — ниже
+            if live.called or armed:
+                live.pending.drop()  # попросили снова — или уже о другом
             if live.called:
                 tries = kws.promote_misses(now=t1)
                 if tries:
@@ -3173,12 +3230,12 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 result = await asyncio.wait_for(take_turn(stand, text, t1, seconds), TURN_TIMEOUT_S)
             except asyncio.TimeoutError:
                 log(f"ход дольше {TURN_TIMEOUT_S:.0f} с — прерван")
-                await turn_failed(stand, live)
+                await turn_failed(stand, live, text)
                 mic.flush()
                 continue
             except Exception as exc:  # noqa: BLE001 — сбой хода не роняет хост (раньше — рестарт и тишина)
                 log(f"ход упал: {type(exc).__name__}: {str(exc)[:200]}")
-                await turn_failed(stand, live)
+                await turn_failed(stand, live, text)
                 mic.flush()
                 continue
             t3 = steady()
@@ -3299,7 +3356,7 @@ class LiveOut:
         #: (текст, голос, офлайн-ключ | Render песни | готовый звук)
         self._queue: asyncio.Queue = asyncio.Queue()
         self._ahead: dict = {}  # какие из них уже озвучиваются: ``id`` фразы в очереди → ``station_tts.Ahead``
-        self.unsaid = station_unsaid.Unsaid()
+        self.unsaid, self.pending = station_unsaid.Unsaid(), station_pending.Pending()
         self._stand = stand
         self._t1 = 0.0
         self.offline = station_offline.OfflinePhrases(OFFLINE_DIR, log, opus=station_opus.Opus(BASE, log))
@@ -3361,8 +3418,9 @@ class LiveOut:
         self._refreshing = asyncio.ensure_future(run())
 
     async def _voice_ahead(self, text: str, voice: str) -> bytes:
-        """Озвучить фразу впрок. Дорога в облако бывает узкой: пока колонку слушают или она отвечает, это подождёт."""
-        while self.phrase or self.busy():
+        """Озвучить фразу впрок. Дорога в облако бывает узкой: пока колонку слушают, она отвечает или должна ответ, это
+        подождёт."""
+        while self.phrase or self.busy() or self.pending.wish:
             await asyncio.sleep(ASIDE_S)
         return await self._voice.synth_pcm(text, voice or None)
 
@@ -3619,6 +3677,10 @@ class LiveOut:
         vid, text = self.offline.pick(key)
         self.speak(text or key, vid or key)
 
+    def ready(self, key: str) -> bool:
+        """Озвучена ли эта офлайн-фраза: без сети иначе не прозвучит."""
+        return self.offline.pcm(key) is not None
+
     def tone(self, kind: str) -> None:
         if self._letter is None or self._aloud:
             self._queue.put_nowait((kind, None, "tone"))
@@ -3690,7 +3752,8 @@ class LiveOut:
             self.tone("error")  # фразы ещё нет, а сеть, скорее всего, и есть причина — тон точно прозвучит
         else:
             self.say_offline(key)
-        if key in ("no_net", "no_internet") and self.car and self.car.known() and steady() - self._hinted > HINT_S:
+        if (key in ("no_net", "no_internet", "will_answer") and self.car and self.car.known()
+                and steady() - self._hinted > HINT_S):
             if self.offline.pcm("own_words"):  # раз в час: какие слова колонка в дороге понимает и так
                 self._hinted = steady()
                 self.say_offline("own_words")

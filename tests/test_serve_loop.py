@@ -28,6 +28,7 @@ import station_hearing  # noqa: E402
 import station_host as sh  # noqa: E402
 import station_media_ask  # noqa: E402
 import station_netwatch  # noqa: E402
+import station_pending  # noqa: E402
 import station_stand  # noqa: E402
 import station_stt  # noqa: E402
 import station_unsaid  # noqa: E402
@@ -53,6 +54,7 @@ class _TapeMic(sh.Mic):
         self.user_muted = self._muted = self._released = False
         self.tap, self.fronts = None, [station_hearing.Front("/echo", 1)]
         self.closed = False
+        self.waits = lambda: False  # лента кончилась, а в комнате ещё что-то будет: молча ждать
 
     def record(self, seconds: float, level: int) -> float:
         """Записать кусок ровной громкости; ответ — время, когда он кончился."""
@@ -84,6 +86,9 @@ class _TapeMic(sh.Mic):
         self.record(1.0, QUIET)
 
     def frame(self) -> bytes:
+        until = time.monotonic() + 5.0
+        while self.q.empty() and self.waits() and time.monotonic() < until:
+            time.sleep(0.002)
         if self.q.empty():
             raise _TapeOver
         return super().frame()
@@ -110,13 +115,15 @@ class _Live:
     """Динамик без звука: конец каждой фразы и сказанное — списками."""
 
     _ring = call = None
+    #: Какие офлайн-фразы уже озвучены.
+    voiced: tuple = ()
 
     def __init__(self, stand, voice, mic, ring) -> None:
         self.alarms, self.player = stand.rbx_alarms, getattr(stand, "rbx_player", None)
         self.waiting = False
         self.begun: list = []
         self.said: list = []
-        self.unsaid = station_unsaid.Unsaid()
+        self.unsaid, self.pending = station_unsaid.Unsaid(), station_pending.Pending()
         self.tells = ""  # что звучит, когда прервут
         self.hushes = 0  # сколько раз просили замолчать
         self.letters: list = []  # отвечать ли на письма вслух
@@ -171,6 +178,9 @@ class _Live:
 
     async def trouble(self, key: str) -> None:
         self.said.append(key)
+
+    def ready(self, key: str) -> bool:
+        return key in self.voiced
 
     def refresh_offline(self, delay: float = 0.0) -> None:
         pass
@@ -890,6 +900,95 @@ def test_phrase_is_not_sent_again_forever(room, monkeypatch):
     room.mic.phrase(1.5)
     _serve(room)
     assert len(room.phrases) == 4 and room.live.said == ["thinking", "stt_fail"]
+
+
+@pytest.fixture
+def road(room, monkeypatch) -> _Room:
+    """Дорога: колонку позвали, а интернета как раз нет. Вернётся он, едва она об этом скажет."""
+
+    async def trouble(live, key: str) -> None:
+        live.said.append(key)
+        room.guard.lost = False
+
+    room.hears, room.guard.lost = {"igorek": 0.97}, True
+    monkeypatch.setattr(sh, "net_trouble", lambda: "no_internet")
+    monkeypatch.setattr(sh.station_own_words, "asked", lambda *given: ())
+    monkeypatch.setattr(station_pending, "LOOK_S", 0.0)
+    monkeypatch.setattr(station_pending, "AGAIN_S", 0.0)
+    monkeypatch.setattr(_Live, "trouble", trouble)
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.5)
+    return room
+
+
+@pytest.mark.parametrize("voiced, said", [(("will_answer",), "will_answer"), ((), "no_internet")],
+                         ids=["фраза готова", "ещё не озвучена"])
+def test_request_that_missed_the_net_is_answered_when_it_is_back(road, monkeypatch, voiced, said):
+    """30.12 в машине: пять просьб подряд пропали, а интернет каждый раз возвращался через несколько секунд."""
+    monkeypatch.setattr(_Live, "voiced", voiced)
+    road.recognise = [("Игорёк, какая погода", _nothing)]
+    road.turn = [(["Снег."], lambda: road.live.speak("Снег."))]
+    road.mic.waits = lambda: road.live.pending.wish or not road.heard
+    _serve(road)
+    assert road.heard == ["Игорёк, какая погода"] and road.live.said == [said, "answers_now", "Снег."]
+
+
+@pytest.mark.parametrize("text", ["", "а я ему и говорю", "Игорёк."], ids=["шум", "не ей", "одно имя"])
+def test_phrase_without_a_request_is_not_answered_later(road, text):
+    road.hears = {"igorek": 0.7}
+    road.recognise = [(text, _nothing)]
+    road.mic.waits = lambda: road.live.pending.wish or road.recognise
+    _serve(road)
+    assert not road.heard and road.live.said == ["no_internet"]
+
+
+def test_request_said_again_is_answered_once(road, monkeypatch):
+    """Не дождался и попросил ещё раз, а связь уже есть: отвечать на прежнюю просьбу незачем."""
+    repeated: list = []
+
+    def again() -> bool:
+        if not repeated:
+            repeated.append(road.mic.phrase(1.5))
+        return False
+
+    monkeypatch.setattr(station_pending, "LOOK_S", 60.0)
+    road.recognise, road.turn = [("Игорёк, какая погода", _nothing)], [(["Снег."], _nothing)]
+    road.mic.waits = again
+    _serve(road)
+    assert len(road.heard) == 1 and not road.live.pending.wish
+
+
+def test_request_waits_while_somebody_is_talking(road, monkeypatch):
+    """Связь вернулась, пока человек говорит: сперва выслушать его — может, просит о том же."""
+    asked: list = []
+    silent = property(lambda _vad: asked.append("смотрит") or len(asked) > 30, lambda _vad, _still: None)
+    monkeypatch.setattr(sh.Vad, "idle", silent, raising=False)
+    road.recognise = [("Игорёк, какая погода", lambda: asked.append("распознала"))]
+    road.turn = [(["Снег."], _nothing)]
+    road.mic.waits = lambda: road.live.pending.wish or not road.heard
+    _serve(road)
+    assert asked.index("распознала") >= 30 and len(road.heard) == 1
+
+
+def test_model_that_missed_the_net_is_asked_again_with_the_same_words(road, monkeypatch):
+    """Фразу распознали, а связь пропала посреди хода: второй раз распознавать нечего, и срок у просьбы прежний."""
+    past = types.SimpleNamespace(_turns={"7": None}, said=lambda *given, **more: None, window=lambda: [],
+                                 tokens=lambda: 0)
+    road.stand.engine.log = past
+    monkeypatch.setattr(_Live, "offline", types.SimpleNamespace(text=lambda key: key), raising=False)
+    monkeypatch.setattr(_Live, "voiced", ("will_answer",))
+    road.guard.lost, tries = False, []
+
+    def broken() -> None:
+        tries.append(1)
+        raise ConnectionError("связь оборвалась")
+
+    road.recognise = [("Игорёк, какая погода", _nothing)]
+    road.turn = [([], broken), ([], broken), (["Снег."], _nothing)]
+    road.mic.waits = lambda: road.live.pending.wish or len(road.heard) < 3
+    _serve(road)
+    assert road.heard == ["Игорёк, какая погода"] * 3 and len(road.phrases) == 1 and not road.live.pending.wish
+    assert road.live.said == ["will_answer", "answers_now"] * 2
 
 
 GO_ON = sh.station_own_words.MEANT["prodolzhai"]
