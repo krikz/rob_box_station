@@ -1445,11 +1445,27 @@ def keep_forecast(sleep=time.sleep) -> None:
     _searcher().keep_home_forecast(pause)
 
 
+#: Поиск споткнулся о мигнувшую сеть — столько ждать её с начала поиска, с, и спросить ещё раз. Дольше не ждёт и модель.
+SEARCH_WAIT_S = 6.0
+
+
+def net_until(when: float, pause: float = 0.5) -> bool:
+    """Дождаться интернета, но не дольше: есть ли он."""
+    while steady() < when:
+        if station_net.online():
+            return True
+        time.sleep(pause)
+    return False
+
+
 def web_search(args: dict) -> tuple:
     """Поиск в интернете — общий с роботом (``rob_box_core.web_search``): погода — из прогноза, новости — из ленты, курсы —
     от банка, остальное — поиск из подписки MiniMax, а молчит она — DeepSeek."""
     _tell_the_home()
-    found = _searcher().find(str(args.get("query") or ""), int(args.get("max_results") or 3))
+    query, most, began = str(args.get("query") or ""), int(args.get("max_results") or 3), steady()
+    found = _searcher().find(query, most)
+    if not found.success and found.data.get("reason") == "search_unavailable" and net_until(began + SEARCH_WAIT_S):
+        found = _searcher().find(query, most)
     return found.success, {**found.data, **({"note": found.note} if found.note else {})}
 
 
