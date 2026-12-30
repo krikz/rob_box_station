@@ -67,6 +67,17 @@ def test_a_long_answer_with_a_lost_piece_is_dropped_whole():
     assert se.frames([whole[0], whole[2]], "6") == {} and se.frames(["SEARCHING...", "NO DATA", "<RX ERROR"], "6") == {}
 
 
+def test_block_named_with_four_digits_is_the_same_block():
+    """Живая машина, 30.12: адаптер-копия написал «07E8», ответ выбросили, и колонка велела включить зажигание."""
+    assert se.frames(["07E8064100BE3EB81133"], "6") == {"7E8": [bytes.fromhex("4100BE3EB811")]}
+    car = car_kit.Car(errors={"7E8": ["P0420"]}, wide=True)
+
+    async def look(elm):
+        return await elm.read("coolant"), await elm.errors(), await elm.maker()
+
+    assert _talk(car, look) == (90, (["P0420"], []), "XTA")
+
+
 def test_only_the_maker_is_taken_from_the_body_number():
     for protocol in ("6", "3"):
         assert _talk(car_kit.Car(protocol), lambda elm: elm.maker()) == "XTA"
