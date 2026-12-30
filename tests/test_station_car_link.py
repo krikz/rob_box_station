@@ -192,25 +192,39 @@ def _service(place, uuid, *characteristics):
     return faces
 
 
-def test_low_energy_adapter_finds_its_pair_of_characteristics():
-    device = {"Address": ADAPTER["Address"], "Name": "OBDBLE", "RSSI": -50, "AddressType": "public"}
+def test_adapter_that_did_not_say_what_it_is_is_tried_both_ways():
+    """30.12, живой «OBDII»: ни класса, ни служб, адрес обычный — а порт у него есть. Колонка приняла его за LE и ушла."""
+    device = {"Address": "AA:00:00:00:00:02", "Name": "OBDII", "RSSI": -60, "AddressType": "public", "UUIDs": []}
+    air = Air(car_kit.Car(), [device])
+    link, elm = _open(air, channel=9)
+    assert elm.name and not link.low_energy and "Pair" not in air.done  # порт пустил и так
+    air = Air(car_kit.Car(), [device])
+    link, elm = _open(air)  # на первом канале пусто: спариться и спросить у BlueZ
+    assert elm.name and not link.low_energy and air.done[-3:] == ["Pair", "channel", "serial"]
+    assert sl._ways({**device, "AddressType": "random"}) == [True] and sl._ways(ADAPTER) == [False]
+
+
+@pytest.mark.parametrize("kind", ["random", "public"])
+def test_low_energy_adapter_finds_its_pair_of_characteristics(kind):
+    device = {"Address": ADAPTER["Address"], "Name": "OBDBLE", "RSSI": -50, "AddressType": kind}
     services = {
         **_service(1, "00001801-0000-1000-8000-00805f9b34fb", ["indicate", "write"]),
         **_service(2, "0000abcd-0000-1000-8000-00805f9b34fb", ["notify"], ["write"]),
         **_service(3, "0000fff0-0000-1000-8000-00805f9b34fb", ["notify", "read"], ["write-without-response"]),
     }
-    air = Air(car_kit.Car(), [device], services=services)
+    air = Air(car_kit.Car(), [device], services=services, port=False)
     air.right = (f"{HERE}/service0003/char0001", f"{HERE}/service0003/char0000")
-    link, elm = _open(air)
-    assert elm.name == "ELM327 v1.5" and link.low_energy
+    link, elm = _open(air, channel=OSError(112, "Host is down"))
+    assert elm.name == "ELM327 v1.5" and link.low_energy and "Pair" not in air.done
     assert sl._pairs(services, HERE)[0] == air.right and len(sl._pairs(services, HERE)) == 2  # общую службу не трогаем
 
 
 def test_low_energy_adapter_that_says_nothing_is_let_go():
     device = {"Address": ADAPTER["Address"], "Name": "OBDBLE", "RSSI": -50}
-    air = Air(car_kit.Car(), [device], services=_service(3, "0000fff0-0000-1000-8000-00805f9b34fb"))
+    services = _service(3, "0000fff0-0000-1000-8000-00805f9b34fb")
+    air = Air(car_kit.Car(), [device], services=services, port=False)
     with pytest.raises(CarError) as failed:
-        _open(air)
+        _open(air, channel=OSError(112, "Host is down"))
     assert failed.value.kind == "busy" and air.done[-1] == "Disconnect"
 
 
