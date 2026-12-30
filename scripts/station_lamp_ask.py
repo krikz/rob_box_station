@@ -7,7 +7,7 @@ from typing import NamedTuple, Optional
 
 from station_lux import colour
 from station_when import MINUTE, Phrase, spans
-from station_words import TENS, UNITS, words_of
+from station_words import VALUES, words_of
 
 
 class Order(NamedTuple):
@@ -17,6 +17,50 @@ class Order(NamedTuple):
     do: str
     what: str = ""
     guess: bool = False
+
+
+# ------------------------------------------------------------------ «на градуснике двадцать два, поправь лампу»
+
+#: Датчик стоит рядом с огоньками, и они его греют: 30.12 он показывал 36 градусов. Поправить просят словом и числом;
+#: какое из чисел настоящее, видно по словам перед ним: «показывает 36, а в комнате 22».
+_MEND = re.compile(r"поправ|исправ|калибр|врет|неправ|неверн|ошиба|завыша")
+_DEGREES = re.compile(r"градус|температур|термометр|калибр")
+_DEGREE = r"\d\d?(?:\.\d)?(?!\S)"
+_TRULY = re.compile(rf"(?:градусник\w*|термометр\w*|на самом деле|комнат\w+|дома|должн\w+ быть|правильно|настоящ\w+)"
+                    rf"(?: (?!\d)\S+){{0,4}}? (?P<warm>{_DEGREE})")
+#: Сколько показывает она сама и на сколько врёт — не то число.
+_LAMPS_OWN = re.compile(rf"(?:показыва\w*(?: (?!\d)\S+){{0,3}}?|(?:врет|завыша\w*|ошиба\w*)(?: (?!\d)\S+)? на) "
+                        rf"{_DEGREE}")
+_UNMEND = re.compile(r"(?:убери|отмени|сбрось|сними|забудь)\w* (?:\S+ ){0,3}?(?:поправк|калибров)")
+_BARE = re.compile(rf"(?:(?:ну|а|там|сейчас|в|на|комнате|градуснике|термометре|примерно|около|где|то) )*"
+                   rf"(?P<warm>{_DEGREE})(?: \d)?(?: градус\w*)?")
+
+
+def _exactly(warm: str, text: str) -> str:
+    """«22,5» разбор фразы читает как «22 5» — взять, как сказано."""
+    whole = re.search(rf"(?<!\d){warm}[.,]\d(?!\d)", text) if warm.isdigit() else None
+    return whole[0].replace(",", ".") if whole else warm
+
+
+def warmth_said(text: str) -> str:
+    """Ответ на «сколько на градуснике?»: «22», «там двадцать два градуса»."""
+    said = _BARE.fullmatch(Phrase(text).line)
+    return _exactly(said["warm"], text) if said else ""
+
+
+def _thermometer(text: str, near: bool) -> Optional[Order]:
+    """«Лампа врёт, на градуснике 22», «поправь лампу: в комнате 21 градус», «убери у лампы поправку». Число не
+    назвали — пустое: спросить."""
+    line = Phrase(text).line
+    if not near and "ламп" not in line:
+        return None
+    if _UNMEND.search(line):
+        return Order("thermometer", "0")
+    if not _MEND.search(line) or not _DEGREES.search(line):
+        return None
+    truly, others = _TRULY.search(line), re.findall(rf"(?<!\S){_DEGREE}", _LAMPS_OWN.sub("", line))
+    warm = truly["warm"] if truly else others[0] if len(others) == 1 else ""
+    return Order("thermometer", _exactly(warm, text))
 
 
 # ------------------------------------------------------------------ «сделай поярче»
@@ -77,10 +121,6 @@ _RULES = [(set(needed.split()), set((needed + " " + beside).split()), order) for
     ("address lamp", "ask tell net", Order("address")),
 )]
 
-_VALUES = {word: value for value, word in enumerate(UNITS)}
-for _tens in (TENS, "двадцати тридцати сорока пятидесяти шестидесяти семидесяти восьмидесяти девяноста".split()):
-    _VALUES.update((word, 10 * place) for place, word in enumerate(_tens, 2))
-_VALUES.update({"десяти": 10, "сто": 100, "ста": 100})
 _LEVELS = {"most": 100, "half": 50, "least": 1}
 
 
@@ -97,8 +137,8 @@ def _painted(words: list) -> tuple:
 def _closed(text: str, near: bool) -> Optional[Order]:
     """Просьба, в которой понятно каждое слово."""
     named, words = _painted(words_of(text))
-    numbers = [int(word) if word.isdigit() else _VALUES[word] for word in words if word.isdigit() or word in _VALUES]
-    found = [_SENSE.fullmatch(word) for word in words if not (word.isdigit() or word in _VALUES or word in _FILLERS)]
+    numbers = [int(word) if word.isdigit() else VALUES[word] for word in words if word.isdigit() or word in VALUES]
+    found = [_SENSE.fullmatch(word) for word in words if not (word.isdigit() or word in VALUES or word in _FILLERS)]
     if not all(found):
         return None
     senses = {match.lastgroup for match in found}
@@ -401,6 +441,8 @@ def asked(text: str, near: bool = False) -> Optional[Order]:
     «выключи», «другой», «синий» — это о ней."""
     if _TREE.fullmatch(text):
         return Order("effect", "ёлочка гори", guess=True)
+    if mended := _thermometer(text, near):
+        return mended
     if dances := _dances(text):
         return dances
     if _NEW_YEAR.fullmatch(text):

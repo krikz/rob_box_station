@@ -118,6 +118,10 @@ class Player:
         self._holds = 0
         #: Что ещё нашлось на ту же просьбу — «другой подкаст», «другая станция»: передача и выпуск или ``None``.
         self._others: list = []
+        #: Станцию на эту просьбу нашли в комплекте, а по миру ещё не искали: слова просьбы.
+        self._beyond = ""
+        #: Сколько раз включали и велели молчать: пока искали другую станцию, могли попросить о другом.
+        self._turns = 0
         #: Выпуски этой передачи, которые уже видели: «следующий» сети не ждёт.
         self._items: list = []
         self._source: Optional[Stream] = None
@@ -193,6 +197,7 @@ class Player:
     def pause(self) -> None:
         """Замолчать до «продолжи»."""
         with self._lock:
+            self._turns += 1
             if self.playing:
                 self.playing, self._since, self._off_at = False, self._clock(), 0.0
                 self._save()
@@ -269,7 +274,10 @@ class Player:
         if kind == PODCAST:
             found = look.known_podcasts(self._folder, what, topic) or look.podcasts(what, topic, judge=self._judge)
         elif kind == RADIO:
-            found = look.radios(self._folder, what) or (self._finder(what) if self._finder and what else [])
+            found = look.radios(self._folder, what)
+            self._beyond = what if found else ""
+            if not found and self._finder and what:
+                found = self._finder(what)
         elif kind == SONG:
             found = look.songs(what)
         else:
@@ -307,6 +315,7 @@ class Player:
     def _begin(self, show: Show, item: Item, place: int) -> None:
         """Сменить выпуск: прежний запомнить, новый — открыть. Зазвучит, когда колонка договорит."""
         with self._lock:
+            self._turns += 1
             self._save()
             self._drop()
             self._pace = self._pace if item == self.item else 0.0
@@ -329,6 +338,7 @@ class Player:
     def _go_on(self, kind: str) -> str:
         show, item = self._book["last"][kind]
         self._others = [(Show(*show), None)]
+        self._beyond = Show(*show).title if kind == RADIO else ""
         return self._open(Show(*show), Item(*item))
 
     def _resume(self, order: Order) -> str:
@@ -374,6 +384,10 @@ class Player:
             return IDLE
         links = [(show.link, item and item.key) for show, item in self._others]
         if len(links) < 2 and self.show.kind in _ENDLESS:
+            further = self._further()
+            if further:
+                self._others = [(self.show, None), *further]
+                return self._open(*further[0])
             self._others = self._find(self.show.kind, "" if self.show.kind == RADIO else self.show.title, False)
             return self._other(order, step)
         if len(links) < 2:
@@ -381,6 +395,16 @@ class Player:
         now = next((number for number, (link, key) in enumerate(links)
                     if link == self.show.link and key in (None, self.item.key)), -1)
         return self._open(*self._others[(now + step) % len(links)])
+
+    def _further(self) -> list:
+        """Станции со всего света на ту же просьбу, когда из комплекта на неё есть одна. Второй раз не ищет."""
+        words, self._beyond = self._beyond, ""
+        try:
+            return [(show, None) for show in (self._finder(words) if self._finder and words else [])
+                    if show.link != self.show.link]
+        except Offline as exc:
+            self.log(f"📻 другая станция: {exc}")
+            return []
 
     def _back(self, order: Order) -> str:
         return self._seek(int(self._at - order.seconds * self._tempo()))
@@ -619,6 +643,7 @@ class Player:
         with self._lock:
             if self._source is not source:
                 return
+            turns = self._turns
             if source.trouble:
                 self._save()
             else:
@@ -630,12 +655,15 @@ class Player:
             if source.trouble or show.kind in (TALE, SONG):  # после сказки — тишина: могли и уснуть
                 self.playing, self._since = False, self._clock()
         if source.trouble:
-            self.tell(self._troubled(show, source.trouble))
+            said = self._troubled(show, source.trouble, turns)
+            if said:
+                self.tell(said)
         elif self.playing:
             self._go_next(show, item)
 
-    def _troubled(self, show: Show, trouble: str) -> str:
-        """Почему тихо. Молчит сама станция — включить следующую из найденных на ту же просьбу."""
+    def _troubled(self, show: Show, trouble: str, turns: int) -> str:
+        """Почему тихо. Молчит сама станция — включить следующую из найденных на ту же просьбу, а нет таких — поискать;
+        тогда пусто: и это, и что нашлось, скажет сама."""
         if trouble == "offline" and not (show.kind == RADIO and self._online()):
             return "Интернет пропал. Появится — скажи «продолжи», и я продолжу" + (
                 "." if show.kind == RADIO else " с этого места.")
@@ -647,8 +675,20 @@ class Player:
             self._finder.forget(show.link)
         self._others = [found for found in self._others if found[0].link != show.link]
         self.log(f"📻 станция молчит ({trouble}): {quoted(show.title)}, осталось {len(self._others)}")
+        if not self._others and self._finder and self._beyond:
+            self.tell("Эта станция молчит, ищу другую.")
+            threading.Thread(target=self._replace, args=(turns,), daemon=True).start()
+            return ""
         return "Эта станция молчит. " + (
             self._open(*self._others[0]) if self._others else "Назови другую, и я её поищу.")
+
+    def _replace(self, turns: int) -> None:
+        """Найти замену замолчавшей станции. Пока искали, включили другое или велели молчать — не мешать."""
+        found = self._further()
+        if turns != self._turns:
+            return
+        self._others = found
+        self.tell(self._open(*found[0]) if found else "Другой не нашлось. Назови какую-нибудь, и я её поищу.")
 
     def _go_next(self, show: Show, item: Item) -> None:
         try:
