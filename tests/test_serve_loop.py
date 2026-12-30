@@ -242,7 +242,7 @@ class _Room:
         self.heard: list = []  # текст каждого хода
         self.times: list = []  # когда звучала фраза каждого хода: начало и конец
         self.forgotten: list = []  # до какого времени сказанное не колонке — уже не просьба
-        self.guard = types.SimpleNamespace(lost=False, run=_nothing)  # сторож связи
+        self.guard = types.SimpleNamespace(lost=False, run=_nothing, look=_nothing)  # сторож связи
 
     def hear(self, pcm: bytes, rush: bool) -> station_stt.Heard:
         self.phrases.append(len(pcm) / 2 / sh.RATE)

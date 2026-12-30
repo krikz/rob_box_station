@@ -1,7 +1,7 @@
-"""Поток из интернета → куски звука по 0,1 с с местом в потоке. Обрыв сети — продолжить с того же байта.
+"""Поток из интернета → куски звука по 0,1 с с местом в потоке.
 
-Звук разбирает программа ``player`` (``tools/player``); здесь — сеть и трубы. У эфира бывает ещё три вида: список ссылок
-(``.pls``, ``.m3u``), HLS (``station_hls``) и названия песен прямо внутри потока."""
+Звук разбирает программа ``player`` (``tools/player``); здесь — трубы и эфир, а записи качает вперёд ``station_ahead``. У
+эфира бывает ещё три вида: список ссылок (``.pls``, ``.m3u``), HLS (``station_hls``) и названия песен прямо внутри потока."""
 from __future__ import annotations
 
 import re
@@ -13,14 +13,15 @@ from typing import Callable, Optional
 from urllib.parse import urljoin
 
 import station_media as media
+from station_ahead import Load
 from station_hls import Hls, Unplayable, is_list
 
 #: Кусок от программы: место в потоке и 0,1 с звука, s16le моно 48 кГц.
 RATE, HEAD, SOUND = 48000, 8, 9600
 BLOCK = HEAD + SOUND
-#: Сколько сжатого звука держать впрок: полминуты обычного подкаста, пока сеть заминается.
+#: Сколько сжатого звука держит труба к программе: полминуты, пока сеть заминается. Записям впрок — ещё и ``Load``.
 AHEAD_BYTES = 512 * 1024
-#: Столько раз подряд сеть не дала ни байта — её нет.
+#: Столько раз подряд эфир не дал ни байта — сети нет.
 FAILURES = 4
 #: Эфир обрывается, не дав и стольких байт, вот уже который раз подряд: дальше не пропускает провайдер.
 GULP, CUT = 64 * 1024, 2
@@ -98,6 +99,8 @@ class Blocks:
     trouble = ""
     #: Что сейчас в эфире, по словам самой станции: обычно «Исполнитель - Песня».
     title = ""
+    #: Скачано до конца; скачанное кончилось, а сети нет; докуда скачано — о записи, а у эфира и шума такого не бывает.
+    whole, dry, loaded = False, False, 0
     #: До какого времени ждать первого звука, 0 — сколько угодно; кончился ли файл раньше места, с которого просили.
     _until, _past, _closed = 0.0, False, False
 
@@ -129,17 +132,61 @@ class Blocks:
 
 
 class Stream(Blocks):
-    """Один выпуск от байта ``start`` или радио (``endless``): у него ни места, ни конца."""
+    """Один выпуск от байта ``start`` или радио (``endless``): у него ни места, ни конца. ``load`` — выпуск уже качается."""
 
     def __init__(self, program: str, url: str, start: int, endless: bool, log: Callable[[str], None],
-                 fetch=media.fetch) -> None:
+                 load: Optional[Load] = None, fetch=media.fetch) -> None:
         super().__init__(subprocess.Popen([program], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0))
         self.url, self.start, self.endless, self.log, self._fetch = url, start, endless, log, fetch
+        self._load = None if endless else load or Load(url, start, log, fetch)
         self._at = start
         self._hls: Optional[Hls] = None
         self._until = time.monotonic() + SILENT_S if endless else 0.0
         pipe_size(self._proc.stdin, AHEAD_BYTES)
-        threading.Thread(target=self._feed, daemon=True).start()
+        threading.Thread(target=self._feed if endless else self._pump, daemon=True).start()
+
+    @property
+    def size(self) -> int:
+        return self._load.size if self._load else 0
+
+    @property
+    def whole(self) -> bool:
+        """Выпуск скачан до конца: сеть свободна для следующего."""
+        return bool(self._load) and self._load.whole
+
+    @property
+    def dry(self) -> bool:
+        """Скачанное кончилось, а сети нет. Появится — звук пойдёт дальше сам."""
+        return bool(self._load) and self._load.dry
+
+    @property
+    def loaded(self) -> int:
+        return self._load.at if self._load else 0
+
+    def close(self) -> None:
+        if self._load:
+            self._load.close()
+        super().close()
+
+    def _pump(self) -> None:
+        """Скачанное — программе, сколько возьмёт."""
+        try:
+            while not self._closed:
+                data = self._load.take()
+                if data == b"":
+                    self.trouble, self._past = self._load.trouble, self._load.past
+                    return
+                self._write(data or b"")
+        except BrokenPipeError:
+            return  # программу сняли: выпуск сменили
+        finally:
+            self._shut()
+
+    def _shut(self) -> None:
+        try:
+            self._proc.stdin.close()
+        except OSError:
+            pass
 
     def _feed(self) -> None:
         failures = 0
@@ -147,24 +194,18 @@ class Stream(Blocks):
             while not self._closed:
                 before = self._at
                 try:
-                    if self._air() if self.endless else self._pour():
+                    if self._air():
                         return
                 except BrokenPipeError:
-                    return  # программу сняли: выпуск сменили
-                except media.TooFar:  # файл заменили на короткий: дослушано
-                    self._past = True
-                    return
+                    return  # программу сняли: станцию сменили
                 except Unplayable as exc:
                     self.log(f"📻 поток: {exc}")
                     self.trouble = "format"
                     return
                 except (media.Offline, OSError) as exc:
                     self.log(f"📻 поток: {type(exc).__name__}: {exc}")
-                    if isinstance(exc, media.Gone) and not self.endless:
-                        self.trouble = "gone"
-                        return
                 got = self._at - before
-                failures = 0 if got > (GULP if self.endless else 0) else failures + 1
+                failures = 0 if got > GULP else failures + 1
                 if failures >= (CUT if got else FAILURES):
                     self.trouble = "offline"
                     return
@@ -172,31 +213,12 @@ class Stream(Blocks):
                     self._hls = None
                 time.sleep(0.5 * failures)
         finally:
-            try:
-                self._proc.stdin.close()
-            except OSError:
-                pass
+            self._shut()
 
     def _write(self, data: bytes) -> None:
         while data:  # помещается не всё: ждём, пока программа не вычитает
             put = self._proc.stdin.write(data)
             self._at, data = self._at + put, data[put:]
-
-    def _pour(self) -> bool:
-        """Перелить выпуск в программу. ``True`` — дошли до конца, ``False`` — оборвалось."""
-        with self._fetch(self.url, self._at, timeout=15) as answer:
-            length = int(answer.headers.get("Content-Length") or 0)
-            whole = answer.status == 200  # с середины сервер не умеет: лишнее пропускаем сами
-            skip = self._at if whole else 0
-            if length:
-                self.size = length if whole else length + self._at
-            while not self._closed:
-                data = answer.read1(16384)
-                if not data:
-                    break
-                skip, data = max(0, skip - len(data)), data[skip:]
-                self._write(data)
-        return self._at >= self.size
 
     def _air(self) -> bool:
         """Эфир: пока идёт — переливать. ``False`` — оборвался, подключиться снова."""

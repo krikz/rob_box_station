@@ -490,3 +490,20 @@ def test_at_home_nothing_is_packed(monkeypatch):
 def test_on_the_road_without_a_packer_both_are_asked_as_before(road):
     slow, y = _Fake("minimax", ["поздно"], delay=0.5), _Fake("yandex", ["быстро"])
     assert st.SttChain([slow, y], hedge_s=5).hear(LONG, rush=True).provider == "yandex" and slow.calls == 1
+
+
+def test_silent_cloud_makes_the_guard_look_at_the_net(road):
+    """Облако молчит дольше обычного: нет ли обрыва? Сторож оборвёт ждущих, и отказ придёт сразу."""
+    broken = threading.Event()
+    road.hurry = broken.set
+
+    class _Waits:
+        name, pack = "yandex", staticmethod(lambda pcm: b"OggS")
+
+        def recognize(self, _pcm):
+            assert broken.wait(5)
+            raise st.SttError("offline", "оборвано")
+
+    began = time.monotonic()
+    heard = st.SttChain([_Waits(), _Fake("minimax", [st.SttError("offline")])], hedge_s=0.1).hear(LONG)
+    assert heard.error == "offline" and time.monotonic() - began < 2

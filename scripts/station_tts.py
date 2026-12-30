@@ -116,6 +116,8 @@ class Voices:
                     waiting[asyncio.ensure_future(_until_sound(stream))] = name, stream
                 done, _ = await asyncio.wait(waiting, timeout=(patience or haste) if left else None,
                                              return_when=asyncio.FIRST_COMPLETED)
+                if not done:
+                    station_net.PACE.hurry()  # сеть на месте? Нет её — ждать никого не придётся
                 for task in done:
                     name, stream = waiting.pop(task)
                     if task.exception():

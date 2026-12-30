@@ -962,7 +962,10 @@ def install_llm_hedge(hedge_s: float = HEDGE_S) -> None:
     async def hedged(self, *a, **kw):
         t0 = steady()
         first = asyncio.ensure_future(orig(self, *a, **kw))
-        done, _ = await asyncio.wait({first}, timeout=station_net.PACE.wait(hedge_s))
+        done, _ = await asyncio.wait({first}, timeout=hedge_s)
+        if not done and (longer := station_net.PACE.wait(hedge_s) - hedge_s):
+            station_net.PACE.hurry()  # сеть на месте? Нет её — вопрос оборвут, и ждать не придётся
+            done, _ = await asyncio.wait({first}, timeout=longer)
         if done:
             return first.result()
         second = asyncio.ensure_future(orig(self, *a, **kw))
@@ -1047,7 +1050,7 @@ def net_trouble() -> str:
     сбое: ждёт до двух секунд, а на медленной связи — до шести."""
     if not wifi_now()["ip"]:
         return "no_net"
-    return "" if station_net.online() else "no_internet"
+    return "" if not station_net.PACE.lost and station_net.online() else "no_internet"
 
 
 def save_setting(name: str, value: str, personal: bool = False) -> None:
@@ -2617,7 +2620,7 @@ async def mail_carrier(live: "LiveOut", in_call, every: float = 5.0, expect=lamb
         await asyncio.sleep(every)
         ringing = live.alarms and live.alarms.ringing
         parts = live.mail.due(time.localtime().tm_hour, live.busy() or not live.waiting or bool(ringing) or in_call(),
-                              bool(live.player and live.player.playing))
+                              bool(live.player and live.player.playing and not live.player.waiting))
         if parts:
             live.tone("ok")
             for line, sound in parts:  # слова говорит колонка, а голосовое звучит само
@@ -2759,6 +2762,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     buttons = Buttons(mic, ring, live)
     listeners = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="ahead")
     guard = station_netwatch.Guard(log)
+    station_net.PACE.hurry = guard.look
 
     def on_pause(pcm: bytes, seconds: float) -> "concurrent.futures.Future | None":
         """Кажется, договорил: облако спрашиваем уже сейчас. Своего щелчка («услышал») распознавать незачем."""
@@ -2839,6 +2843,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     if live.player:
         live.player.mic, live.player.quiet = mic, quiet
         live.player.tell = lambda line: loop.call_soon_threadsafe(live.later, line)
+        live.player.lost = lambda: guard.lost
     bt = station_bt.BtMedia(log)
     asyncio.ensure_future(bt.ensure_alias())  # имя для телефонов слетает с перезагрузкой
     if getattr(live, "light", None):

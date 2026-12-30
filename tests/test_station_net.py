@@ -284,6 +284,62 @@ def test_dead_line_is_noticed_in_seconds(server, minded, pace):
     assert asyncio.run(opened()) == pace.patience_ms() > 9000
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="соединения помнятся там, где за ними присматривают")
+def test_when_the_net_is_gone_nobody_waits(server, minded, pace, monkeypatch):
+    """Сервер молчит, а сторож сказал: интернета нет. Ждавший узнаёт об этом сейчас, новых соединений не начинаем."""
+    monkeypatch.setattr(net, "_cloud", lambda address: True)
+    with socket.create_server(("127.0.0.1", 0)) as cloud:
+        place, came = cloud.getsockname(), []
+
+        def wait() -> None:
+            with socket.create_connection(place, 30) as line:
+                try:
+                    came.append(line.recv(10))
+                except OSError as exc:
+                    came.append(exc)
+
+        async def also() -> None:
+            reader, writer = await asyncio.open_connection(*place)
+            came.append(await reader.read(10))
+            writer.close()
+
+        waiters = [threading.Thread(target=wait), threading.Thread(target=lambda: asyncio.run(also()))]
+        for waiter in waiters:
+            waiter.start()
+        assert _until(lambda: len(net._LINES) >= 2)
+        time.sleep(0.05)
+        began = time.monotonic()
+        pace.lost = True
+        assert net.hang_up() == 2
+        for waiter in waiters:
+            waiter.join(5)
+        assert time.monotonic() - began < 2 and came == [b"", b""] and not net._LINES
+        with pytest.raises(OSError) as refused:
+            socket.create_connection(place, 30)
+        assert refused.value.errno == net.errno.ENETUNREACH
+        assert net.online([place])  # а сторож проверяет и дальше
+        pace.lost = False
+        socket.create_connection(place, 5).close()
+
+
+@pytest.mark.parametrize("address, cloud", [
+    ("142.250.74.78", True), ("192.168.1.54", False), ("100.99.1.2", False), ("127.0.0.1", False), ("2a02:6b8::1", True),
+    ("дом", False)])
+def test_what_is_a_cloud(address, cloud):
+    """Лампа, телевизор и свои по Tailscale от интернета не зависят."""
+    assert net._cloud((address, 443)) is cloud
+
+
+def test_name_is_not_asked_for_when_there_is_nobody_to_ask(names, pace):
+    ask, router, _ = names
+    _address(ask)
+    pace.lost = True
+    assert _address(ask) == "1.1.1.1" and router.asked == 1
+    with pytest.raises(socket.gaierror):
+        ask("api.example.com", 443)
+    assert ask("192.168.1.54", 80) and ask("lamp.local", 80) and router.asked == 3
+
+
 def test_other_lines_work_as_before(server, minded):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as line:
         line.connect(("127.0.0.1", 9))  # UDP подтверждений не ждёт
