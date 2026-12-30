@@ -82,6 +82,9 @@ _BY_HEART = " Хочешь, расскажу своими словами?", " А
 #: Отрывок песни: что включили и, если дома есть телевизор, где её можно послушать всю.
 _PIECE = "Включаю отрывок: «{title}», {by}.", "«{title}», {by}. У меня — полминуты."
 _WHOLE = " Целиком могу на телевизоре.", " А целиком — на телевизоре, только скажи."
+#: Телевизора рядом нет — в машине, в гостях: целиком песня есть у телефона.
+_BY_PHONE = (" Целиком — с телефона: подключи его ко мне по блютузу и включи там.",
+             " А всю — с телефона, по блютузу: я её сыграю.")
 _LOST = {PODCAST: "Этого выпуска на сервере уже нет, ищу другой.", BOOK: "Этой главы на сервере уже нет, ищу дальше.",
          TALE: "Этой сказки на сервере уже нет, ищу другую.", SONG: "Этой записи на сервере уже нет, ищу другую."}
 IDLE = "Сейчас ничего не играет."
@@ -307,6 +310,8 @@ class Player:
         if kind in (BOOK, SONG) and what and self.screen():
             self.offer(f"включи на телевизоре {'аудиокнига' if kind == BOOK else 'песня'} {what}", True)
             return _NONE[kind] + random.choice(_ON_TV)
+        if kind == SONG:
+            return f"{_NONE[kind]} Включи её на телефоне и подключи его ко мне по блютузу — сыграю."
         if kind == BOOK:
             two = random.sample(self._catalogue.books(self._folder, ""), 2)
             return f"{_NONE[kind]} Мои — старая классика: «{two[0].title}», «{two[1].title}»."
@@ -353,8 +358,7 @@ class Player:
             said = random.choice(_PIECE).format(title=spoken(show.title), by=spoken(show.by) or "исполнителя не знаю")
             if self.screen():
                 self.offer(f"включи на телевизоре {show.by} {show.title}")
-                said += random.choice(_WHOLE)
-            return said
+            return said + random.choice(_WHOLE if self.screen() else _BY_PHONE)
         begin = "Продолжаю" if place else "Включаю"
         if show.kind == RADIO:
             return f"{begin} {'' if 'радио' in show.title.lower() else 'радио '}«{show.title}»."

@@ -635,6 +635,20 @@ def test_it_is_joined_from_the_remote_and_remembered(stranger):
     assert stranger.tv.join("127.0.0.1")["name"] == "DQ08"
 
 
+def test_tv_that_is_not_here_is_not_offered(home):
+    """30.12 в машине колонка трижды звала к телевизору, который остался дома."""
+    assert home.tv.known() and not home.tv.here()
+    home.lose()
+    home.tended()
+    assert not home.tv.here()
+    home.tended(back=True)
+    assert home.tv.here()
+    home.lose()
+    home.tended()
+    assert home.tv.here()  # уснула, но она дома
+    assert not home.again().here()  # выключили из розетки, увезли, включили
+
+
 def test_silence_and_a_changed_mind_are_told_apart(home):
     home.box.trusts.clear()
     assert "больше не впускает" in home.say("телевизор потише")
