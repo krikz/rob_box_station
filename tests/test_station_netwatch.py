@@ -114,7 +114,7 @@ def test_other_network_is_no_better_so_it_mends_this_one():
     ("reassociate", 1, "подключиться к Wi-Fi заново"), ("dhcpcd -n wlan0", 2, "взять адрес заново"),
     ("S99ztailscale stop", 3, "остановить Tailscale"), ("ifconfig wlan0 up", 4, "выключить и включить Wi-Fi")])
 def test_goes_from_the_harmless_to_the_rough_and_tells_what_has_helped(cure, tried, name):
-    home = _Home(cure).live(400)
+    home = _Home(cure).live(300)
     assert len(home.did) == tried and home.log[-1] == f"🌐 интернет вернулся, помогло: {name}"
     assert len([line for line in home.log if "не помогло" in line]) == tried - 1
 
@@ -132,14 +132,46 @@ def test_nothing_helps_so_it_waits_and_tries_again():
     assert _Home(back=600.0).live(700).log[-1] == "🌐 интернет вернулся сам"
 
 
-def test_tailscale_comes_back_unless_it_is_to_blame_twice():
-    home = _Home("S99ztailscale stop").live(1000)
-    assert "tailscaled" not in home.running
-    home.live(5000)
+def _starts(home: _Home) -> list:
+    """Когда Tailscale запускали снова."""
+    moments, plain = [], home.guard._shell
+
+    def shell(command: str) -> tuple:
+        if command.endswith("ztailscale start"):
+            moments.append(home.now)
+        return plain(command)
+
+    home.guard._shell = shell
+    return moments
+
+
+def test_tailscale_comes_back_when_the_net_holds():
+    """30.12 в машине интернет возвращался сам, а Tailscale после этого молчал час: письма и журнал не доходили."""
+    home = _Home("S99ztailscale stop")
+    starts = _starts(home)
+    home.live(1000)
     assert "tailscaled" in home.running and home.log[-1].endswith("снова запускаю Tailscale")
-    home.cured, home.breaks = False, home.now
-    home.live(home.now + 9000)
-    assert "tailscaled" not in home.running
+    assert len(starts) == 1 and starts[0] < 420
+    home.cured, home.breaks = False, home.now  # ещё один обрыв, через десять минут: снова ни при чём
+    home.live(home.now + 700)
+    assert "tailscaled" in home.running and len(starts) == 2
+
+
+def test_tailscale_that_breaks_the_net_waits_longer_and_longer(monkeypatch):
+    home = _Home()
+    monkeypatch.setattr(home, "online", lambda: "tailscaled" not in home.running)
+    home.guard._online, starts = home.online, _starts(home)
+    home.live(10 * 3600)
+    waits = [round((later - sooner) / 3600) for sooner, later in zip(starts, starts[1:])]
+    assert waits[:2] == [1, 4] and len(starts) == 4
+
+
+def test_tailscale_waits_for_the_net_not_for_the_clock():
+    """Интернета не было двадцать минут: три минуты считаются с того, как он вернулся."""
+    home = _Home(back=1300.0)
+    starts = _starts(home)
+    home.live(3000)
+    assert len(starts) == 1 and starts[0] >= 1300 + watch.WAITS_S[0]
 
 
 @pytest.mark.parametrize("joined, taken", [(False, 1e9), (True, 0.0)])
