@@ -95,6 +95,17 @@ def test_sound_on_a_silent_server_is_the_last_choice(desk):
     assert desk.first([ONE]) == (ONE, there) and time.monotonic() - began < 1  # других нет — попробуем и этот
 
 
+def test_others_already_asked_are_waited_for(desk):
+    """Поле, 30.12: лента «Космоса» отказала, Apple рассказал о выпусках на том же сервере, а соседа уже спросили."""
+    late = threading.Timer(0.2, desk.catalogue.over.set)
+    desk.catalogue.feeds = {ONE: Offline("reset"), TWO: None}
+    desk.catalogue.apple = {ONE: _items(ONE, server="one"), Show(PODCAST, "Вторая", "https://two/feed", apple=2): []}
+    desk.catalogue._answer = lambda told, plain=desk.catalogue._answer: (
+        _items(TWO) if told is None and desk.catalogue.over.wait(5) else plain(told))
+    late.start()
+    assert desk.first([ONE, TWO])[0] == TWO
+
+
 def test_nothing_to_play_there(desk):
     desk.catalogue.feeds = {TWO: [], THREE: _items(THREE)}
     assert desk.first([TWO, THREE])[0] == THREE and desk.first([TWO]) == (TWO, [])

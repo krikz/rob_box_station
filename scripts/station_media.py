@@ -248,10 +248,15 @@ def podcasts(words: str, topic: bool = False, only: Optional[set] = None, today:
     подходят (``judge``, вопрос — :data:`ABOUT`), а без неё важнее, чтобы выпуски выходили; ``only`` — только из этих
     разделов, и тогда просьба — это имя, а похожего не надо."""
     asked, now = words_of(words), today or datetime.now(timezone.utc)
+    terms = functools.partial(_terms, words, hint) if hint and not only else list
+    if topic and hint and not only:  # «про …» сказано своими словами: подсказка нужна почти всегда — спросить сразу
+        aside = ThreadPoolExecutor(1)
+        terms = aside.submit(terms).result
+        aside.shutdown(wait=False)
     rows = _searched(_TOPICS.get(" ".join(asked), words), asked, topic, only, now)
     if not only and not any(row.called for row in rows):
         if hint and sum(row.near for row in rows) < FEW_ROWS:
-            rows = _also(rows, _terms(words, hint), asked, topic, now)
+            rows = _also(rows, terms(), asked, topic, now)
         fits = _judged(f"{'Тема' if topic else 'Просьба'}: {words}\nСейчас: {now:%Y-%m}", [row.about for row in rows],
                        judge) if judge and rows else None
         if fits is not None:

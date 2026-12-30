@@ -62,7 +62,7 @@ class Feeds:
         trouble: BaseException = Offline("лент нет")
         pool = cf.ThreadPoolExecutor(max(1, len(line)), thread_name_prefix="feed")
         try:
-            while line or asked and not (spare and spare[1]):
+            while line or any(show != (spare and spare[0]) for show, _ in asked.values()):
                 if line:
                     show, way, most = line.pop(0)
                     asked[pool.submit(way, show, most)] = show, way
