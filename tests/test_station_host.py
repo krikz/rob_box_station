@@ -1250,6 +1250,31 @@ def test_a_letter_from_the_crew_waits_for_a_free_moment(tmp_path, monkeypatch, s
     assert asyncio.run(run()) == [] and live.said == ["Кульман передаёт: Приставка готова."]
 
 
+@pytest.mark.parametrize("state, told", [
+    ({}, ["net_back"]), ({"waiting": False}, []), ({"busy": lambda: True}, []), ({"hour": 3}, []),
+    ({"hour": 3, "_called": 3e9}, ["net_back"]),  # ночь, но с ней только что говорили
+    ({"alarms": types.SimpleNamespace(ringing=("подъём",))}, []),
+    ({"player": types.SimpleNamespace(waiting=True)}, [])])
+def test_station_tells_that_the_net_is_back_when_nobody_talks(monkeypatch, state, told):
+    """Говорит, думает, звонит или ночь — молчит. Передача, что ждала интернета, скажет о нём сама."""
+    said, naps = [], []
+    live = types.SimpleNamespace(**{"waiting": True, "busy": lambda: False, "alarms": None, "player": None, "_called": 0.0,
+                                    "say_offline": said.append, "hour": 12, **state})
+    monkeypatch.setattr(sh.time, "localtime", lambda *_at: types.SimpleNamespace(tm_hour=live.hour))
+    monkeypatch.setattr(sh, "steady", lambda: 3e9)
+    guard = types.SimpleNamespace(lost=True)
+
+    async def pause(seconds: float) -> None:
+        naps.append(seconds)
+        guard.lost = sum(naps) < 400
+        if sum(naps) > 900:
+            raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(sh.net_crier(live, guard, pause=pause, clock=lambda: sum(naps)))
+    assert said == told
+
+
 def test_a_voice_from_the_chat_is_played_and_not_retold(tmp_path, monkeypatch):
     live = _Live()
     live.mail, live.alarms, live.player = sh.station_mail.Mail(tmp_path, print), None, None
