@@ -32,11 +32,18 @@ def _items(show: Show, count: int = 3, seconds: int = 60) -> list:
 
 
 class _Catalogue:
-    """Каталог без сети. ``down`` — сети нет."""
+    """Каталог без сети. ``down`` — сети нет, ``gone`` — каких записей больше нет: начала адресов."""
 
     def __init__(self) -> None:
-        self.down, self.fetched = False, 0
+        self.down, self.fetched, self.gone = False, 0, ()
         self.shows = {show.link: _items(show) for show in (SHOW, OTHER, NUTS, TALES)}
+
+    def fetch(self, url):
+        if self.down:
+            raise station_media.Offline("нет сети")
+        if url.startswith(self.gone):
+            raise station_media.Gone(f"404 {url}")
+        return types.SimpleNamespace(close=lambda: None)
 
     def items(self, show):
         self.fetched += 1
@@ -450,13 +457,102 @@ def test_falls_silent_at_the_time_asked(stand):
     assert stand.until(lambda: not stand.player.playing) and stand.until(lambda: not stand.mic.media)
 
 
-@pytest.mark.parametrize("ends, said", [("offline", "Интернет пропал"), ("format", "Этот звук я играть не умею")])
-def test_trouble_is_told_and_the_place_is_kept(stand, ends, said):
+@pytest.mark.parametrize("ends, down, said", [
+    ("offline", True, "Интернет пропал"), ("offline", False, "Сервер, где лежит эта запись, не отвечает"),
+    ("format", False, "Этот звук я играть не умею")])
+def test_trouble_is_told_and_the_place_is_kept(stand, ends, down, said):
     _Stream.breaks, _Stream.ends = 100, ends
     stand.do("start", PODCAST)
+    stand.catalogue.down = down
     stand.heard(100)
     assert stand.until(lambda: stand.told) and stand.told[0].startswith(said) and not stand.player.playing
     assert stand.book()["places"]["https://feed/1#1"] == {"at": 50 * BYTES}
+
+
+def _gone(stand, *starts: str) -> None:
+    """Этих записей на сервере больше нет."""
+    stand.catalogue.gone, _Stream.ends = starts, "gone"
+    _Stream.mute = tuple(item.url for items in stand.catalogue.shows.values() for item in items
+                         if item.url.startswith(starts))
+
+
+def test_removed_episode_gives_way_to_the_next(stand):
+    _gone(stand, "https://feed/1/1", "https://feed/1/2")
+    stand.do("start", PODCAST)
+    stand.heard(5)
+    assert stand.told == ["Этого выпуска на сервере уже нет, ищу другой.",
+                          "Включаю подкаст «Запуск завтра»: «Запуск завтра, часть 3»."]
+    assert stand.do("start", PODCAST, "запуск завтра").endswith("часть 3».")  # к удалённым больше не возвращаемся
+
+
+def test_removed_podcast_gives_way_to_another_one(stand):
+    """30.12, машина: «включи подкаст китайский» — записи удалены годы назад, а колонка сказала «интернет пропал»."""
+    _gone(stand, "https://feed/1/")
+    stand.do("start", PODCAST, "космос", topic=True)
+    stand.heard(5)
+    assert stand.told == ["Этого выпуска на сервере уже нет, ищу другой.",
+                          "Включаю подкаст «Синтетик»: «Синтетик, часть 1»."]
+    assert stand.do("start", PODCAST, "космос", topic=True) == "Включаю подкаст «Синтетик»: «Синтетик, часть 1»."
+
+
+def test_another_podcast_is_chosen_by_meaning(stand, monkeypatch):
+    """«Китайские» пропал, а рядом в каталоге — «Великий китайский диджитал»: просили-то уроки. Решает модель."""
+    lessons = Show(PODCAST, "Читай Китай", "https://feed/9")
+    stand.catalogue.shows[lessons.link] = _items(lessons)
+    asked = []
+
+    def podcasts(words, topic=False, judge=None):
+        asked.append((words, topic, judge))
+        return [SHOW, lessons, OTHER] if topic else [SHOW, OTHER]
+
+    monkeypatch.setattr(stand.catalogue, "known_podcasts", lambda *given: [])
+    monkeypatch.setattr(stand.catalogue, "podcasts", podcasts)
+    stand.player._judge = judge = object()
+    _gone(stand, "https://feed/1/")
+    stand.do("start", PODCAST, "китайский")
+    stand.heard(5)
+    assert stand.told[1] == "Включаю подкаст «Читай Китай»: «Читай Китай, часть 1»."
+    assert asked == [("китайский", False, judge), ("китайский", True, judge)]
+    assert stand.do("other") == "Включаю подкаст «Синтетик»: «Синтетик, часть 1»."
+
+
+def test_nothing_is_left_of_what_was_asked(stand):
+    _gone(stand, "https://feed/")
+    stand.do("start", PODCAST)
+    assert stand.until(lambda: len(stand.told) == 2) and not stand.player.playing
+    assert stand.told[-1] == "Другой не нашлось. Назови какую-нибудь, и я её поищу."
+    assert stand.do("start", PODCAST, "космос", topic=True) == "Такого подкаста я не нашёл."
+
+
+def test_net_was_lost_while_looking_for_another_episode(stand, monkeypatch):
+    _gone(stand, "https://feed/1/1")
+    monkeypatch.setattr(stand.player, "tell", lambda said: (stand.told.append(said),
+                                                            setattr(stand.catalogue, "down", True)))
+    stand.do("start", PODCAST)
+    assert stand.until(lambda: len(stand.told) == 2) and stand.told[-1].startswith("Интернет пропал")
+    assert not stand.player._empty  # о самой передаче это ничего не говорит
+
+
+@pytest.mark.parametrize("kind, lost, instead", [
+    (TALE, "Этой сказки", "Включаю сказку «Папины сказки, часть 2»."),
+    (BOOK, "Этой главы", "Включаю книгу «Щелкунчик»: «Щелкунчик, часть 2».")])
+def test_removed_tale_and_chapter(stand, kind, lost, instead):
+    _gone(stand, "https://feed/3/1", "nuts/1")
+    stand.do("start", kind)
+    stand.heard(5)
+    assert stand.told[0].startswith(lost) and stand.told[1] == instead
+
+
+def test_stop_while_looking_for_another_episode(stand, monkeypatch):
+    _gone(stand, "https://feed/1/1")
+    gate, plain = threading.Event(), stand.catalogue.fetch
+    monkeypatch.setattr(stand.catalogue, "fetch", lambda url: gate.wait(5) and plain(url))
+    stand.do("start", PODCAST)
+    assert stand.until(lambda: stand.told)
+    stand.do("stop")
+    gate.set()
+    time.sleep(0.05)
+    assert len(stand.told) == 1 and not stand.player.playing
 
 
 def test_station_that_is_not_in_the_kit(stand):

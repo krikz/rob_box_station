@@ -93,7 +93,8 @@ class Blocks:
 
     #: Сколько байт во всём выпуске; 0 — сервер не сказал.
     size = 0
-    #: Чем кончилось: «» — доиграно, «offline» — нет сети, «format» — звука там нет или он не для нас.
+    #: Чем кончилось: «» — доиграно, «offline» — нет сети, «gone» — файла на сервере больше нет, «format» — звука там
+    #: нет или он не для нас.
     trouble = ""
     #: Что сейчас в эфире, по словам самой станции: обычно «Исполнитель - Песня».
     title = ""
@@ -159,6 +160,9 @@ class Stream(Blocks):
                     return
                 except (media.Offline, OSError) as exc:
                     self.log(f"📻 поток: {type(exc).__name__}: {exc}")
+                    if isinstance(exc, media.Gone) and not self.endless:
+                        self.trouble = "gone"
+                        return
                 got = self._at - before
                 failures = 0 if got > (GULP if self.endless else 0) else failures + 1
                 if failures >= (CUT if got else FAILURES):

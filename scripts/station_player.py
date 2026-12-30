@@ -27,7 +27,7 @@ import station_net
 import station_noise
 import station_radio
 from station_keep import keep_json
-from station_media import BOOK, NOISE, PODCAST, RADIO, SONG, TALE, Item, Offline, Show
+from station_media import BOOK, NOISE, PODCAST, RADIO, SONG, TALE, Gone, Item, Offline, Show
 from station_media_ask import Order, asked
 from station_stream import HEAD, RATE, SOUND, Stream, pipe_size
 from station_when import span_words
@@ -52,6 +52,8 @@ DONE_SHARE, BACK_S = 0.97, 5
 SAVE_S, REMEMBER = 60.0, 80
 #: Столько выпусков от начала смотрим в поисках недослушанного.
 LOOK = 12
+#: Записи на сервере больше нет: столько следующих проверяем в этой передаче и в каждой из стольких других.
+TRY, INSTEAD = 2, 5
 #: 128 кбит/с: пока темп этого выпуска не измерен.
 USUAL_PACE = 16000.0
 #: Модель ждёт ответа тула недолго: ищется дольше — итог колонка скажет, когда он будет.
@@ -70,6 +72,9 @@ _BY_HEART = " Хочешь, расскажу своими словами?", " А
 #: Отрывок песни: что включили и, если дома есть телевизор, где её можно послушать всю.
 _PIECE = "Включаю отрывок: «{title}», {by}.", "«{title}», {by}. У меня — полминуты."
 _WHOLE = " Целиком могу на телевизоре.", " А целиком — на телевизоре, только скажи."
+_LOST = {PODCAST: "Этого выпуска на сервере уже нет, ищу другой.", BOOK: "Этой главы на сервере уже нет, ищу дальше.",
+         TALE: "Этой сказки на сервере уже нет, ищу другую.", SONG: "Этой записи на сервере уже нет, ищу другую."}
+_NO_NET = "Интернет пропал. Появится — скажи «продолжи», и я продолжу"
 IDLE = "Сейчас ничего не играет."
 _NO_OTHER = "Другого на эту просьбу я не нашёл."
 #: После этих просьб играть должно уже другое: то, что ищут до сих пор, опоздало.
@@ -125,6 +130,9 @@ class Player:
         self._beyond = ""
         #: Сколько раз включали и велели молчать: пока искали другую станцию, могли попросить о другом.
         self._turns = 0
+        #: Подкасты, от которых осталась одна лента: записей на сервере больше нет. И какими словами просили этот.
+        self._empty: set = set()
+        self._about = ""
         #: О чём просили в последний раз; велели молчать — ни о чём.
         self._wanted: Optional[Order] = None
         #: Выпуски этой передачи, которые уже видели: «следующий» сети не ждёт.
@@ -268,7 +276,7 @@ class Player:
             return ""
         if not found:
             return self._instead(kind, order.what)
-        self._others = found
+        self._others, self._about = found, order.what if kind == PODCAST else ""
         said = self._open(*found[0])
         nearby = found[0][0].by == station_radio.NEARBY
         return f"Такой станции я не нашёл, но есть другая оттуда же. {said}" if nearby else said
@@ -297,6 +305,7 @@ class Player:
             return look.tales(self._folder, what)
         if kind == PODCAST:
             found = look.known_podcasts(self._folder, what, topic) or look.podcasts(what, topic, judge=self._judge)
+            found = [show for show in found if show.link not in self._empty]
         elif kind == RADIO:
             found = look.radios(self._folder, what)
             self._beyond = what if found else ""
@@ -690,18 +699,23 @@ class Player:
             if source.trouble or show.kind in (TALE, SONG):  # после сказки — тишина: могли и уснуть
                 self.playing, self._since = False, self._clock()
         if source.trouble:
-            said = self._troubled(show, source.trouble, turns)
+            said = self._troubled(show, item, source.trouble, turns)
             if said:
                 self.tell(said)
         elif self.playing:
             self._go_next(show, item)
 
-    def _troubled(self, show: Show, trouble: str, turns: int) -> str:
+    def _troubled(self, show: Show, item: Item, trouble: str, turns: int) -> str:
         """Почему тихо. Молчит сама станция — включить следующую из найденных на ту же просьбу, а нет таких — поискать;
         тогда пусто: и это, и что нашлось, скажет сама."""
-        if trouble == "offline" and not (show.kind == RADIO and self._online()):
-            return "Интернет пропал. Появится — скажи «продолжи», и я продолжу" + (
-                "." if show.kind == RADIO else " с этого места.")
+        if trouble == "gone":
+            self.tell(_LOST[show.kind])
+            threading.Thread(target=self._instead_of_gone, args=(show, item, turns), daemon=True).start()
+            return ""
+        if trouble == "offline" and not self._online():
+            return _NO_NET + ("." if show.kind == RADIO else " с этого места.")
+        if trouble == "offline" and show.kind != RADIO:
+            return "Сервер, где лежит эта запись, не отвечает. Скажи «продолжи» чуть позже — продолжу с этого места."
         if show.kind != RADIO:
             return "Этот звук я играть не умею."
         if self._played > LASTED:
@@ -724,6 +738,68 @@ class Player:
             return
         self._others = found
         self.tell(self._open(*found[0]) if found else "Другой не нашлось. Назови какую-нибудь, и я её поищу.")
+
+    def _instead_of_gone(self, show: Show, item: Item, turns: int) -> None:
+        """Записи на сервере больше нет: включить следующую в этой передаче, а пропали и они — другую передачу на ту же
+        просьбу. 30.12 на «включи подкаст китайский» первым нашёлся тот, чьи записи удалили годы назад, и колонка
+        сказала «интернет пропал». Пока искали, включили другое или велели молчать — не мешать."""
+        found, net = None, True
+        self._forget(item)
+        for other, one in itertools.chain([(show, None)], self._instead_of(show, item)):
+            try:
+                alive = self._alive([one] if one else self._after(other, item) if other is show
+                                    else self._catalogue.items(other))
+            except Offline as exc:
+                self.log(f"📻 {quoted(other.title)}: {exc}")
+                net = False
+                continue
+            net = True
+            if alive:
+                found = other, alive
+                break
+            if other.kind == PODCAST:
+                self._empty.add(other.link)
+        if turns == self._turns:
+            self.tell(self._open(*found) if found else "Другой не нашлось. Назови какую-нибудь, и я её поищу." if net
+                      else _NO_NET + ".")
+
+    def _instead_of(self, show: Show, item: Item) -> list:
+        """Что ещё есть на ту же просьбу. Подкасты — по смыслу: у пропавшего «Китайские» соседом по каталогу был
+        «Великий китайский диджитал», а просили-то уроки."""
+        others = [(other, one) for other, one in self._others
+                  if (other.link, one and one.key) not in ((show.link, None), (show.link, item.key))]
+        if show.kind == PODCAST and self._about and self._judge:
+            try:
+                meant = self._find(PODCAST, self._about, True)
+            except Offline as exc:
+                self.log(f"📻 {quoted(self._about)}: {exc}")
+                meant = []
+            links = {other.link for other, _ in meant}
+            others = [*meant, *(row for row in others if row[0].link not in links)]
+            self._others = others or self._others
+        return others[:INSTEAD]
+
+    def _after(self, show: Show, item: Item) -> list:
+        """Что в этой передаче после этой записи."""
+        items = self._items or list(itertools.islice(self._catalogue.items(show), LOOK))
+        return items[1 + next((at for at, one in enumerate(items) if one.key == item.key), -1):]
+
+    def _alive(self, items) -> Optional[Item]:
+        """Первая ещё не слышанная запись, которая на сервере есть."""
+        fresh = (one for one in items if not self._book["places"].get(one.key, {}).get("done"))
+        for one in itertools.islice(fresh, TRY):
+            try:
+                self._catalogue.fetch(one.url).close()
+                return one
+            except Gone as exc:
+                self.log(f"📻 и этой записи нет: {exc}")
+                self._forget(one)
+        return None
+
+    def _forget(self, item: Item) -> None:
+        """Этой записи больше нет: считать дослушанной, чтобы не включить её снова."""
+        with self._lock:
+            self._book["places"][item.key] = {"done": True}
 
     def _go_next(self, show: Show, item: Item) -> None:
         try:
