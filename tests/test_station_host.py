@@ -2336,8 +2336,26 @@ def test_volume_outlives_the_restart(monkeypatch, tmp_path):
     assert sh.set_volume(sh.volume_at(50)) == 157 == sh.STATION_STATE["volume"] and levels == ["157"]
     assert sh.volume_percent(157) == 50 and sh.set_volume(999) == sh.VOL_MAX
     assert '"RBX_VOLUME_NOW": "255"' in (tmp_path / "settings.json").read_text(encoding="utf-8")
+    assert sh.set_volume(120, keep=False) == 120 == sh.STATION_STATE["volume"]  # на полпути вверх: в память — не пишем
+    assert '"RBX_VOLUME_NOW": "255"' in (tmp_path / "settings.json").read_text(encoding="utf-8")
     monkeypatch.setattr(sh, "SETTINGS", tmp_path / "нет" / "settings.json")
     assert sh.set_volume(100) == 100  # записать некуда — громкость всё равно меняется
+
+
+def test_volume_is_turned_and_not_promised(monkeypatch):
+    """30.12: «ну давай до 80», «давай на всю теперь» — модель сказала «поднимаю» и ничего не сделала."""
+    said, deeds, now = [], [], [50]
+
+    async def drained():
+        return None
+
+    live = types.SimpleNamespace(
+        loud=sh.station_loud.Loud(lambda: now[0], lambda percent, keep: now.__setitem__(0, percent), lambda line: None),
+        speak=said.append, did=lambda *deed: deeds.append(deed), earcon=lambda: None, drain=drained)
+    for phrase in ("громкость пятьдесят пять", "ну давай до 80", "давай на всю теперь"):
+        assert asyncio.run(sh.code_command(f"{sh.WAKE_WORDS[0]}, {phrase}", live, None, None, None, None))
+    assert said == ["Громкость пятьдесят пять.", "Громкость восемьдесят.", "Громкость на всю."] and now == [100]
+    assert [deed[:3] for deed in deeds][-1] == ("давай на всю теперь", "set_volume", {"percent": 100, "seconds": 0})
 
 
 def test_microphone_is_put_out_silently_from_the_page():

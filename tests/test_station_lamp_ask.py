@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from station_lamp_ask import Order, amends, asked, complains  # noqa: E402
+from station_lamp_ask import Order, amends, asked, complains, warmth_said  # noqa: E402
 
 
 @pytest.mark.parametrize("phrase, do, what", [
@@ -332,3 +332,38 @@ def test_not_every_dance_is_to_the_music(phrase):
 def test_not_every_change_is_by_itself(phrase):
     order = asked(phrase)
     assert order is None or order.do != "follow"
+
+
+@pytest.mark.parametrize("phrase, warm", [
+    ("На градуснике 22, поправь лампу", "22"),
+    ("на градуснике двадцать два поправь лампу", "22"),
+    ("поправь лампу, там двадцать один градус", "21"),
+    ("лампа показывает 36 градусов, а в комнате 22, поправь", "22"),
+    ("лампа врёт, на самом деле двадцать три градуса", "23"),
+    ("лампа врёт на 14 градусов, на градуснике 22", "22"),
+    ("исправь температуру на лампе: должно быть 21,5", "21.5"),
+    ("откалибруй лампу, на термометре 22 с половиной", "22.5"),
+    ("лампа врёт на 14 градусов", ""),  # на сколько врёт — не то число: спросить настоящее
+    ("поправь лампу, показывает 36 градусов", ""),
+    ("поправь градусы на лампе", ""),
+    ("убери у лампы поправку", "0"),
+    ("сбрось калибровку лампы", "0"),
+])
+def test_the_thermometer_of_the_lamp_is_mended(phrase, warm):
+    assert asked(phrase) == Order("thermometer", warm)
+
+
+@pytest.mark.parametrize("phrase", [
+    "поправь лампу", "лампа врёт", "сколько градусов на лампе", "поправь рисунок на лампе",
+    "на градуснике 22, поправь", "какая температура в комнате",
+])
+def test_the_thermometer_is_not_what_they_mean(phrase):
+    assert (asked(phrase) or Order("")).do != "thermometer"
+
+
+@pytest.mark.parametrize("phrase, warm", [
+    ("22", "22"), ("Двадцать два", "22"), ("там 21 градус", "21"), ("на градуснике 22,5", "22.5"),
+    ("ну примерно двадцать", "20"), ("не знаю", ""), ("сделай ярче на 20", ""),
+])
+def test_how_warm_it_is(phrase, warm):
+    assert warmth_said(phrase) == warm

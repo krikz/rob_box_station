@@ -498,6 +498,63 @@ def test_no_station_sounds(stand):
     assert stand.told[-1] == "Эта станция молчит. Назови другую, и я её поищу."
 
 
+def test_silent_station_of_the_kit_is_replaced_from_the_whole_world(stand):
+    """30.12: «Лаунж» из комплекта молчал, другого лаунжа там нет, и человеку пришлось просить ещё раз."""
+    _Stream.mute, _Stream.ends = (JAZZ.link,), "offline"
+    finder = stand.finds(JAZZ, KOREA, PYONGYANG)
+    stand.do("start", RADIO, "джаз")
+    stand.heard(5)
+    assert stand.told == ["Эта станция молчит, ищу другую.", "Включаю радио «Voice of Korea»."]
+    assert finder.asked == ["джаз"] and [link for link, _ in _Stream.opened] == [JAZZ.link, KOREA.link]
+
+
+def test_nothing_instead_of_the_silent_station(stand):
+    _Stream.mute, _Stream.ends = (JAZZ.link,), "offline"
+    finder = stand.finds()
+    stand.do("start", RADIO, "джаз")
+    assert stand.until(lambda: len(stand.told) == 2) and not stand.player.playing and finder.asked == ["джаз"]
+    assert stand.told[-1] == "Другой не нашлось. Назови какую-нибудь, и я её поищу."
+
+
+@pytest.mark.parametrize("meanwhile", ["stop", "start"])
+def test_search_for_another_station_does_not_get_in_the_way(stand, monkeypatch, meanwhile):
+    """Пока колонка искала замену, велели молчать или включили другое."""
+    _Stream.mute, _Stream.ends = (JAZZ.link,), "offline"
+    gate, searched = threading.Event(), threading.Event()
+
+    def slowly(self, words):
+        gate.wait(5)
+        searched.set()
+        return [KOREA]
+
+    stand.finds()
+    monkeypatch.setattr(_Finder, "__call__", slowly)
+    stand.do("start", RADIO, "джаз")
+    assert stand.until(lambda: stand.told)
+    stand.do(meanwhile, *((PODCAST, "запуск завтра") if meanwhile == "start" else ()))
+    gate.set()
+    assert searched.wait(5)
+    time.sleep(0.05)
+    assert stand.told == ["Эта станция молчит, ищу другую."]
+    assert KOREA.link not in [link for link, _ in _Stream.opened]
+    assert stand.player.playing == (meanwhile == "start")
+
+
+def test_another_station_of_the_same_kind(stand):
+    """Джаз в комплекте один: «другая станция» — тоже джаз, а не первая из всех."""
+    finder = stand.finds(JAZZ, KOREA, PYONGYANG)
+    stand.do("start", RADIO, "джаз")
+    assert stand.do("other") == "Включаю радио «Voice of Korea»."
+    assert stand.do("other") == "Включаю радио «Pyongyang FM Radio»."
+    assert stand.do("other") == "Включаю радио «Джаз»." and finder.asked == ["джаз"]
+
+
+def test_another_station_when_there_is_none_of_the_kind(stand):
+    stand.finds()
+    stand.do("start", RADIO, "джаз")
+    assert stand.do("other") == "Включаю «Наше Радио»."
+
+
 def test_no_internet_is_not_the_fault_of_the_station(stand):
     _Stream.mute, _Stream.ends = (KOREA.link,), "offline"
     finder = stand.finds(KOREA, PYONGYANG)

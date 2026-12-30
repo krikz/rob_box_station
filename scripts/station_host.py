@@ -93,6 +93,7 @@ import station_keep  # noqa: E402  (запись, которая пережив�
 import station_kws  # noqa: E402  (записи обращений — учить свою модель)
 import station_light  # noqa: E402  (лампа mylamp в домашней сети)
 import station_list  # noqa: E402  (списки покупок и дел)
+import station_loud  # noqa: E402  (громкость: «давай до 80»)
 import station_media_ask  # noqa: E402  (просьба к проигрывателю)
 import station_name  # noqa: E402  (звали ли колонку: имя в тексте и в звуке)
 import station_net  # noqa: E402  (соединения с облаками — заранее и надолго)
@@ -181,13 +182,15 @@ def volume_at(percent: int) -> int:
     return VOL_MIN + percent * (VOL_MAX - VOL_MIN) // 100
 
 
-def set_volume(value: int) -> int:
-    """Громкость у колонки одна — на голос, передачи и песни; какую поставили, такая и после перезапуска."""
+def set_volume(value: int, keep: bool = True) -> int:
+    """Громкость у колонки одна — на голос, передачи и песни; какую поставили, такая и после перезапуска. ``keep=False`` —
+    на полпути к ней: каждый шаг плавного подъёма в память не пишем."""
     value = max(VOL_MIN, min(VOL_MAX, value))
     subprocess.run(["amixer", "-q", "sset", "Master", str(value)], check=False)
     STATION_STATE["volume"] = value
-    with contextlib.suppress(OSError):  # не записалось — забудется только после перезапуска
-        save_setting("RBX_VOLUME_NOW", str(value))
+    if keep:
+        with contextlib.suppress(OSError):  # не записалось — забудется только после перезапуска
+            save_setting("RBX_VOLUME_NOW", str(value))
     return value
 
 
@@ -2109,6 +2112,15 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         said = await reply_of(live, tv.do, telly, busy="tv_wakes")
         live.did(rest, station_tv.TV_TOOL, telly._asdict(), said, "" if tv.known() else "not_joined")
         return True
+    loud = getattr(live, "loud", None)
+    louder = loud.asked(rest, aside=bool(wish)) if loud else None
+    if louder:  # «поставь 80», «плавно прибавляй, за минуту», следом «давай на всю»: модель обещала и не делала
+        live.earcon()
+        said = loud.do(louder)
+        live.speak(said)
+        live.did(rest, station_loud.VOLUME_TOOL, louder._asdict(), said)
+        await live.drain()
+        return True
     if goes_on(live, rest, bool(wish)):  # «продолжай» — сказку, на которой прервали, а не вчерашний подкаст
         live.earcon()
         live.go_on()
@@ -2930,6 +2942,8 @@ class LiveOut:
         self.memory, self.tv = getattr(stand, "rbx_memory", None), getattr(stand, "rbx_tv", None)
         self.routines, self.spent = getattr(stand, "rbx_routines", None), getattr(voice, "spent", None)
         self.player, self.offer = getattr(stand, "rbx_player", None), station_offer.Offer()
+        self.loud = station_loud.Loud(lambda: volume_percent(STATION_STATE["volume"]),
+                                      lambda percent, keep: set_volume(volume_at(percent), keep), log)
         self.countdown, self.world = station_midnight.Countdown(), station_world.World()
         self.jokes = getattr(stand, "rbx_jokes", None)
         self.games, self.lists = getattr(stand, "rbx_games", None), getattr(stand, "rbx_lists", None)
