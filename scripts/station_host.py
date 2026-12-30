@@ -3692,7 +3692,7 @@ class LiveOut:
         """Спросила ли колонка сама, а не моделью: «на когда поставить?», «запустить пылесос?». Второй раз — уже нет."""
         choice = getattr(getattr(self, "player", None), "choice", None)
         return any([one.asking() for one in (self.alarms, self.vacuum, self.memory, self.mail, self.offer, self.games,
-                                             self.lists, self.call, self.place, choice) if one])
+                                             self.lists, self.call, self.place, self.car, choice) if one])
 
     def patience(self) -> float:
         """Сколько ждать ответа без имени: гость у трубки терпеливее, чем колонка с вопросом."""

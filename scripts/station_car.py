@@ -27,7 +27,7 @@ from station_elm import LANGUAGE, SENSORS, CarError, Elm
 from station_keep import keep_json
 from station_trace import Trace
 from station_trip import (DIESEL, FAIR_KM, GOES_KMH, LONG_KM, REMEMBERED, RUNS_RPM, Guard, Trip, burning,
-                          compared)
+                          compared, usually)
 from station_words import quoted
 
 #: Столько после разговора о машине «а бензин?» — о ней. Дольше ответа не ждём: знакомство с адаптером — до полуминуты.
@@ -86,7 +86,9 @@ class Car:
         self._link = link or Link(Air(), log)
         self._elm: Optional[Elm] = None
         self._loop, self._lock, self._door = None, asyncio.Lock(), threading.Lock()
-        self._until = 0.0
+        #: До какого часа «а бензин?» — о машине, а «два литра» — ответ о двигателе; ждёт ли колонка этого ответа.
+        self._until = self._wonders = 0.0
+        self._asks = False
         self._free = self._greeted = self._parked = False
         self._seek_until = clock() + SEEK_S
         #: Показания: последние, какие были, — и какие из них спросили в этот взгляд.
@@ -113,11 +115,16 @@ class Car:
     def asked(self, text: str) -> Optional[Order]:
         """Фраза человека → вопрос или ``None``: решит модель. В машине вопрос — и одно слово: «расход», «ошибки»
         (30.12 с ними она ходила к модели, в облако)."""
-        order = asked(text, near=self._clock() < self._until or self.here)
+        order = asked(text, near=self._clock() < self._until or self.here, volumes=self._clock() < self._wonders)
         if order and order.guess and not self.known():
             order = None
         self._until = self._clock() + NEAR_S if order else 0.0
         return order
+
+    def asking(self) -> bool:
+        """Спросила ли сейчас сама — об объёме двигателя. Второй раз — уже нет."""
+        asks, self._asks = self._asks, False
+        return asks
 
     def do(self, order: Order) -> list:
         """Ответить: строки, каждая — отдельной фразой. Ждёт машину — звать не из цикла событий."""
@@ -200,6 +207,7 @@ class Car:
         do = "check" if order.do == "join" else order.do
         if do == "volume":
             self._keep(volume=order.litres)
+            self._wonders = 0.0
             return [(told.NOTED,)]
         if do == "record":
             await self._read("speed", "rpm", "coolant", "volts")
@@ -218,15 +226,17 @@ class Car:
         if do == "errors":
             return told.errors(seen["errors"], seen["maybe"], self._faults)
         if do in ("burn", "trip"):
-            return (told.trip(self._trip.km, self._trip.seconds) if do == "trip" else []) + self._burnt(seen)
+            return (told.trip(self._trip.km, self._trip.seconds) if do == "trip" else []) + self._burnt(seen, order.now)
         return getattr(told, do)(seen)
 
-    def _burnt(self, seen: dict) -> list:
-        average, why = self._trip.average, ""
+    def _burnt(self, seen: dict, now: bool) -> list:
+        average, before, why = self._trip.average, self._book.get("averages") or [], ""
         if average is None and (seen.get("rpm") or 0) > 0 and burning(seen, self._book.get("volume", 0.0)) is None:
             why = "diesel" if seen.get("fuel_kind") == DIESEL else "burn"
-        usual = compared(average, self._book.get("averages", [])) if average else ""
-        return told.burn(average, self._trip.habits(), usual, why)
+        if why == "burn":  # «скажи объём двигателя» — и ждёт ответа
+            self._asks, self._wonders = True, self._clock() + NEAR_S
+        usual = compared(average, before) if average else ""
+        return told.burn(average, self._trip.habits(), usual, why, self._trip.lately if now else None, usually(before))
 
     # ---------------------------------------------------------------- связь
 

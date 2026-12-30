@@ -90,3 +90,19 @@ def test_volume_of_the_engine(phrase, litres):
 
 def test_not_every_number_near_an_engine_is_its_volume():
     assert asked("двигатель сто двадцать") is None and asked("у меня мотор сломался") is None
+
+
+@pytest.mark.parametrize("phrase, litres", [("два литра", 2.0), ("один и шесть", 1.6), ("1,8", 1.8), ("полтора", 1.5),
+                                            ("не знаю", 0), ("два миллиона", 0), ("две целых четыре", 0)])
+def test_answer_about_the_volume_needs_no_engine(phrase, litres):
+    """Колонка сама спросила: «скажи объём двигателя»."""
+    assert asked(phrase) is None
+    assert asked(phrase, volumes=True) == (Order("volume", litres=litres) if litres else None)
+
+
+@pytest.mark.parametrize("phrase, now", [("какой сейчас расход", True), ("расход автомобиля какой сейчас", True),
+                                         ("мгновенный расход топлива", True), ("какой расход", False),
+                                         ("какой средний расход", False)])
+def test_consumption_now_is_not_the_one_of_the_trip(phrase, now):
+    order = asked(phrase)
+    assert (order.do, order.now) == ("burn", now)

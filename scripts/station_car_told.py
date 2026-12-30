@@ -112,6 +112,8 @@ NOT_TOLD = {
 }
 DIPSTICK, EARLY = "Уровень масла машина не меряет: проверь щупом.", "Пока рано судить: едем недавно."
 NOTED, ONLINE_ONLY = "Запомнил, теперь посчитаю расход.", "Это скажу, когда появится интернет."
+#: О каком расходе речь: за ним — :func:`litres`.
+MEAN, LATELY, USUALLY = "Средний расход за поездку.", "Расход за последнюю минуту.", "В прошлых поездках было так."
 #: Коды, что встречаются чаще прочих: их фразы озвучиваем заранее. Попался другой — как только встретится.
 COMMON = ("P0011 P0016 P0087 P0101 P0102 P0106 P0113 P0118 P0121 P0128 P0130 P0133 P0135 P0136 P0141 P0171 P0172 P0174 "
           "P0175 P0217 P0299 P0300 P0301 P0302 P0303 P0304 P0325 P0335 P0340 P0401 P0420 P0430 P0440 P0442 P0455 P0457 "
@@ -233,12 +235,16 @@ def errors(stored: list, fresh: list, faults: Faults, new: bool = False) -> list
     return lines + [(_ADVICE[found[0].urgent],)] + ([(found[0].hint,)] if found[0].hint else [])
 
 
-def burn(average: Optional[float], habits: list, usual: str = "", why: str = "") -> list:
-    """Расход и совет. ``why`` — почему его не посчитать, ключ :data:`NOT_TOLD`; пусто — просто рано."""
+def burn(average: Optional[float], habits: list, usual: str = "", why: str = "", lately: Optional[float] = None,
+         before: Optional[float] = None) -> list:
+    """Расход и совет. ``why`` — почему его не посчитать, ключ :data:`NOT_TOLD`; пусто — просто рано, тогда ``before`` —
+    привычный. ``lately`` — спросили, какой он сейчас: этот и средний, без советов."""
+    now = [(LATELY,), (litres(lately),)] if lately else []
     if average is None:
-        return [(NOT_TOLD[why] if why else EARLY,)] + [(HABITS[name],) for name in habits[:1]]
-    lines = [("Средний расход за поездку.",), (litres(average),)] + ([(_USUAL[usual],)] if usual else [])
-    advice = habits[:2] or ([""] if usual != "more" else [])
+        past = [(USUALLY,), (litres(before),)] if before and not why else []
+        return now or [(NOT_TOLD[why] if why else EARLY,)] + past + [(HABITS[name],) for name in habits[:1]]
+    lines = now + [(MEAN,), (litres(average),)] + ([(_USUAL[usual],)] if usual else [])
+    advice = [] if now else habits[:2] or ([""] if usual != "more" else [])
     return lines + [(HABITS[name],) for name in advice]
 
 
@@ -314,7 +320,7 @@ def trip(km: float, seconds: float) -> list:
 def phrases(faults: Faults, codes: list = ()) -> dict:
     """Всё, что озвучить заранее: ключ → фраза. ``codes`` — ошибки, которые у этой машины уже бывали."""
     said = [HELLO, KNOWN, FREE, FORGOT, CLEAN, OLD_ERROR, NEW_ERROR, _MANY, MAYBE, READ_ONLY, DIPSTICK, EARLY, NOTED,
-            ONLINE_ONLY, "Средний расход за поездку.", *SAYS]
+            ONLINE_ONLY, MEAN, LATELY, USUALLY, *SAYS]
     for table in (_ADVICE, HABITS, _USUAL, ALARMS, TROUBLE, _COUNTS):
         said += table.values()
     said += [words for rungs in (_ENGINE, _TANK, _CHARGING, _RESTING, _AREAS) for _, words in rungs]
