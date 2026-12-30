@@ -1,0 +1,146 @@
+"""Язык адаптера ELM327: вопрос машине, её ответ числами, ошибки, поломки связи."""
+
+import asyncio
+
+import car_kit
+import pytest
+import station_elm as se
+
+
+def _talk(car, work, **pipe):
+    """Соединиться с машиной ``car`` и сделать ``work(elm)``; ответ — что вышло и труба."""
+    async def run():
+        elm = se.Elm(car_kit.Pipe(car, **pipe), lambda line: None)
+        await elm.open()
+        await elm.wake()
+        return await work(elm)
+
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize("car", [
+    car_kit.Car("6"), car_kit.Car("7"), car_kit.Car("3"), car_kit.Car("5"),
+    car_kit.Car("6", deaf=["S0", "E0"]),  # дешёвый адаптер: пробелы и эхо не отключаются
+], ids=["CAN", "CAN с длинными адресами", "линия", "KWP", "дешёвый"])
+def test_every_language_of_a_car_is_read_the_same(car):
+    async def look(elm):
+        return {name: await elm.read(name) for name in se.SENSORS}
+
+    told = _talk(car, look)
+    assert told["coolant"] == 90 and told["rpm"] == 2300 and told["speed"] == 90 and told["air"] == 16
+    assert round(told["fuel"]) == 48 and told["volts"] == 14.1 and told["outside"] == -5
+    assert told["burn"] is None and told["mileage"] is None  # такого эта машина не говорит
+
+
+def test_what_the_car_does_not_know_is_not_asked():
+    car = car_kit.Car(pids={0x05: "82"})
+
+    async def look(elm):
+        return await elm.read("coolant"), await elm.read("fuel"), elm.can("fuel")
+
+    assert _talk(car, look) == (90, None, False) and "012F" not in car.asked
+
+
+@pytest.mark.parametrize("protocol, engine, gearbox", [("6", "7E8", "7E9"), ("7", "18DAF110", "18DAF118"),
+                                                       ("3", "486B10", "486B18")])
+def test_errors_of_the_engine_and_the_gearbox_are_told_apart_and_joined(protocol, engine, gearbox):
+    many = [f"P030{cylinder}" for cylinder in range(1, 9)]
+    car = car_kit.Car(protocol, errors={engine: many, gearbox: ["P0730", "U0100"]}, maybe={engine: ["P0171", "P0301"]})
+    stored, fresh = _talk(car, lambda elm: elm.errors())
+    assert stored == [*many, "P0730", "U0100"]
+    assert fresh == ["P0171"]  # P0301 уже в памяти: второй раз не называем
+
+
+def test_no_errors_is_an_answer_too():
+    assert _talk(car_kit.Car(), lambda elm: elm.errors()) == ([], [])
+    assert _talk(car_kit.Car("3"), lambda elm: elm.errors()) == ([], [])
+
+
+def test_check_lamp_is_seen():
+    assert not _talk(car_kit.Car(), lambda elm: elm.lamp())
+    assert _talk(car_kit.Car(pids={0x01: "82076500"}), lambda elm: elm.lamp())
+
+
+def test_a_long_answer_with_a_lost_piece_is_dropped_whole():
+    whole = ["7E8 10 14 49 02 01 58 54 41", "7E8 21 32 31 30 39 39 30 59", "7E8 22 32 37 36 36 33 38 39"]
+    assert se.frames(whole, "6")["7E8"][0][3:] == b"XTA210990Y2766389"
+    assert se.frames([whole[0], whole[2]], "6") == {} and se.frames(["SEARCHING...", "NO DATA", "<RX ERROR"], "6") == {}
+
+
+def test_only_the_maker_is_taken_from_the_body_number():
+    for protocol in ("6", "3"):
+        assert _talk(car_kit.Car(protocol), lambda elm: elm.maker()) == "XTA"
+    assert _talk(car_kit.Car(number="XTA"), lambda elm: elm.maker()) == ""
+
+
+def test_silent_car_is_told_from_a_silent_adapter():
+    car = car_kit.Car(ignition=False, volts="12.4V")
+
+    async def look():
+        elm = se.Elm(car_kit.Pipe(car), lambda line: None)
+        await elm.open()
+        with pytest.raises(se.CarError) as failed:
+            await elm.wake()
+        return failed.value.kind, await elm.volts()
+
+    assert asyncio.run(look()) == ("asleep", 12.4)
+
+
+def test_adapter_lost_in_thought_is_interrupted(monkeypatch):
+    monkeypatch.setattr(se, "SEARCH_S", 0.05)
+    car = car_kit.Car()
+    car.stuck = ""
+
+    async def look():
+        elm = se.Elm(car_kit.Pipe(car), lambda line: None)
+        await elm.open()
+        car.stuck = "0100"
+        with pytest.raises(se.CarError) as failed:
+            await elm.wake()
+        assert failed.value.kind == "asleep"
+        await elm.wake()  # прервали — и он снова отвечает
+        return await elm.read("coolant")
+
+    # «0100» он «обдумывает» молча: первый знак после него — STOPPED
+    pipe_write = car_kit.Pipe.write
+
+    async def write(self, data):
+        if self.car.stuck == "0100" and data == b"0100\r":
+            self.car.stuck = "думает"
+            return
+        await pipe_write(self, data)
+
+    monkeypatch.setattr(car_kit.Pipe, "write", write)
+    assert asyncio.run(look()) == 90
+
+
+def test_cut_line_is_an_error_and_not_an_endless_wait():
+    async def look():
+        pipe = car_kit.Pipe(car_kit.Car())
+        elm = se.Elm(pipe, lambda line: None)
+        await elm.open()
+        pipe.write = _nothing
+        pipe.cut()
+        with pytest.raises(se.CarError) as failed:
+            await elm.ask("0100")
+        return failed.value.kind
+
+    async def _nothing(_data):
+        return None
+
+    assert asyncio.run(asyncio.wait_for(look(), 5)) == "adapter"
+
+
+def test_something_else_on_the_port_is_not_an_adapter():
+    async def look(name):
+        return await se.Elm(car_kit.Pipe(car_kit.Car(name=name)), lambda line: None).hello()
+
+    assert asyncio.run(look("ELM327 v2.1")) and asyncio.run(look("OBDII v1.5"))
+    assert not asyncio.run(look("AT command error"))
+
+
+def test_voltage_nobody_has_is_not_believed():
+    async def look(elm):
+        return await elm.volts()
+
+    assert _talk(car_kit.Car(volts="0.0V"), look) is None and _talk(car_kit.Car(volts="?"), look) is None

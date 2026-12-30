@@ -809,6 +809,24 @@ def test_phrase_that_got_lost_on_the_way_is_sent_again(room, monkeypatch, name, 
     assert room.live.said == ["thinking"] * (asked > 1) + ["no_internet"] * lost
 
 
+def test_what_own_ear_has_understood_is_not_sent_again(room, monkeypatch):
+    """«Какой расход» не дошло до облака, а своё ухо разобрало: ответ сразу, без двадцати секунд попыток."""
+    done: list = []
+
+    async def deed(wishes, mute, *others) -> bool:
+        done.append((wishes, mute))
+        return True
+
+    room.hears, room.error, room.recognise = {"igorek": 0.97}, "offline", [("", _nothing)]
+    monkeypatch.setattr(sh, "net_trouble", lambda: "")
+    monkeypatch.setattr(sh.station_own_words, "asked", lambda base, pcm, own, log: ("какой расход",))
+    monkeypatch.setattr(sh, "own_deed", deed)
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.5)
+    _serve(room)
+    assert done == [(("какой расход",), False)] and not room.live.said and len(room.phrases) == 1
+
+
 def test_phrase_is_not_sent_again_forever(room, monkeypatch):
     room.hears, room.error = {"igorek": 0.97}, "offline"
     monkeypatch.setattr(sh, "net_trouble", lambda: "")
@@ -819,6 +837,45 @@ def test_phrase_is_not_sent_again_forever(room, monkeypatch):
     room.mic.phrase(1.5)
     _serve(room)
     assert len(room.phrases) == 4 and room.live.said == ["thinking", "stt_fail"]
+
+
+GO_ON = sh.station_own_words.MEANT["prodolzhai"]
+
+
+@pytest.mark.parametrize("name, heard, wish, done, said", [
+    (0.97, "", GO_ON, [("resume", "", False)], ["Включаю."]),
+    (0.97, "", ("следующий",), [], ["no_internet"]),  # передачи нет — переключать нечего, а модель не спросить
+    (0.97, "", (), [], ["no_internet"]),
+    (0.3, "", GO_ON, [], []),  # колонку не звали
+    (0.97, "Игорёк, привет", GO_ON, [], ["Привет!"]),  # облако ответило: своё ухо не спрашивают
+])
+def test_own_ear_understands_a_request_without_the_cloud(room, monkeypatch, name, heard, wish, done, said):
+    """30.12, дорога без интернета: на «продолжай» колонка отвечала «интернет пропал», хотя подкаст был скачан."""
+    player = _Player()
+    player.playing = player.sounding = False
+    player.can_resume = lambda order: True
+    player.do = lambda order: player.done.append((order.do, order.what, not room.live.only_ready)) or "Включаю."
+    room.stand.rbx_player = player
+    room.hears, room.guard.lost = {"igorek": name}, not heard
+    monkeypatch.setattr(sh, "net_trouble", lambda: "" if heard else "no_internet")
+    monkeypatch.setattr(sh.station_own_words, "asked", lambda base, pcm, own, log: wish)
+    room.recognise, room.turn = [(heard, _nothing)], [(["Привет!"], lambda: room.live.speak("Привет!"))]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.2)
+    _serve(room)
+    assert [deed for deed in player.done if deed != "pause"] == done and room.live.said == said
+
+
+@pytest.mark.parametrize("word, step", [("louder", sh.VOL_STEP), ("quieter", -sh.VOL_STEP)])
+def test_volume_is_turned_without_the_cloud(room, monkeypatch, word, step):
+    turned: list = []
+    monkeypatch.setattr(sh.Buttons, "louder", lambda buttons, by: turned.append(by))
+    monkeypatch.setattr(sh, "net_trouble", lambda: "no_internet")
+    room.hears, room.guard.lost = {"igorek": 0.97, word: 0.9}, True
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.2)
+    _serve(room)
+    assert turned == [step] and room.live.said == []
 
 
 @pytest.mark.parametrize("name, turns", [(0.95, 1), (0.3, 0)])

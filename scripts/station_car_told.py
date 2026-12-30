@@ -1,0 +1,293 @@
+"""Что колонка говорит о машине: готовые фразы — и какая из них сейчас правда.
+
+Фразы короткие и из закрытого списка: колонка озвучивает их заранее своим голосом (:mod:`station_offline`), и в дороге
+без интернета они звучат так же. Поэтому числа округлены: температура — до пяти градусов, расход — до половины литра.
+Точнее водителю и не нужно.
+
+Ответ — список строк; строка — варианты от лучшего к запасному. Без интернета звучит первый озвученный."""
+
+from __future__ import annotations
+
+import zlib
+from pathlib import Path
+from typing import NamedTuple, Optional
+
+from station_trip import RUNS_RPM
+from station_words import numeral, plural, spelled
+
+_NTH = {name: words.split() for name, words in {
+    "кто": "первая вторая третья четвёртая пятая шестая седьмая восьмая девятая десятая одиннадцатая двенадцатая",
+    "чей": "первого второго третьего четвёртого пятого шестого седьмого восьмого девятого десятого одиннадцатого "
+           "двенадцатого",
+    "в": "первом втором третьем четвёртом пятом шестом седьмом восьмом девятом десятом одиннадцатом двенадцатом",
+}.items()}
+#: Насколько срочно, от худшего.
+STOP, SOON, LATER = URGENT = ("стоп", "скоро", "можно")
+_ADVICE = {STOP: "С этим дальше не едут: остановись и заглуши двигатель.",
+           SOON: "Ехать можно, но без спешки, а на днях загляни в сервис.",
+           LATER: "Ехать можно, это не срочно."}
+#: Чья это часть машины — по первым знакам кода. Первое совпадение.
+_AREAS = (("P03", "Дело в зажигании."), ("P04", "Дело в выхлопе."), ("P05", "Дело в электрике или холостом ходе."),
+          ("P06", "Дело в электронике двигателя."), ("P07", "Дело в коробке передач."),
+          ("P08", "Дело в коробке передач."), ("P09", "Дело в коробке передач."), ("P0A", "Дело в гибридной установке."),
+          ("P0", "Дело в подаче топлива или воздуха."), ("P23", "Дело в зажигании."), ("P24", "Дело в выхлопе."),
+          ("P27", "Дело в коробке передач."), ("P2", "Дело в подаче топлива или воздуха."),
+          ("P", "Это код самого изготовителя."), ("C", "Дело в тормозах, подвеске или руле."),
+          ("B", "Дело в кузове или салоне."), ("U", "Дело в связи между блоками машины."))
+
+#: Как дела у двигателя: теплее стольких градусов — такая фраза.
+_ENGINE = ((118, "Двигатель перегрелся! Остановись, заглуши его и дай остыть."),
+           (110, "Двигатель горячее обычного. Следи за стрелкой и не газуй."),
+           (75, "Двигатель прогрет."), (40, "Двигатель ещё греется."), (-60, "Двигатель холодный."))
+#: Сколько в баке: больше стольких процентов — такая фраза.
+_TANK = ((94, "Бак полный."), (81, "Бак почти полный."), (68, "В баке три четверти."), (57, "В баке больше половины."),
+         (44, "В баке половина."), (32, "В баке чуть больше трети."), (20, "В баке четверть."),
+         (12, "В баке меньше четверти, скоро на заправку."), (6, "Топлива мало, пора на заправку."),
+         (-1, "Топливо на исходе! Заправляйся на ближайшей."))
+#: Аккумулятор, пока двигатель работает и пока стоит: напряжение выше — такая фраза.
+_CHARGING = ((15.3, "Напряжение слишком высокое: генератор перезаряжает аккумулятор."), (12.8, "Аккумулятор заряжается."),
+             (0, "Аккумулятор не заряжается, похоже, подвёл генератор или ремень. Далеко так не уедем."))
+_RESTING = ((12.3, "Аккумулятор заряжен."),
+            (11.9, "Аккумулятор подсел: прокатись подольше или поставь его на зарядку."),
+            (0, "Аккумулятор почти сел: может не завестись."))
+HABITS = {
+    "idle": "Много стоим с заведённым двигателем: на стоянке глуши его.",
+    "fast": "Едем быстро: после ста десяти расход растёт быстрее всего. Сбавь — и на сотню уйдёт на литр меньше.",
+    "revs": "Часто крутишь двигатель выше трёх тысяч: переключайся раньше.",
+    "jerks": "Много резких разгонов: дави на газ мягче.",
+    "brakes": "Часто тормозишь резко: держи дистанцию и подкатывайся накатом.",
+    "cold": "Двигатель почти всю дорогу холодный, а холодный ест больше.",
+    "": "Расход небольшой, менять ничего не надо.",
+}
+_USUAL = {"more": "Это больше обычного. Проверь давление в шинах и груз на крыше.",
+          "less": "Это меньше обычного.", "same": "Это как обычно."}
+#: О чём скажет сама (:class:`station_trip.Guard`).
+ALARMS = {"over": _ENGINE[0][1], "hot": _ENGINE[1][1], "weak": _CHARGING[2][1], "strong": _CHARGING[0][1],
+          "empty": _TANK[-1][1], "low": _TANK[-2][1],
+          **{f"rest{hours}": f"Едем уже {spelled(hours)} {plural(hours, 'час', 'часа', 'часов')} без остановки. Пора "
+                             "размяться." for hours in range(2, 9)}}
+TROUBLE = {
+    "absent": "Машину не слышу. Проверь, что адаптер в разъёме, а я недалеко от него.",
+    "busy": "Адаптер меня не пускает. Если к нему подключён телефон, закрой там программу: он говорит только с одним.",
+    "adapter": "Адаптер замолчал. Вынь его из разъёма, вставь обратно и спроси ещё раз.",
+    "asleep": "Адаптер вижу, а машина не отвечает: включи зажигание.",
+    "radio": "Блютуз не послушался. Попробуй ещё раз.",
+}
+HELLO, KNOWN, FREE, FORGOT = ("Машина на связи.", "Познакомились, машину запомнил.", "Отключился, адаптер свободен.",
+                              "Адаптер забыл. Понадобится — скажи «подключись к машине».")
+CLEAN, OLD_ERROR, NEW_ERROR = "Ошибок нет.", "Прежняя ошибка на месте.", "Машина нашла новую ошибку."
+_COUNTS = {1: "Есть ошибка.", 2: "Ошибок две.", 3: "Ошибок три.", 4: "Ошибок четыре.", 5: "Ошибок пять."}
+_MANY, MAYBE = "Ошибок много.", "Ошибок в памяти нет, но машина что-то заметила и проверяет."
+READ_ONLY = "Ошибки я только читаю. Починят причину — и «чек» погаснет сам."
+NOT_TOLD = {
+    "engine": "Температуру двигателя эта машина не говорит.", "fuel": "Сколько топлива в баке, эта машина не говорит.",
+    "battery": "Напряжение эта машина не говорит.", "rpm": "Обороты эта машина не говорит.",
+    "speed": "Скорость эта машина не говорит.", "oil": "Температуру масла эта машина не говорит.",
+    "outside": "Температуру за бортом эта машина не говорит.",
+    "mileage": "Пробег эта машина не говорит, он на приборке.",
+    "burn": "Расход эта машина не считает. Скажи объём двигателя, например «двигатель один и шесть», и посчитаю я.",
+    "diesel": "У дизеля расход не посчитать: машина его не говорит.",
+}
+DIPSTICK, EARLY = "Уровень масла машина не меряет: проверь щупом.", "Пока рано судить: едем недавно."
+NOTED, ONLINE_ONLY = "Запомнил, теперь посчитаю расход.", "Это скажу, когда появится интернет."
+#: Коды, что встречаются чаще прочих: их фразы озвучиваем заранее. Попался другой — как только встретится.
+COMMON = ("P0011 P0016 P0087 P0101 P0102 P0106 P0113 P0118 P0121 P0128 P0130 P0133 P0135 P0136 P0141 P0171 P0172 P0174 "
+          "P0175 P0217 P0299 P0300 P0301 P0302 P0303 P0304 P0325 P0335 P0340 P0401 P0420 P0430 P0440 P0442 P0455 P0457 "
+          "P0480 P0500 P0505 P0506 P0507 P0524 P0562 P0563 P0700").split()
+
+
+class Fault(NamedTuple):
+    """Ошибка словами: насколько срочно, что это и что сделать самому."""
+
+    code: str
+    urgent: str
+    what: str
+    hint: str = ""
+
+
+class Faults:
+    """Что значат коды: ``assets/car/codes.txt``."""
+
+    def __init__(self, path: Path) -> None:
+        self._known: dict = {}
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line or line.startswith("#"):
+                continue
+            span, urgent, what, hint = line.split("|")
+            span, _, each = span.partition("/")
+            first, _, last = span.partition("-")
+            for number in range(int(first[1:]), int((last or first)[1:]) + 1):
+                nth = (number - int(first[1:])) // int(each or 1)
+                words = {name: rows[nth] for name, rows in _NTH.items()} if "{" in what else {}
+                code = f"{first[0]}{number:04d}"
+                told = what.format(**words).replace("в втором", "во втором")
+                self._known[code] = Fault(code, urgent, _sentence(told), _sentence(hint))
+
+    def find(self, code: str) -> Fault:
+        """Чего в таблице нет — назовём по первым знакам, чья это часть машины."""
+        return self._known.get(code) or Fault(code, SOON, area(code))
+
+
+def area(code: str) -> str:
+    return next(words for start, words in _AREAS if code.startswith(start))
+
+
+def _sentence(words: str) -> str:
+    return f"{words[0].upper()}{words[1:]}." if words else ""
+
+
+def _rung(rungs: tuple, value: float) -> str:
+    return next(words for least, words in rungs if value >= least)
+
+
+# ------------------------------------------------------------------ числа словами
+
+
+def degrees(value: float, step: int = 5) -> str:
+    """«Девяносто градусов.» — до ``step`` градусов."""
+    near = int(step * round(value / step))
+    return f"{'Минус ' * (near < 0)}{numeral(abs(near))} {plural(near, 'градус', 'градуса', 'градусов')}.".capitalize()
+
+
+def litres(value: float) -> str:
+    """«Семь с половиной литров на сто.» — до половины литра."""
+    near = max(round(value * 2) / 2, 1) if value < 15.25 else round(value)
+    whole, half = int(near), near % 1 > 0
+    if half:
+        return f"{numeral(whole)} с половиной {'литра' if whole < 5 else 'литров'} на сто.".capitalize()
+    return f"{numeral(whole)} {plural(whole, 'литр', 'литра', 'литров')} на сто.".capitalize()
+
+
+def volts(value: float) -> str:
+    """«Около двенадцати с половиной вольт.»"""
+    near = min(max(round(value * 2) / 2, 9), 16)
+    whole = {9: "девяти", 10: "десяти", 11: "одиннадцати", 12: "двенадцати", 13: "тринадцати", 14: "четырнадцати",
+             15: "пятнадцати", 16: "шестнадцати"}[int(near)]
+    return f"Около {whole}{' с половиной' if near % 1 else ''} вольт."
+
+
+def spoken(code: str) -> str:
+    """«P0301» — «пэ ноль триста один», «P0011» — «пэ ноль ноль одиннадцать»."""
+    letters = {"P": "пэ", "C": "цэ", "B": "бэ", "U": "ю", "A": "а", "D": "дэ", "E": "е", "F": "эф"}
+    first, rest = code[1], code[2:]
+    if not rest.isdigit():
+        tail = [letters.get(sign) or numeral(int(sign)) for sign in rest]
+    else:
+        tail = ["ноль"] * (len(rest) - len(rest.lstrip("0"))) + ([numeral(int(rest))] if int(rest) else [])
+    return " ".join([letters[code[0]], numeral(int(first)), *tail])
+
+
+# ------------------------------------------------------------------ ответы
+
+
+def engine(seen: dict) -> list:
+    warm = seen.get("coolant")
+    return [(NOT_TOLD["engine"],)] if warm is None else [(_rung(_ENGINE, warm),), (degrees(warm),)]
+
+
+def fuel(seen: dict) -> list:
+    left = seen.get("fuel")
+    return [(NOT_TOLD["fuel"] if left is None else _rung(_TANK, left),)]
+
+
+def battery(seen: dict) -> list:
+    power = seen.get("volts")
+    if power is None:
+        return [(NOT_TOLD["battery"],)]
+    running = (seen.get("rpm") or 0) >= RUNS_RPM
+    return [(_rung(_CHARGING if running else _RESTING, power),), (volts(power),)]
+
+
+def errors(stored: list, fresh: list, faults: Faults, new: bool = False) -> list:
+    """Ошибки: худшая — первой, совет — по ней. Больше двух вслух не запомнить: остальные — числом."""
+    found = sorted((faults.find(code) for code in stored or fresh), key=lambda one: URGENT.index(one.urgent))
+    if not found:
+        return [(CLEAN,)]
+    many = _COUNTS.get(len(found), _MANY)
+    lines = [(NEW_ERROR if new else many if stored else MAYBE,)]
+    lines += [(fault.what, area(fault.code)) for fault in found[:2]]
+    if len(found) == 1:
+        lines.append((f"Код {spoken(found[0].code)}.",))
+    return lines + [(_ADVICE[found[0].urgent],)] + ([(found[0].hint,)] if found[0].hint else [])
+
+
+def burn(average: Optional[float], habits: list, usual: str = "", why: str = "") -> list:
+    """Расход и совет. ``why`` — почему его не посчитать, ключ :data:`NOT_TOLD`; пусто — просто рано."""
+    if average is None:
+        return [(NOT_TOLD[why] if why else EARLY,)] + [(HABITS[name],) for name in habits[:1]]
+    lines = [("Средний расход за поездку.",), (litres(average),)] + ([(_USUAL[usual],)] if usual else [])
+    advice = habits[:2] or ([""] if usual != "more" else [])
+    return lines + [(HABITS[name],) for name in advice]
+
+
+def check(seen: dict, faults: Faults) -> list:
+    """Всё сразу и коротко: ошибки, а из показаний — тепло, топливо и то, что не в порядке."""
+    lines = errors(seen.get("errors", []), seen.get("maybe", []), faults)
+    power = battery(seen)[0] if seen.get("volts") is not None else ()
+    fine = power and power[0] in (_CHARGING[1][1], _RESTING[0][1])
+    return (lines + (engine(seen)[:1] if seen.get("coolant") is not None else [])
+            + (fuel(seen) if seen.get("fuel") is not None else []) + ([power] if power and not fine else []))
+
+
+def rpm(seen: dict) -> list:
+    turns = seen.get("rpm")
+    if turns is None:
+        return [(NOT_TOLD["rpm"],)]
+    near = int(50 * round(turns / 50))
+    return [(f"{numeral(near).capitalize()} {plural(near, 'оборот', 'оборота', 'оборотов')} в минуту."
+             if turns >= RUNS_RPM else "Двигатель не работает.",)]
+
+
+def speed(seen: dict) -> list:
+    fast = seen.get("speed")
+    if fast is None:
+        return [(NOT_TOLD["speed"],)]
+    near = int(round(fast))
+    return [(f"{numeral(near).capitalize()} {plural(near, 'километр', 'километра', 'километров')} в час."
+             if near else "Стоим.",)]
+
+
+def oil(seen: dict) -> list:
+    warm = seen.get("oil")
+    return [(NOT_TOLD["oil"] if warm is None else f"Масло — {degrees(warm).lower()}",), (DIPSTICK,)]
+
+
+def outside(seen: dict) -> list:
+    air = seen.get("outside")
+    return [(NOT_TOLD["outside"] if air is None else f"За бортом {degrees(air, 1).lower()}",)]
+
+
+def mileage(seen: dict) -> list:
+    road = seen.get("mileage")
+    return [(NOT_TOLD["mileage"] if road is None else f"Пробег — {_road(road)}.",)]
+
+
+def _road(km: float) -> str:
+    near = int(round(km, -3 if km >= 10000 else 0))
+    return f"{numeral(near)} {plural(near if near % 1000 else 0, 'километр', 'километра', 'километров')}"
+
+
+def trip(km: float, seconds: float) -> list:
+    """Сколько проехали и за сколько."""
+    minutes = int(seconds // 60)
+    hours, left = divmod(minutes, 60)
+    spent = [f"{numeral(hours) + ' ' if hours > 1 else ''}{plural(hours, 'час', 'часа', 'часов')}"] * bool(hours) + [
+        f"{numeral(left, she=True)} {plural(left, 'минуту', 'минуты', 'минут')}"] * bool(left or not hours)
+    lasted = " ".join(spent).replace("одна минуту", "одну минуту")
+    return [(f"Проехали {_road(km)} за {lasted}." if km >= 1 else "Ещё и километра не проехали.",)]
+
+
+def phrases(faults: Faults, codes: list = ()) -> dict:
+    """Всё, что озвучить заранее: ключ → фраза. ``codes`` — ошибки, которые у этой машины уже бывали."""
+    said = [HELLO, KNOWN, FREE, FORGOT, CLEAN, OLD_ERROR, NEW_ERROR, _MANY, MAYBE, READ_ONLY, DIPSTICK, EARLY, NOTED,
+            ONLINE_ONLY, "Средний расход за поездку."]
+    for table in (_ADVICE, HABITS, _USUAL, ALARMS, TROUBLE, _COUNTS):
+        said += table.values()
+    said += [words for rungs in (_ENGINE, _TANK, _CHARGING, _RESTING, _AREAS) for _, words in rungs]
+    said += [NOT_TOLD[name] for name in ("engine", "fuel", "battery", "burn", "diesel")]
+    said += [degrees(value) for value in range(-30, 131, 5)] + [volts(value / 2) for value in range(22, 32)]
+    said += [litres(value / 2) for value in range(6, 31)] + [litres(value) for value in range(16, 26)]
+    for fault in map(faults.find, dict.fromkeys([*codes, *COMMON])):  # номер кода в дороге ни к чему
+        said += [line for line in (fault.what, fault.hint) if line]
+    # ключ — от самих слов: появится новая фраза — прежние озвучивать заново незачем
+    return {f"car-{zlib.crc32(words.encode('utf-8')):08x}": words for words in dict.fromkeys(said)}

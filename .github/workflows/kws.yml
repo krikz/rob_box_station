@@ -1,7 +1,8 @@
 # Своё ухо колонки. Программы и веса лежат в комплекте готовыми (assets/kws, assets/echo, assets/hearing): обновлятор
 # кладёт файлы тега как есть, собрать их на колонке нечем. Здесь проверяется, что лежит ровно то, что собирается из
-# исходников, что настоящая программа с настоящими весами слышит имя чужими голосами и не слышит его в прочих звуках и
-# что эхо своего динамика вычитается, а голос человека остаётся. hearing без прошивки колонки не запустить: только сборка.
+# исходников, что настоящая программа с настоящими весами слышит имя и просьбы чужими голосами и не слышит их в прочих
+# звуках и что эхо своего динамика вычитается, а голос человека остаётся. hearing без прошивки колонки не запустить:
+# только сборка.
 name: kws
 
 on:
@@ -13,9 +14,11 @@ on:
       - "assets/kws/**"
       - "scripts/station_ear.py"
       - "scripts/station_name.py"
+      - "scripts/station_own_words.py"
       - "tests/data/**"
       - "tests/test_echo_program.py"
       - "tests/test_station_ear.py"
+      - "tests/test_station_own_words.py"
       - "tools/echo/**"
       - "tools/hearing/**"
       - "training/kws/**"
@@ -62,10 +65,10 @@ jobs:
           cmp tools/echo/out/echo.aarch64 assets/echo/echo
           cmp tools/hearing/out/hearing assets/hearing/hearing
 
-      - name: Имя, шум и своё эхо настоящими программами
+      - name: Имя, просьбы, шум и своё эхо настоящими программами
         env:
           KWS_RUN: ${{ github.workspace }}/training/kws/out/kws_run.x86_64
           ECHO_RUN: ${{ github.workspace }}/tools/echo/out/echo.x86_64
         run: |
           python -m pip install --quiet "pytest>=8,<10"
-          python -m pytest tests/test_station_ear.py tests/test_echo_program.py -q -rs
+          python -m pytest tests/test_station_ear.py tests/test_station_own_words.py tests/test_echo_program.py -q -rs

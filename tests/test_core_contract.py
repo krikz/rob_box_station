@@ -37,8 +37,8 @@ REQUIRED_TOOLS = {"get_current_time", "search_web", "memory_save", "set_volume",
                   "get_battery_level"}
 #: Тулы хоста: будильник, лампа, жалоба и звонок — всегда, пылесос и телевизор — если подключены, пение — если комплект
 #: цел (на Windows подмена программы не запускается).
-HOST_TOOLS = ["alarm", "chimera_perform", "forget_record", "home_city", "home_list", "lamp", "mood", "phone_call",
-              "play", "report_issue", "routine", "tv", "vacuum"]
+HOST_TOOLS = ["alarm", "car", "chimera_perform", "forget_record", "home_city", "home_list", "lamp", "mood",
+              "phone_call", "play", "report_issue", "routine", "tv", "vacuum"]
 if os.name != "nt":
     HOST_TOOLS = sorted([*HOST_TOOLS, "chimera_say", "sing"])
 #: Движение, лицо, камера, музыка — владельцев у колонки нет (ADR-0160 §8 К3): модель этих тулов видеть не должна.
@@ -151,6 +151,7 @@ sh.install_phone_tool(stand, phone, live)
 stand.rbx_light.answer = lambda order: f"{order.do}: {order.what}"  # лампа-заглушка: что её попросили сделать
 stand.rbx_player.answer = lambda order: f"{order.do} {order.kind}: {order.what}"  # и проигрыватель
 stand.rbx_vacuum.do = lambda order: f"{order.do}?"  # и пылесос
+stand.rbx_car.do = lambda order: ["Девять литров на сто."] if order.do == "burn" else []  # и машина
 stand.rbx_tv.do = lambda order: f"{order.do}: {order.what}"  # и телевизор
 
 
@@ -307,6 +308,8 @@ async def turns():
     out["no_such_deed"] = await turn("Игорёк, пусть лампа споёт", [
         ToolCall("c1", "lamp", {"do": "sing"}),
         ToolCall("c2", "command", {"speech": "Петь лампа не умеет."})])
+    out["car"] = await turn("Игорёк, почему машина так много ест?", [
+        ToolCall("c1", "car", {"what": "burn"}), ToolCall("c2", "command", {"speech": "Девять литров: долго стоим."})])
     out["vacuum"] = await turn("Игорёк, на полу крошки, сделай что-нибудь", [
         ToolCall("c1", "vacuum", {"do": "start"})])
     out["routine"] = await turn("Игорёк, запомни: когда я скажу я ушёл, погаси свет", [
@@ -468,7 +471,7 @@ host_tools = (sh.REPORT_TOOL, sh.PHONE_TOOL, sh.station_alarm.ALARM_TOOL, sh.sta
               sh.station_memory.FORGET_TOOL, sh.station_player.PLAY_TOOL, sh.station_chimera.CRY_TOOL,
               sh.station_tv.TV_TOOL, sh.station_vacuum.VACUUM_TOOL, sh.station_routine.ROUTINE_TOOL,
               sh.station_mood.MOOD_TOOL, sh.station_list.LIST_TOOL, sh.station_place.PLACE_TOOL,
-              *sh.station_song.TOOLS)
+              sh.station_car.CAR_TOOL, *sh.station_song.TOOLS)
 source = dict(line.split(" ", 1) for line in (base / "core" / "SOURCE").read_text(encoding="utf-8").splitlines())
 words = yaml.safe_load(
     (base / "core/src/rob_box_dialog/rob_box_dialog/phrases/ru.yaml").read_text(encoding="utf-8"))
@@ -781,6 +784,14 @@ def test_model_can_ask_the_vacuum_to_clean(contract):
     turn = _turn(contract, "vacuum")
     assert {"alarm", "lamp", "play", "vacuum"} <= set(turn["offered"])
     assert turn["model_calls"] == 1 and turn["said"] == ["start?"]
+
+
+def test_model_reads_the_car_and_answers_itself(contract):
+    """Показания — данные: отвечает по ним модель, вторым кругом. А без слов о машине этого тула у неё нет."""
+    turn = _turn(contract, "car")
+    assert "car" in turn["offered"] and turn["model_calls"] == 2 and turn["executed"] == ["car"]
+    assert turn["said"] == ["Девять литров: долго стоим."]
+    assert "car" not in _turn(contract, "lamp")["offered"]
 
 
 def test_model_can_set_a_routine(contract):
