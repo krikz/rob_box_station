@@ -64,6 +64,9 @@ class _Catalogue:
     def songs(self, words):
         return [FIRE, LIVE] if "Firestarter" in words else []
 
+    def of_songs(self, folder, words):
+        return [JAZZ] if words == "песни про джаз" else []
+
     def known_radio(self, folder, words):
         return words == "джаз"
 
@@ -329,6 +332,11 @@ def test_whole_song_is_for_the_tv(stand):
     said = {stand.do("start", SONG, "Firestarter") for _ in range(40)}
     assert len(said) == 4 and all("телевизоре" in line for line in said)
     assert set(stand.offered) == {("включи на телевизоре The Prodigy Firestarter", False)}  # на «давай» — туда
+
+
+def test_songs_are_a_station(stand):
+    """30.12 модель попросила «новогодние песни для детей» песней — и заиграли полминуты одной."""
+    assert stand.do("start", SONG, "песни про джаз") == "Включаю радио «Джаз»." and stand.player.show == JAZZ
 
 
 def test_song_that_is_not_there_or_was_not_named(stand):
@@ -620,6 +628,43 @@ def test_model_does_not_wait_for_a_long_search(stand, monkeypatch):
     gate.set()
     assert stand.until(lambda: stand.told) and stand.told[0].startswith("Включаю подкаст")
     assert stand.player.answer(Order("pause")) == "Хорошо."
+
+
+@pytest.mark.parametrize("meanwhile, playing", [("stop", None), ("start", FM), ("now", TALES)])
+def test_what_was_found_too_late_does_not_interrupt(stand, monkeypatch, meanwhile, playing):
+    """30.12 сказку искали десять секунд, за это время попросили радио — и она его перебила."""
+    gate, tales = threading.Event(), stand.catalogue.tales
+    monkeypatch.setattr(station_player, "PATIENCE_S", 0.02)
+    monkeypatch.setattr(stand.catalogue, "tales", lambda *args: gate.wait(5) and tales(*args))
+    assert stand.player.answer(Order("start", TALE, "мороз иванович")) == "Ищу, сейчас включу."
+    stand.do(meanwhile, *([RADIO] if meanwhile == "start" else []))
+    gate.set()
+    stand.player._hand.submit(int).result(5)  # искать закончили
+    assert stand.player.show == playing and stand.player.playing is bool(playing)
+    assert stand.until(lambda: stand.told) if meanwhile == "now" else not stand.told
+
+
+def test_the_newer_of_two_long_searches_wins(stand, monkeypatch):
+    gate, tales = threading.Event(), stand.catalogue.tales
+    monkeypatch.setattr(station_player, "PATIENCE_S", 0.02)
+    monkeypatch.setattr(stand.catalogue, "tales", lambda *args: gate.wait(5) and tales(*args))
+    stand.player.answer(Order("start", TALE, "мороз иванович"))
+    stand.player.answer(Order("start", PODCAST, "запуск завтра"))
+    gate.set()
+    stand.player._hand.submit(int).result(5)
+    assert stand.until(lambda: stand.told) and stand.player.show == SHOW
+    assert len(stand.told) == 1 and stand.told[0].startswith("Включаю подкаст")
+
+
+def test_another_tale_is_any_other_one(stand, monkeypatch):
+    more = Show(TALE, "Кудрявые сказки", "https://feed/9")
+    stand.catalogue.shows[more.link] = _items(more)
+    shows = [(TALES, None), (more, None)]
+    monkeypatch.setattr(stand.catalogue, "tales",
+                        lambda folder, words: [(TALES, stand.catalogue.shows[TALES.link][1])] if words else shows)
+    stand.do("start", TALE, "мороз иванович")
+    assert stand.do("other") == "Включаю сказку «Кудрявые сказки, часть 1»."
+    assert stand.do("other") == "Включаю сказку «Папины сказки, часть 2»."
 
 
 def test_tool_of_the_model(stand):
