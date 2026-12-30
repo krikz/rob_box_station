@@ -2864,6 +2864,57 @@ def test_microphone_is_put_out_silently_from_the_page():
     assert not mic.user_muted and not sh.STATION_STATE["mic_muted"] and said == ["mic_on"]
 
 
+@pytest.mark.parametrize("riding, back_on, told", [
+    (True, False, ["stop", "mic_off", "mic_off"]), (False, False, ["stop", "mic_off"]),
+    (True, True, ["stop", "mic_off", "mic_on"])], ids=["в машине", "дома", "уже включил"])
+def test_microphone_put_out_by_the_button_is_told_of_at_once(monkeypatch, riding, back_on, told):
+    """30.12 за рулём: нажал посреди письма, письмо читали ещё полминуты, а потом «горит красный светодиод, и он ни на
+    что не реагирует». Теперь письмо обрывается, а через минуту в машине колонка напомнит; дома — нет, там нарочно."""
+    said, talks = [], [True]
+    mic = types.SimpleNamespace(user_muted=False, flush=lambda: None)
+    live = types.SimpleNamespace(busy=lambda: talks[0], say_offline=said.append, car=types.SimpleNamespace(here=riding),
+                                 stop=lambda asked: said.append("stop") or talks.__setitem__(0, asked))
+    monkeypatch.setattr(sh, "REMIND_S", 0.02)
+    monkeypatch.setattr(sh, "JUST_TOLD_S", 0.0)
+
+    async def press() -> None:
+        buttons = sh.Buttons(mic, types.SimpleNamespace(idle=lambda: None), live)
+        buttons.on_key(sh.KEY_MUTE)
+        if back_on:
+            buttons.on_key(sh.KEY_MUTE)
+        await asyncio.sleep(0.1)
+
+    asyncio.run(press())
+    assert said == told
+
+
+def test_listen_button_turns_the_microphone_on():
+    """«Слушай» рукой — это и есть согласие. Прежде кнопка при выключенном микрофоне молчала, и он снял питание."""
+    did = []
+
+    async def drain() -> None:
+        did.append("договорила")
+
+    async def press() -> bool:
+        mic = types.SimpleNamespace(user_muted=True, flush=lambda: None)
+        ring = types.SimpleNamespace(set=did.append, idle=lambda: None, state="muted")
+        buttons = sh.Buttons(mic, ring, types.SimpleNamespace(busy=lambda: False, say_offline=did.append, drain=drain))
+        buttons.on_key(sh.KEY_ACTION)
+        await asyncio.sleep(0.02)
+        return buttons.armed() and not mic.user_muted
+
+    assert asyncio.run(press()) and did == ["mic_on", "договорила", "listen"]
+
+
+def test_question_to_a_deaf_speaker_is_not_waited_for_in_silence():
+    said, armed = [], []
+    mic = types.SimpleNamespace(user_muted=True, flush=lambda: None)
+    buttons = sh.Buttons(mic, types.SimpleNamespace(set=armed.append), types.SimpleNamespace(say_offline=said.append))
+    for _ in range(2):  # сказано только что — не повторять
+        sh.expect_answer(buttons, None)
+    assert said == ["mic_off"] and not armed and not buttons.armed()
+
+
 @pytest.mark.parametrize("how, done", [("целиком", "spoken"), ("оборвали", "failed"), ("не дождались", "busy"),
                                        ("ночью сама", "busy"), ("ночью спросили", "spoken"), ("звонок", "busy")])
 def test_a_private_summary_tells_how_it_ended(monkeypatch, how, done):
