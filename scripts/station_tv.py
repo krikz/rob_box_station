@@ -5,7 +5,7 @@
 
 Видео колонка ищет на YouTube сама (:mod:`station_youtube`) и даёт приставке ссылку. Не вышло или просили «в ВК» — ищет
 в приложении «VK Видео» и включает первое найденное: искать в нём тоже можно ссылкой, а что нашлось, видно из разметки
-экрана."""
+экрана. Просили «на ютубе» — в «VK Видео» не уходит, а говорит, что не нашлось; ушла сама — говорит и об этом."""
 
 from __future__ import annotations
 
@@ -36,6 +36,9 @@ from station_youtube import Video
 
 #: Столько секунд после разговора о телевизоре «пауза» и «громче» — о нём.
 NEAR_S = 120.0
+#: Столько после фразы «на ютубе» — и о поиске, который по ней попросила модель: место она теряет.
+PLACE_S = 30.0
+_PLACES = {"youtube": "на ютубе", "vk": "в ВК видео"}
 #: Сколько ждать ответа с каждой попытки: задремавшая приставка первые пакеты пропускает.
 WAITS = (3.0, 5.0, 8.0)
 #: Раз во столько секунд искать пропавшую приставку по всей сети.
@@ -132,6 +135,8 @@ OVERLAY_TITLE_CHARS, OVERLAY_CHARS, OVERLAY_PICTURE_MOST = 60, 500, 256 * 1024
 _WHO = "getprop ro.product.model; getprop ro.serialno; getprop ro.build.version.sdk"
 _TITLES = ", ".join(channel.title for channel in CHANNELS)
 _NO_VIDEO = "Видео я ищу в приложении «ВК Видео», а на приставке его нет. Поставь его из магазина."
+_SILENT_TUBE = "YouTube сейчас не отвечает. Попробуй чуть позже."
+_NOTHING = "На YouTube по запросу «{what}» ничего не нашлось. Попробуй сказать иначе."
 _JOIN = "Телевизор я ещё не знаю. Открой мою страницу, раздел «Телевизор»: там нужно один раз подключить приставку."
 
 
@@ -145,6 +150,14 @@ class Playing(NamedTuple):
     app: str = ""
     since: float = 0.0
     at: float = 0.0
+
+
+class Tubed(NamedTuple):
+    """Чем кончился поиск на YouTube: заиграло ли, что приставке отдали, а оно не заиграло, и молчит ли сам YouTube."""
+
+    played: bool = False
+    stuck: Optional[Video] = None
+    silent: bool = False
 
 
 class Wish(NamedTuple):
@@ -171,6 +184,7 @@ class Tv:
         #: оно зовётся, не говорит.
         self._more, self._more_till, self._linked = [], 0.0, None
         self._picked = False  # что показать, выбрала модель — пусть выберет и «другое»
+        self._place, self._place_till = "", 0.0  # где искать, назвали последней фразой, и до какой поры это помнить
         self._tuned = ""  # какой канал включали последним: сама приставка, какой на экране, не говорит
         self._path, self._book = base / "tv.json", {}
         self._others = shelf(base / "assets" / "tv" / "channels.txt")
@@ -200,6 +214,7 @@ class Tv:
 
     def asked(self, text: str, aside: bool = False) -> Optional[Order]:
         """Фраза человека → просьба или ``None``: решит модель. ``aside`` — играет сама колонка: «пауза» — ей."""
+        self._place, self._place_till = place(text)[0], self._clock() + PLACE_S
         order = asked(text, not aside and self._clock() < self._until, self._others)
         if order and not self.known() and not names_tv(text):
             return None  # «включи НТВ», «включи песню с ютуба» в доме без приставки
@@ -678,6 +693,15 @@ class Tv:
         for package in set(re.findall(r" A=\d+:(\S+)", box.shell(_PINNED))):
             box.shell(f"am force-stop {package}")
 
+    def _leave(self, box: Adb, package: str) -> None:
+        """Перед тем как открыть ``package``: закрыть «ВК Видео», если на экране оно. Само оно, когда из него уходят,
+        сворачивается в окошко и играет дальше. 29.12 оно так висело поверх YouTube: два видео разом приставка не
+        тянет, всё тормозило, а колонка слушала не тот плеер, решила, что YouTube не заиграл, и включила «ВК Видео»
+        снова."""
+        self._unpin(box)
+        if package != _VIDEO and _front(box) == _VIDEO:
+            box.shell(f"am force-stop {_VIDEO}")
+
     def _ours(self, now: Playing) -> bool:
         """Играет то, что включили по ссылке: названия такого видео плеер не говорит, а следующего за ним — говорит."""
         return bool(self._linked) and now.app in TUBES and not now.title
@@ -747,6 +771,7 @@ class Tv:
             if not package:
                 return f"Приложения «{what}» на телевизоре нет."
             self._wake(box)
+            self._leave(box, package)
             for shelf in ("LEANBACK_LAUNCHER", "LAUNCHER"):  # для телевизора у приложения бывает свой вход
                 door = box.shell("cmd package resolve-activity --brief -a android.intent.action.MAIN -c "
                                  f"android.intent.category.{shelf} {package}").split()
@@ -766,7 +791,7 @@ class Tv:
             if not app:
                 return "Каналы я включаю в приложении «Цифровое ТВ», а на приставке его нет. Поставь его из магазина."
             self._wake(box)
-            self._unpin(box)
+            self._leave(box, app)
             said = box.shell(f"am start -a android.intent.action.VIEW -d 'lhd://{app}.video/{channel.number}' -p {app}")
             if "Error" in said:
                 self.log(f"📺 {app}: {said.strip()[-200:]}")
@@ -787,6 +812,9 @@ class Tv:
             return self._open(where)
         if not what:
             return "Что показать? Скажи, например: «включи на телевизоре мультик про кота»."
+        if not where and self._place and self._clock() < self._place_till:
+            where = self._place  # сказали «на youtube ищи», а модель это слово потеряла
+            whole = Order("show", f"{what} {_PLACES[where]}")  # приставки нет — искать там же, когда вернётся
         threading.Thread(target=self._seek, args=(whole, what, where, self._turn), daemon=True).start()
         return f"Ищу на телевизоре: {what}."
 
@@ -800,14 +828,16 @@ class Tv:
             with self._box() as box:
                 self._wake(box)
                 tube = "" if where == "vk" else _tube_of(_packages(box))
-                done, stuck = self._tubed(box, tube, what, wanted) if tube else (False, None)
-                line = "" if done or not wanted() else self._played(box, what, wanted)
-                if line and stuck:
-                    line = self._stuck(stuck, line)
-                elif line == _NO_VIDEO and tube:
-                    line = "YouTube сейчас не отвечает. Попробуй чуть позже."
-                if not line and wanted() and _dark(box):  # «видно и так» — только если экран горит
-                    line = f"Включил, только экран погашен — {_BY_HAND}."
+                first = self._tubed(box, tube, what, wanted) if tube else Tubed()
+                line = moved = ""
+                if not first.played and wanted():
+                    if where == "youtube":
+                        line = self._tube_only(tube, first, what)
+                    else:
+                        line = self._played(box, what, wanted)
+                        line, moved = self._no_tube(tube, first, what, line)
+                if not line and wanted():  # «видно и так» — только если экран горит
+                    line = f"Включил, только экран погашен — {_BY_HAND}." if _dark(box) else moved
         except Exception as exc:  # noqa: BLE001 — обещали поискать: молча пропасть нельзя
             line = self._excuse(whole, exc) if wanted() else str(exc)
         finally:
@@ -816,27 +846,48 @@ class Tv:
         if line and turn == self._turn and not (self._trying and self._wish):  # ждём её дальше: об этом уже сказано
             self.tell(line)
 
-    def _tubed(self, box: Adb, tube: str, what: str, wanted: Callable[[], bool]) -> tuple:
-        """Найти на YouTube и включить. Итог — заиграло ли и какое видео приставке отдали, а оно не заиграло. Не вышло
-        — поищет «ВК Видео»."""
+    def _tube_only(self, tube: str, first: Tubed, what: str) -> str:
+        """Просили «на ютубе» — сказать, почему не вышло, а не включить другое. 29.12 имя расслышали как «кирборкджи»,
+        YouTube по нему ничего не нашёл, и трижды открылось чужое видео в «ВК Видео», хотя просили «на youtube, на
+        youtube». Что искали, говорим вслух: ослышались — будет слышно."""
+        if first.stuck:
+            return self._stuck(first.stuck, _NO_VIDEO)
+        if not tube:
+            return "На приставке нет YouTube. Скажи «найди в ВК» и что искать — поищу там."
+        return _SILENT_TUBE if first.silent else _NOTHING.format(what=what)
+
+    def _no_tube(self, tube: str, first: Tubed, what: str, vk: str) -> tuple:
+        """На YouTube не вышло, искали в «ВК Видео», и кончилось это словами ``vk`` (пусто — играет). Что сказать, если
+        не вышло и там, и что — если включилось: почему на экране вдруг «ВК Видео»."""
+        if vk:
+            missed = _SILENT_TUBE if first.silent else _NOTHING.format(what=what)
+            return (self._stuck(first.stuck, vk) if first.stuck else missed if vk == _NO_VIDEO and tube else vk), ""
+        why = ("" if not tube else f"На YouTube нашлось «{_spoken(first.stuck.title)}», но не включилось"
+               if first.stuck else "YouTube не отвечает" if first.silent else "На YouTube не нашлось")
+        return "", why and f"{why}, включил в «ВК Видео»."
+
+    def _tubed(self, box: Adb, tube: str, what: str, wanted: Callable[[], bool]) -> Tubed:
+        """Найти на YouTube и включить."""
         try:
             found = self._tube(what)
         except Offline as exc:
             self.log(f"📺 {exc}")
-            return False, None
+            return Tubed(silent=True)
+        if not found:
+            self.log(f"📺 YouTube: ничего по запросу {quoted(what)}")
         if not found or not wanted():
-            return False, None
+            return Tubed()
         self._more, self._more_till, begun = found[1:], self._clock() + NEAR_S, _uptime(box)
         self.log(f"📺 {found[0].link} {quoted(found[0].title)}")
         if not self._link(box, tube, found[0]):
-            return False, None
+            return Tubed(stuck=found[0])
         try:
             played = bool(self._waited(LINK_S, wanted, lambda: (
-                now := _playing(box)).state == PLAYS and now.app == tube and now.since > begun))  # а не прежнее
+                now := _playing(box, tube)).state == PLAYS and now.since > begun))  # а не прежнее
         except AdbError as exc:  # пропала из сети, а ссылка уже у неё: покажет и без нас
             self.log(f"📺 {exc.kind}: {exc}")
-            return exc.kind == "offline", None
-        return played, None if played else found[0]
+            return Tubed(played=exc.kind == "offline")
+        return Tubed(played, None if played else found[0])
 
     def _stuck(self, video: Video, vk: str) -> str:
         """Ссылку приставке отдали, а видео не заиграло, и «ВК Видео» не помог. 28.12 так было с «Кофе Дэнс»: к нему
@@ -851,7 +902,7 @@ class Tv:
 
     def _link(self, box: Adb, tube: str, video: Video, place: int = 0) -> bool:
         """Включить видео, с секунды ``place``."""
-        self._unpin(box)
+        self._leave(box, tube)
         if video != self._linked:
             self._linked = video
             self._keep({**self._book, "video": list(video)})
@@ -956,8 +1007,9 @@ def _uptime(box: Adb) -> float:
     return float(box.shell("cut -d' ' -f1 /proc/uptime"))
 
 
-def _playing(box: Adb) -> Playing:
-    """Что делает плеер. Их на приставке бывает несколько: главный — тот, что играет, за ним — тот, что на паузе."""
+def _playing(box: Adb, app: str = "") -> Playing:
+    """Что делает плеер. Их на приставке бывает несколько: главный — тот, что играет, за ним — тот, что на паузе.
+    ``app`` — спросить только его: рядом может играть и чужой."""
     found = [Playing()]
     for block in box.shell("dumpsys media_session").split("package=")[1:]:
         state = re.search(r"state=(?:PlaybackState \{state=)?(?:\w+\()?(\d+)", block)
@@ -966,7 +1018,8 @@ def _playing(box: Adb) -> Playing:
         found.append(Playing(int(state.group(1)) if state else 0, _number("actions", block),
                              "" if title == "null" else title, block.split()[0], _number("updated", block) / 1000,
                              _number("position", block) / 1000))
-    return max(found, key=lambda now: {PLAYS: 2, PAUSED: 1}.get(now.state, 0))
+    return max((now for now in found if now.app in (app or now.app, "")),
+               key=lambda now: {PLAYS: 2, PAUSED: 1}.get(now.state, 0))
 
 
 def _number(field: str, block: str) -> int:
