@@ -17,7 +17,7 @@ import station_tv  # noqa: E402
 from station_adb import AdbError, Key  # noqa: E402
 from station_media import Offline  # noqa: E402
 from station_tv import (GLANCED_S, NEAR_S, OVERLAY_APP, OVERLAY_CHARS, OVERLAY_PICTURE_MOST,  # noqa: E402
-                        OVERLAY_UP_S, SILENT_S, Order, Tv, _OVERLAY_START, app_of, install_tool, tool_row)
+                        OVERLAY_UP_S, PLACE_S, SILENT_S, Order, Tv, _OVERLAY_START, app_of, install_tool, tool_row)
 from station_youtube import Video  # noqa: E402
 from tv_kit import Box, session  # noqa: E402
 
@@ -256,12 +256,94 @@ def test_a_video_is_found_on_youtube_and_opened_by_a_link(home, more, app):
     assert home.say("что сейчас по телевизору?") == "По телевизору идёт: Кот Басик."  # сам плеер названия не знает
 
 
-@pytest.mark.parametrize("trouble", [{"tubes": None}, {"tubes": []}, {"tubes": CATS, "links": None}])
-def test_without_youtube_it_looks_in_vk(home, trouble):
-    """YouTube не ответил, ничего не нашёл или не заиграл — а мультик всё равно будет."""
-    home.tubes, home.box.links = trouble["tubes"], trouble.get("links", 0)
-    assert "input tap 960 366" in home.shown("включи на ютубе котиков") and home.told == []
+@pytest.mark.parametrize("tubes, links, why", [
+    (None, 0, "YouTube не отвечает"), ([], 0, "На YouTube не нашлось"),
+    (CATS, None, "На YouTube нашлось «Кот Басик», но не включилось")])
+def test_without_youtube_it_looks_in_vk_and_says_so(home, tubes, links, why):
+    """YouTube не ответил, ничего не нашёл или не заиграл — а мультик всё равно будет. И слышно, почему он в ВК."""
+    home.tubes, home.box.links = tubes, links
+    assert "input tap 960 366" in home.shown("включи на телевизоре котиков")
+    assert home.told == [f"{why}, включил в «ВК Видео»."]
     assert urllib.parse.unquote(home.box.query) == "котиков"
+
+
+@pytest.mark.parametrize("tubes, links, told", [
+    (None, 0, "YouTube сейчас не отвечает. Попробуй чуть позже."),
+    ([], 0, "На YouTube по запросу «кирборкджи» ничего не нашлось. Попробуй сказать иначе."),
+    (CATS, None, "На YouTube нашлось «Кот Басик», но не включилось. Скажи «другое» — включу следующее.")])
+def test_youtube_asked_for_by_name_is_not_swapped_for_vk(home, tubes, links, told):
+    """29.12: имя расслышали как «кирборкджи», YouTube по нему ничего не нашёл, и трижды включилось чужое видео из «ВК
+    Видео», хотя просили «на youtube, на youtube». Что искали, слышно — слышно и то, что ослышались."""
+    home.tubes, home.box.links = tubes, links
+    home.shown("включи на ютубе кирборкджи")
+    assert home.told == [told] and home.box.query == ""
+
+
+def test_without_the_youtube_app_vk_is_only_offered(home):
+    home.box.packages.remove("com.google.android.youtube.tv")
+    home.shown("включи на ютубе котиков")
+    assert home.told == ["На приставке нет YouTube. Скажи «найди в ВК» и что искать — поищу там."]
+    assert home.box.query == ""
+
+
+def test_the_place_the_model_lost_is_remembered(home):
+    """29.12: на «… на youtube ищи» модель попросила найти видео, а где — не сказала. Но это помнится, только пока речь
+    о той же фразе."""
+    wish = Order("show", "кирборкджи")
+    home.tv.asked("а кирборкджи на youtube поищешь?")
+    home.tv.answer(wish)
+    home.sought()
+    assert "На YouTube" in home.told[-1] and home.box.query == ""
+    home.tv.asked("а кирборкджи на youtube поищешь?")
+    home.now += PLACE_S
+    home.tv.answer(wish)
+    home.sought()
+    assert urllib.parse.unquote(home.box.query) == "кирборкджи"
+    home.box.query = ""
+    home.tv.asked("а кирборкджи на youtube поищешь?")
+    home.tv.asked("а просто так поищешь?")  # следующая фраза — уже без него
+    home.tv.answer(wish)
+    home.sought()
+    assert urllib.parse.unquote(home.box.query) == "кирборкджи"
+
+
+def test_the_place_waits_for_the_tv_together_with_the_wish(home):
+    """Приставка вернулась через минуты: где искать, и тогда не забыто."""
+    home.lose()
+    home.tv.asked("а кирборкджи на youtube поищешь?")
+    home.tv.answer(Order("show", "кирборкджи"))
+    home.sought()
+    home.now += PLACE_S + 60
+    home.tended(back=True)
+    assert home.told[1:] == ["Приставка вернулась. Ищу на телевизоре: кирборкджи.",
+                             "На YouTube по запросу «кирборкджи» ничего не нашлось. Попробуй сказать иначе."]
+    assert home.box.query == ""
+
+
+@pytest.mark.parametrize("text, front", [
+    ("включи на ютубе котиков", "com.google.android.youtube.tv"), ("открой ютуб", "com.google.android.youtube.tv"),
+    ("включи НТВ", "limehd.ru.ctv")])
+def test_vk_that_is_left_does_not_play_on_in_a_corner(home, text, front):
+    """29.12: играло «ВК Видео», попросили с ютуба — оно свернулось в окошко и играло дальше. Два видео разом приставка
+    не тянет, а колонка слушала его плеер, решила, что YouTube не заиграл, и включила «ВК Видео» снова."""
+    home.box.packages.append("limehd.ru.ctv")
+    home.shown("найди на телевизоре в ВК видео котиков")
+    assert home.box.front == "com.vk.vkvideo"
+    home.tubes, home.box.query = CATS, ""
+    home.shown(text)
+    assert (home.box.front, home.box.pinned, home.box.query, home.told) == (front, "", "", [])
+
+
+def test_vk_on_the_screen_is_not_started_anew(home):
+    home.shown("найди на телевизоре в ВК видео котиков")
+    home.say("открой ВК видео")
+    assert "am force-stop com.vk.vkvideo" not in home.box.done
+
+
+def test_another_player_beside_it_is_not_taken_for_an_answer(home):
+    """Рядом с YouTube играет ещё кто-то: заиграл ли он сам, спрашиваем у него."""
+    home.tubes, home.box.sessions = CATS, session("ru.ivi.client", 3)
+    assert home.shown("включи на телевизоре котиков") == [_link("cat-1")] and home.told == []
 
 
 @pytest.mark.parametrize("vk, told", [
@@ -383,7 +465,7 @@ def test_a_video_is_found_and_shown_on_the_whole_screen(home):
     assert start.startswith("am start -S ") and home.box.awake
     assert urllib.parse.unquote(home.box.query) == "мультики про котиков"
     assert taps == ["input tap 960 366", "input tap 720 405", "input tap 1404 732"]
-    assert home.told == [] and home.box.ads < 0
+    assert home.told == ["На YouTube не нашлось, включил в «ВК Видео»."] and home.box.ads < 0
 
 
 def test_the_answer_does_not_wait_for_the_video(home):
@@ -421,7 +503,7 @@ def test_louder_does_not_end_the_search(home):
     """«Погромче» говорят и пока видео ищется — его ждут по-прежнему."""
     rest, home.box.results = home.tv._rest, 2  # noqa: SLF001
     home.tv._rest = lambda seconds: rest(seconds) or home.tv.do(Order("louder"))  # noqa: SLF001
-    assert "input tap 960 366" in home.shown("включи на телевизоре котики") and home.told == []
+    assert "input tap 960 366" in home.shown("включи на телевизоре котики") and len(home.told) == 1
 
 
 @pytest.mark.parametrize("text, door", [

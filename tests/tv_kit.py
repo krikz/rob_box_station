@@ -38,7 +38,7 @@ class Box(threading.Thread):
         self.results, self.ads, self.query, self.video = 1, 2, "", False
         self.links, self.tube, self.uptime = 0, "", 100  # через сколько взглядов видео по ссылке заиграет
         self.at = 0  # и на какой оно секунде
-        self.pinned = ""  # кто висит маленьким окном поверх остального
+        self.pinned = ""  # кто висит маленьким окном поверх остального: «ВК Видео», из которого ушли, — само
         self.front = "com.google.android.apps.tv.launcherx"  # чьё окно на экране
         self.lit = True  # горит ли сам телевизор: погашенный пультом пропадает с кабеля
         #: Приложение надписей (его нет, пока не добавят в ``packages``): разрешено ли ему рисовать поверх и встанет ли
@@ -149,6 +149,8 @@ class Box(threading.Thread):
         if command.startswith("uiautomator dump"):
             return self._screen()
         self.done.append(command)
+        if command.startswith("am start ") and "com.vk.vkvideo" not in command or command.endswith("KEYCODE_HOME"):
+            self.pinned = self.front if self.video and self.front == "com.vk.vkvideo" else self.pinned
         if command == _AWAKE:
             return "" if self.root else "sh: can't create /sys/power/wake_lock: Permission denied\n"
         if command == _OVERLAY_START:
@@ -166,7 +168,10 @@ class Box(threading.Thread):
         elif command.endswith("KEYCODE_HOME"):
             self.front = "com.google.android.apps.tv.launcherx"
         elif command.startswith("am force-stop"):
-            self.pinned = "" if command.split()[-1] == self.pinned else self.pinned
+            gone = command.split()[-1]
+            self.pinned = "" if gone == self.pinned else self.pinned
+            self.video = self.video and gone != "com.vk.vkvideo"
+            self.front = "com.google.android.apps.tv.launcherx" if gone == self.front else self.front
         elif command.startswith("cmd package resolve-activity"):
             self.done.pop()
             name = command.split()[-1]
@@ -176,12 +181,15 @@ class Box(threading.Thread):
             if "com.vk.vkvideo" not in self.packages:
                 return "Error: Activity not started, unable to resolve Intent\n"
             self.query, self.video = re.search(r"q=([^']*)'", command).group(1), False
+            self.front = "com.vk.vkvideo"
         elif command.startswith("input tap") and self.query:
             self.video = True
         elif "youtube.com/watch" in command:
             self.tube = self.front = command.split()[-1]
         elif "lhd://" in command:
             self.front = command.split()[-1]
+        elif command.startswith("am start -n"):
+            self.front = command.split()[-1].partition("/")[0]
         return ""
 
     def _screen(self) -> str:
@@ -191,9 +199,11 @@ class Box(threading.Thread):
         return FOUND.format(query=self.query) if self.results < 0 else "<?xml version='1.0'?><hierarchy/>"
 
     def _player(self) -> str:
+        small = session("com.vk.vkvideo", 3, about="Кот Басик, Мультики, null") if self.pinned else ""  # играет и там
         if self.tube and self.links is not None:  # сперва ещё видно то, что играло до ссылки
             self.links -= 1
-            return session(self.tube, 3, since=self.uptime + (2 if self.links < 0 else -60), at=self.at)
+            return self.sessions + small + session(
+                self.tube, 3, since=self.uptime + (2 if self.links < 0 else -60), at=self.at)
         if not self.video:
             return self.sessions
         self.ads -= 1
