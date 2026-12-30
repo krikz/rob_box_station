@@ -51,7 +51,7 @@ class _TapeMic(sh.Mic):
         self.q = queue.Queue()
         self.now = 1000.0
         self.heard_at = 0.0
-        self.user_muted = self._muted = self._released = False
+        self._muted = self._released = False
         self.tap, self.fronts = None, [station_hearing.Front("/echo", 1)]
         self.closed = False
         self.waits = lambda: False  # лента кончилась, а в комнате ещё что-то будет: молча ждать

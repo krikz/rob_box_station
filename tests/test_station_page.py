@@ -75,7 +75,7 @@ class _Room:
         self.letters = station_page.Letters()
         self.page = station_page.Page(
             self.live, self.letters, {"mic_muted": False}, percent=lambda: 60, volume=self.did.append,
-            mute=self.did.append, wifi=lambda: "KRIKZ", version="v1", path=ROOT / "assets" / "page" / "index.html")
+            mute=lambda off: self.did.append(off) or not off, wifi=lambda: "KRIKZ", version="v1", path=ROOT / "assets" / "page" / "index.html")
 
     def _hang(self, name: str, source: str) -> str:
         self.hung = name, source
@@ -151,6 +151,8 @@ def test_button_asks_the_device(room, wish, device, order):
 def test_volume_microphone_and_alarms(room):
     assert room.do(what="volume", percent=140) == ""
     assert "выключен" in room.do(what="mic", on=False) and "слушаю" in room.do(what="mic", on=True)
+    room.page._mute = lambda off: False  # выключен кнопкой на колонке
+    assert "только ею" in room.do(what="mic", on=True)
     assert [one for one in room.did if one != "со страницы"] == [100, True, False]
     assert room.do(what="alarm", say="таймер на 10 минут") == "Поставил: таймер на 10 минут."
     assert room.do(what="alarm", drop="t1") == "Отменил: t1."
