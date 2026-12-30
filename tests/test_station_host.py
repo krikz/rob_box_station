@@ -1316,13 +1316,16 @@ def test_a_letter_from_the_crew_waits_for_a_free_moment(tmp_path, monkeypatch, s
     ({"hour": 3, "_called": 3e9}, ["net_back"]),  # ночь, но с ней только что говорили
     ({"alarms": types.SimpleNamespace(ringing=("подъём",))}, []),
     ({"player": types.SimpleNamespace(tells_of_net=lambda: True)}, []),
-    ({"player": types.SimpleNamespace(tells_of_net=lambda: False)}, ["net_back"])])
+    ({"player": types.SimpleNamespace(tells_of_net=lambda: False)}, ["net_back"]),
+    ({"pending": types.SimpleNamespace(wish="просьба")}, [])])
 def test_station_tells_that_the_net_is_back_when_nobody_talks(monkeypatch, state, told):
-    """Говорит, думает, звонит или ночь — молчит. Передача, что ждала интернета, скажет о нём сама. А недостающие фразы
-    озвучиваются сразу, и один раз: 30.12 в машине сеть появилась позже колонки, и без звука остались все."""
+    """Говорит, думает, звонит или ночь — молчит. Передача, что ждала интернета, скажет о нём сама, и ответ на просьбу,
+    которая его не застала, — тоже. А недостающие фразы озвучиваются сразу, и один раз: 30.12 в машине сеть появилась
+    позже колонки, и без звука остались все."""
     said, naps, voiced = [], [], []
     live = types.SimpleNamespace(**{"waiting": True, "busy": lambda: False, "alarms": None, "player": None, "_called": 0.0,
-                                    "say_offline": said.append, "hour": 12, **state},
+                                    "say_offline": said.append, "hour": 12, "pending": sh.station_pending.Pending(),
+                                    **state},
                                  refresh_offline=lambda delay: voiced.append(sum(naps)))
     monkeypatch.setattr(sh.time, "localtime", lambda *_at: types.SimpleNamespace(tm_hour=live.hour))
     monkeypatch.setattr(sh, "steady", lambda: 3e9)
@@ -1350,6 +1353,7 @@ def test_phrases_are_voiced_ahead_only_while_nobody_talks(monkeypatch):
 
     async def ride() -> list:
         live._voice, live.busy, live.phrase = types.SimpleNamespace(synth_pcm=synth), lambda: talks[0], b"question"
+        live.pending = sh.station_pending.Pending()
         ahead = asyncio.ensure_future(live._voice_ahead("Бак полон.", ""))
         early = []
         for live.phrase, talks[0] in ((b"question", False), (b"", True)):  # её слушают; она отвечает
@@ -2202,19 +2206,27 @@ def test_slow_internet_is_told_apart(monkeypatch, online, took, pulse, told):
     assert sh.internet_now() == told
 
 
-def test_failed_turn_is_closed_in_the_memory_of_the_talk(monkeypatch):
-    """30.12: модель молчала сорок пять секунд, просьба осталась без ответа, и следующий ход исполнил и её."""
-    said, told = [], []
+@pytest.mark.parametrize("trouble_now, text, told_now, waits", [
+    ("", "Игорёк, какая погода", "llm_fail", None),  # связь есть, а модель молчит: ждать нечего
+    ("no_internet", "Игорёк, какая погода", "will_answer", sh.station_pending.Wish(text="Игорёк, какая погода")),
+    ("no_internet", "", "no_internet", None),  # писали на странице
+])
+def test_failed_turn_is_closed_in_the_memory_of_the_talk(monkeypatch, trouble_now, text, told_now, waits):
+    """30.12: модель молчала сорок пять секунд, просьба осталась без ответа, и следующий ход исполнил и её. Дело в связи —
+    просьба дождётся её."""
+    said, told, key = [], [], trouble_now or "llm_fail"
     past = types.SimpleNamespace(_turns={"t1": 1, "t2": 2}, said=lambda *line, **given: said.append((line, given)))
-    live = types.SimpleNamespace(offline=types.SimpleNamespace(text=lambda key: f"фраза {key}"))
+    live = types.SimpleNamespace(offline=types.SimpleNamespace(text=lambda key: f"фраза {key}"), ready=lambda _key: True,
+                                 pending=sh.station_pending.Pending())
 
     async def trouble(key: str) -> None:
         told.append(key)
 
     live.trouble = trouble
-    monkeypatch.setattr(sh, "net_trouble", lambda: "")
-    asyncio.run(sh.turn_failed(types.SimpleNamespace(engine=types.SimpleNamespace(log=past)), live))
-    assert told == ["llm_fail"] and said == [(("t2", "t2-failed", "фраза llm_fail"), {"delivered": True})]
+    monkeypatch.setattr(sh, "net_trouble", lambda: trouble_now)
+    asyncio.run(sh.turn_failed(types.SimpleNamespace(engine=types.SimpleNamespace(log=past)), live, text))
+    assert told == [told_now] and said == [(("t2", "t2-failed", f"фраза {key}"), {"delivered": True})]
+    assert live.pending.wish == waits
 
 
 @pytest.mark.parametrize("pulse, asked", [(0.03, 2), (0.46, 1)])

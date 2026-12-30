@@ -269,7 +269,7 @@ async def turns():
     out["after_code"] = await turn("Игорёк, а в Лондоне?", [ToolCall("c1", "command", {"speech": "Девять утра."})])
     out["after_code"]["shown"] = shown[-3:]
     stand.engine.log.begin("lost", stand.session.snapshot.epoch, "включи радио заново")  # модель не ответила
-    await sh.turn_failed(stand, SimpleNamespace(offline=SimpleNamespace(text=lambda key: key), trouble=failure))
+    await sh.turn_failed(stand, SimpleNamespace(offline=SimpleNamespace(text=lambda key: key), trouble=failure), "")
     out["after_failure"] = await turn("Игорёк, а в Лондоне?", [ToolCall("c1", "command", {"speech": "Девять утра."})])
     out["after_failure"]["shown"] = shown[-3:]
     sh.remember_deed(stand, "нарисуй ёжика", "lamp", {"do": "draw", "what": "ёжика"}, "Рисую.")  # нарисовал код

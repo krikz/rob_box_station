@@ -35,12 +35,14 @@ _THINGS = {"сказка": "сказку", "книга": "книгу", "ауди
 
 class Letter(NamedTuple):
     """Фраза со страницы. ``aloud`` — ответить и вслух, ``answer`` — куда положить ответ, ``who`` — кто её написал, если
-    не со страницы, а из чата (:mod:`station_telegram`)."""
+    не со страницы, а из чата (:mod:`station_telegram`). ``again`` — не писали, а сказали, когда не было связи
+    (:mod:`station_pending`)."""
 
     text: str
     aloud: bool
     answer: asyncio.Future
     who: str = ""
+    again: bool = False
 
 
 class Letters:
@@ -49,9 +51,9 @@ class Letters:
     def __init__(self) -> None:
         self._queue: asyncio.Queue = asyncio.Queue()
 
-    async def ask(self, text: str, aloud: bool, who: str = "") -> str:
+    async def ask(self, text: str, aloud: bool, who: str = "", again: bool = False) -> str:
         """Отдать фразу разговору и дождаться, что на неё ответят."""
-        letter = Letter(text, aloud, asyncio.get_running_loop().create_future(), who)
+        letter = Letter(text, aloud, asyncio.get_running_loop().create_future(), who, again)
         self._queue.put_nowait(letter)
         return await asyncio.wait_for(letter.answer, LETTER_S)
 
