@@ -5,6 +5,8 @@ import math
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_offline as so  # noqa: E402
 
@@ -116,10 +118,34 @@ def test_hundreds_of_phrases_take_even_less_room(tmp_path):
     assert cache.learn({"car-1": "Бак полный."}) and not cache.learn({"car-1": "Бак полный."})
     assert not cache.ready("Бак полный.")
     assert asyncio.run(cache.refresh(_synth(calls), "V")) == 2
-    assert sorted(path.name for path in tmp_path.glob("*.[io]*")) == ["a.ima", "car-1.ogg"]
+    assert sorted(path.name for path in tmp_path.glob("*.[io]*")) == ["a.ogg", "car-1.ogg"]
     assert cache.ready("Бак полный.") and cache.key_for("Бак полный.") == "car-1" and not cache.ready("Бак пустой.")
     assert len(cache.pcm("car-1")) == len(_speech("V", "Бак полный.")) // 3 * 2  # 16 кГц вместо 24
     assert asyncio.run(cache.refresh(_synth(calls), "V")) == 0 and len(calls) == 2
+
+
+@pytest.mark.parametrize("older", ["raw", "ima"])
+def test_phrases_of_older_versions_are_packed_without_a_synthesis(tmp_path, older):
+    """30.12: 137 фраз в IMA — четыре мегабайта, а свободно на колонке пять."""
+    phrases, log, calls = {"a": "Раз.", "b": "Два."}, [], []
+    if older == "raw":
+        _older(tmp_path, phrases)
+    else:
+        asyncio.run(so.OfflinePhrases(tmp_path, print, phrases).refresh(_synth([]), "V"))
+    cache = so.OfflinePhrases(tmp_path, log.append, phrases, opus=_Opus())
+    assert len(cache.pcm("a")) == len(_speech("V", "Раз."))  # звучит и до того
+    assert asyncio.run(cache.refresh(_synth(calls), "V")) == 0 and not calls and len(log) == 1
+    assert sorted(path.name for path in tmp_path.glob("*.[iro]*")) == ["a.ogg", "b.ogg"]
+    assert len(cache.pcm("a")) == len(_speech("V", "Раз.")) // 3 * 2 and cache.missing("V") == []
+    assert asyncio.run(cache.refresh(_synth(calls), "V")) == 0 and len(log) == 1
+
+
+def test_program_that_does_not_work_leaves_them_as_they_are(tmp_path):
+    asyncio.run(so.OfflinePhrases(tmp_path, print, {"a": "Раз."}).refresh(_synth([]), "V"))
+    log: list = []
+    cache = so.OfflinePhrases(tmp_path, log.append, {"a": "Раз."}, opus=_Opus(works=False))
+    asyncio.run(cache.refresh(_synth([]), "V"))
+    assert (tmp_path / "a.ima").exists() and _sounds_like(cache.pcm("a"), "V", "Раз.") and not log
 
 
 def test_without_the_program_they_lie_as_the_others(tmp_path):
