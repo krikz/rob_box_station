@@ -504,6 +504,10 @@ report = {
         <= set(sh.station_light.station_deepseek._THOUGHTFUL),
         "«дай подумать» озвучено заранее": sh.station_offline.PHRASES["thinking"] == words["understand.progress"],
         "«сейчас поищу» — тоже": set(words["search.progress"]) <= set(sh.station_offline.PHRASES["searching"]),
+        "«не ответил — повтори» колонка узнаёт и повторяет сама": {
+            name for name, lines in words.items() if any(
+                sh.GAVE_UP.fullmatch(line.replace("{provider}", "deepseek")) for line in lines)} == {
+            "understand.timeout", "understand.ceiling", "understand.provider_failed"},
         "соединения распознавания и голоса": [url for _client, url in sh.Voice().lines()] == [
             "https://api.minimax.io", MiniMaxTTSProvider.DEFAULT_BASE_URL + "/v1/t2a_v2"],
     },

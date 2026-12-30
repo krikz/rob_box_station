@@ -722,6 +722,8 @@ class Voice:
     render: "station_song.Render | None" = None
     #: Этот ответ просили шёпотом («расскажи сказку шёпотом»).
     hushed = False
+    #: Последняя фраза оборвалась на полуслове: связь пропала, пока её озвучивали.
+    torn = False
 
     def __init__(self) -> None:
         from rob_box_llm.providers.minimax_tts import MiniMaxTTSProvider  # noqa: PLC0415
@@ -856,7 +858,7 @@ class Voice:
                   ahead: "station_tts.Ahead | None" = None, fetched=None) -> float:
         """Синтез и проигрывание; возвращает время до первого звука от начала синтеза. ``ahead`` — фраза уже озвучена
         заранее, ``fetched`` — позвать, когда вся она здесь: сеть свободна для следующей."""
-        self.cut = False
+        self.cut = self.torn = False
         if mic:
             mic.muted = True
         try:
@@ -912,7 +914,8 @@ class Voice:
         try:
             async for chunk in ahead:
                 if chunk.finish_reason == "error":
-                    log("поток TTS оборвался посреди фразы — остаток не прозвучит")
+                    self.torn = True
+                    log("поток TTS оборвался посреди фразы")
                     break
                 if self.cut:
                     break
@@ -930,13 +933,14 @@ class Voice:
                 if steady() - t0 > STREAM_MAX_S:
                     log(f"⚠ поток TTS дольше {STREAM_MAX_S:.0f} с — обрываю фразу")
                     break
-            if proc is None and pending and not self.cut:  # фраза короче запаса
+            if proc is None and pending and not (self.cut or self.torn):  # фраза короче запаса
                 proc = start(rate)
                 await asyncio.wait_for(asyncio.to_thread(proc.stdin.write, pending), PLAY_SLACK_S * 2)
         except Exception as exc:  # noqa: BLE001
             if proc is None:
                 raise _NoAudioYet() from exc
             if not self.cut:
+                self.torn = True
                 log(f"поток TTS: {type(exc).__name__} посреди фразы")
         finally:
             ahead.drop()
@@ -2029,11 +2033,34 @@ async def turn_failed(stand, live: "LiveOut", text: str) -> None:
 
 
 async def unanswered(live: "LiveOut", key: str, wish: "station_pending.Wish") -> None:
-    """Просьба осталась без ответа: сказать, почему. Дело в связи — запомнить её: вернётся — ответит сама."""
-    if key in station_pending.NET and any(wish):
-        live.pending.keep(wish)
-        key = "will_answer" if live.ready("will_answer") else key
+    """Просьба осталась без ответа: сказать, почему. Дело в связи — запомнить её: вернётся — ответит сама. Запнулась
+    модель — попробовать ещё раз тут же, и только потом сдаться."""
+    if wish.pcm or wish.text:
+        if key in station_pending.NET:
+            live.pending.keep(wish)
+            key = "will_answer" if live.ready("will_answer") else key
+        elif key == "llm_fail" and not live.pending.asked(wish.text):
+            live.pending.keep(wish._replace(lost=False))
+            live.say_offline("thinking")
+            return
+        else:
+            live.pending.drop()
     await live.trouble(key)
+
+
+#: Так ядро закрывает ход, на который модель не ответила (``phrases/ru.yaml``: understand.timeout, .ceiling,
+#: .provider_failed). Повторять просьбу должен не человек.
+GAVE_UP = re.compile(r"(?:Что-то я долго думаю|\S+ (?:так и )?не ответил) — (?:я перестал ждать\. )?[Пп]овтори, пожалуйста\.")
+
+
+async def gave_up(live: "LiveOut", text: str) -> bool:
+    """Модель не ответила, и ядро закрыло ход словами «deepseek не ответил — повтори» (:data:`GAVE_UP`): их никто не
+    услышал. ``text`` — просьба, пусто — писали на странице."""
+    if not live.gave_up:
+        return False
+    live.gave_up = False
+    await unanswered(live, await asyncio.to_thread(net_trouble) or "llm_fail", station_pending.Wish(text=text))
+    return True
 
 
 async def answer_pending(live: "LiveOut", voice: "Voice", guard: "station_netwatch.Guard",
@@ -2044,6 +2071,11 @@ async def answer_pending(live: "LiveOut", voice: "Voice", guard: "station_netwat
         await pause(station_pending.LOOK_S)
         wish = live.pending.wish
         if not wish or guard.lost or not quiet():
+            continue
+        if wish.line:  # ответ уже есть, не хватило голоса
+            live.say_offline("answers_now")
+            live.speak_as(wish.line, wish.voice)
+            await pause(station_pending.AGAIN_S)
             continue
         text = wish.text
         if not text:
@@ -2063,7 +2095,8 @@ async def answer_pending(live: "LiveOut", voice: "Voice", guard: "station_netwat
             live.pending.heard(text)
             if not quiet():
                 continue
-        live.say_offline("answers_now")
+        if wish.lost:
+            live.say_offline("answers_now")
         with contextlib.suppress(asyncio.TimeoutError):
             await letters.ask(text, True, again=True)
         await pause(station_pending.AGAIN_S)  # снова не вышло — не тут же
@@ -2752,6 +2785,8 @@ async def typed_phrase(text: str, live, updater, reporter, bt, mic, hfp, stand, 
         log(f"… не адресовано ({result.reason})")
         return True
     log(f"ход: {said_in_log(stand, result.said)}")
+    if await gave_up(live, wish):
+        return False
     await live.drain()
     return True
 
@@ -3303,6 +3338,9 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                     log(f"   ядро: {line[:300]}")
             log(f"ход {t3 - t2:.2f} с: {said_in_log(stand, result.said)}")
             log(f"🧠 окно после хода: записей {len(stand.engine.log.window())}, токенов {stand.engine.log.tokens()}")
+            if await gave_up(live, text):
+                mic.flush()
+                continue
             await finish_turn(live, mic, ring, result, buttons, live.asking() or stand.rbx_asked)
             if over and STATION_STATE["volume"] != volume:  # «тише» посреди сказки — не просьба замолчать
                 speak_on("громкость другая", over, mistaken=False)
@@ -3369,6 +3407,8 @@ class LiveOut:
     only_ready, _hinted = False, float("-inf")
     #: Сколько раз просили замолчать — и праздник ли сейчас (``station_midnight``): он идёт и в паузах между криками.
     hushes, partying = 0, False
+    #: Ядро закрыло ход словами «не ответил — повтори»: что делать дальше, решает :func:`gave_up`.
+    gave_up = False
 
     def __init__(self, stand, voice: Voice, mic: Mic | None, ring: "Ring | None" = None) -> None:
         import functools  # noqa: PLC0415
@@ -3434,7 +3474,9 @@ class LiveOut:
         def live_say(turn_id, epoch, text, voice_id):
             ref = say(turn_id, epoch, text, voice_id)
             words = without_labels(text or "")
-            if words:
+            if GAVE_UP.fullmatch(words):
+                self.gave_up = True
+            elif words:
                 self._put(words, voice_id or self.voice(), "")  # у героя сказки голос свой
             elif text and text.strip():
                 log(f"модель ответила меткой, а не словами: {quoted(text)}")
@@ -3566,8 +3608,9 @@ class LiveOut:
                         log(f"🔊 офлайн «{key}», от конца фразы до звука {self._gap(started)} с: «{line}»")
                     else:
                         synth = await self._tell(line, voice_id, ahead, mark, started)
-                        log(f"🔊 синтез до звука {synth:.2f} с, от конца фразы до звука {self._gap(started)} с, "
-                            f"голос {voice_id or '—'}: «{line}»")
+                        if synth is not None:
+                            log(f"🔊 синтез до звука {synth:.2f} с, от конца фразы до звука {self._gap(started)} с, "
+                                f"голос {voice_id or '—'}: «{line}»")
             except Exception as exc:  # noqa: BLE001
                 log(f"реплика не прозвучала ({type(exc).__name__}): «{line}»")
                 if not started and not (clip and (clip.done.done() or clip.over())):  # отмену не озвучиваем ошибкой
@@ -3585,27 +3628,43 @@ class LiveOut:
                 if self._ring and self._queue.empty() and self._ring.state != "error":
                     self._ring.idle()
 
-    async def _tell(self, line: str, voice: str | None, ahead: "station_tts.Ahead | None", mark, started) -> float:
-        """Сказать фразу. Сеть пропала посреди рассказа — дождаться и сказать её же: в туннеле терялось по фразе, и о
-        каждой звучало «не получается говорить»."""
+    async def _tell(self, line: str, voice: str | None, ahead: "station_tts.Ahead | None", mark,
+                    started) -> "float | None":
+        """Сказать фразу; не прозвучала — ``None``. Сеть пропала посреди рассказа — дождаться и сказать её же: в туннеле
+        терялось по фразе, и о каждой звучало «не получается говорить». Ответ в одну фразу ждать не заставляет: он
+        прозвучит, когда сеть вернётся (:mod:`station_pending`), а слушать колонка тем временем может."""
+        clip = bool(self._now) and isinstance(self._now[2], _PartyClip)
         for attempt in range(1, TRIES + 1):
+            silent, gap = len(started), None
             try:
-                return await self._voice.say(line, self._mic, on_sound=mark, voice=voice, ahead=ahead,
-                                             fetched=self._fetched)
+                gap = await self._voice.say(line, self._mic, on_sound=mark, voice=voice, ahead=ahead,
+                                            fetched=self._fetched)
+                if clip or not getattr(self._voice, "torn", False):
+                    self.pending.told(line)
+                    return gap
+                broken = "оборвался на полуслове"
             except Exception as exc:  # noqa: BLE001
-                if started or attempt == TRIES or self._queue.empty() or getattr(self._voice, "cut", False):
+                hopeless = clip or attempt == TRIES or attempt > 1 and self._queue.empty()
+                if hopeless or len(started) > silent or getattr(self._voice, "cut", False):
                     raise
-                ahead, there = None, await asyncio.to_thread(station_net.online)
-                log(f"🔊 посреди рассказа не говорит ни один голос ({type(exc).__name__}) — "
-                    f"{'повторяю' if there else 'жду сеть'}")
-                if attempt == 1 and not there:
-                    await self._fallback_sound("net_lost")
-                until = steady() + LOST_S
-                while not there and not getattr(self._voice, "cut", False) and steady() < until:
-                    await asyncio.sleep(1.0)
-                    there = await asyncio.to_thread(station_net.online)
-                if getattr(self._voice, "cut", False):  # попросили замолчать, пока ждали
-                    raise
+                broken = type(exc).__name__
+            if attempt == TRIES or getattr(self._voice, "cut", False):
+                return gap
+            ahead, there = None, await asyncio.to_thread(station_net.online)
+            if not there and self._queue.empty():
+                log(f"🔊 ответ не прозвучал ({broken}), сети нет — скажу, когда вернётся: «{line}»")
+                self.pending.keep(station_pending.Wish(line=line, voice=voice))
+                await self._fallback_sound("net_lost")
+                return None
+            log(f"🔊 голос не договорил ({broken}) — {'повторяю' if there else 'жду сеть'}")
+            if attempt == 1 and not there:
+                await self._fallback_sound("net_lost")
+            until = steady() + LOST_S
+            while not there and not getattr(self._voice, "cut", False) and steady() < until:
+                await asyncio.sleep(1.0)
+                there = await asyncio.to_thread(station_net.online)
+            if getattr(self._voice, "cut", False):  # попросили замолчать, пока ждали
+                return None
         raise AssertionError  # сюда не доходит: последняя попытка говорит или падает
 
     def _show(self, state: str) -> None:

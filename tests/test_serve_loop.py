@@ -115,8 +115,8 @@ class _Live:
     """Динамик без звука: конец каждой фразы и сказанное — списками."""
 
     _ring = call = None
-    #: Какие офлайн-фразы уже озвучены.
-    voiced: tuple = ()
+    #: Какие офлайн-фразы уже озвучены; закрыло ли ядро ход словами «не ответил — повтори».
+    voiced, gave_up = (), False
 
     def __init__(self, stand, voice, mic, ring) -> None:
         self.alarms, self.player = stand.rbx_alarms, getattr(stand, "rbx_player", None)
@@ -933,6 +933,24 @@ def test_request_that_missed_the_net_is_answered_when_it_is_back(road, monkeypat
     assert road.heard == ["Игорёк, какая погода"] and road.live.said == [said, "answers_now", "Снег."]
 
 
+def test_answer_without_a_voice_is_told_when_the_net_is_back(road, monkeypatch):
+    """Ответ уже есть, пропала связь, пока его озвучивали: ни распознавать, ни думать второй раз не нужно."""
+    kept = station_pending.Wish(line="Снег.", voice="дед")
+
+    def speak_as(live, line: str, voice: str) -> None:
+        live.said.append((line, voice))
+        live.pending.told(line)
+
+    monkeypatch.setattr(_Live, "speak_as", speak_as, raising=False)
+    monkeypatch.setattr(sh, "unanswered", _done)
+    road.guard.lost = False
+    road.recognise = [("Игорёк, какая погода", _nothing)]
+    road.turn = [(["Снег."], lambda: road.live.pending.keep(kept))]
+    road.mic.waits = lambda: road.live.pending.wish or not road.heard
+    _serve(road)
+    assert road.live.said == ["answers_now", ("Снег.", "дед")] and len(road.heard) == len(road.phrases) == 1
+
+
 @pytest.mark.parametrize("text", ["", "а я ему и говорю", "Игорёк."], ids=["шум", "не ей", "одно имя"])
 def test_phrase_without_a_request_is_not_answered_later(road, text):
     road.hears = {"igorek": 0.7}
@@ -1014,6 +1032,23 @@ def test_name_drowned_by_the_road_is_believed_when_the_word_is_clear(room, monke
     room.mic.phrase(1.5)
     _serve(room)
     assert did == done and not room.live.said
+
+
+@pytest.mark.parametrize("times, said", [
+    (1, ["thinking", "Снег."]), (2, ["thinking", "llm_fail"])], ids=["запнулась раз", "молчит"])
+def test_model_that_stumbled_is_asked_again_without_bothering_the_person(road, monkeypatch, times, said):
+    """Ядро закрывает такой ход словами «deepseek не ответил — повтори, пожалуйста»: повторяет теперь колонка."""
+    road.guard.lost = False
+    monkeypatch.setattr(sh, "net_trouble", lambda: "")
+
+    def stumbled() -> None:
+        road.live.gave_up = True
+
+    road.recognise = [("Игорёк, какая погода", _nothing)]
+    road.turn = [(["…"], stumbled)] * times + [(["Снег."], lambda: road.live.speak("Снег."))]
+    road.mic.waits = lambda: road.live.pending.wish or len(road.heard) < 2
+    _serve(road)
+    assert road.heard == ["Игорёк, какая погода"] * 2 and road.live.said == said and len(road.phrases) == 1
 
 
 GO_ON = sh.station_own_words.MEANT["prodolzhai"]
