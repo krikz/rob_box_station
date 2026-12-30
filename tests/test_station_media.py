@@ -157,18 +157,26 @@ def test_any_show_is_not_a_tale():
 @pytest.mark.parametrize("words, title", [
     ("джаз", "Радио Джаз"), ("наше", "Наше Радио"), ("европу плюс", "Европа Плюс"), ("спокойную", "Релакс ФМ"),
     ("для сна", "Релакс ФМ"), ("классическую", "Орфей"), ("новогоднюю", "Русская зима"), ("", "Европа Плюс"),
-    ("русский рок", "Наше Радио"), ("rock fm", "Рок ФМ"), ("для работы", "Лоу-фай")])
+    ("русский рок", "Наше Радио"), ("rock fm", "Рок ФМ"), ("для работы", "Лоу-фай"),
+    # так просит модель: 30.12 на «новогодние песни» включилось американское разговорное радио
+    ("новогодние песни", "Русская зима"), ("новогоднее настроение", "Русская зима"), ("музыка", "Европа Плюс"),
+    ("новогодние песни для детей", "Русская зима"), ("рождественские песни", "Рекорд Кристмас"),
+    ("зарубежные новогодние хиты", "Рекорд Кристмас"), ("электронная музыка", "Радио Рекорд"),
+    ("советские песни", "Советские песни"), ("музыка из фильмов", "Музыка кино"), ("хиты", "Хит ФМ"),
+    ("хит фм", "Хит ФМ"), ("песни для детей", "Детское радио")])
 def test_station_by_name_or_genre(words, title):
     found = media.radios(FOLDER, words)
     assert found[0].title == title and len(found) == len(set(found))
 
 
-def test_station_that_is_not_in_the_kit_is_somebody_elses_work():
-    assert media.radios(FOLDER, "эхо") == []
+@pytest.mark.parametrize("words", ["эхо", "японская музыка", "песни о любви"])
+def test_station_that_is_not_in_the_kit_is_somebody_elses_work(words):
+    assert media.radios(FOLDER, words) == []
 
 
 @pytest.mark.parametrize("words, known", [
     ("джаз", True), ("европу плюс", True), ("релакс фм", True), ("новости", True), ("спокойную классическую", False),
+    ("новогоднее", True), ("хип-хоп", True), ("песню", False),
     ("звезду", False), ("маяк", False), ("огонь", False), ("лампу", False), ("звёздное небо", False), ("радио", False)])
 def test_radio_nobody_called_radio(words, known):
     """«Включи звезду» — скорее лампе: такую станцию надо назвать радио."""
@@ -231,10 +239,33 @@ def test_tale_is_found_by_the_title_of_an_episode(served):
 
 @pytest.mark.parametrize("words, title", [
     ("на ночь", "Сказка на ночь"), ("перед сном", "Сказка на ночь"), ("папину", "Папины сказки"),
-    ("русскую народную", "Русские народные сказки"), ("русская народная сказка", "Русские народные сказки")])
+    ("русскую народную", "Русские народные сказки"), ("русская народная сказка", "Русские народные сказки"),
+    ("на ночь для ребёнка", "Сказка на ночь"), ("добрую сказку перед сном детям", "Сказка на ночь")])
 def test_tale_by_the_name_of_the_show(served, words, title):
     """29.12 на «сказку на ночь» нашлась «Перу. Как на земле появилась ночь»."""
     assert [(show.title, item) for show, item in media.tales(FOLDER, words)] == [(title, None)] and not served["asked"]
+
+
+@pytest.mark.parametrize("words", [
+    "для ребёнка", "детям", "детскую сказку", "для маленьких", "добрую сказку для дочки", "короткую", "внучке",
+    "для ребёнка пяти лет"])
+def test_any_tale_will_do_for_a_child(served, words):
+    """30.12 сказку с именем «для ребёнка» колонка искала одиннадцать секунд и не нашла."""
+    shows = media.tales(FOLDER, words)
+    assert shows == media.tales(FOLDER, "") and not served["asked"]
+
+
+@pytest.mark.parametrize("words", ["про золушку для ребёнка", "для детей про золушку", "детскую сказку золушка"])
+def test_for_whom_is_not_a_part_of_the_title(served, words):
+    link = media.tales(FOLDER, "")[1][0].link
+    served[link] = FEED.format(kind="").replace("Первый выпуск", "Золушка")
+    assert [item.title for _, item in media.tales(FOLDER, words)] == ["Золушка"]
+
+
+def test_the_whole_title_goes_before_a_part_of_it(served):
+    link = media.tales(FOLDER, "")[1][0].link
+    served[link] = FEED.format(kind="").replace("Второй\n  выпуск", "Золушка").replace("Первый выпуск", "Добрая Золушка")
+    assert [item.title for _, item in media.tales(FOLDER, "добрую золушку")] == ["Добрая Золушка", "Золушка"]
 
 
 def test_chapters_of_a_book(served):

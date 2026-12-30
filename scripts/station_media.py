@@ -295,19 +295,27 @@ def _feed(link: str) -> Iterator:
 # ------------------------------------------------------------------ радио
 
 
+#: Чем зовут музыку вообще: у станции записан жанр, а не «песни». 30.12 на «что-нибудь новогоднее, у нас гости» модель
+#: попросила «новогодние песни», и вместо «Русской зимы» заговорило американское радио.
+_MUSIC = re.compile(r"(?:музык|песн|песен|мелоди|композици|трек|плейлист|подборк|сборник|настроени)\w*|хит(?:ы|ов)?")
+
+
 def _bare(words: list) -> list:
     """Имя станции без «радио» и «фм»: их то говорят, то нет."""
     return [word for word in words if word not in ("радио", "фм", "fm", "radio", "станция", "станцию", "для")]
 
 
 def radios(folder: Path, words: str) -> list:
-    """Станции из комплекта по имени или жанру; без слов — все. Чего здесь нет, ищет ``station_radio``."""
+    """Станции из комплекта по имени или жанру; без слов или просто «музыка» — все. Слово с «!» в списке решает одно:
+    «новогодние песни для детей» — новогодняя станция. Чего здесь нет, ищет ``station_radio``."""
     asked = _bare(words_of(words))
-    rows = [([name.strip() for name in names.split(",")], link, words_of(known))
+    genre = [word for word in asked if word not in _SMALL and not _MUSIC.fullmatch(word)]
+    rows = [([name.strip() for name in names.split(",")], link, words_of(known), re.findall(r"(\w+)!", known))
             for names, link, known in _rows(folder / "radio.txt")]
     named = [row for row in rows if asked and any(alike(asked, _bare(words_of(name))) for name in row[0])]
-    liked = [row for row in rows if asked and all(any(same(one, word) for word in row[2]) for one in asked)]
-    found = [Show(RADIO, names[0], link) for names, link, _ in (named + liked if asked else rows)]
+    liked = [row for row in rows if asked and all(any(same(one, word) for word in row[2]) for one in genre or asked)]
+    main = [row for row in rows if any(same(one, word) for one in genre for word in row[3])]
+    found = [Show(RADIO, row[0][0], row[1]) for row in named + liked + main or ([] if genre else rows)]
     return list(dict.fromkeys(found))
 
 
@@ -317,7 +325,7 @@ def known_radio(folder: Path, words: str) -> bool:
     said = words_of(words)
     asked = _bare(said)
     return bool(asked) and any(
-        all(any(same(one, word) for word in known.split()) for one in asked)
+        all(any(same(one, word) for word in words_of(known)) for one in asked)
         or len(said) > 1 and any(alike(asked, _bare(words_of(name))) for name in names.split(","))
         for names, _, known in _rows(folder / "radio.txt"))
 
@@ -337,25 +345,37 @@ def books(folder: Path, words: str) -> list:
     return found or podcasts(words, only=_READ_ALOUD)
 
 
+#: Это не имя сказки, а для кого она и какая. 30.12 «сказку для ребёнка» колонка искала одиннадцать секунд и не нашла.
+_NOT_A_TITLE = re.compile(
+    r"\bдля\b.*?(?=\b(?:про|о|об)\b|$)|\b(?:ребен(?:ку|очку)|ребят(?:ам|ишкам)|дет(?:ям|кам|ишкам)|малыш(?:у|ам|ке|кам)"
+    r"|сын(?:у|очку|ишке|овьям)|доч(?:ке|ери|еньке|урке|кам|ерям)|внук(?:у|ам)|внучк(?:е|ам)|мальчик(?:у|ам)"
+    r"|девочк(?:е|ам)|(?:детск|добр|хорош|интересн|коротк|коротеньк|длинн|нов|любим|волшебн|красив|смешн|весел)"
+    r"(?:ая|ую|ое|ой|ые|ых|енькую)|про|о|об)\b")
+
+
 def tales(folder: Path, words: str) -> list:
-    """Сказка по названию: ``(передача, выпуск)`` — во всех детских передачах сразу. Без слов — сами передачи, а назвали
-    одну из них («сказку на ночь» — это «Сказка на ночь») — она: выпуск «Как на земле появилась ночь» просили не так."""
+    """Сказка по названию: ``(передача, выпуск)`` — во всех детских передачах сразу. Без имени («для ребёнка») — сами
+    передачи, а назвали одну из них («сказку на ночь» — это «Сказка на ночь») — она: выпуск «Как на земле появилась
+    ночь» просили не так."""
     asked, shows, called = [word for word in words_of(words) if not word.startswith("сказк")], [], []
+    title = words_of(_NOT_A_TITLE.sub(" ", " ".join(asked)))
     for names, link, known in _rows(folder / "shows.txt"):
         if known == "сказки":
             shows.append(Show(TALE, names.split(",")[0], link))
-            if any(alike(asked, [word for word in words_of(name) if not word.startswith("сказк")])
-                   for name in names.split(",")):
+            its = [[word for word in words_of(name) if not word.startswith("сказк")] for name in names.split(",")]
+            if any(alike(asked, name) or alike(title, name) for name in its):
                 called.append(shows[-1])
-    if called or not asked:
+    if called or not title:
         return [(show, None) for show in called or shows]
 
     def look(show: Show) -> list:
+        """Сказано всё имя — раньше, чем только оно без «для ребёнка»."""
         try:
-            fits = [item for item in _feed(show.link) if item != "serial" and _named(asked, item.title)]
+            ranks = [(4 * _named(asked, item.title) + _named(title, item.title), show, item)
+                     for item in _feed(show.link) if item != "serial"]
         except Offline:
             return []
-        return [(_named(asked, item.title), show, item) for item in fits]
+        return [row for row in ranks if row[0]]
 
     with ThreadPoolExecutor(len(shows)) as pool:
         found = [row for rows in pool.map(look, shows) for row in rows]
