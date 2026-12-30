@@ -3292,13 +3292,15 @@ class LiveOut:
             except Exception as exc:  # noqa: BLE001
                 if started or attempt == TRIES or self._queue.empty() or getattr(self._voice, "cut", False):
                     raise
-                log(f"🔊 посреди рассказа не говорит ни один голос ({type(exc).__name__}) — жду сеть")
-                ahead = None
-                if attempt == 1:
+                ahead, there = None, await asyncio.to_thread(station_net.online)
+                log(f"🔊 посреди рассказа не говорит ни один голос ({type(exc).__name__}) — "
+                    f"{'повторяю' if there else 'жду сеть'}")
+                if attempt == 1 and not there:
                     await self._fallback_sound("net_lost")
                 until = steady() + LOST_S
-                while not getattr(self._voice, "cut", False) and steady() < until and not await asyncio.to_thread(station_net.online):
+                while not there and not getattr(self._voice, "cut", False) and steady() < until:
                     await asyncio.sleep(1.0)
+                    there = await asyncio.to_thread(station_net.online)
                 if getattr(self._voice, "cut", False):  # попросили замолчать, пока ждали
                     raise
         raise AssertionError  # сюда не доходит: последняя попытка говорит или падает

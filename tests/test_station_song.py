@@ -769,7 +769,7 @@ class _Player:
     def __init__(self, broken: bool = False) -> None:
         self.heard, self.broken, self.wait = [], broken, 0.0
 
-    async def say(self, line, mic, on_sound, voice):
+    async def say(self, line, mic, on_sound, voice, **_more):
         on_sound()
         self.heard.append(line)
         return 0.1

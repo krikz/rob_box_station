@@ -1960,6 +1960,26 @@ def test_tale_waits_for_the_net_to_come_back(monkeypatch, stopped):
     assert sounds[:1] == ["net_lost"] and sounds.count("net_lost") == 1
 
 
+def test_voice_that_stumbled_is_not_a_lost_net(monkeypatch):
+    """Голос запнулся, а интернет на месте: фраза звучит со второго раза, и «связь пропала» никто не говорит."""
+    monkeypatch.setattr(sh.station_net, "online", lambda: True)
+    sounds = []
+
+    async def tell() -> _Teller:
+        voice = _Teller(fails={"Два.": 1})
+        live = _teller_live(monkeypatch, voice, ["Раз.", "Два.", "Три."])
+
+        async def sound(key: str) -> None:
+            sounds.append(key)
+
+        monkeypatch.setattr(live, "_fallback_sound", sound)
+        await live.drain()
+        live.close()
+        return voice
+
+    assert [line for line, _ in asyncio.run(tell()).told] == ["Раз.", "Два.", "Три."] and not sounds
+
+
 def test_after_the_tunnel_phrases_are_ready_again(monkeypatch):
     """В туннеле заранее не вышло ни одной; выехали — озвучена и следующая, а не каждая в свой черёд."""
     monkeypatch.setattr(sh, "AHEAD", 2)
