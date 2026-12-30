@@ -194,6 +194,7 @@ class Tv:
         #: Была ли на связи полминуты назад, с какого включения она уже не засыпает (:meth:`rouse`), когда это сделали и
         #: какие поиски идут: посреди поиска не трогаем.
         self._there, self._roused, self._eased, self._busy = False, "", -SEEK_AGAIN_S, set()
+        self._met = False  # видели ли приставку с тех пор, как колонку включили: в машине и в гостях её нет
         #: Чего ждут от приставки, пока её нет, что из этого исполняем сейчас и когда она не ответила на просьбу.
         self._wish: Optional[Wish] = None
         self._trying: Optional[Wish] = None
@@ -304,6 +305,10 @@ class Tv:
     def known(self) -> bool:
         return bool(self._book.get("host"))
 
+    def here(self) -> bool:
+        """Стоит ли её предлагать: дома она хоть раз да отзовётся, а в машине 30.12 колонка звала к телевизору трижды."""
+        return self.known() and self._met
+
     def about(self) -> dict:
         """Кто подключён, без ключа: ``name`` и ``host``."""
         return {"name": self._book.get("name") or "Приставка", "host": self._book["host"]} if self.known() else {}
@@ -353,7 +358,7 @@ class Tv:
         if self._lost:
             self._lost = False
             self.log("📺 приставка снова отвечает")
-        self._missed = -WISH_S
+        self._missed, self._met = -WISH_S, True
         try:
             yield box
         finally:
@@ -373,6 +378,7 @@ class Tv:
         """Включённая приставка пропадает из сети: Wi-Fi экономит, чип ищет точку получше, процессор спит. 28.12 она за
         три часа была видна две минуты. Появилась — настроить; на связи постоянно — не беспокоить."""
         before, self._there = self._there, self.known() and _answers(self._book["host"], self._port)
+        self._met = self._met or self._there
         if self._there and not (before and self._roused) and not self._busy:
             try:
                 self._there = self.rouse()

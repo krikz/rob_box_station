@@ -1891,7 +1891,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     stand.doing = lambda: doing_now(player, light)
     if player:
         station_player.install_tool(stand, player)
-        player.screen = tv.known
+        player.screen = tv.here
         if singer:
             singer.plays = True
     stand.rbx_jokes = station_jokes.Jokes(BASE, log)

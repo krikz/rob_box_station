@@ -356,6 +356,7 @@ def test_song_is_half_a_minute_and_then_silence(stand):
     _Stream.length = 30
     said = stand.do("start", SONG, "The Prodigy Firestarter")
     assert "«Firestarter», The Prodigy" in said and "телевизор" not in said, "телевизора дома нет"
+    assert "блютузу" in said, "а целиком песня есть у телефона"
     assert stand.do("now") == "Песня «Firestarter», The Prodigy."
     stand.heard(30)
     assert stand.until(lambda: not stand.player.playing) and _Stream.opened == [("https://apple/1.m4a", 0)]
@@ -379,7 +380,8 @@ def test_songs_are_a_station(stand):
 
 
 def test_song_that_is_not_there_or_was_not_named(stand):
-    assert stand.do("start", SONG, "квадратура круга") == "Такой песни я не нашёл."
+    assert stand.do("start", SONG, "квадратура круга") == (
+        "Такой песни я не нашёл. Включи её на телефоне и подключи его ко мне по блютузу — сыграю.")
     assert stand.do("start", SONG) == "Какую песню включить?" and not stand.offered
     stand.player.screen = lambda: True
     assert {stand.do("start", SONG, "квадратура круга")[-10:] for _ in range(40)} == {"телевизоре?"[-10:], " Поискать?"}

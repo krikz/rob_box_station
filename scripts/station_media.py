@@ -477,21 +477,45 @@ def tales(folder: Path, words: str) -> list:
     return [(show, item) for _, show, item in sorted(found, key=lambda row: -row[0])]
 
 
+#: Где искать песни: многих в российском магазине уже нет. 30.12 на «Шаман, Я русский» в нём нашлась перепевка SHAMANOV
+#: без слов, а сам SHAMAN — только в американском.
+_STORES = "RU", "US"
+_LETTERS = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
+                    "a b v g d e e zh z i i k l m n o p r s t u f kh ts ch sh sch _ y _ e yu ya".split()))
+
+
+def _latin(words: str) -> list:
+    """Слова латиницей: «Шаман» и «SHAMAN» — один и тот же."""
+    return words_of("".join(_LETTERS.get(letter, letter) for letter in words.lower()).replace("_", ""))
+
+
 def songs(words: str) -> list:
-    """Песня по названию, с исполнителем или без: ``link`` — отрывок, ``by`` — чья. Переделки и то, что магазин пометил
-    как не для детей, — в конце."""
-    asked, rows = words_of(words), []
+    """Песня по названию, с исполнителем или без: ``link`` — отрывок, ``by`` — чья. Впереди — та, где есть каждое слово
+    просьбы, буква в букву; переделки и то, что магазин пометил как не для детей, — в конце."""
+    asked, wanted, rows = words_of(words), _latin(words), {}
     if not asked:
         return []
-    found = _json(SEARCH, term=words, media="music", entity="song", country="RU", limit=15).get("results", [])
-    for place, item in enumerate(found):
-        title, by, link = (" ".join((item.get(key) or "").split()) for key in ("trackName", "artistName", "previewUrl"))
-        if title and link:
-            whole = f"{title} {by} {item.get('collectionName') or ''}"
-            rank = (not _REMAKE.search(words) and bool(_REMAKE.search(whole)),
-                    item.get("trackExplicitness") == "explicit", -_named(asked, f"{by} {title}"), place)
-            rows.append((rank, Show(SONG, title, link, by)))
-    return [show for _, show in sorted(rows, key=lambda row: row[0])]
+
+    def look(store: str) -> list:
+        return _json(SEARCH, term=words, media="music", entity="song", country=store, limit=15).get("results", [])
+
+    with ThreadPoolExecutor(len(_STORES)) as crew:
+        jobs = [crew.submit(look, store) for store in _STORES]
+    if all(job.exception() for job in jobs):
+        raise jobs[0].exception()
+    for shelf, job in enumerate(jobs):
+        for place, item in enumerate([] if job.exception() else job.result()):
+            title, by, link = (" ".join((item.get(key) or "").split())
+                               for key in ("trackName", "artistName", "previewUrl"))
+            if title and link:
+                whole = f"{title} {by} {item.get('collectionName') or ''}"
+                there = _latin(f"{by} {title}")
+                rank = (not _REMAKE.search(words) and bool(_REMAKE.search(whole)),
+                        item.get("trackExplicitness") == "explicit", -_named(asked, f"{by} {title}"),
+                        -sum(word in there for word in wanted), shelf, place)
+                same = title.lower(), by.lower(), rank[1]  # в обоих магазинах — одна и та же
+                rows.setdefault(same, (rank, Show(SONG, title, link, by)))
+    return [show for _, show in sorted(rows.values(), key=lambda row: row[0])]
 
 
 def _chapter(title: str, number: int) -> str:

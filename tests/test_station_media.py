@@ -444,10 +444,31 @@ def test_clean_version_goes_before_the_other(served):
     assert [show.link for show in media.songs("песня")] == ["https://apple/1.m4a", "https://apple/0.m4a"]
 
 
+def _in_the_store(country: str) -> str:
+    """Начало адреса этого магазина: страна в адресе идёт после слов."""
+    return f"{media.SEARCH}?term=%D0%A8%D0%B0%D0%BC%D0%B0%D0%BD+%D0%AF+%D1%80%D1%83%D1%81%D1%81%D0%BA%D0%B8%D0%B9" \
+           f"&media=music&entity=song&country={country}"
+
+
+def test_song_is_by_the_one_who_was_named(served):
+    """30.12, машина: на «Шаман, Я русский» играла перепевка SHAMANOV без слов: самого SHAMAN в нашем магазине нет."""
+    served[_in_the_store("RU")] = _sold(("Я РУССКИЙ", "SHAMANOV", "Я РУССКИЙ", ""), ("Шаман", "Кипелов", "Шаман", ""))
+    served[_in_the_store("US")] = _sold(("Я РУССКИЙ", "SHAMAN", "Я РУССКИЙ", ""), ("Я РУССКИЙ", "SHAMANOV", "Сингл", ""))
+    assert [f"{show.by} — {show.title}" for show in media.songs("Шаман Я русский")] == [
+        "SHAMAN — Я РУССКИЙ", "SHAMANOV — Я РУССКИЙ", "Кипелов — Шаман"]
+
+
+def test_one_store_is_enough_and_none_is_no_net(served):
+    served[_in_the_store("US")] = _sold(("Я РУССКИЙ", "SHAMAN", "Я РУССКИЙ", ""))
+    assert [show.by for show in media.songs("Шаман Я русский")] == ["SHAMAN"]
+    with pytest.raises(media.Offline):
+        media.songs("Другая песня")
+
+
 def test_song_without_sound_is_not_a_song(served):
     served[media.SEARCH] = json.dumps({"results": [{"trackName": "Тишина", "artistName": "Никто"}, {}]})
     assert media.songs("тишина") == []
-    assert media.songs(" ") == [] and len(served["asked"]) == 1, "без названия и не спрашиваем"
+    assert media.songs(" ") == [] and len(served["asked"]) == 2, "без названия не спрашиваем ни в одном магазине"
 
 
 def test_song_is_its_only_item():
