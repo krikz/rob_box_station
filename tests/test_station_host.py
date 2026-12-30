@@ -2572,6 +2572,52 @@ def test_no_wifi_and_wifi_without_the_internet_are_told_apart(monkeypatch, ip, o
     assert not trouble or len(sh.station_offline.PHRASES[trouble]) > 1
 
 
+@pytest.mark.parametrize("known, hints", [(True, [1, 0, 1, 0]), (False, [0, 0, 0, 0])])
+def test_without_the_internet_only_ready_words_are_spoken(monkeypatch, known, hints):
+    """Просьбу разобрало своё ухо, а голос — тоже из облака: звучит озвученное заранее, прочее молча пропускается. А
+    какие слова понятны и так — раз в час и если машина знакома."""
+    told, clock, phrases = [], [0.0], sh.station_offline.PHRASES
+
+    class _Voice:
+        proc, hushed, cut = None, False, False
+
+        def softly(self, pcm):
+            return pcm
+
+        async def play_pcm(self, pcm, mic, on_sound):
+            on_sound()
+            told.append(live._now[0])
+
+    monkeypatch.setattr(sh, "log", lambda line: None)
+    monkeypatch.setattr(sh, "steady", lambda: clock[0])
+    stand = types.SimpleNamespace(ports=types.SimpleNamespace(stage=lambda *_: None),
+                                  session=types.SimpleNamespace(snapshot=types.SimpleNamespace(
+                                      voice=types.SimpleNamespace(applied=""))),
+                                  speech=types.SimpleNamespace(say=lambda *_: None))
+    live = None
+
+    async def drive() -> list:
+        nonlocal live
+        live = sh.LiveOut(stand, _Voice(), None)
+        monkeypatch.setattr(live.offline, "pcm", lambda key: b"\0\0" if key else None)
+        monkeypatch.setattr(live.offline, "ready", lambda line: line in phrases["lamp_on"])
+        live.only_ready = True
+        live.speak("«Часть вторая».")
+        live.speak(phrases["lamp_on"][0])
+        await live.drain()
+        live.only_ready, live.car = False, types.SimpleNamespace(known=lambda: known)
+        given, hour = [], sh.HINT_S
+        for now, key in ((0, "no_internet"), (600, "no_net"), (hour + 1, "no_net"), (3 * hour, "llm_fail")):
+            clock[0], before = now, len(told)
+            await live.trouble(key)
+            assert told[before] in phrases[key]
+            given.append(sum(line in phrases["own_words"] for line in told[before + 1:]))
+        live.close()
+        return given
+
+    assert asyncio.run(drive()) == hints and told[0] == phrases["lamp_on"][0]
+
+
 @pytest.mark.parametrize("aloud", [False, True])
 def test_letter_is_answered_with_letters(monkeypatch, aloud):
     """На письмо со страницы ответ — текстом, а вслух — только если просили. Песню не прочитать: она звучит всегда."""

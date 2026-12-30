@@ -793,6 +793,45 @@ def test_without_the_internet_the_cloud_is_not_waited_for(room, monkeypatch, nam
     assert len(room.phrases) == asked and room.live.said == said and len(checked) == (name > 0.5)
 
 
+GO_ON = sh.station_own_words.MEANT["prodolzhai"]
+
+
+@pytest.mark.parametrize("name, heard, wish, done, said", [
+    (0.97, "", GO_ON, [("resume", "", False)], ["Включаю."]),
+    (0.97, "", ("следующий",), [], ["no_internet"]),  # передачи нет — переключать нечего, а модель не спросить
+    (0.97, "", (), [], ["no_internet"]),
+    (0.3, "", GO_ON, [], []),  # колонку не звали
+    (0.97, "Игорёк, привет", GO_ON, [], ["Привет!"]),  # облако ответило: своё ухо не спрашивают
+])
+def test_own_ear_understands_a_request_without_the_cloud(room, monkeypatch, name, heard, wish, done, said):
+    """30.12, дорога без интернета: на «продолжай» колонка отвечала «интернет пропал», хотя подкаст был скачан."""
+    player = _Player()
+    player.playing = player.sounding = False
+    player.can_resume = lambda order: True
+    player.do = lambda order: player.done.append((order.do, order.what, not room.live.only_ready)) or "Включаю."
+    room.stand.rbx_player = player
+    room.hears, room.guard.lost = {"igorek": name}, not heard
+    monkeypatch.setattr(sh, "net_trouble", lambda: "" if heard else "no_internet")
+    monkeypatch.setattr(sh.station_own_words, "asked", lambda base, pcm, own, log: wish)
+    room.recognise, room.turn = [(heard, _nothing)], [(["Привет!"], lambda: room.live.speak("Привет!"))]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.2)
+    _serve(room)
+    assert [deed for deed in player.done if deed != "pause"] == done and room.live.said == said
+
+
+@pytest.mark.parametrize("word, step", [("louder", sh.VOL_STEP), ("quieter", -sh.VOL_STEP)])
+def test_volume_is_turned_without_the_cloud(room, monkeypatch, word, step):
+    turned: list = []
+    monkeypatch.setattr(sh.Buttons, "louder", lambda buttons, by: turned.append(by))
+    monkeypatch.setattr(sh, "net_trouble", lambda: "no_internet")
+    room.hears, room.guard.lost = {"igorek": 0.97, word: 0.9}, True
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.2)
+    _serve(room)
+    assert turned == [step] and room.live.said == []
+
+
 @pytest.mark.parametrize("name, turns", [(0.95, 1), (0.3, 0)])
 def test_request_is_heard_though_the_cloud_lost_the_name(room, name, turns):
     """25.12: «Чек выведи на лампу часы» — имя слышала только своя модель, колонка молчала, и человек звал снова."""
