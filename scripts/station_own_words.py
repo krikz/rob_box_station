@@ -1,0 +1,73 @@
+"""Просьбы, понятные без облака: «расход», «бензин», «ошибки», «продолжай», «следующий».
+
+Речь в слова переводит облако, а в дороге его нет по полчаса. Имя колонка слышит сама — и на любую просьбу отвечала «нет
+интернета», хотя ответ был при ней: показания машины, скачанный подкаст. Шифу 30.12: базовые вопросы — без облака.
+
+Теперь фразу, в которой её позвали, слушает ещё одна своя модель: восемь слов для той же программы, что слышит имя
+(:mod:`station_ear`; обучение — ``training/kws/words.py``). Слово становится просьбой, какой её записало бы облако, и
+дальше идёт обычным путём — ``station_host.code_command``. Спрашивают модель, только когда колонку назвали, а облака
+нет: в чужом разговоре она слов не ищет."""
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+from typing import Callable
+
+import station_ear
+
+MODEL = "assets/kws/words.bin"
+#: Слово модели → просьба: возьмётся код за первую из них — вторая не нужна. Порядок слов — от важного к общему: «расход
+#: бензина» — это расход, «ошибки у машины» — ошибки.
+MEANT = {
+    "rashod": ("какой расход",),
+    "oshibki": ("какие ошибки у машины",),
+    "temperatura": ("какая температура двигателя",),
+    "akkumulyator": ("как аккумулятор",),
+    "benzin": ("сколько бензина",),
+    "mashina": ("что с машиной",),
+    # сказку, на которой прервали, передачу на паузе, музыку с телефона — а нет их, то, что слушали в прошлый раз
+    "prodolzhai": ("продолжай", "продолжай слушать"),
+    "sleduyushchii": ("следующий",),
+}
+#: Эти слышит модель имени — она уже послушала эту фразу.
+ALSO = {"stop": ("стоп",), "louder": ("громче",), "quieter": ("тише",)}
+#: Слышно не ниже — сказано. Ошибиться здесь не страшно, а не расслышать — это «интернета нет» в ответ: порог ниже, чем
+#: у имени (замер — ``training/kws/README.md``). «Продолжай» слышится и в чужих словах, но само звучит ясно.
+SURE, SURER = 0.7, {"prodolzhai": 0.85}
+#: Просьба коротка. Говорят дольше — рассказывают, и слово в рассказе — не просьба, с.
+LONG_S = 8.0
+#: Судить через раз: так вдвое быстрее. Столько ждём ответа, с; колонке на него хватает секунды.
+EVERY, ANSWER_S = 2, 5.0
+
+
+def asked(base: Path, pcm: bytes, own: dict, log: Callable[[str], None]) -> tuple:
+    """О чём просят во фразе — словами для ``code_command``; не разобрать — пусто. ``own`` — что в ней услышала модель
+    имени."""
+    if len(pcm) > LONG_S * 2 * station_ear.WINDOW:
+        return ()
+    heard = _listen(base, pcm, log)
+    if heard:
+        two = sorted(heard, key=heard.get, reverse=True)[:2]
+        log("👂 своё ухо: " + ", ".join(f"{word} {heard[word]:.2f}" for word in two))
+    return next((wish for wishes, told in ((MEANT, heard), (ALSO, own)) for word, wish in wishes.items()
+                 if told.get(word, 0.0) >= SURER.get(word, SURE)), ())
+
+
+def _listen(base: Path, pcm: bytes, log: Callable[[str], None]) -> dict:
+    """Насколько слышно каждое слово в лучшем его месте. Вокруг фразы — по секунде тишины: модель судит о последней
+    секунде, и так в неё целиком попадут и первое слово, и последнее."""
+    program, model = base / station_ear.PROGRAM, base / MODEL
+    if not (program.is_file() and model.is_file()):
+        return {}
+    around, best = bytes(2 * station_ear.WINDOW), {}
+    try:
+        told = subprocess.run([str(program), str(model), str(EVERY)], input=around + pcm + around,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=ANSWER_S, check=True).stdout
+        for line in told.decode("ascii").splitlines():
+            words = line.split()
+            for word, sure in zip(words[::2], map(float, words[1::2])):
+                best[word] = max(sure, best.get(word, 0.0))
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        log(f"⚠ своё ухо, слова: {type(exc).__name__}: {str(exc)[:120]}")
+        return {}
+    return best

@@ -110,6 +110,7 @@ import station_offer  # noqa: E402  («поискать на телевизор�
 import station_offline  # noqa: E402  (фразы заранее — звучат без сети)
 import station_opus  # noqa: E402  (голосовые сообщения)
 import station_over  # noqa: E402  (имя поверх своего голоса)
+import station_own_words  # noqa: E402  (просьбы, понятные без облака)
 import station_page  # noqa: E402  (страница колонки: пульт и письма)
 import station_place  # noqa: E402  («мы приехали в Казань»: город и часы)
 import station_player  # noqa: E402  (подкасты, радио, книги и сказки)
@@ -1047,6 +1048,8 @@ AWAKE_S = 600.0
 STALLING = station_stand.STALLING
 #: Облака нет, а будильник звонит: «стоп» и имя слышит своя модель.
 BELL_HEARD = 0.8
+#: О том, какие слова понятны и без облака, напоминать не чаще, с.
+HINT_S = 3600.0
 
 
 def net_trouble() -> str:
@@ -1055,6 +1058,11 @@ def net_trouble() -> str:
     if not wifi_now()["ip"]:
         return "no_net"
     return "" if not station_net.PACE.lost and station_net.online() else "no_internet"
+
+
+def why_deaf(heard: "station_stt.Heard", trouble: str) -> str:
+    """Почему облако не разобрало речь — ключом офлайн-фразы. ``trouble`` — чего нет, если это уже известно."""
+    return trouble or ("stt_limited" if heard.error == "limited" else net_trouble() or "stt_fail")
 
 
 def save_setting(name: str, value: str, personal: bool = False) -> None:
@@ -2433,6 +2441,26 @@ async def safe_code_command(text: str, live: "LiveOut", updater, reporter, bt, m
         return True
 
 
+async def own_deed(wishes: tuple, mute: bool, live: "LiveOut", buttons: "Buttons", updater, reporter, bt, mic: Mic,
+                   hfp=None) -> bool:
+    """Исполнить просьбу, которую разобрало своё ухо (:func:`station_own_words.asked`). ``mute`` — интернета нет и у
+    голоса: сказать можно только озвученное заранее."""
+    armed, buttons.armed_until = buttons.armed_until, 0.0
+    if wishes[0] in (station_hearing.LOUDER, station_hearing.QUIETER):
+        buttons.louder(VOL_STEP if wishes[0] == station_hearing.LOUDER else -VOL_STEP)
+        return True
+    live.called, live.only_ready = True, mute
+    try:
+        for wish in wishes:
+            log(f"👂 без облака: «{wish}»")
+            if await safe_code_command(f"{WAKE_WORDS[0]}, {wish}", live, updater, reporter, bt, mic, hfp):
+                return True
+    finally:
+        live.only_ready = False
+    buttons.armed_until = armed  # не вышло: просьбу могут повторить и без имени, как раньше
+    return False
+
+
 #: Лог хоста лежит в ``/tmp`` — это ОЗУ, и между перезапусками он только растёт: в шумной комнате около мегабайта в
 #: сутки, а памяти у колонки 244 МБ. Перерос столько мегабайт — прошлое уходит в ``.1``, файл начинается заново.
 LOG_MAX_MB = float(os.environ.get("RBX_LOG_MAX_MB", "8"))
@@ -3019,10 +3047,14 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                     log(f"⏰ «стоп» звонку без облака: {station_name.loudest(own)}")
                     live.earcon() if alarms.heard() else live.say_offline("button_only")
                 elif (early and loud) or armed:
-                    key = "stt_limited" if heard.error == "limited" else trouble or await asyncio.to_thread(net_trouble)
-                    await live.trouble(key or "stt_fail")
-                else:
-                    ring.idle() if ring.state == "think" else None
+                    wishes, why = await asyncio.gather(
+                        asyncio.to_thread(station_own_words.asked, BASE, pcm, own, log),
+                        asyncio.to_thread(why_deaf, heard, trouble))
+                    mute = why in ("no_net", "no_internet")
+                    if not wishes or not await own_deed(wishes, mute, live, buttons, updater, reporter, bt, mic, hfp):
+                        await live.trouble(why)
+                if ring.state == "think":
+                    ring.idle()
                 if heard.error == "limited":
                     await asyncio.sleep(3)  # все провайдеры в лимите — переждать, а не жечь квоту шумом
                 mic.flush()
@@ -3143,6 +3175,9 @@ class LiveOut:
     phrase, called = b"", True
     #: Чьим голосом просили ответить: «поздравь нас голосом Деда Мороза».
     guise = ""
+    #: Интернета нет и у голоса: говорить только озвученное заранее (:func:`own_deed`). Когда подсказали, какие слова
+    #: колонка понимает и так.
+    only_ready, _hinted = False, float("-inf")
     #: Сколько раз просили замолчать — и праздник ли сейчас (``station_midnight``): он идёт и в паузах между криками.
     hushes, partying = 0, False
 
@@ -3436,6 +3471,9 @@ class LiveOut:
                 self._letter.append(line)
             if not self._aloud:
                 return
+        if self.only_ready and not key and not self.offline.ready(line):
+            log(f"🔇 без интернета не озвучить: {quoted(line)}")
+            return
         self._queue.put_nowait((line, voice if key else self.guise or voice, key))
         if self._now and self._since:  # что-то уже звучит — эту успеем озвучить
             self._prepare()
@@ -3562,6 +3600,10 @@ class LiveOut:
             self.tone("error")  # фразы ещё нет, а сеть, скорее всего, и есть причина — тон точно прозвучит
         else:
             self.say_offline(key)
+        if key in ("no_net", "no_internet") and self.car and self.car.known() and steady() - self._hinted > HINT_S:
+            if self.offline.pcm("own_words"):  # раз в час: какие слова колонка в дороге понимает и так
+                self._hinted = steady()
+                self.say_offline("own_words")
         await self.drain()
 
     def asking(self) -> bool:
