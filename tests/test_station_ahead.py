@@ -182,6 +182,25 @@ def test_next_ones_are_loaded_one_after_another_while_there_is_room(monkeypatch)
     assert not kitchen.urls
 
 
+def test_record_is_counted_from_its_first_byte_though_it_is_not_in_the_list_yet(monkeypatch):
+    """Поток записи стартует раньше, чем она попала в список: до того не качает, иначе памяти уйдёт больше отпущенной."""
+    kitchen = _Kitchen(monkeypatch, a=FILE, b=FILE)
+    first = kitchen.larder.open("a", 0)
+    assert _until(lambda: first.whole)
+    begin = kitchen.larder._load
+
+    def begin_slowly(url, at):
+        load = begin(url, at)
+        time.sleep(0.2)
+        return load
+
+    monkeypatch.setattr(kitchen.larder, "_load", begin_slowly)
+    kitchen.larder.provide(FOLLOWING)
+    second = kitchen.larder._loads["b"]
+    assert _until(lambda: second.held >= (2 << 20) - len(FILE)) and not second.whole
+    kitchen.larder.clear()
+
+
 def test_removed_episode_does_not_stop_the_rest(monkeypatch):
     kitchen = _Kitchen(monkeypatch, a=FILE[:1000], c=FILE[:1000])
     first = kitchen.larder.open("a", 0)

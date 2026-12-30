@@ -229,9 +229,13 @@ class Larder:
         return Load(url, at, self._log, self._fetch, self._full)
 
     def _full(self, load: Load) -> bool:
-        """Этому пока хватит. Звучащему :data:`LEAST` положено всегда."""
-        first = next(iter(self._loads.values()), load)
-        return self._tight() and not (load is first and load.held < LEAST)
+        """Этому пока хватит. Звучащему :data:`LEAST` положено всегда.
+
+        Под замком: поток записи начинает качать раньше, чем она попала в список, и скачанное ею не считалось.
+        """
+        with self._lock:
+            first = next(iter(self._loads.values()), load)
+            return self._tight() and not (load is first and load.held < LEAST)
 
     def _tight(self) -> bool:
         if self._clock() - self._looked > 1.0:
