@@ -1,4 +1,4 @@
-# Радиостанции, которые спрашивают чаще: эти — сразу, без поиска. Проверены с колонки 26.12.2026. Имена через запятую |
+# Радиостанции, которые спрашивают чаще: эти — сразу, без поиска. Проверены из дома 30.12.2026. Имена через запятую |
 # поток | чем славятся. Станции одного жанра — по порядку: первая и включится. Чего здесь нет, найдёт station_radio.py.
 Европа Плюс, Europa Plus|http://ep128server.streamr.ru:8030/ep128|популярная поп хиты современная
 Русское Радио|https://rusradio.hostingradio.ru/rusradio128.mp3|русская отечественная
@@ -35,8 +35,10 @@
 Миксаданс, Mixadance|https://stream.mixadance.fm/mixadance|хаус
 Транс|http://pub0101.101.ru:8000/stream/trust/mp3/128/19|транс
 Студия 21, Studio 21, Студия двадцать один|http://icecast-studio21.cdnvideo.ru/S21cl_1r|рэп хип-хоп
-Новогоднее радио|https://s3.radiostreams.ru/novogodneeradio|новогодняя праздничная
-Диско Мэджик, новогоднее|https://radio.discomagic.ru/mood-novogodnee|рождественская
+Русская зима, Новогоднее радио|https://radiorecord.hostingradio.ru/ruszima96.aacp|новогодняя праздничная зимняя
+Зимнее любимое|https://rr-zimlub.hostingradio.ru/zimlub96.aacp|новогодняя зимняя
+Рекорд Кристмас, Christmas|https://radiorecord.hostingradio.ru/christmas96.aacp|рождественская
+Диско Мэджик новогоднее|https://radio.discomagic.ru/mood-novogodnee|новогодняя рождественская
 Детское радио|http://s0.radioheart.ru:8000/detifm76|детская
 Радио Книга|http://bookradio.hostingradio.ru:8069/fm|книжное литературное
 Старое радио|http://195.91.237.50:8000/ices128|спектакли
