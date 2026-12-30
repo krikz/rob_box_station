@@ -301,6 +301,17 @@ class SttChain:
         self._early_out = False
         return True
 
+    def _answered(self, futures, wait: Optional[float]) -> set:
+        """Кто ответил; ждать не дольше ``wait``. Молчат подозрительно долго — сторож проверит сеть: нет её — всё, что
+        ждёт облако, оборвут, и ответ придёт сразу, хоть и отказом."""
+        soon = min(self.hedge_s or 2.0, 60.0 if wait is None else wait)
+        done, _ = cf.wait(list(futures), timeout=soon, return_when=cf.FIRST_COMPLETED)
+        if not done and wait != soon:
+            station_net.PACE.hurry()
+            done, _ = cf.wait(list(futures), timeout=None if wait is None else wait - soon,
+                              return_when=cf.FIRST_COMPLETED)
+        return done
+
     def hear(self, pcm: bytes, rush: bool = False) -> Heard:
         """Распознать фразу. ``rush`` — колонку звали, человек ждёт ответа: первые двое спрошены сразу."""
         t0 = steady()
@@ -342,7 +353,7 @@ class SttChain:
                 wait = max(0.0, empty_until - steady())
             else:
                 wait = hedge_s if queue and hedge_s > 0 else None
-            done, _ = cf.wait(list(futures), timeout=wait, return_when=cf.FIRST_COMPLETED)
+            done = self._answered(futures, wait)
             if not done and empty:  # второй слов не дал за отведённое — тишина
                 late = ", ".join(provider.name for provider in futures.values())
                 notes.append(f"пусто у {empty}, {late} молчит {self.empty_wait_s:.1f} с — тишина")

@@ -23,9 +23,15 @@ class _Home:
         self.breaks, self.back, self.taken, self.running = breaks, back, taken, set(running)
         self.now, self.at, self.cured, self.joined = 0.0, HOTSPOT, False, True
         self.levels = dict.fromkeys(saved, "2")
-        self.log, self.did, self.asked, self.lost = [], [], [], []
-        self.guard = watch.Guard(self.log.append, self.online, self.shell, self.nap, lambda: self.now,
-                                 lambda: self.now >= self.taken)
+        self.log, self.did, self.asked, self.lost, self.cuts = [], [], [], [], []
+        self.guard = watch.Guard(self._note, self.online, self.shell, self.nap, lambda: self.now,
+                                 lambda: self.now >= self.taken,
+                                 lambda: self.cuts.append((self.now, watch.station_net.PACE.lost)) or 3)
+
+    def _note(self, line: str) -> None:
+        """Починка — в ``log``; сам обрыв и возвращение видны по ``cuts`` и ``PACE.lost``."""
+        if not line.startswith(("🌐 интернет пропал", "🌐 интернет снова")):
+            self.log.append(line)
 
     def online(self) -> bool:
         return self.now < self.breaks or self.now >= self.back or self.cured or self.at in self.good
@@ -82,7 +88,33 @@ class _Home:
 def remembered(monkeypatch) -> list:
     calls: list = []
     monkeypatch.setattr(watch, "remember_networks", calls.append)
+    monkeypatch.setattr(watch.station_net, "PACE", watch.station_net.Pace())
     return calls
+
+
+def test_everybody_who_waits_for_a_cloud_is_told_at_once():
+    """30.12, машина: связь пропала посреди дела, и колонка до минуты молча ждала — «завис»."""
+    home = _Home(back=80.0)
+    home.live(39)
+    assert not home.cuts
+    home.live(130)
+    assert home.cuts == [(50, True)]  # первая неудача — в 40, через десять секунд ясно; новых соединений уже не начинают
+    assert not watch.station_net.PACE.lost
+
+
+def test_short_hiccup_cuts_nothing():
+    home = _Home(breaks=39.0, back=42.0).live(200)
+    assert not home.cuts and 40 in home.lost
+
+
+def test_guard_looks_at_once_when_asked():
+    """Облако молчит подозрительно долго: ждать двадцать секунд до проверки незачем."""
+    home = _Home(breaks=1e9)
+    home.guard.look()
+    home.guard.turn()
+    assert home.now == 0.0
+    home.guard.turn()
+    assert home.now == watch.CHECK_S
 
 
 def test_short_hiccup_is_let_alone_but_the_host_knows_of_it():

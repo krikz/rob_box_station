@@ -21,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as Slow
 from pathlib import Path
 from typing import Callable, Optional
 
+import station_ahead
 import station_deepseek
 import station_media as media
 import station_net
@@ -29,6 +30,7 @@ import station_radio
 from station_keep import keep_json
 from station_media import BOOK, NOISE, PODCAST, RADIO, SONG, TALE, Gone, Item, Offline, Show
 from station_media_ask import Order, asked
+from station_offline import PHRASES
 from station_stream import HEAD, RATE, SOUND, Stream, pipe_size
 from station_when import span_words
 from station_words import quoted
@@ -42,8 +44,16 @@ START, AGAIN = 10, 20
 LASTED = 300
 #: Столько колонка должна молчать, прежде чем передача пойдёт дальше.
 SETTLE_S = 0.8
-#: Дольше этого поток на паузе не держим: сервер всё равно его закроет.
-KEEP_S = 90.0
+#: Столько секунд играть нечего — открыть микрофон и копить звук дальше: 30.12 в машине он по капле шёл две минуты, а
+#: колонка всё это время не слышала имени — «завис».
+HUNGRY_S = 2.0
+#: Дольше этого скачанное на паузе не держим: память колонке нужна и самой.
+KEEP_S = 1800.0
+#: Пропал интернет — ждём его: от посёлка до посёлка едут и полчаса. Ночью — недолго: сама она никого не разбудит.
+#: Радио проверяет сеть раз в столько секунд, а запись сперва накопит столько байт — полминуты: связь бывает и на миг.
+WAIT_S, WAIT_NIGHT_S, NIGHT, CHECK_S, ENOUGH = 3600.0, 300.0, (22, 8), 10.0, 512 << 10
+#: Как часто смотреть, не пора ли качать следующий выпуск, и на сколько вперёд.
+PROVIDE_S, FOLLOWING = 2.0, 6
 #: Столько после паузы «дальше» и «выключи» — ещё о передаче.
 NEAR_S = 600.0
 #: Дослушано, если осталось меньше этой доли; к начатому возвращаемся на столько секунд раньше.
@@ -74,7 +84,6 @@ _PIECE = "Включаю отрывок: «{title}», {by}.", "«{title}», {by}
 _WHOLE = " Целиком могу на телевизоре.", " А целиком — на телевизоре, только скажи."
 _LOST = {PODCAST: "Этого выпуска на сервере уже нет, ищу другой.", BOOK: "Этой главы на сервере уже нет, ищу дальше.",
          TALE: "Этой сказки на сервере уже нет, ищу другую.", SONG: "Этой записи на сервере уже нет, ищу другую."}
-_NO_NET = "Интернет пропал. Появится — скажи «продолжи», и я продолжу"
 IDLE = "Сейчас ничего не играет."
 _NO_OTHER = "Другого на эту просьбу я не нашёл."
 #: После этих просьб играть должно уже другое: то, что ищут до сих пор, опоздало.
@@ -95,20 +104,22 @@ class Player:
     quiet: Callable[[], bool] = staticmethod(lambda: True)
     screen: Callable[[], bool] = staticmethod(lambda: False)
     tell: Callable[[str], object] = staticmethod(lambda said: None)
+    #: Интернета сейчас нет: слова придётся брать готовые.
+    lost: Callable[[], bool] = staticmethod(lambda: False)
     #: Зазвучало: что именно — в дневник (``station_diary``).
     began: Callable[[str], object] = staticmethod(lambda what: None)
     #: Колонка предлагает сделать и другое: просьба словами и ждать ли ответа сразу (``station_offer``).
     offer: Callable[..., object] = staticmethod(lambda phrase, asks=False: None)
 
     def __init__(self, base: Path, log: Callable[[str], None], command: list, finder=None, judge=None, hint=None, *,
-                 catalogue=media, stream=Stream, online=station_net.online, clock=time.monotonic,
+                 catalogue=media, stream=Stream, larder=None, online=station_net.online, clock=time.monotonic,
                  nap=time.sleep) -> None:
         """``command`` — чем играть звук: s16le моно 48 кГц; ``finder`` — кто ищет станции, которых нет в комплекте;
         ``judge`` — кто решает, тот ли подкаст, что просили (``station_media.ABOUT``), ``hint`` — кто подскажет, какими
         словами его искать (``station_media.TERMS``)."""
         self.log, self._command, self._finder, self._judge, self._hint = log, command, finder, judge, hint
         self._folder, self._catalogue, self._stream = base / "assets" / "player", catalogue, stream
-        self._online = online
+        self._larder, self._online = larder or station_ahead.Larder(log), online
         self._program, self._path = str(base / PROGRAM), base / "player.json"
         self._noise = station_noise.program(base)
         self._clock, self._nap = clock, nap
@@ -125,6 +136,11 @@ class Player:
         #: Человек хочет слушать; ``_held`` — но сейчас говорят, ``_holds`` — сколько раз просили помолчать.
         self.playing = self._held = False
         self._holds = 0
+        #: Ждём интернета: вернётся — передача пойдёт дальше сама. Докуда было скачано и когда смотрели в последний раз.
+        self.waiting = False
+        self._loaded, self._checked, self._provided = 0, 0.0, 0.0
+        self._fed = 0.0  # когда динамик в последний раз получил кусок
+        self._told_of_net = float("-inf")  # когда сказали, что интернет вернулся
         #: Что ещё нашлось на ту же просьбу — «другой подкаст», «другая станция»: передача и выпуск или ``None``.
         self._others: list = []
         #: Станцию на эту просьбу нашли в комплекте, а по миру ещё не искали: слова просьбы.
@@ -213,6 +229,7 @@ class Player:
         self._wanted = None
         with self._lock:
             self._turns += 1
+            self.waiting = False
             if self.playing:
                 self.playing, self._since, self._off_at = False, self._clock(), 0.0
                 self._save()
@@ -357,6 +374,7 @@ class Player:
             if self.tap:
                 self.tap.clear()
             self.show, self.item, self._at, self.playing, self._held = show, item, place, True, True
+            self.waiting = False
             self._book["kind"] = show.kind
             self._book["last"][show.kind] = [list(show), list(item)]
             self._write()
@@ -386,7 +404,7 @@ class Player:
         if self.show is None or kind != self.show.kind:  # после перезапуска; «продолжи книгу», когда играло радио
             return self._go_on(kind) if kind in self._book["last"] else (
                 "Продолжать пока нечего. Скажи, что включить: подкаст, радио, книгу или сказку.")
-        self.playing = self._held = True
+        self.playing, self._held, self.waiting = True, True, False
         self._wake.set()
         return "Продолжаю."
 
@@ -554,6 +572,8 @@ class Player:
         if not self.playing:
             self._silence()
             self._rest()
+        elif self.waiting:
+            self._await_net()
         elif self._held:
             holds = self._holds
             self._silence()
@@ -575,6 +595,7 @@ class Player:
             if not self.playing:
                 self._at = max(0, int(self._at - BACK_S * self._tempo()))
                 self._drop()
+                self._larder.clear()
 
     def _settled(self) -> bool:
         """Тихо уже :data:`SETTLE_S`: никто не говорит, и колонке сказать нечего."""
@@ -592,7 +613,11 @@ class Player:
                 self._source = station_noise.Source(self._noise, self.item.url)
                 self._played, self._over = 0, False
             elif self._source is None:
-                self._source = self._stream(self._program, self.item.url, self._at, self.show.kind == RADIO, self.log)
+                air = self.show.kind == RADIO
+                if air:
+                    self._larder.clear()
+                self._source = self._stream(self._program, self.item.url, self._at, air, self.log,
+                                            None if air else self._larder.open(self.item.url, self._at))
                 self._played, self._over = 0, False
             return self._source
 
@@ -604,6 +629,13 @@ class Player:
                 return  # пока ждали, выпуск сменили
             if block:
                 self._ready.append(block)
+            elif block is None and source.dry and not (self.sounding and self._ready):
+                self._run_dry(source)
+                return
+            elif block is None and self.sounding and self._clock() - self._fed > HUNGRY_S:
+                self.log(f"📻 звук не поспевает: {self._line()}")
+                self._silence(finish=True)
+                return
             self._over = block == b""
             if not self.sounding and len(self._ready) < START and not self._over:
                 return
@@ -616,7 +648,7 @@ class Player:
             kind = _NOTED.get(self.show.kind)
             self.began(f"{kind} «{self.show.title}»" if kind else self.show.title.lower())
             self._sound()
-        block = self._ready.popleft()
+        block, self._fed = self._ready.popleft(), self._clock()
         try:
             self._out.stdin.write(block[HEAD:])
         except (OSError, ValueError):  # велели молчать: этот кусок прозвучит, когда можно будет
@@ -626,6 +658,68 @@ class Player:
         with self._lock:
             if self._source is source:  # пока кусок звучал, могли включить другое
                 self._mark(source, block)
+        self._provide(source)
+
+    # ---------------------------------------------------------------- впрок
+
+    def _provide(self, source: Stream) -> None:
+        """Этот выпуск скачан целиком — качать следующие, пока есть память: проехали посёлок, а слушать хватит до
+        другого."""
+        if self.show.kind not in (PODCAST, BOOK) or self._clock() - self._provided < PROVIDE_S or not source.whole:
+            return
+        self._provided, places = self._clock(), self._book["places"]
+        keys = [item.key for item in self._items]
+        after = self._items[keys.index(self.item.key) + 1:][:FOLLOWING] if self.item.key in keys else []
+        self._larder.provide((item.url, places.get(item.key, {}).get("at", 0)) for item in after)
+
+    def _run_dry(self, source: Stream) -> None:
+        """Скачанное кончилось, а сервер молчит. Нет интернета — предупредить и ждать его, есть — ждать некого."""
+        self._silence(finish=True)
+        online = self._online()
+        with self._lock:
+            if self._source is not source or not self.playing:
+                return
+            self._save()
+            if online:
+                self.playing, self._since = False, self._clock()
+                self._drop()
+            else:
+                self._wait_for_net(source.loaded)
+        self.tell("Сервер, где лежит эта запись, не отвечает. Скажи «продолжи» чуть позже — продолжу с этого места."
+                  if online else random.choice(PHRASES["ran_dry" if self._played else "air_lost"]))
+
+    def _wait_for_net(self, loaded: int = 0) -> None:
+        self.playing, self.waiting, self._loaded = True, True, loaded
+        self._since = self._checked = self._clock()
+
+    def tells_of_net(self) -> bool:
+        """Что интернет вернулся, скажет — или только что сказала — сама передача."""
+        return self.waiting or self._clock() - self._told_of_net < 180.0
+
+    def _await_net(self) -> None:
+        """Ждать интернета. Вернулся — продолжить с того же места и сказать об этом."""
+        self._nap(1.0)
+        source, now = self._source, self._clock()
+        if source is not None:
+            back = source.whole or source.loaded - self._loaded >= ENOUGH
+        else:
+            back = now - self._checked >= CHECK_S and self._online()
+            self._checked = now if now - self._checked >= CHECK_S else self._checked
+        night = not NIGHT[1] <= time.localtime().tm_hour < NIGHT[0]
+        with self._lock:
+            if not self.waiting or self._source is not source:
+                return
+            if back:
+                self.waiting, self._held = False, True
+            elif now - self._since > (WAIT_NIGHT_S if night else WAIT_S):
+                self.playing = self.waiting = False
+                self._since = now
+                self._drop()
+                self._larder.clear()
+        if back:
+            self._told_of_net = now
+            self.log(f"📻 интернет вернулся через {now - self._since:.0f} с")
+            self.tell(random.choice(PHRASES["goes_on"]))
 
     def _mark(self, source: Stream, block: bytes) -> None:
         """Кусок прозвучал: запомнить место и темп."""
@@ -715,9 +809,10 @@ class Player:
             threading.Thread(target=self._instead_of_gone, args=(show, item, turns), daemon=True).start()
             return ""
         if trouble == "offline" and not self._online():
-            return _NO_NET + ("." if show.kind == RADIO else " с этого места.")
-        if trouble == "offline" and show.kind != RADIO:
-            return "Сервер, где лежит эта запись, не отвечает. Скажи «продолжи» чуть позже — продолжу с этого места."
+            with self._lock:
+                if turns == self._turns:
+                    self._wait_for_net()
+            return random.choice(PHRASES["air_lost"])
         if show.kind != RADIO:
             return "Этот звук я играть не умею."
         if self._played > LASTED:
@@ -763,7 +858,7 @@ class Player:
                 self._empty.add(other.link)
         if turns == self._turns:
             self.tell(self._open(*found) if found else "Другой не нашлось. Назови какую-нибудь, и я её поищу." if net
-                      else _NO_NET + ".")
+                      else "Интернет пропал. Появится — попроси ещё раз.")
 
     def _instead_of(self, show: Show, item: Item) -> list:
         """Что ещё есть на ту же просьбу. Подкасты — по смыслу: у пропавшего «Китайские» соседом по каталогу был
@@ -811,7 +906,7 @@ class Player:
         if self.item == item:  # следующего нет или не нашёлся
             self.playing, self._since = False, self._clock()
         elif show.kind == PODCAST:
-            self.tell(f"Дальше — {said}")
+            self.tell(random.choice(PHRASES["next_part"]) if self.lost() else f"Дальше — {said}")
 
 
 def spoken(title: str) -> str:

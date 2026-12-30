@@ -12,7 +12,10 @@ import asyncio
 import collections
 import concurrent.futures
 import contextlib
+import errno
+import ipaddress
 import os
+import re
 import secrets
 import socket
 import struct
@@ -53,6 +56,10 @@ class Pace:
     def __init__(self) -> None:
         self._took: collections.deque = collections.deque(maxlen=4)
         self.tell: Callable[[str], None] = lambda line: None  # журнал
+        #: Интернета нет — говорит сторож (``station_netwatch``). Кто смотрит, не появился ли, — у того ``watcher.on``.
+        self.lost, self.watcher = False, threading.local()
+        #: Облако молчит подозрительно долго: пусть сторож посмотрит сейчас, а не через двадцать секунд.
+        self.hurry: Callable[[], None] = lambda: None
 
     def note(self, seconds: float) -> None:
         was = self.slow
@@ -69,6 +76,11 @@ class Pace:
     @property
     def slow(self) -> bool:
         return self.usual > SLOW_S
+
+    @property
+    def gone(self) -> bool:
+        """Интернета нет: в облака и не стучаться. Проверяющему — можно."""
+        return self.lost and not getattr(self.watcher, "on", False)
 
     def patience_ms(self) -> int:
         """Сколько отправленному оставаться без подтверждения, прежде чем соединение считать мёртвым."""
@@ -124,6 +136,12 @@ def with_tailnet(ask: Callable) -> Callable:
     return asked
 
 
+def _far(host) -> bool:
+    """Имя из интернета, а не адрес и не сосед по дому."""
+    name = host.decode("ascii", "replace") if isinstance(host, bytes) else str(host or "")
+    return "." in name and not re.fullmatch(r"[\d.]+", name) and not name.endswith((".local", ".lan", ".home", TAILNET))
+
+
 class Names:
     """Адреса по именам: молчат или отвечают отказом — годится прежний адрес.
 
@@ -140,8 +158,10 @@ class Names:
     def __call__(self, host, port, family=0, type=0, proto=0, flags=0) -> list:  # noqa: A002  (имена — как у socket)
         what = (host, port, family, type, proto, flags)
         if what not in self._known:
+            if PACE.gone and _far(host):  # спросить не у кого, а ждать — шесть секунд
+                raise socket.gaierror(socket.EAI_AGAIN, "интернета нет")
             self._known[what] = self._ask(*what)
-        elif what not in self._asking:
+        elif what not in self._asking and not PACE.gone:
             asked = self._asking[what] = threading.Event()
             threading.Thread(target=self._refresh, args=(what, asked), daemon=True).start()
             if not PACE.slow and not asked.wait(ASK_S):  # на медленной связи прежний адрес годится сразу
@@ -176,6 +196,34 @@ def remember_names(log: Callable[[str], None]) -> None:
         socket.getaddrinfo = Names(with_tailnet(socket.getaddrinfo), log)
 
 
+#: Соединения с облаками, которые сейчас открыты: номер → с кем. Состояние TCP «позвал и жду».
+_LINES: dict = {}
+_SYN_SENT = 2
+
+
+def _cloud(address) -> bool:
+    """Это не телевизор и не лампа, а сервер в интернете."""
+    try:
+        return ipaddress.ip_address(address[0]).is_global
+    except ValueError:
+        return False
+
+
+def hang_up() -> int:
+    """Интернет пропал: всё, что ждёт облако, узнаёт об этом сейчас. Сколько соединений оборвано.
+
+    30.12 в машине колонка «зависла»: связь пропала посреди дела, и ход до минуты молча ждал ответа."""
+    cut = 0
+    for number, address in list(_LINES.items()):
+        _LINES.pop(number, None)
+        with contextlib.suppress(OSError), socket.socket(fileno=os.dup(number)) as line:
+            opening = line.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 1)[0] == _SYN_SENT
+            if opening or line.getpeername()[:2] == address:  # номер мог достаться и другому
+                line.shutdown(socket.SHUT_RDWR)
+                cut += 1
+    return cut
+
+
 def mind_dead_lines() -> None:
     """Соединение умерло посреди вопроса — ошибка через две секунды, а не через минуту. Звать до первого из них.
 
@@ -188,6 +236,10 @@ def mind_dead_lines() -> None:
     def connect(line: socket.socket, address) -> None:
         if line.type == socket.SOCK_STREAM and line.family in (socket.AF_INET, socket.AF_INET6):
             line.setsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, PACE.patience_ms())
+            if _cloud(address):
+                if PACE.gone:
+                    raise OSError(errno.ENETUNREACH, "интернета нет")
+                _LINES[line.fileno()] = tuple(address[:2])
         plain(line, address)
 
     if sys.platform == "linux" and "connect" not in vars(socket.socket):
@@ -197,6 +249,7 @@ def mind_dead_lines() -> None:
 def _pick_up(cloud: tuple, within: float) -> None:
     """Облако взяло трубку — запомнить, за сколько; время на имя сюда не входит. Не взяло — исключение."""
     trouble: OSError = OSError(f"{cloud[0]}: адреса нет")
+    PACE.watcher.on = True  # поток свой, на одну проверку
     for family, kind, proto, _, address in socket.getaddrinfo(*cloud, type=socket.SOCK_STREAM):
         with socket.socket(family, kind, proto) as line:
             line.settimeout(within)

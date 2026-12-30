@@ -1254,7 +1254,8 @@ def test_a_letter_from_the_crew_waits_for_a_free_moment(tmp_path, monkeypatch, s
     ({}, ["net_back"]), ({"waiting": False}, []), ({"busy": lambda: True}, []), ({"hour": 3}, []),
     ({"hour": 3, "_called": 3e9}, ["net_back"]),  # ночь, но с ней только что говорили
     ({"alarms": types.SimpleNamespace(ringing=("подъём",))}, []),
-    ({"player": types.SimpleNamespace(waiting=True)}, [])])
+    ({"player": types.SimpleNamespace(tells_of_net=lambda: True)}, []),
+    ({"player": types.SimpleNamespace(tells_of_net=lambda: False)}, ["net_back"])])
 def test_station_tells_that_the_net_is_back_when_nobody_talks(monkeypatch, state, told):
     """Говорит, думает, звонит или ночь — молчит. Передача, что ждала интернета, скажет о нём сама."""
     said, naps = [], []

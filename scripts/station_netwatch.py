@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import threading
 import time
 from typing import Callable, NamedTuple
 
@@ -18,6 +19,8 @@ from station_setup import WIFI_BUSY, remember_networks, scan_ssids, wpa_name
 #: Как часто проверяем; столько без связи подряд — обрыв: у домашней сети бывают заминки и короче. Столько ждём толку от
 #: шага, и через столько пробуем всё сначала, если не помогло ничего.
 CHECK_S, LOST_S, HELPS_S, REST_S = 20.0, 60.0, 40.0, 900.0
+#: Столько секунд не отвечает ни одно облако — интернета нет: всё, что его ждёт, обрываем (``station_net.hang_up``).
+CUT_S = 6.0
 #: Остановили Tailscale, а он, скорее всего, ни при чём: в машине интернет возвращается сам, и совпасть с этим шагом ему
 #: легко. Столько связь держится — запускаем снова. Пропала в первые же ``GUILTY_S`` после запуска — похоже, виноват он:
 #: ждём дольше, а повторилось — ещё дольше. Но не навсегда: по нему к колонке приходят письма.
@@ -76,10 +79,12 @@ class Guard:
 
     def __init__(self, log: Callable[[str], None], online: Callable[[], bool] = station_net.online,
                  shell: Callable[[str], tuple] = _shell, nap: Callable[[float], None] = time.sleep,
-                 clock: Callable[[], float] = time.monotonic, busy: Callable[[], bool] = WIFI_BUSY.is_set) -> None:
+                 clock: Callable[[], float] = time.monotonic, busy: Callable[[], bool] = WIFI_BUSY.is_set,
+                 cut: Callable[[], int] = station_net.hang_up) -> None:
         self._log, self._online, self._shell = log, online, shell
-        self._nap, self._clock, self._busy = nap, clock, busy
-        self.lost = False
+        self._nap, self._clock, self._busy, self._cut = nap, clock, busy, cut
+        self.lost, self._silent_since = False, None
+        self._hurry = threading.Event()
         self._tailscale_at = 0.0  # когда запустить его снова; 0 — не останавливали
         self._tailscale_since = float("-inf")  # когда запустили снова
         self._blamed = 0  # сколько раз подряд интернет пропадал сразу после этого
@@ -101,7 +106,32 @@ class Guard:
                 self._mend()
         except _Taken:
             pass
-        self._nap(CHECK_S)
+        until = self._clock() + CHECK_S
+        while self._clock() < until and not self._hurry.is_set():
+            self._nap(1.0)
+        self._hurry.clear()
+
+    def look(self) -> None:
+        """Облако подозрительно молчит: проверить сейчас, а не когда подойдёт срок."""
+        self._hurry.set()
+
+    def _looked(self) -> bool:
+        """Есть ли интернет. Нет его дольше :data:`CUT_S` — оборвать всё, что ждёт облако: пусть скажет об этом, а не
+        молчит до минуты."""
+        began = self._clock()
+        there = self._online()
+        if there:
+            self._silent_since = None
+        elif self._silent_since is None:
+            self._silent_since = began
+        gone = self._silent_since is not None and self._clock() - self._silent_since >= CUT_S
+        if gone and not station_net.PACE.lost:
+            station_net.PACE.lost = True
+            self._log(f"🌐 интернет пропал, оборвано ожиданий: {self._cut()}")
+        elif there and station_net.PACE.lost:
+            station_net.PACE.lost = False
+            self._log("🌐 интернет снова есть")
+        return there
 
     def _mend(self) -> None:
         self._log(f"🌐 интернета нет уже {LOST_S:.0f} с — {self.facts()}")
@@ -184,7 +214,7 @@ class Guard:
         """Есть ли интернет, а нет — вернётся ли за ``within`` с."""
         until = self._clock() + within
         while True:
-            self.lost = not self._online()
+            self.lost = not self._looked()
             if not self.lost or self._clock() >= until:
                 return not self.lost
             if self._busy():
