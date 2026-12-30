@@ -169,8 +169,8 @@ TTS_STREAM = os.environ.get("RBX_TTS_STREAM", "1") != "0"
 AHEAD = int(os.environ.get("RBX_AHEAD", "3"))
 #: Сеть пропала посреди рассказа — столько ждём, что вернётся, и столько раз начинаем фразу заново.
 LOST_S, TRIES = 60.0, 3
-#: Офлайн-фразы не доозвучены: сеть пропала — ещё раз через столько, а дальше всё реже.
-AGAIN_S = 300.0
+#: Офлайн-фразы не доозвучены: сеть пропала — ещё раз через столько, а дальше всё реже. Занята — подождать столько.
+AGAIN_S, ASIDE_S = 300.0, 1.0
 #: Запас звука перед стартом ``aplay`` в потоке: куски приходят неровно, без запаса речь рвётся. Первый у MiniMax —
 #: 0,35 с, второй (ещё 0,8 с) обычно через 0,08 с, но раз в десяток фраз — через секунду (замер 26.12).
 PREBUF_S = float(os.environ.get("RBX_PREBUF_S", "1.0"))
@@ -1056,6 +1056,9 @@ HINT_S = 3600.0
 
 #: Фраза, сказанная колонке, до облака не дошла: столько секунд посылать её снова самой, а не просить повторить.
 INSIST_S = 20.0
+#: Облако молчит дольше — спросить своё ухо, не разобрало ли оно просьбу само: 30.12 в машине «расход покажи» шёл до
+#: облака пятнадцать секунд. На хорошей связи слова приходят за 0,3–1,4 с, а на медленной своё ухо спрашивают сразу.
+OWN_S = 2.5
 
 
 async def insisted(voice: "Voice", live: "LiveOut", pcm: bytes, heard: "station_stt.Heard",
@@ -2743,11 +2746,15 @@ def asleep(called: float) -> bool:
 async def net_crier(live: "LiveOut", guard: "station_netwatch.Guard", calling=lambda: False,
                     pause=asyncio.sleep, clock=time.monotonic) -> None:
     """Интернета долго не было, и вот он — сказать об этом (:mod:`station_back`). Передача, которая сама его ждала, сама
-    и скажет."""
-    back = station_back.Back(clock)
+    и скажет. А недостающие фразы — озвучить сейчас же: в машине раздача включается позже колонки, и первая попытка всегда
+    мимо, а следующая — через десять минут, когда уже приехали."""
+    back, gone = station_back.Back(clock), False
     while True:
         await pause(NET_SOON_S)
-        back.seen(guard.lost)
+        if gone and not guard.lost:
+            live.refresh_offline(delay=NET_SOON_S)
+        gone = guard.lost
+        back.seen(gone)
         ringing = live.alarms and live.alarms.ringing
         if not back.news or live.busy() or not live.waiting or ringing or calling() or asleep(live._called):  # noqa: SLF001
             continue
@@ -3070,15 +3077,32 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             live.phrase = pcm
             if early and ring.state in ("off", "listen"):
                 ring.set("think")  # своя модель слышит имя: показать сразу, а не через 2–3 с облака
-            asked, trouble = steady(), ""
+            asked, trouble, wishes = steady(), "", None
+            own_words = functools.partial(asyncio.to_thread, station_own_words.asked, BASE, pcm, own, log)
+            to_us = (early and loud or buttons.armed()) and not ringing
             if guard.lost:  # облака не дождаться: 27.12 его ждал каждый шум, 15–20 с, и колонка «висла»
                 trouble = await asyncio.to_thread(net_trouble) if early or buttons.armed() else "no_internet"
-            heard = station_stt.Heard(error=trouble) if trouble else await (
-                asyncio.wrap_future(ahead) if ahead else asyncio.to_thread(
+            if trouble:
+                heard = station_stt.Heard(error=trouble)
+            else:
+                cloud = asyncio.ensure_future(asyncio.wrap_future(ahead) if ahead else asyncio.to_thread(
                     voice.hear, pcm, early or ringing or buttons.armed()))
-            wishes = None
-            if heard.error == "offline" and (early and loud or buttons.armed()) and not ringing and not guard.lost:
-                wishes = await asyncio.to_thread(station_own_words.asked, BASE, pcm, own, log)
+                patience = 0.0 if station_net.PACE.slow else OWN_S
+                # поверх своего голоса своё ухо не спрашиваем: «расход» могла сказать и сама колонка
+                if to_us and not buttons.doubted and not (await asyncio.wait({cloud}, timeout=patience))[0]:
+                    riding = getattr(getattr(live, "car", None), "here", False)
+                    wish = await own_words(frozenset() if riding else station_own_words.CAR)
+                    if wish and not cloud.done():
+                        log(f"🎤 {seconds:.1f} с → облако молчит {steady() - asked:.2f} с, а своё ухо разобрало")
+                        if await own_deed(wish, guard.lost, live, buttons, updater, reporter, bt, mic, hfp):
+                            if ring.state == "think":
+                                ring.idle()
+                            mic.flush()
+                            continue
+                    wishes = () if wish or riding else None  # второй раз не пробуем: без облака этого не сделать
+                heard = await cloud
+            if heard.error == "offline" and to_us and not guard.lost:
+                wishes = await own_words() if wishes is None else wishes
                 if not wishes:  # своим ухом не разобрать
                     heard, trouble = await insisted(voice, live, pcm, heard, lambda: guard.lost)
             text, t2 = heard.text, steady()
@@ -3095,9 +3119,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                     live.earcon() if alarms.heard() else live.say_offline("button_only")
                 elif (early and loud) or armed:
                     if wishes is None:
-                        wishes, why = await asyncio.gather(
-                            asyncio.to_thread(station_own_words.asked, BASE, pcm, own, log),
-                            asyncio.to_thread(why_deaf, heard, trouble))
+                        wishes, why = await asyncio.gather(own_words(), asyncio.to_thread(why_deaf, heard, trouble))
                     else:
                         why = await asyncio.to_thread(why_deaf, heard, trouble)
                     mute = why in ("no_net", "no_internet")
@@ -3275,6 +3297,7 @@ class LiveOut:
         self._t1 = 0.0
         self.offline = station_offline.OfflinePhrases(OFFLINE_DIR, log, opus=station_opus.Opus(BASE, log))
         self._refreshing: asyncio.Future | None = None
+        self._again: asyncio.TimerHandle | None = None
         self._again_s = AGAIN_S
         stand.rbx_live = self
         self._player = asyncio.ensure_future(self._play())
@@ -3320,14 +3343,21 @@ class LiveOut:
 
         async def run() -> None:
             await asyncio.sleep(delay)
-            voice = self.voice() or ""
-            done = await self.offline.refresh(lambda text, v: self._voice.synth_pcm(text, v or None), voice)
+            done = await self.offline.refresh(self._voice_ahead, self.voice() or "")
             # в дороге сеть то есть, то нет: дозвучить позже, но не долбиться
             self._again_s = AGAIN_S if done else min(2 * self._again_s, 3600.0)
+            if self._again:
+                self._again.cancel()  # попытка вне очереди (сеть вернулась) — следующая одна, а не две
             if self.offline.cut:
-                asyncio.get_running_loop().call_later(self._again_s, self.refresh_offline)
+                self._again = asyncio.get_running_loop().call_later(self._again_s, self.refresh_offline)
 
         self._refreshing = asyncio.ensure_future(run())
+
+    async def _voice_ahead(self, text: str, voice: str) -> bytes:
+        """Озвучить фразу впрок. Дорога в облако бывает узкой: пока колонку слушают или она отвечает, это подождёт."""
+        while self.phrase or self.busy():
+            await asyncio.sleep(ASIDE_S)
+        return await self._voice.synth_pcm(text, voice or None)
 
     def learn(self, phrases: dict) -> None:
         """Ещё фразы, которые должны звучать без сети. Прежние озвучиваются — эти следом за ними."""

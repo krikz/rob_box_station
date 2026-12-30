@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import queue
 import sys
+import threading
 import time
 import types
 from pathlib import Path
@@ -825,6 +826,55 @@ def test_what_own_ear_has_understood_is_not_sent_again(room, monkeypatch):
     room.mic.phrase(1.5)
     _serve(room)
     assert done == [(("какой расход",), False)] and not room.live.said and len(room.phrases) == 1
+
+
+@pytest.mark.parametrize("slow_net", [False, True], ids=["облако молчит", "связь медленная"])
+@pytest.mark.parametrize("wish, able, asked, said", [
+    (("какой расход",), True, [("какой расход",)], []),  # облако ещё думает, а ответ уже прозвучал
+    (("следующий",), False, [("следующий",)], ["Отлично."]),  # без облака не сделать: ждём его, а второй раз не пробуем
+    ((), True, [], ["Отлично."]),
+], ids=["сделано", "не вышло", "не разобрать"])
+def test_own_ear_does_not_wait_for_a_slow_cloud(room, monkeypatch, wish, able, asked, said, slow_net):
+    """30.12 на трассе: «расход покажи» облако разбирало пятнадцать секунд. На медленной связи ухо спрашивают сразу."""
+    done, heard = [], threading.Event()
+
+    async def deed(wishes, mute, *others) -> bool:
+        done.append(wishes)
+        heard.set()
+        return able
+
+    def slow() -> None:
+        heard.wait(5.0 if wish else 0.1)
+        time.sleep(0.05 if able and wish else 0)
+
+    room.hears, room.recognise = {"igorek": 0.97}, [("Игорёк, как дела", slow)]
+    room.turn = [([], lambda: room.live.speak("Отлично."))]
+    monkeypatch.setattr(sh, "OWN_S", 60.0 if slow_net else 0.02)
+    monkeypatch.setattr(sh.station_net.Pace, "slow", slow_net)
+    monkeypatch.setattr(sh.station_own_words, "asked", lambda base, pcm, own, log, skip: wish)
+    monkeypatch.setattr(sh, "own_deed", deed)
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.5)
+    _serve(room)
+    assert done == asked and room.live.said == said and len(room.phrases) == 1
+
+
+@pytest.mark.parametrize("here, skipped", [
+    (True, frozenset()), (False, sh.station_own_words.CAR), (None, sh.station_own_words.CAR)],
+    ids=["едем", "дома", "машины нет"])
+def test_words_about_the_car_wait_for_the_cloud_at_home(room, monkeypatch, here, skipped):
+    """«Какая температура на улице» дома, а облако задумалось: ответ о двигателе был бы невпопад."""
+    asked: list = []
+    car = None if here is None else types.SimpleNamespace(here=here, start=_nothing, asked=lambda _text: None)
+    monkeypatch.setattr(_Live, "car", car, raising=False)
+    monkeypatch.setattr(sh, "OWN_S", 0.0)
+    monkeypatch.setattr(sh.station_own_words, "asked", lambda base, pcm, own, log, skip: asked.append(skip) or ())
+    room.hears = {"igorek": 0.97}
+    room.recognise, room.turn = [("Игорёк, как дела", lambda: time.sleep(0.1))], [([], _nothing)]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.5)
+    _serve(room)
+    assert asked == [skipped] and len(room.heard) == 1
 
 
 def test_phrase_is_not_sent_again_forever(room, monkeypatch):

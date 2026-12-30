@@ -90,6 +90,11 @@ class Car:
     def known(self) -> bool:
         return bool(self._book.get("address"))
 
+    @property
+    def here(self) -> bool:
+        """Адаптер на связи: колонка едет в этой машине."""
+        return self._elm is not None
+
     def owns(self, name: str) -> bool:
         """Подключилась машина, а не телефон: так его зовут — или это адрес адаптера."""
         address = name.removeprefix("dev_").replace("_", ":").replace("-", ":").upper()

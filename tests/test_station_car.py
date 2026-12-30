@@ -144,7 +144,9 @@ def test_line_that_died_in_silence_is_opened_again(station):
 def test_adapter_is_let_go_and_forgotten(station):
     car = station(book=KNOWN)
     car.do(car.asked("что с машиной"))
+    assert car.here  # едем в ней: своему уху можно верить, что «температура» — о двигателе
     assert car.do(car.asked("отключись от машины")) == [told.FREE] and car._link.pipe.closed and car.known()
+    assert not car.here
     assert car.do(car.asked("забудь адаптер")) == [told.FORGOT] and not car.known()
 
 
