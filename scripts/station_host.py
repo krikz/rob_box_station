@@ -75,6 +75,7 @@ for pkg in ("rob_box_core", "rob_box_dialog", "rob_box_dialog_host", "rob_box_ha
 import station_alarm  # noqa: E402  (таймеры, будильники и напоминания)
 import station_apart  # noqa: E402  (чужой разговор остаётся дома)
 import station_artist  # noqa: E402  (рисует тех, кого нет в наборе лампы, и картины для рамки)
+import station_back  # noqa: E402  (интернет появился — сказать об этом)
 import station_bell  # noqa: E402  (как они звонят)
 import station_book  # noqa: E402  (книжки анекдотов и загадок)
 import station_chimera  # noqa: E402  (крики зверей)
@@ -2650,6 +2651,27 @@ async def place_keeper(live: "LiveOut", greeted: bool, expect=lambda: None, paus
                 expect()
 
 
+def asleep(called: float) -> bool:
+    """Ночь, и с колонкой давно не говорили (``called`` — когда в последний раз): вслух — только будить."""
+    return not NIGHT[1] <= time.localtime().tm_hour < NIGHT[0] and steady() - called > AWAKE_S
+
+
+async def net_crier(live: "LiveOut", guard: "station_netwatch.Guard", calling=lambda: False,
+                    pause=asyncio.sleep, clock=time.monotonic) -> None:
+    """Интернета долго не было, и вот он — сказать об этом (:mod:`station_back`). Передача, которая сама его ждала, сама
+    и скажет."""
+    back = station_back.Back(clock)
+    while True:
+        await pause(NET_SOON_S)
+        back.seen(guard.lost)
+        ringing = live.alarms and live.alarms.ringing
+        if not back.news or live.busy() or not live.waiting or ringing or calling() or asleep(live._called):  # noqa: SLF001
+            continue
+        back.told()
+        if not getattr(live.player, "waiting", False):
+            live.say_offline("net_back")
+
+
 async def start_hfp(live: "LiveOut", mic: Mic, ring: "Ring"):
     """Звонки через телефон (``station_hfp``, #16): ``RBX_HFP=0`` — выключить (bluealsa остаётся как у Алисы)."""
     if os.environ.get("RBX_HFP", "1").strip().lower() in ("0", "off", "false", "no"):
@@ -2903,6 +2925,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     if os.environ.get("RBX_NET_GUARD", "1") != "0":  # у пробы рядом с рабочей колонкой сторож не нужен
         await setup.bring_networks_back(log)
         threading.Thread(target=guard.run, daemon=True).start()
+        asyncio.ensure_future(net_crier(live, guard, lambda: bool(hfp and hfp.in_call)))
         threading.Thread(target=station_clock.keep_right, args=(log,), daemon=True).start()
         asyncio.ensure_future(asyncio.to_thread(station_door.shut, log))
     fifo = open_mic_fifo()  # None, пока нет явного RBX_MIC_FIFO: живой хост не меняется (#5027)
@@ -3397,12 +3420,10 @@ class LiveOut:
     def later(self, line: str, lamp: bool = False) -> None:
         """Выяснилось уже после ответа («готово: кот на крыше»): тому, кто просил, — вслух, на страницу или в чат.
         Пылесос, который закончил в четыре утра, никого не будит. ``lamp`` — речь о лампе: в чат её можно и показать."""
-        now = steady()
-        asleep = not NIGHT[1] <= time.localtime().tm_hour < NIGHT[0] and now - self._called > AWAKE_S
-        paged = self.page and now - self._paged < PAGED_S
+        paged = self.page and steady() - self._paged < PAGED_S
         if paged and self._writer:
             self.page.chat(self._writer, line, lamp)
-        elif paged or self.page and asleep:
+        elif paged or self.page and asleep(self._called):
             self.page.note(line)
         else:
             self.speak(line)
