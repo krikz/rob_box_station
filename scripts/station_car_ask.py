@@ -29,7 +29,8 @@ _SENSE = re.compile("|".join(f"(?P<{sense}>{words})" for sense, words in {
     "error": r"ошибк\w*|ошибок|чек(?:а|у|ом)?|неисправност\w+|поломк\w+",
     "light": r"горит|горел[аи]?|загорел(?:ся|ась|ось|ись)|мигает|замигал\w*|лампочк\w+|значок|панел\w+|приборк\w+",
     "check": "проверь(?:те)?|проверить|посмотри(?:те)?|посмотреть|глянь|погляди|узнай|опроси|считай|прочитай|прочти",
-    "exam": "диагностик(?:а|и|у|е|ой)|проверк[ау]|продиагностируй",
+    "exam": "диагностик(?:а|и|у|е|ой)|проверк[ау]|продиагностируй|диагноз",
+    "trouble": r"проблем\w*|неполадк\w+|болит|барахлит|здоров(?:а|ый)?",
     "tell": "расскажи(?:те)?|скажи(?:те)?|покажи(?:те)?|доложи",
     "how": "что|че|чо|как|чего|почему|отчего|зачем",
     "is": "есть|нет|нету|какие|какая|какой|каков[аы]?|какое|какую|сколько|много|мало",
@@ -96,7 +97,8 @@ _RULES = [(set(needed.split()), set(f"{needed} {beside}".split()), do) for neede
     ("battery", f"{_ASKS} charges state car engine", "battery"), ("charges car", _ASKS, "battery"),
     ("mileage", f"{_ASKS} car", "mileage"),
     ("error", f"{_ASKS} light state car engine", "errors"),
-    ("exam", "check car engine", "check"),
+    ("exam", "check car engine", "doctor"), ("trouble car", f"{_ASKS} engine not", "doctor"),
+    ("trouble engine", f"{_ASKS} not", "doctor"),
     ("car how", "tell state check", "check"), ("car check", "state", "check"), ("car state", "tell is", "check"),
     ("engine how", "tell state check", "check"), ("engine check", "state", "check"),
     ("engine state", "tell is", "check"),
@@ -110,7 +112,8 @@ _RULES = [(set(needed.split()), set(f"{needed} {beside}".split()), do) for neede
 )]
 #: То же одним словом — сразу после разговора о машине: «а бензин?», «а сколько градусов?».
 _NEAR = [(set(needed.split()), set(f"{needed} {beside}".split()), do) for needed, beside, do in (
-    ("temp", _ASKS, "engine"), ("car", _ASKS, "check"), ("chart", _BESIDE, "charts"), ("record", "begin", "record"),
+    ("temp", _ASKS, "engine"), ("car", _ASKS, "check"), ("trouble", _ASKS, "doctor"), ("chart", _BESIDE, "charts"),
+    ("record", "begin", "record"),
 )]
 #: «Двигатель один и шесть», «объём двигателя 1,6», «мотор полтора литра». Десятые называют и без «и».
 _VOLUME = re.compile(r"(?:(?:у меня|об[ъь]?ем|в машине|стоит|машина|машины|двигател[ья]|мотора?) ?)+"

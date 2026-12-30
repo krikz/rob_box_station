@@ -22,6 +22,7 @@ from typing import Callable, Optional
 import station_car_told as told
 from station_car_ask import Order, asked
 from station_car_link import Air, Link, is_adapter
+from station_doctor import Doctor
 from station_elm import LANGUAGE, SENSORS, CarError, Elm
 from station_keep import keep_json
 from station_trace import Trace
@@ -45,8 +46,8 @@ TICK_S, WARM_EVERY, SLOW_EVERY, SILENT_MOST, STILL_S = 1.0, 10, 60, 8, 600.0
 #: Разрыв короче этого поездку не кончает, с: тоннель, встряска адаптера.
 GAP_S = 600.0
 #: Это — чёрному ящику и диагносту, по столько за взгляд: спросить всё разом — секунды две, а скорость важнее. Датчики
-#: кислорода — рядом: их сравнивают между собой.
-ALSO, AT_ONCE = ("before_cat", "after_cat", "short_trim", "long_trim", "load", "throttle", "timing", "lambda", "intake",
+#: кислорода — рядом, с ними и нагрузка: их сравнивают между собой.
+ALSO, AT_ONCE = ("before_cat", "after_cat", "load", "short_trim", "long_trim", "throttle", "timing", "lambda", "intake",
                  "pressure", "short_trim_2", "long_trim_2", "oil", "outside", "mileage"), 4
 #: Кто сделал машину — первые три знака номера кузова.
 _MAKERS = {mark: name for name, marks in {
@@ -88,7 +89,9 @@ class Car:
         self._until = 0.0
         self._free = self._greeted = self._parked = False
         self._seek_until = clock() + SEEK_S
+        #: Показания: последние, какие были, — и какие из них спросили в этот взгляд.
         self._seen: dict = {}
+        self._fresh: set = set()
         self._begin()
         self._count_last_trip()
 
@@ -99,22 +102,18 @@ class Car:
 
     @property
     def here(self) -> bool:
-        """Адаптер на связи: колонка едет в этой машине."""
-        return self._elm is not None
+        """Колонка едет в этой машине: адаптер на связи — или был только что, посреди поездки."""
+        return self._elm is not None or self._trip.km > 0 and self._clock() - self._ticked < GAP_S
 
     def owns(self, name: str) -> bool:
         """Подключилась машина, а не телефон: так его зовут — или это адрес адаптера."""
         address = name.removeprefix("dev_").replace("_", ":").replace("-", ":").upper()
         return is_adapter(name) or address in (self._book.get("address"), self._link.address)
 
-    def rides(self) -> bool:
-        """Машина рядом: на связи — или была только что, посреди поездки."""
-        return self._elm is not None or self._trip.km > 0 and self._clock() - self._ticked < GAP_S
-
     def asked(self, text: str) -> Optional[Order]:
         """Фраза человека → вопрос или ``None``: решит модель. В машине вопрос — и одно слово: «расход», «ошибки»
         (30.12 с ними она ходила к модели, в облако)."""
-        order = asked(text, near=self._clock() < self._until or self.rides())
+        order = asked(text, near=self._clock() < self._until or self.here)
         if order and order.guess and not self.known():
             order = None
         self._until = self._clock() + NEAR_S if order else 0.0
@@ -206,13 +205,16 @@ class Car:
             await self._read("speed", "rpm", "coolant", "volts")
             self._write_down()
             return [(self.trace.start(order.minutes),)]
-        if do in ("check", "errors"):
+        if do in ("check", "errors", "doctor"):
             await self._read_errors()
         names = {"check": ("coolant", "fuel", "volts", "rpm"), "engine": ("coolant",), "battery": ("volts", "rpm"),
-                 "burn": ("rpm", *self._fuel_from()), "trip": ("rpm",), "errors": ()}.get(do, (do,))
+                 "burn": ("rpm", *self._fuel_from()), "trip": ("rpm",), "errors": (), "doctor": ()}.get(do, (do,))
         seen = await self._read(*names)
+        if do == "doctor":
+            signs = self._doctor.signs([*seen["errors"], *seen["maybe"]])
+            return told.doctor(seen, self._faults, signs, self._doctor.ready())
         if do == "check":
-            return told.check(seen, self._faults)
+            return told.check(seen, self._faults, self._doctor.signs())
         if do == "errors":
             return told.errors(seen["errors"], seen["maybe"], self._faults)
         if do in ("burn", "trip"):
@@ -290,6 +292,7 @@ class Car:
             if name == "volts" and not value:
                 value = await self._elm.volts()
             self._seen[name] = value
+        self._fresh.update(names)
         return self._seen
 
     def _write_down(self) -> None:
@@ -322,12 +325,12 @@ class Car:
                            for one in found],
                 **{names[name]: value for name, value in rounded.items() if name in names},
                 "trip_km": round(self._trip.km, 1), "trip_litres_per_100_km": round(average, 1) if average else None,
-                "fuel_is_wasted_on": self._trip.habits()}
+                "fuel_is_wasted_on": self._trip.habits(), "sensors": self._doctor.numbers()}
 
     # ---------------------------------------------------------------- дорога
 
     def _begin(self) -> None:
-        self._trip, self._guard, self._turn, self._silent = Trip(), Guard(), 0, 0
+        self._trip, self._guard, self._doctor, self._turn, self._silent = Trip(), Guard(), Doctor(), 0, 0
         #: Когда в последний раз смотрели на приборы, записывали поездку и видели, что машина жива: едет или заведена.
         self._ticked = self._saved = self._alive = self._clock()
 
@@ -382,6 +385,7 @@ class Car:
     async def _look(self) -> None:
         """Один взгляд на приборы — и сказать, если что не так."""
         now, turn, self._turn = self._clock(), self._turn, self._turn + 1
+        self._fresh.clear()
         seen = await self._read("speed", "rpm", *self._fuel_from())
         self._silent = self._silent + 1 if seen["rpm"] is None else 0
         if (seen["rpm"] or 0) >= RUNS_RPM or (seen["speed"] or 0) >= GOES_KMH:
@@ -405,13 +409,24 @@ class Car:
                 await self._call([(told.HELLO,)] + self._greeting(new))
             elif new:
                 await self._call(told.errors(new, [], self._faults, new=True))
-        self._trip.feed(min(now - self._ticked, 5.0), seen, self._book.get("volume", 0.0))
+            await self._suspect()
+        passed = min(now - self._ticked, 5.0)
+        self._trip.feed(passed, seen, self._book.get("volume", 0.0))
+        self._doctor.look(passed, seen, self._fresh)
         self._ticked = now
         self._write_down()
         await self._call([(told.ALARMS[name],) for name in self._guard.notice(now, seen) if name in told.ALARMS])
         if now - self._saved > 300 and self._trip.km > FAIR_KM:
             self._saved = now
             self._save_trip()
+
+    async def _suspect(self) -> None:
+        """Датчики показали то, о чём лампа молчит, — сказать, один раз за жизнь машины: повторит, если спросят."""
+        before = self._book.get("signs") or []
+        new = [name for name in self._doctor.signs() if name not in before]
+        if new:
+            self._keep(signs=[*before, *new])
+            await self._call([(words,) for words in told.SIGNS[new[0]]])
 
     def _greeting(self, new: list) -> list:
         """Поехали: что с ошибками и сколько в баке."""
@@ -436,8 +451,8 @@ CAR_FACTS = (
     f"`{CAR_TOOL}` tool. You only read: you cannot start, stop, lock or heat the car, nor erase its errors — say so if "
     "asked. Your code greets the driver and warns about overheating, new errors, a dying battery and low fuel by "
     "itself. To join a car the person sits in it with the ignition on and says «Игорёк, подключись к машине».\n")
-_DEEDS = ("check", "errors", "engine", "fuel", "burn", "battery", "rpm", "speed", "oil", "outside", "mileage", "trip",
-          "join", "leave", "record", "enough", "charts")
+_DEEDS = ("check", "doctor", "errors", "engine", "fuel", "burn", "battery", "rpm", "speed", "oil", "outside",
+          "mileage", "trip", "join", "leave", "record", "enough", "charts")
 
 
 def tool_row() -> tuple:
@@ -446,7 +461,9 @@ def tool_row() -> tuple:
         "wastes fuel. Call it for any question about their own car («можно с этим ехать?», «почему он так много "
         "ест?», «хватит бензина до дома?») and answer from the result only, in one or two short sentences: the "
         "person is driving. `how_urgent`: «стоп» — stop the car now, «скоро» — drive gently and see a mechanic "
-        "soon, «можно» — not urgent. `burn` — consumption and advice, `check` — everything at once. `record` — write "
+        "soon, «можно» — not urgent. `burn` — consumption and advice, `check` — everything at once, `doctor` — errors "
+        "and what the sensors show: `sensors` holds the averages of this trip (`trim_…` — how much more fuel than "
+        "planned the engine adds, %; within ±10 is healthy). `record` — write "
         "the instruments down (for `minutes`, if named), `enough` — finish, `charts` — send the charts and the table "
         "of the last trip: all three end with files in the owner's Telegram.")
     return CAR_TOOL, text, {"type": "object", "required": ["what"], "properties": {

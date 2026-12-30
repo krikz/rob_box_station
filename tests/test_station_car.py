@@ -304,6 +304,38 @@ def test_unknown_or_freed_car_is_not_searched_for(station):
     assert car._link.asked == []
 
 
+# ---------------------------------------------------------------- диагноз по датчикам
+
+
+def _with(**pids):
+    """Та же машина, а такие показания — другие: ``p06`` — вопрос 06."""
+    return car_kit.Car(pids={**car_kit.CRUISE, **{int(name[1:], 16): value for name, value in pids.items()}})
+
+
+def test_sensors_tell_what_the_lamp_does_not_and_only_once(station):
+    machine = _with(p06="83", p07="96")  # +2 и +17 %
+    _drive(station(machine, KNOWN, clock=Clock(until=900)))
+    lean = list(told.SIGNS["lean"])
+    assert station.said == [told.HELLO, "Ошибок нет.", "В баке половина.", *lean]
+    station.said.clear()
+    car = station(machine, clock=Clock(until=900))
+    _drive(car)
+    assert station.said == [told.HELLO, "Ошибок нет.", "В баке половина."]  # второй раз сама не скажет
+    assert asyncio.run(car._answer(car.asked("проведи диагностику"))) == [("Ошибок нет.",), *[(line,) for line in lean]]
+    assert car.do(sc.Order("check"))[-1] == lean[0]
+    assert car.facts()["sensors"]["trim_road"] == pytest.approx(19.5, abs=0.1)
+
+
+def test_check_up_of_a_healthy_car(station):
+    machine = _with(p06="80", p07="82")
+    car = station(machine, KNOWN, clock=Clock(until=400))
+    assert car.do(car.asked("проведи диагностику")) == ["Ошибок нет.", told.SENSORS_LATER]  # только что сели
+    _drive(car)
+    assert asyncio.run(car._answer(sc.Order("doctor"))) == [("Ошибок нет.",), (told.SENSORS_FINE,)]
+    machine.errors = {"7E8": ["P0301"]}
+    assert car.do(sc.Order("doctor"))[-1] == told.REST_FINE
+
+
 # ---------------------------------------------------------------- чёрный ящик
 
 
