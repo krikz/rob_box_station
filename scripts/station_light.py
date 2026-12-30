@@ -26,7 +26,7 @@ import station_scene as scene
 from station_artist import Artist
 from station_keep import keep_json
 from station_lamp import BRIGHTNESS_MAX, DARK, SLEEP_MAX_MIN, Lamp, LampError, find_lamp, is_lamp, lan_transport
-from station_lamp_ask import Order, amends, asked, complains, drawn_here, redraws
+from station_lamp_ask import Order, amends, asked, complains, drawn_here, redraws, warmth_said
 from station_moves import Choreographer, Staged
 from station_offline import PHRASES
 from station_when import MINUTE, span_words
@@ -67,7 +67,15 @@ _PICTURES, _ITSELF = ("draw", "effect", "next"), ("on", "off")
 _CHOSEN = (*_PICTURES, "color", "text", "put", "exhibit", "cycle", "photo")
 _STAYS = "Сам картинки больше не меняю."
 #: На это лампа отвечает словами, а таймер сна у неё свой: в назначенный час исполнять тут нечего.
-_TOLD = ("now", "list", "climate", "studio", "address", "sleep")
+_TOLD = ("now", "list", "climate", "thermometer", "studio", "address", "sleep")
+#: Сколько градусов бывает в комнате: другое — оговорка.
+_ROOM_C = (5, 40)
+#: Почему лампа не поправила градусы: её слово → что сказать человеку.
+_UNMENDED = {
+    "not-warm-yet": "Лампа ещё не прогрелась: её включили недавно. Скажи то же самое минут через двадцать.",
+    "no-sensor": "Датчик в лампе молчит, поправлять нечего.",
+    "too-far": "Так сильно лампа сама себя не греет. Проверь: нужны градусы в комнате, рядом с лампой.",
+}
 
 #: Как ещё называют эффекты, которые лежат в самой лампе.
 _ALSO = {"noise-fire": ("камин", "костёр", "пламя"), "fire-particles": ("искры", "светлячки"), "rain": ("ливень",),
@@ -197,6 +205,17 @@ def _on_air(seen: dict) -> Optional[dict]:
     return _named(name, preset=preset) if preset else None
 
 
+def _degrees(seen: dict) -> str:
+    warmth = round(seen["temperatureC"])
+    return f"{warmth} {plural(warmth, 'градус', 'градуса', 'градусов')}"
+
+
+def _room(seen: dict) -> str:
+    damp = round(seen.get("humidityPercent") or 0)
+    return f"В комнате {_degrees(seen)}" + (
+        f", влажность {damp} {plural(damp, 'процент', 'процента', 'процентов')}." if damp else ".")
+
+
 class Light:
     """Одна лампа. Её адрес и последняя картинка — в ``lamp.json``, картинки, которые человек попросил запомнить, —
     в ``lamp_pictures``: ни перезапуск колонки, ни её обновление их не теряют.
@@ -232,6 +251,7 @@ class Light:
         self._book = self._read()
         self._lock, self._ticket, self._until, self._settled = threading.RLock(), 0, 0.0, 0.0
         self._since, self._pictured, self._heard = -FRESH_S, False, ""
+        self._how_warm = False  # спросили, сколько на градуснике, и ждём числа
         self._painting, self._drawing = 0, ""  # номер просьбы, по которой сейчас рисуют, и что
         self._pencil = 0  # и та, по которой на лампе карандаш
         self._staging = 0  # и та, для которой хореографа уже звали
@@ -254,7 +274,9 @@ class Light:
         """Фраза человека → просьба к лампе или ``None``: решит модель. Лампу не назвали («включи огонь») — слушаемся,
         только когда она в доме есть и такая картинка готова."""
         self._heard, near = text, self._clock() < self._until
-        order = asked(text, near)
+        order, waited, self._how_warm = asked(text, near), near and self._how_warm, False
+        if waited and warmth_said(text):  # «сколько на градуснике?» — «двадцать два»: это не яркость
+            order = Order("thermometer", warmth_said(text))
         if self._before() and (redraws(text) or near and (complains(text) or self._amended(order, text))):
             order = Order("draw", text)
         if order and not self._ours(order):
@@ -1027,12 +1049,34 @@ class Light:
         return self._show(lamp, turn)
 
     def _climate(self, _lamp: Lamp, seen: dict, _what: str) -> str:
-        warmth, damp = seen.get("temperatureC"), seen.get("humidityPercent")
-        if warmth is None:
+        """Датчик стоит рядом с огоньками, и они его греют. С прошивки v0.5.1 лампа своё тепло вычитает сама, а прежняя
+        показывает, сколько внутри неё."""
+        if seen.get("temperatureC") is None:
             return "У лампы нет датчика температуры."
-        warmth, damp = round(warmth), round(damp or 0)
-        said = f"Датчик в лампе показывает {warmth} {plural(warmth, 'градус', 'градуса', 'градусов')}"
-        return said + (f", влажность {damp} {plural(damp, 'процент', 'процента', 'процентов')}." if damp else ".")
+        if "temperatureOffsetC" in seen:
+            return _room(seen)
+        return f"Внутри лампы {_degrees(seen)}: её греют свои же огоньки, в комнате прохладнее."
+
+    def _thermometer(self, lamp: Lamp, _seen: dict, what: str) -> str:
+        """«На градуснике 22, поправь лампу»: по этому числу она узнаёт, на сколько греет свой датчик."""
+        if not what:
+            self._how_warm = True
+            return "Сколько на настоящем градуснике? Скажи — поправлю."
+        actual = float(what)
+        if actual and not _ROOM_C[0] <= actual <= _ROOM_C[1]:
+            return f"В комнате столько не бывает: жду от {_ROOM_C[0]} до {_ROOM_C[1]} градусов."
+        try:
+            shows = lamp.correct(actual)
+        except LampError as exc:
+            refused = next((said for word, said in _UNMENDED.items() if word in exc.detail), "")
+            if not refused:
+                raise
+            return refused
+        if shows is None:
+            return "Поправлять градусы лампа научится с новой прошивкой."
+        if shows.get("temperatureC") is None:
+            return _UNMENDED["no-sensor"]
+        return f"{'Поправил' if actual else 'Поправку убрал'}. {_room(shows)}"
 
     def _dawn(self, lamp: Lamp, _seen: dict, what: str) -> str:
         """Рассвет к будильнику: от темноты до утреннего света за ``what`` секунд. Прежняя картинка и яркость вернутся,
@@ -1050,7 +1094,7 @@ class Light:
     def _after_dawn(self, lamp: Lamp, do: str) -> None:
         """Рассвет светит во всю силу и сам погаснет. Попросили лампу о другом — вернуть ей прежнюю яркость и не гасить:
         она нужна и дальше."""
-        if self._book.get("before_dawn") and do not in ("dawn", "now", "list", "climate"):
+        if self._book.get("before_dawn") and do not in ("dawn", "now", "list", "climate", "thermometer"):
             if do not in ("brighter", "dimmer", "brightness"):
                 lamp.set_brightness(self._book["before_dawn"])
                 lamp.sleep_in(0)
@@ -1279,6 +1323,9 @@ _DEEDS = {
     "dance": "1 — a drawn picture dances while music plays, as it does unless told otherwise; 0 — it does not",
     "next": "", "cycle": "", "exhibit": "", "studio": "", "photo": "", "address": "", "list": "", "now": "",
     "climate": "",
+    "thermometer": "what a real thermometer in the room shows, in degrees, when the person says the lamp is wrong "
+                   "about it («на градуснике 22, поправь лампу»): the lamp then takes its own heat away; 0 — stop "
+                   "that; empty — ask how much it is",
     "save": "the name to remember the present picture by; empty — what it was asked for with",
 }
 #: Чего нет в описании тула: как лампе попасть в домашнюю сеть. Имя и пароль её собственной сети — из её README.
