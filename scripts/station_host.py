@@ -1051,6 +1051,9 @@ STALLING = station_stand.STALLING
 BELL_HEARD = 0.8
 #: О том, какие слова понятны и без облака, напоминать не чаще, с.
 HINT_S = 3600.0
+#: Микрофон выключили в машине — через столько напомнить об этом, один раз: дома его выключают нарочно, а за рулём на
+#: красное кольцо не смотрят. О том, что он выключен, только что сказано — столько не повторять, с.
+REMIND_S, JUST_TOLD_S = 60.0, 20.0
 
 
 #: Фраза, сказанная колонке, до облака не дошла: столько секунд посылать её снова самой, а не просить повторить.
@@ -4014,6 +4017,8 @@ class Buttons:
         self.hfp = None  # звонок: кнопка Алисы принимает/сбрасывает (station_hfp)
         self.bug = None  # удержание кнопки: завести баг (ставится в start_setup)
         self.improv = None  # Wi-Fi с телефона (там же): после каждого отключения объявляется заново
+        self._reminder: asyncio.TimerHandle | None = None
+        self._told_deaf = float("-inf")  # когда сказано, что микрофон выключен
 
     def on_key(self, code: int) -> None:
         if self.auth is not None:
@@ -4031,12 +4036,34 @@ class Buttons:
         elif code == KEY_MUTE:
             self.mute(not self._mic.user_muted)
             # голосом, а не только красным кольцом: днём кольцо плохо видно (Шифу 09.11: «непонятно, что произошло»)
-            self._live.say_offline("mic_off" if self._mic.user_muted else "mic_on")
+            if self._mic.user_muted:
+                if self._live.busy():  # письмо читали ещё полминуты, и лишь потом колонка сказала, что её выключили
+                    self._live.stop(asked=False)
+                self.say_deaf()
+                self._reminder = asyncio.get_running_loop().call_later(REMIND_S, self._remind)
+            else:
+                self._live.say_offline("mic_on")
         elif code == KEY_ACTION:
             self._action()
 
+    def deaf(self) -> bool:
+        """Микрофон выключен кнопкой: сказанного колонка не услышит."""
+        return bool(getattr(self._mic, "user_muted", False))
+
+    def say_deaf(self) -> None:
+        """Сказать, что микрофон выключен и как его включить. Только что сказано — промолчать."""
+        if steady() - self._told_deaf > JUST_TOLD_S:
+            self._told_deaf = steady()
+            self._live.say_offline("mic_off")
+
+    def _remind(self) -> None:
+        if self.deaf() and getattr(getattr(self._live, "car", None), "here", False) and not self._live.busy():
+            self.say_deaf()
+
     def mute(self, on: bool) -> None:
         """Выключить микрофон или включить: кнопкой на колонке или на странице."""
+        if self._reminder:
+            self._reminder.cancel()
         self._mic.user_muted = STATION_STATE["mic_muted"] = on
         self._mic.flush()
         if not self._live.busy():
@@ -4071,12 +4098,20 @@ class Buttons:
         if player and player.playing:
             player.pause()
             log("🔘 передача на паузе")
-        if not self._mic.user_muted:
+        if self.deaf():  # нажал «слушай» — значит, хочет, чтобы слышала: 30.12 кнопка при этом молчала, и он снял питание
+            asyncio.ensure_future(self._hear_again())
+        else:
             self.armed_until, self.doubted = steady() + ARM_S, 0.0
             self._click()
             self._ring.set("listen")
             asyncio.get_running_loop().call_later(ARM_S, self._disarm)
             log(f"🔘 слушаю без вейка {ARM_S:.0f} с")
+
+    async def _hear_again(self) -> None:
+        self.mute(False)
+        self._live.say_offline("mic_on")
+        await self._live.drain()
+        self.arm()
 
     def _click(self) -> None:
         """Щелчок отклика при заглушённом микрофоне: свой звук не должен уйти в VAD и облачный STT (07.11: каждый
@@ -4234,7 +4269,10 @@ def wordless_tail(ring: "Ring | None", result, buttons: "Buttons | None" = None)
 
 
 def expect_answer(buttons: "Buttons", ring: "Ring | None", seconds: float = ANSWER_S) -> None:
-    """Колонка спросила: ответ на это говорят без имени."""
+    """Колонка спросила: ответ на это говорят без имени. Микрофон выключен — сказать: ждать молча нечего."""
+    if buttons.deaf():
+        buttons.say_deaf()
+        return
     buttons.arm(ring, seconds)
     log(f"🎤 колонка спросила — ответ жду без имени {seconds:.0f} с")
 
