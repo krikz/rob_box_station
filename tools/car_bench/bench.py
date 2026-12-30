@@ -6,7 +6,6 @@ import argparse
 import asyncio
 import ctypes
 import json
-import os
 import shutil
 import socket
 import struct
@@ -22,7 +21,6 @@ import station_car_told as told  # noqa: E402
 from dbus_next import BusType, Message, MessageType, Variant  # noqa: E402
 from dbus_next.aio import MessageBus  # noqa: E402
 from station_car_ask import Order  # noqa: E402
-from station_car_link import SPP  # noqa: E402
 
 THERE, DONGLE = "00:AA:01:01:00:01", "/bench/dongle"
 #: Команды ядру: питание, новое сопряжение и шифр к нему, обычный Bluetooth.
