@@ -255,11 +255,31 @@ class Link:
                 elm = await self._joined(path, device)
         except AirError as exc:
             raise CarError("absent" if _FAR.search(str(exc)) else "radio", str(exc)) from exc
-        self.address, self.low_energy = device["Address"], not _classic(device)
+        self.address = device["Address"]
         return elm
 
     async def _joined(self, path: str, device: dict) -> Elm:
-        return await (self._classic if _classic(device) else self._low_energy)(path, device)
+        """Соединиться тем способом, какой у него есть. Не сказал какой (30.12 живой «OBDII»: ни класса, ни служб, а умеет
+        оба) — постучаться в обычный порт: не отзовётся — значит, LE."""
+        ways = _ways(device)
+        if not ways:
+            try:
+                elm = await self._straight(device["Address"])
+            except CarError:
+                ways = [True]
+            else:
+                self.low_energy, ways = False, [False, True]
+                if elm:
+                    return elm
+        for low_energy in ways:
+            self.low_energy = low_energy
+            try:
+                return await (self._low_energy if low_energy else self._classic)(path, device)
+            except (AirError, CarError) as exc:
+                if low_energy is ways[-1]:
+                    raise
+                self._log(f"🚗 обычным Bluetooth не вышло: {exc}; пробую LE")
+        raise AssertionError  # способ есть всегда
 
     async def _afresh(self, path: str, known: str, why: CarError) -> tuple:
         """Знакомый, а не пускает: один из двоих забыл ключ. Забыть и самой, а потом найти его как в первый раз."""
@@ -401,9 +421,11 @@ class Link:
         raise CarError("busy", "ни одна характеристика не отвечает как ELM327")
 
 
-def _classic(device: dict) -> bool:
-    """Обычный ли у него Bluetooth: у LE нет ни класса, ни последовательного порта."""
-    return "Class" in device or SPP in device.get("UUIDs", ())
+def _ways(device: dict) -> list:
+    """Каким способом соединяться: ``False`` — обычный Bluetooth, ``True`` — LE; пусто — по нему не видно."""
+    if "Class" in device or SPP in device.get("UUIDs", ()):
+        return [False]
+    return [True] if device.get("AddressType") == "random" else []
 
 
 def _pick(objects: dict, known: str) -> Optional[tuple]:
