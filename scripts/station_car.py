@@ -35,8 +35,8 @@ PATIENCE_S = 12.0
 #: Включили в розетку — столько ищем машину сами и так часто; дальше только по просьбе: дома искать некого. Приехали —
 #: ждём, что поедем дальше, столько.
 SEEK_S, AGAIN_S, WAIT_S = 15 * 60.0, 45.0, 4 * 3600.0
-#: Ниже этого напряжения двигатель не работает. Тогда саму машину без просьбы не трогаем: вопрос будит её блоки, и за
-#: ночь стоянки они посадят аккумулятор.
+#: Ниже этого напряжения двигатель, скорее всего, заглушён. Тогда, приехав, саму машину без просьбы не трогаем: вопрос
+#: будит её блоки, и за ночь стоянки они посадят аккумулятор.
 RUNS_V = 13.0
 #: В дороге: как часто смотреть на приборы; на какой по счёту раз — температуру, а на какой — топливо и ошибки. Столько
 #: раз подряд молчит или столько секунд стоит заглушённая — приехали.
@@ -79,7 +79,7 @@ class Car:
         self._elm: Optional[Elm] = None
         self._loop, self._lock, self._door = None, asyncio.Lock(), threading.Lock()
         self._until = 0.0
-        self._free = self._greeted = False
+        self._free = self._greeted = self._parked = False
         self._seek_until = clock() + SEEK_S
         self._seen: dict = {}
         self._begin()
@@ -216,9 +216,10 @@ class Car:
                 self._keep(address=self._link.address, low_energy=self._link.low_energy)
                 await elm.open(self._book.get("language") or "")
             try:
-                if not asked and (await self._elm.volts() or RUNS_V) < RUNS_V:
+                if self._parked and not asked and (await self._elm.volts() or RUNS_V) < RUNS_V:
                     raise CarError("asleep", "двигатель заглушён")
                 await self._elm.wake()
+                self._parked = False
                 break
             except CarError as exc:
                 if exc.kind != "asleep":
@@ -359,7 +360,7 @@ class Car:
             self._alive = now
         if self._silent >= SILENT_MOST or now - self._alive > STILL_S:
             self._save_trip()
-            self._seek_until = now + WAIT_S
+            self._parked, self._seek_until = True, now + WAIT_S
             raise CarError("asleep", "приехали")
         if self._silent:
             return

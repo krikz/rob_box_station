@@ -206,7 +206,7 @@ def test_new_error_on_the_way_is_told_once_and_the_next_day_it_is_an_old_one(sta
 
 def test_overheating_is_told_without_a_question(station):
     machine = car_kit.Car()
-    _drive(station(machine, KNOWN, clock=Clock(until=200, at={100: lambda: machine.pids.update({0x05: "A0"})})))
+    _drive(station(machine, KNOWN, clock=Clock(until=200, at={100: lambda: machine.pids.update({0x05: "A5"})})))
     assert station.said[3:] == [told.ALARMS["over"]]
 
 

@@ -73,13 +73,15 @@ def test_the_worst_error_comes_first_and_decides_the_advice():
 def test_whole_check_is_short_and_says_only_what_matters():
     fine = {"errors": [], "maybe": [], "coolant": 90, "fuel": 48, "volts": 14.2, "rpm": 900}
     assert _line(told.check(fine, FAULTS)) == "Ошибок нет. Двигатель прогрет. В баке половина."
-    assert "не заряжается" in _line(told.check({**fine, "volts": 12.1}, FAULTS))
+    assert "не заряжается" in _line(told.check({**fine, "volts": 11.7}, FAULTS))
+    assert _line(told.check({**fine, "volts": 12.4}, FAULTS)) == _line(told.check(fine, FAULTS))  # генератор отдыхает
     assert _line(told.check({"errors": [], "maybe": [], "volts": 14.2, "rpm": 900}, FAULTS)) == "Ошибок нет."
 
 
 def test_battery_is_judged_by_whether_the_engine_runs():
     assert _line(told.battery({"volts": 12.4, "rpm": 0})).startswith("Аккумулятор заряжен.")
-    assert _line(told.battery({"volts": 12.4, "rpm": 900})).startswith("Аккумулятор не заряжается")
+    assert _line(told.battery({"volts": 12.4, "rpm": 900})).startswith("Сейчас генератор аккумулятор не заряжает")
+    assert _line(told.battery({"volts": 11.7, "rpm": 900})).startswith("Аккумулятор не заряжается")
 
 
 def test_consumption_comes_with_advice():
