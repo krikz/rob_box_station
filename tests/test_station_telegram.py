@@ -146,6 +146,24 @@ def home(tmp_path):
     return made
 
 
+@pytest.mark.parametrize("trouble, times, reached", [
+    ("ConnectTimeout", 2, True), ("ConnectError", 2, True), ("ConnectTimeout", 3, False), ("ReadTimeout", 1, False)])
+def test_answer_knocks_again_while_nothing_was_sent(home, trouble, times, reached):
+    """30.12 из дома: соединение с Telegram не открылось за 8 с, и ответа человек не увидел. Оборвалось позже — ответ
+    мог и уйти: второго такого же не слать."""
+    home.invite("Папа", 7)
+    failures, plain = [TelegramError(0, trouble)] * times, home.telegram.sendMessage
+
+    def send(chat_id: int, text: str, **more) -> dict:
+        if failures:
+            raise failures.pop()
+        return plain(chat_id, text, **more)
+
+    home.telegram.sendMessage = send
+    assert home.writes(7, "что играет?") == (["ответ на «что играет?»"] if reached else [])
+    assert not failures and any("ответ не дошёл" in line for line in home.lines) != reached
+
+
 # ------------------------------------------------------------------ бот и приглашения
 
 
