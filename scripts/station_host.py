@@ -2979,7 +2979,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
 
     updater = station_update.Updater(BASE, lambda: os.environ.get("GITHUB_TOKEN", ""), log)
     reporter = stand.rbx_reporter
-    kws = station_kws.KwsCollector(KWS_DIR, log, peak=mic.levels.peak)
+    kws = station_kws.KwsCollector(KWS_DIR, log, peak=mic.levels.peak, pack=station_opus.Opus(BASE, log).pack)
     loop.call_later(30, station_update.OK_MARK.touch)  # «здоров» — сторож отката не нужен
     loop.call_later(station_update.SETTLED_S, lambda: loop.run_in_executor(None, updater.settle))
     choice = getattr(live.player, "choice", None)
@@ -3094,6 +3094,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                     if wish and not cloud.done():
                         log(f"🎤 {seconds:.1f} с → облако молчит {steady() - asked:.2f} с, а своё ухо разобрало")
                         if await own_deed(wish, guard.lost, live, buttons, updater, reporter, bt, mic, hfp):
+                            if early:
+                                kws.unheard(pcm, name, wish[0])
                             if ring.state == "think":
                                 ring.idle()
                             mic.flush()
@@ -3121,6 +3123,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                         wishes, why = await asyncio.gather(own_words(), asyncio.to_thread(why_deaf, heard, trouble))
                     else:
                         why = await asyncio.to_thread(why_deaf, heard, trouble)
+                    if early:
+                        kws.unheard(pcm, name, wishes[0] if wishes else "")
                     mute = why in ("no_net", "no_internet")
                     if not wishes or not await own_deed(wishes, mute, live, buttons, updater, reporter, bt, mic, hfp):
                         await live.trouble(why)
@@ -3190,6 +3194,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             if over and STATION_STATE["volume"] != volume:  # «тише» посреди сказки — не просьба замолчать
                 speak_on("громкость другая", over, mistaken=False)
     finally:
+        kws.close()
         if live.player:
             live.player.pause()  # место в выпуске переживёт перезапуск
         live.close()
