@@ -94,6 +94,7 @@ class _Room:
 
     def __init__(self, monkeypatch) -> None:
         monkeypatch.setattr(follow.threading, "Thread", lambda **given: types.SimpleNamespace(start=lambda: None))
+        monkeypatch.setenv(follow.AGAIN, "")
         self.now, self.light, self.told, self.log = 1000.0, _Light(), [], []
         self.alive, self.heard, self.thought = True, [], ["Кит."]
         around = types.SimpleNamespace(seen=lambda: (["Сейчас вечер."], self.alive), listen=self.heard.append)
@@ -210,3 +211,18 @@ def test_no_key_no_follower(monkeypatch):
     assert follow.open_follow(None, None, None) is None
     monkeypatch.setattr(follow.station_deepseek, "asker", lambda *args, **given: str)
     assert not follow.open_follow(_Light(), None, None).on
+
+
+@pytest.mark.parametrize("asked, again", [((10,), True), ((10, 0), False), ((), False)])
+def test_goes_on_after_it_has_updated_itself(room, monkeypatch, asked, again):
+    """30.12 обновилась — и картинки на лампе остановились: просить пришлось бы заново."""
+    monkeypatch.setattr(follow.station_deepseek, "asker", lambda *_rules, **_how: lambda question: "кит")
+    for minutes in asked:
+        room.follow.every(minutes)
+    assert follow.open_follow(room.light, _around(), lambda line: None).on is again
+
+
+def test_nobody_to_think_of_pictures(monkeypatch):
+    monkeypatch.setenv(follow.AGAIN, "5")
+    monkeypatch.setattr(follow.station_deepseek, "asker", lambda *_rules, **_how: None)
+    assert follow.open_follow(None, None, None) is None

@@ -290,6 +290,12 @@ def test_without_a_vacuum_the_model_is_told_not_to_promise_cleaning(monkeypatch)
     assert "control of home devices other than the lamp." in facts
 
 
+def test_invited_along_it_is_glad_to_go(monkeypatch):
+    """30.12 семья звала с собой на праздники, а она: «меня не перевезти, останусь здесь»."""
+    monkeypatch.setattr(sh, "wifi_now", lambda: {"ssid": "net", "ip": "10.1.1.13"})
+    assert "be glad to go" in sh.device_facts()
+
+
 @pytest.mark.parametrize("now, offered, known, lamp", [
     ("2026-12-28", {"lamp"}, True, True), ("2027-01-01", set(), True, False), ("2027-06-01", {"lamp"}, False, False)])
 def test_device_facts_know_new_years_eve_when_it_is_near(monkeypatch, now, offered, known, lamp):
