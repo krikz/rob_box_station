@@ -120,7 +120,8 @@ def line(token: str, via: str = "") -> Callable[..., object]:
 
     def call(method: str, **fields) -> object:
         """Метод Telegram; ``file`` — забрать файл по пути ``path``."""
-        files = {name: (_FILES[name], value) for name, value in fields.items() if isinstance(value, bytes)}
+        files = {name: value if isinstance(value, tuple) else (_FILES[name], value)
+                 for name, value in fields.items() if isinstance(value, (bytes, tuple))}
         body = {"files": files, "data": {name: value for name, value in fields.items() if name not in files}}
         where = {"headers": {"Host": HOST}, "extensions": {"sni_hostname": HOST}}
         try:
@@ -150,6 +151,7 @@ class Chat:
         self.trouble = ""  # чем кончился последний разговор с Telegram; пусто — всё хорошо
         self._spoken: dict = {}  # письмо домой → чат и сообщение, из которых оно вышло
         self._late: collections.deque = collections.deque()  # что выяснилось позже ответа: кому, что и о лампе ли
+        self._parcels: collections.deque = collections.deque()  # кому, что сказать под первым файлом и сами файлы
         #: ``people`` — {name, code, chat, sent}: код приглашения, чат (0 — ещё не открыт) и последнее письмо в нём.
         #: ``voices`` — отдавать ли с письмом из дома и запись голоса.
         self._book = {"token": "", "via": "", "bot": "", "offset": 0, "voices": True, "people": []}
@@ -342,6 +344,35 @@ class Chat:
             return False
         return True
 
+    def parcel(self, words: str, files: list, to: str = "") -> str:
+        """Отнести файлы — ``(имя, байты)``: картинки снимками, остальное документами, ``words`` — под первым. Кому —
+        ``to``, а не сказано — первому, кто открыл чат: это хозяин. Ответ — его имя, пусто — нести некому. Без файлов —
+        только узнать. Нет связи — :meth:`carry` отнесёт, когда появится."""
+        who = next((one["name"] for one in self._book["people"] if one["chat"] and to in ("", one["name"])), "")
+        if who and files:
+            self._parcels.append((who, words, collections.deque(files)))
+        return who
+
+    def _give(self) -> None:
+        """Отдать посылки: по файлу, и что дошло, второй раз не посылать."""
+        while self._parcels:
+            who, words, files = self._parcels[0]
+            chat = next((one["chat"] for one in self._book["people"] if one["name"] == who), 0)
+            while files and chat:
+                name, body = files[0]
+                kind = "photo" if name.endswith(".png") else "document"
+                try:
+                    self._talk(f"send{kind.capitalize()}", chat_id=chat, **{kind: (name, body)},
+                               **({"caption": words[:1000]} if words else {}))
+                except TelegramError as exc:
+                    if not exc.code or exc.code == 429 or exc.code >= 500:
+                        raise  # не дошло по дороге — в другой раз
+                    self._log(f"✈ файл не взяли: {exc}")
+                files.popleft()
+                words = ""
+                self._parcels[0] = who, words, files
+            self._parcels.popleft()
+
     def later(self, who: str, line: str, lamp: bool) -> None:
         """Выяснилось позже ответа: «Получилось: кот на крыше». Отнесёт :meth:`carry`: здесь ждать сети нельзя."""
         self._late.append((who, line, lamp))
@@ -391,6 +422,7 @@ class Chat:
                     break
                 self._note(who, sent=letter["id"])
                 self._mail.delivered(letter["id"])
+        self._give()
         for number, (chat, message) in list(self._spoken.items()):
             if self._mail.told(number):
                 del self._spoken[number]
