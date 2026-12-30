@@ -111,6 +111,15 @@ def test_no_network_is_told_apart_from_the_end(program):
     assert sound == "AB" and stream.trouble == "offline" and len(asked) == 1 + station_stream.FAILURES
 
 
+def test_removed_file_is_not_a_lost_net(program):
+    """Файла больше нет — это ясно с первого раза. А у радио отказ бывает и от перегрузки: пробуем ещё."""
+    gone = [station_media.Gone("404") for _ in range(9)]
+    sound, _, stream, asked = _play(program, gone)
+    assert sound == "" and stream.trouble == "gone" and len(asked) == 1
+    _, _, stream, asked = _play(program, gone, endless=True)
+    assert stream.trouble == "offline" and len(asked) == station_stream.FAILURES
+
+
 def test_not_an_mp3(program):
     sound, _, stream, _ = _play(program, [_Answer(b"X" * 3000)])
     assert sound == "" and stream.trouble == "format"

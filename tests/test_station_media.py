@@ -331,6 +331,18 @@ def test_network_is_asked_again_but_not_forever(monkeypatch, troubles, came, tri
     assert len(asked) == tries
 
 
+@pytest.mark.parametrize("code, trouble", [
+    (404, media.Gone), (410, media.Gone), (423, media.Gone), (416, media.TooFar), (429, media.Offline)])
+def test_what_is_gone_is_told_apart_from_a_silent_server(monkeypatch, code, trouble):
+    def answer(request, **given):
+        raise urllib.error.HTTPError(request.full_url, code, "нет", email.message.Message(), None)
+
+    monkeypatch.setattr(media, "_opener", lambda: types.SimpleNamespace(open=answer))
+    with pytest.raises(media.Offline) as refused:
+        media.fetch("https://x.ru/1.mp3")
+    assert type(refused.value) is trouble
+
+
 @pytest.mark.parametrize("status, headers", [
     (b"ICY 200 OK", {"icy-name": "Radio"}), (b"HTTP/1.0 200 OK", {"Content-Type": "audio/mpeg"})])
 def test_old_server_that_does_not_speak_http(monkeypatch, status, headers):
