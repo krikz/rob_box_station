@@ -22,12 +22,17 @@ NET = frozenset(("no_net", "no_internet", "stt_fail"))
 
 class Wish(NamedTuple):
     """Просьба как прозвучала (``pcm``), насколько своё ухо слышало в ней имя (``name``) и ждали ли её без имени
-    (``awaited``). Распознать успели, а не ответила модель — сразу ``text``."""
+    (``awaited``). Распознать успели, а не ответила модель — сразу ``text``. А есть и ответ, но связь пропала, пока его
+    озвучивали, — ``line`` и чьим голосом. ``lost`` — дело в связи; нет — запнулась сама модель: пробуем ещё раз, и об
+    интернете ни слова."""
 
     pcm: bytes = b""
     name: float = 0.0
     awaited: bool = False
     text: str = ""
+    line: str = ""
+    voice: Optional[str] = None
+    lost: bool = True
 
 
 class Pending:
@@ -45,13 +50,23 @@ class Pending:
 
     def keep(self, wish: Wish) -> None:
         """Запомнить. Срок у просьбы один, сколько бы раз на неё ни не вышло ответить."""
-        if not (wish.text and self.wish and self.wish.text == wish.text):
+        same = self.wish and (wish.text or wish.line) and (self.wish.text, self.wish.line) == (wish.text, wish.line)
+        if not same:
             self._until = self._clock() + KEEP_S
         self._wish = wish
 
     def heard(self, text: str) -> None:
         """Её распознали: дальше дело за моделью, а срок прежний."""
         self._wish = self._wish and self._wish._replace(text=text)
+
+    def asked(self, text: str) -> bool:
+        """На эту просьбу уже пробовали ответить."""
+        return bool(text and self.wish and self.wish.text == text)
+
+    def told(self, line: str) -> None:
+        """Эта фраза прозвучала целиком."""
+        if self._wish and self._wish.line == line:
+            self._wish = None
 
     def drop(self) -> None:
         """Ответили — или попросили о другом."""

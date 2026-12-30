@@ -48,6 +48,20 @@ def test_model_that_fails_again_and_again_does_not_make_it_eternal():
     assert waits.wish
 
 
+def test_answer_that_has_sounded_is_forgotten():
+    now, waits = _pending()
+    waits.keep(pending.Wish(line="Снег.", voice="дед"))
+    waits.told("Другое.")
+    assert waits.wish
+    now[0] = pending.KEEP_S - 1
+    waits.keep(pending.Wish(line="Снег.", voice="дед"))  # оборвалось снова: срок прежний
+    now[0] += 2
+    assert waits.wish is None
+    waits.keep(pending.Wish(line="Снег.", voice="дед"))
+    waits.told("Снег.")
+    assert waits.wish is None
+
+
 def test_nothing_is_heard_when_nothing_waits():
     _now, waits = _pending()
     waits.heard("Игорёк, какая погода")
