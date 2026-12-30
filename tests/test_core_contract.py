@@ -684,7 +684,7 @@ def test_model_moves_the_speaker_too(contract):
 def test_model_writes_to_the_crew(contract):
     """До 27.12 просьбы разработчикам она складывала в память дома: другого тула у неё не было."""
     letter = _turn(contract, "letter")
-    assert letter["said"] == ["Передал бригаде: научить тебя свистеть."] and letter["model_calls"] == 1
+    assert letter["said"] == ["Передал бригаде: научить тебя свистеть"] and letter["model_calls"] == 1
 
 
 def test_forecast_of_the_home_place_is_always_at_hand(contract):
