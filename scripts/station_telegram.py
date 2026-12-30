@@ -38,6 +38,9 @@ HOST = "api.telegram.org"
 HOLD_S, AGAIN_S = 50, 15.0
 #: Столько ждём соединения. Закрытый Telegram молчит, а человек на странице ждёт: без срока — больше двух минут.
 CONNECT_S = 8.0
+#: Сколько раз стучимся с ответом. Только пока соединения не было: оборвалось позже — ответ мог и уйти, а два одинаковых
+#: хуже, чем ни одного.
+KNOCKS, SHUT = 3, ("ConnectTimeout", "ConnectError")
 #: Как часто смотреть, нет ли писем из дома и не прозвучало ли письмо домой.
 CARRY_S = 3.0
 #: Письмо старше — с часом, в который его сказали.
@@ -422,15 +425,20 @@ class Chat:
         self._talk("sendMessage", chat_id=chat, text=words[:4000], disable_web_page_preview=True)
 
     def _say(self, chat: int, words: str, lamp: bool = False) -> None:
-        """Ответить; ``lamp`` — вместе со снимком лампы, если есть что снять. Не дошло — человек спросит ещё раз."""
+        """Ответить; ``lamp`` — вместе со снимком лампы, если есть что снять. Не достучались — ещё раз, а не дошло и
+        так — человек спросит сам."""
         shot = self._shot() if lamp else b""
-        try:
-            if shot:
-                self._talk("sendPhoto", chat_id=chat, photo=shot, caption=words[:1000])
-            else:
-                self._send(chat, words)
-        except TelegramError as exc:
-            self._log(f"✈ ответ не дошёл: {exc.code} {exc}")
+        for left in reversed(range(KNOCKS)):
+            try:
+                if shot:
+                    self._talk("sendPhoto", chat_id=chat, photo=shot, caption=words[:1000])
+                else:
+                    self._send(chat, words)
+                return
+            except TelegramError as exc:
+                if not left or str(exc) not in SHUT:
+                    self._log(f"✈ ответ не дошёл: {exc.code} {exc}")
+                    return
 
     def _shot(self) -> bytes:
         self._pause(LIT_S)
