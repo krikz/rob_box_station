@@ -382,7 +382,8 @@ def test_network_is_asked_again_but_not_forever(monkeypatch, troubles, came, tri
 
 
 @pytest.mark.parametrize("code, trouble", [
-    (404, media.Gone), (410, media.Gone), (423, media.Gone), (416, media.TooFar), (429, media.Offline)])
+    (404, media.Gone), (410, media.Gone), (423, media.Gone), (416, media.TooFar), (429, media.Offline),
+    (451, media.Barred)])
 def test_what_is_gone_is_told_apart_from_a_silent_server(monkeypatch, code, trouble):
     def answer(request, **given):
         raise urllib.error.HTTPError(request.full_url, code, "нет", email.message.Message(), None)

@@ -87,6 +87,10 @@ class Gone(Offline):
     """Сервер ответил: этого у него больше нет или нам не отдаст. Ждать нечего."""
 
 
+class Barred(Gone):
+    """Сюда этого не отдадут, сколько ни проси: «451», так велит закон страны."""
+
+
 #: Эти отказы — на время: не дождался, ещё рано, слишком часто. Остальные «четырёхсотые» — навсегда.
 _NOT_NOW = frozenset((408, 425, 429))
 
@@ -150,7 +154,8 @@ def fetch(url: str, start: int = 0, timeout: float = WAIT_S, patience: float = P
             return _opener().open(request, timeout=timeout)
         except urllib.error.HTTPError as exc:
             if exc.code < 500:  # такого адреса нет — повтор не поможет
-                raise (TooFar if exc.code == 416 else Offline if exc.code in _NOT_NOW else Gone)(
+                raise (TooFar if exc.code == 416 else Barred if exc.code == 451
+                       else Offline if exc.code in _NOT_NOW else Gone)(
                     f"{exc.code} {urllib.parse.urlsplit(url).netloc}") from exc
             trouble: BaseException = exc
         except (OSError, http.client.HTTPException) as exc:  # имя не нашлось, рукопожатие затянулось, ответ не HTTP

@@ -20,9 +20,12 @@ import os
 from typing import Callable, Iterable, NamedTuple
 
 import station_name
+import station_net
 
-#: Слабее этого имя в фразе не звучало.
-FAINT = 0.15
+#: Слабее этого имя в фразе не звучало. А на медленной связи чужая фраза занимает и дорогу, и колонку: 30.12 в машине
+#: четыре таких (имя в них — 0,16–0,24) колонка распознавала по пятнадцать секунд и не слышала ничего, а звали её не
+#: слабее 0,81.
+FAINT, FAINT_SLOW = 0.15, 0.35
 #: Зовут снова: обе фразы не длиннее (голое имя — 1,2–2,5 с), и вторая начата не позже стольких секунд после первой.
 CALL_S, AGAIN_S = 2.5, 6.0
 
@@ -46,7 +49,8 @@ class Apart:
 
     def keeps(self, own: dict, wake_words: Iterable[str], said: Said) -> bool:
         """Оставить ли фразу дома. ``own`` — что слышало в ней своё ухо; ушей нет — имя могло и прозвучать."""
-        if not (self._on and station_name.learnt(wake_words)) or own.get(station_name.NAME, 1.0) >= FAINT:
+        faint = FAINT_SLOW if station_net.PACE.slow else FAINT
+        if not (self._on and station_name.learnt(wake_words)) or own.get(station_name.NAME, 1.0) >= faint:
             return False
         short = said.seconds <= CALL_S
         again = short and said.ended - said.seconds - self._called <= AGAIN_S

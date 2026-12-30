@@ -131,6 +131,12 @@ def test_removed_file_is_not_a_lost_net(program):
     assert stream.trouble == "offline" and len(asked) == station_stream.FAILURES
 
 
+def test_barred_station_is_not_asked_again(program):
+    """30.12 на медленной связи пять станций, закрытых для нас, спросили по четыре раза."""
+    _, _, stream, asked = _play(program, [station_media.Barred("451") for _ in range(9)], endless=True)
+    assert stream.trouble == "offline" and len(asked) == 1
+
+
 def test_not_an_mp3(program):
     sound, _, stream, _ = _play(program, [_Answer(b"X" * 3000)])
     assert sound == "" and stream.trouble == "format"
