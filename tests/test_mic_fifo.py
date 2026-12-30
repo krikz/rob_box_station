@@ -358,7 +358,8 @@ def test_fifo_phrase_goes_through_address_and_code_command(monkeypatch):
             raise AssertionError("код-команда должна была съесть фразу до хода")
 
     try:
-        got = asyncio.run(sh.fifo_phrase(fd, buttons, None, None, None, None, None, None, _Stand()))
+        live = types.SimpleNamespace(dress=lambda text: text)
+        got = asyncio.run(sh.fifo_phrase(fd, buttons, live, None, None, None, None, None, _Stand()))
     finally:
         os.close(fd)
         path.unlink()
