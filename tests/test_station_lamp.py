@@ -216,6 +216,18 @@ def test_playlist_is_saved_and_started():
         got.start_playlist("igor-other")
 
 
+@pytest.mark.parametrize("actual, sent", [(22.0, b"actualC=22"), (21.5, b"actualC=21.5"), (0.0, b"reset=1")])
+def test_lamp_is_told_how_warm_it_is(actual, sent):
+    net = _Net(200, b'{"temperatureC": 22.0, "rawC": 36.4, "offsetC": -14.4}')
+    assert _lamp(net).correct(actual)["temperatureC"] == 22.0
+    method, url, body = net.calls[0][:3]
+    assert (method, url, body) == ("POST", f"{BASE}/api/settings/sensor", sent)
+
+
+def test_older_lamp_cannot_be_told_how_warm_it_is():
+    assert _lamp(_Net(404, b'{"error": "not found"}')).correct(22.0) is None
+
+
 def test_lamp_whose_timezone_nobody_chose_takes_the_speakers():
     """С завода часы лампы идут по Гринвичу: в Москве она показывала бы на три часа меньше."""
     net = _Net(body=b'{"timezone":"UTC0"}')
