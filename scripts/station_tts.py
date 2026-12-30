@@ -18,7 +18,8 @@ RATE = 16000
 #: Столько ждём первого звука от MiniMax, с: обычно он через 0,5–1,2 с, самый поздний за день 25.12 — через 2,4.
 #: Тормозит он полосами (26.12 — по 3,3–5,5 с на каждую фразу), поэтому после опоздания следующую фразу ждём меньше.
 PATIENCE_S, HASTE_S = 2.5, 0.8
-#: Фразу, до которой очередь ещё не дошла, ждём дольше и просим у MiniMax дважды: чужой голос посреди сказки хуже.
+#: Фразу, до которой очередь ещё не дошла, ждём дольше и просим у MiniMax дважды: чужой голос посреди сказки хуже. И
+#: столько же — первую, если связь медленная.
 AHEAD_S = 4.0
 
 
@@ -106,13 +107,14 @@ class Voices:
         """Куски речи. ``voices`` — (имя, поток) по порядку; отказали все — исключение первого. ``patience`` — сколько
         ждать каждого, если фраза ещё не нужна: опоздание не считается."""
         left, waiting, error = list(voices), {}, None
+        haste = AHEAD_S if station_net.PACE.slow else self.patience
         try:
             while left or waiting:
                 if left:
                     name, begin = left.pop(0)
                     stream = begin()
                     waiting[asyncio.ensure_future(_until_sound(stream))] = name, stream
-                done, _ = await asyncio.wait(waiting, timeout=(patience or self.patience) if left else None,
+                done, _ = await asyncio.wait(waiting, timeout=(patience or haste) if left else None,
                                              return_when=asyncio.FIRST_COMPLETED)
                 for task in done:
                     name, stream = waiting.pop(task)

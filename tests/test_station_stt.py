@@ -422,3 +422,71 @@ def test_from_env_reads_the_gain_ceiling(monkeypatch):
     assert st.SttChain.from_env(providers).gain_max == st.GAIN_MAX == 60.0
     monkeypatch.setenv("RBX_STT_GAIN_MAX", "0")
     assert st.SttChain.from_env(providers).gain_max == 0
+
+
+# -- медленная связь (30.12, колонка в машине: шесть просьб подряд — «распознавание не отвечает») --------------------
+
+
+@pytest.fixture
+def road(monkeypatch):
+    """Облако берёт трубку за полсекунды."""
+    pace = st.station_net.Pace()
+    pace.note(0.5)
+    monkeypatch.setattr(st.station_net, "PACE", pace)
+    return pace
+
+
+def _yandex(answer: str = "игорёк", status: int = 200, packed: bytes = b"OggS", delay: float = 0.0):
+    """Яндекс с упаковщиком; помнит, что ему послали."""
+    sent: list = []
+
+    def transport(url, body, _headers):
+        sent.append((url, body))
+        time.sleep(delay)
+        return status, json.dumps({"result": answer}).encode()
+
+    return st.YandexSTT("KEY", transport=transport, pack=lambda pcm: packed), sent
+
+
+def test_on_the_road_the_phrase_goes_packed_and_to_one(road):
+    yandex, sent = _yandex()
+    other = _Fake("minimax", ["не нужен"])
+    heard = st.SttChain([other, yandex], hedge_s=5, short_s=2.0).hear(SHORT, rush=True)
+
+    assert (heard.text, heard.provider) == ("игорёк", "yandex") and other.calls == 0
+    (url, body), = sent
+    assert "format=oggopus" in url and "sampleRateHertz" not in url and body == b"OggS"
+    assert any("связь медленная" in note for note in heard.notes)
+
+
+def test_on_the_road_the_other_is_asked_when_the_first_failed(road):
+    yandex, _ = _yandex(status=500)
+    heard = st.SttChain([_Fake("minimax", ["есть"]), yandex], hedge_s=5).hear(LONG, rush=True)
+    assert (heard.text, heard.provider) == ("есть", "minimax")
+
+
+def test_on_the_road_silence_is_longer(road):
+    """Второй вопрос по медленной связи мешает первому — зовём его втрое позже, но зовём."""
+    yandex, _ = _yandex(delay=0.2)
+    assert st.SttChain([_Fake("minimax", ["рано"]), yandex], hedge_s=0.1).hear(LONG).provider == "yandex"
+    yandex, _ = _yandex(delay=1.0)
+    assert st.SttChain([_Fake("minimax", ["есть"]), yandex], hedge_s=0.1).hear(LONG).provider == "minimax"
+
+
+def test_what_did_not_pack_goes_as_it_is(road):
+    yandex, sent = _yandex(packed=b"")
+    assert st.SttChain([yandex], gain_max=0).hear(PCM).text == "игорёк"
+    assert sent[0][1] == PCM and "format=lpcm" in sent[0][0]
+
+
+def test_at_home_nothing_is_packed(monkeypatch):
+    monkeypatch.setattr(st.station_net, "PACE", st.station_net.Pace())
+    yandex, sent = _yandex()
+    slow = _Fake("minimax", ["поздно"], delay=0.5)
+    heard = st.SttChain([slow, yandex], hedge_s=5, gain_max=0).hear(LONG, rush=True)
+    assert heard.provider == "yandex" and slow.calls == 1 and sent[0][1] == LONG
+
+
+def test_on_the_road_without_a_packer_both_are_asked_as_before(road):
+    slow, y = _Fake("minimax", ["поздно"], delay=0.5), _Fake("yandex", ["быстро"])
+    assert st.SttChain([slow, y], hedge_s=5).hear(LONG, rush=True).provider == "yandex" and slow.calls == 1

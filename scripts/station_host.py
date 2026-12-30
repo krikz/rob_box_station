@@ -688,7 +688,7 @@ class Voice:
             client=station_net.steady("AsyncClient", MiniMaxTTSProvider.DEFAULT_TIMEOUT))
         self.spent = station_spent.Spent(BASE, log)
         self.spare, self.voices = station_tts.Yandex.maybe_from_env(self.spent.said), station_tts.Voices(log)
-        self.stt = station_stt.SttChain.from_env(spent=self.spent.heard)
+        self.stt = station_stt.SttChain.from_env(spent=self.spent.heard, pack=station_opus.Opus(BASE, log).pack)
         if not self.stt.providers:
             raise SystemExit("нет ключа STT (MINIMAX_API_KEY или YANDEX_API_KEY)")
         log(f"STT: {' → '.join(self.stt.names())}, хедж {self.stt.hedge_s:.1f} с"
@@ -962,7 +962,7 @@ def install_llm_hedge(hedge_s: float = HEDGE_S) -> None:
     async def hedged(self, *a, **kw):
         t0 = steady()
         first = asyncio.ensure_future(orig(self, *a, **kw))
-        done, _ = await asyncio.wait({first}, timeout=hedge_s)
+        done, _ = await asyncio.wait({first}, timeout=station_net.PACE.wait(hedge_s))
         if done:
             return first.result()
         second = asyncio.ensure_future(orig(self, *a, **kw))
@@ -1044,7 +1044,7 @@ BELL_HEARD = 0.8
 
 def net_trouble() -> str:
     """Чего нет: Wi-Fi (``no_net``) или интернета в нём (``no_internet``); пусто — всё есть. Зовётся только при
-    сбое: ждёт до двух секунд."""
+    сбое: ждёт до двух секунд, а на медленной связи — до шести."""
     if not wifi_now()["ip"]:
         return "no_net"
     return "" if station_net.online() else "no_internet"
@@ -1111,7 +1111,8 @@ def internet_now() -> str:
     """Есть ли сейчас интернет — словами."""
     began = time.monotonic()
     works = station_net.online()
-    return "нет" if not works else "есть, но медленный" if time.monotonic() - began > SLOW_NET_S else "есть"
+    slow = station_net.PACE.slow or time.monotonic() - began > SLOW_NET_S
+    return "нет" if not works else "есть, но медленный" if slow else "есть"
 
 
 #: 30.12 в машине на «проверь интернет» модель дважды ответила, что сети нет: в фактах лежало то, что было при запуске.
@@ -4149,6 +4150,7 @@ def main() -> int:
 
 
 def run_host(args: argparse.Namespace) -> int:
+    station_net.PACE.tell = log
     station_net.remember_names(log)
     station_net.mind_dead_lines()
     os.makedirs(args.workdir, exist_ok=True)

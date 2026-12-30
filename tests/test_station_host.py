@@ -2050,17 +2050,42 @@ def test_what_is_asked_about_the_net(text, asks):
     assert sh.asks_for_net(text) is asks
 
 
-@pytest.mark.parametrize("online, took, told", [(True, 0.2, "есть"), (True, 1.5, "есть, но медленный"), (False, 2, "нет")])
-def test_slow_internet_is_told_apart(monkeypatch, online, took, told):
-    now = [0.0]
+@pytest.mark.parametrize("online, took, pulse, told", [
+    (True, 0.2, 0.03, "есть"), (True, 1.5, 0.03, "есть, но медленный"), (True, 0.5, 0.46, "есть, но медленный"),
+    (False, 2, 0.03, "нет")])
+def test_slow_internet_is_told_apart(monkeypatch, online, took, pulse, told):
+    now, pace = [0.0], sh.station_net.Pace()
+    pace.note(pulse)
 
     def looks() -> bool:
         now[0] += took
         return online
 
+    monkeypatch.setattr(sh.station_net, "PACE", pace)
     monkeypatch.setattr(sh.station_net, "online", looks)
     monkeypatch.setattr(sh.time, "monotonic", lambda: now[0])
     assert sh.internet_now() == told
+
+
+@pytest.mark.parametrize("pulse, asked", [(0.03, 2), (0.46, 1)])
+def test_question_is_not_doubled_on_the_road(monkeypatch, pulse, asked):
+    """Модель думает дольше хеджа. Дома спросим ещё раз, а в машине второй такой же вопрос, 85 КБ, задержит первый."""
+    calls, pace = [], sh.station_net.Pace()
+    pace.note(pulse)
+
+    class _Brain:
+        async def complete(self):
+            calls.append(1)
+            await asyncio.sleep(0.2)
+            return "ответ"
+
+    for name in ("rob_box_llm", "rob_box_llm.providers", "rob_box_llm.providers.deepseek"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    sys.modules["rob_box_llm.providers.deepseek"].DeepSeekProvider = _Brain
+    monkeypatch.setattr(sh.station_net, "PACE", pace)
+    monkeypatch.setattr(sh, "log", lambda line: None)
+    sh.install_llm_hedge(0.1)
+    assert asyncio.run(_Brain().complete()) == "ответ" and len(calls) == asked
 
 
 def test_stop_cuts_the_ready_sound(monkeypatch):

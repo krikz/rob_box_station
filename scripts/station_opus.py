@@ -34,6 +34,10 @@ class Opus:
         """Фраза с микрофона, 16 кГц → сообщение. Пусто — не вышло."""
         return self._do("pack", even(sound))
 
+    def pack(self, sound: bytes) -> bytes:
+        """Фраза, 16 кГц → Ogg Opus: ввосьмеро короче — распознаванию по медленной связи. Пусто — не вышло."""
+        return self._do("pack", sound)
+
     def _do(self, what: str, data: bytes) -> bytes:
         if not data:
             return b""

@@ -4,11 +4,12 @@
 0,13–0,18 с (замер 26.12 на колонке), а библиотеки рвут его через пять секунд тишины: платил каждый вопрос.
 Адрес облака помнится (:class:`Names`): перестал роутер отвечать на имена — разговор не кончается. А умерло соединение
 посреди вопроса — это видно через две секунды (:func:`mind_dead_lines`), а чаще оно умирает ещё до вопроса, под
-грузом (:class:`Ready`).
+грузом (:class:`Ready`). В машине связь живая, но медленная: :data:`PACE` это знает, и ждём дольше, а шлём меньше.
 """
 from __future__ import annotations
 
 import asyncio
+import collections
 import concurrent.futures
 import contextlib
 import os
@@ -26,7 +27,14 @@ KEEP_S = 100.0
 #: Столько ждём, по какому адресу облако сейчас, если прежний адрес известен, с. Обычно ответ — за 0,02 с.
 ASK_S = 1.5
 #: Столько отправленному можно оставаться без подтверждения, мс: обычно оно приходит за 50. Дольше — там уже никого.
-DEAD_MS = 1500
+#: На медленной связи — во столько раз дольше, чем облако берёт трубку, но не больше :data:`PATIENT_MS`.
+DEAD_MS, TIMES, PATIENT_MS = 1500, 20, 10_000
+#: Соединение, которое прошло под грузом, дома не замирало ни разу — его ждём дольше, мс.
+PROVEN_MS = 5000
+#: Дома облако берёт трубку за 0,03–0,06 с, а в машине 30.12 — за 0,2–1,5. Дольше этого — связь медленная, с.
+SLOW_S = 0.15
+#: Столько ждём облако, когда смотрим, есть ли интернет, с.
+ONLINE_S = 2.0
 #: Груз, который новое соединение проносит, пока человек договаривает. Замирает оно на четырнадцатом килобайте или
 #: никогда: 29.12 из 210 проверенных умерло 21 — все под грузом, а из 189 выживших потом, на вопросе в 85 КБ, — ни одно.
 #: Столько лишнего в заголовках HEAD берут все облака колонки и соединения не закрывают.
@@ -34,6 +42,45 @@ _LOAD = {f"X-Load-{part}": "0" * 7000 for part in range(3)}
 #: Имена ``*.ts.net`` знает сам Tailscale (MagicDNS), а роутер и резолвер колонки — нет: 28.12 адрес DuckSidian был ей
 #: неизвестен, хотя туннель работал.
 TAILNET_DNS, TAILNET = ("100.100.100.100", 53), ".ts.net"
+
+
+class Pace:
+    """Быстрая ли сейчас связь — по тому, за сколько облако брало трубку в последних проверках (:func:`online`).
+
+    30.12 в машине: пакет туда и обратно шёл от 0,2 до 1,5 с, и срок в полторы секунды, который спасал дома, рвал живые
+    соединения — шесть просьб подряд услышали «распознавание не отвечает»."""
+
+    def __init__(self) -> None:
+        self._took: collections.deque = collections.deque(maxlen=4)
+        self.tell: Callable[[str], None] = lambda line: None  # журнал
+
+    def note(self, seconds: float) -> None:
+        was = self.slow
+        self._took.append(seconds)
+        if self.slow != was:
+            self.tell("🌐 связь " + ("снова быстрая" if was else f"медленная: облако берёт трубку за {self.usual:.1f} с"
+                                                                 " — жду дольше, шлю меньше"))
+
+    @property
+    def usual(self) -> float:
+        took = sorted(self._took)
+        return took[len(took) // 2] if took else 0.0
+
+    @property
+    def slow(self) -> bool:
+        return self.usual > SLOW_S
+
+    def patience_ms(self) -> int:
+        """Сколько отправленному оставаться без подтверждения, прежде чем соединение считать мёртвым."""
+        return min(PATIENT_MS, max(DEAD_MS, round(TIMES * self.usual * 1000)))
+
+    def wait(self, seconds: float) -> float:
+        """Столько ждать, прежде чем спросить ещё кого-то: на медленной связи второй вопрос только мешает первому."""
+        return seconds * 3 if self.slow else seconds
+
+
+#: Связь этого процесса.
+PACE = Pace()
 
 
 def tailnet_address(name: str, within: float = 1.0) -> str:
@@ -97,7 +144,7 @@ class Names:
         elif what not in self._asking:
             asked = self._asking[what] = threading.Event()
             threading.Thread(target=self._refresh, args=(what, asked), daemon=True).start()
-            if not asked.wait(ASK_S):
+            if not PACE.slow and not asked.wait(ASK_S):  # на медленной связи прежний адрес годится сразу
                 self._note(host, silent=True)
         return self._known[what]
 
@@ -140,19 +187,40 @@ def mind_dead_lines() -> None:
 
     def connect(line: socket.socket, address) -> None:
         if line.type == socket.SOCK_STREAM and line.family in (socket.AF_INET, socket.AF_INET6):
-            line.setsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, DEAD_MS)
+            line.setsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, PACE.patience_ms())
         plain(line, address)
 
     if sys.platform == "linux" and "connect" not in vars(socket.socket):
         socket.socket.connect = connect
 
 
+def _pick_up(cloud: tuple, within: float) -> None:
+    """Облако взяло трубку — запомнить, за сколько; время на имя сюда не входит. Не взяло — исключение."""
+    trouble: OSError = OSError(f"{cloud[0]}: адреса нет")
+    for family, kind, proto, _, address in socket.getaddrinfo(*cloud, type=socket.SOCK_STREAM):
+        with socket.socket(family, kind, proto) as line:
+            line.settimeout(within)
+            began = time.monotonic()
+            try:
+                line.connect(address)
+                return PACE.note(time.monotonic() - began)
+            except OSError as exc:
+                trouble = exc
+                if isinstance(exc, TimeoutError):  # отказ приходит сразу и о скорости не говорит
+                    PACE.note(time.monotonic() - began)
+    raise trouble
+
+
 def online(clouds: Iterable[tuple] = (("stt.api.cloud.yandex.net", 443), ("api.deepseek.com", 443)),
-           within: float = 2.0) -> bool:
-    """Есть ли интернет: хоть одно облако берёт трубку. Об именах роутер отвечает и без интернета — из памяти."""
+           within: float = 0.0) -> bool:
+    """Есть ли интернет: хоть одно облако берёт трубку. Об именах роутер отвечает и без интернета — из памяти.
+
+    ``within`` — сколько ждать; 0 — :data:`ONLINE_S`, а на медленной связи дольше."""
+    within = within or PACE.wait(ONLINE_S)
+
     def reached(cloud: tuple) -> bool:
         try:
-            socket.create_connection(cloud, within).close()
+            _pick_up(cloud, within)
             return True
         except OSError:
             return False
@@ -218,10 +286,19 @@ class Ready:
 
     @staticmethod
     async def _greet(client, url: str) -> None:
+        load = {} if PACE.slow else _LOAD  # на медленной связи груз сам займёт дорогу, по которой пойдёт вопрос
         for _ in range(2):  # умерло под грузом — на вопрос хватит и второго
             with contextlib.suppress(Exception):  # сети нет: об этом скажет сам вопрос
                 if asyncio.iscoroutinefunction(client.head):
-                    await client.head(url, headers=_LOAD)
+                    answer = await client.head(url, headers=load)
                 else:
-                    await asyncio.to_thread(client.head, url, headers=_LOAD)
+                    answer = await asyncio.to_thread(client.head, url, headers=load)
+                _trust(answer)
                 return
+
+
+def _trust(answer) -> None:
+    """Соединение проверено: заминка в пару секунд его больше не рвёт."""
+    with contextlib.suppress(Exception):  # не Linux или библиотека соединения не показывает — срок прежний
+        line = answer.extensions["network_stream"].get_extra_info("socket")
+        line.setsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, max(PROVEN_MS, PACE.patience_ms()))
