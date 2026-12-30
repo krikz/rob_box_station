@@ -51,6 +51,7 @@ class _Lamp:
         self.faults = {}  # кусок программы → на что лампа пожалуется
         self.power = None  # выключатель: {"on": …, "offInSeconds": …}; прошивка постарше его не знает
         self.streaming = False  # картинку рисует кто-то в сети
+        self.inside = None  # сколько градусов у датчика; прошивка постарше поправлять их не умеет
         self.source, self._past = None, [(0.0, {})]
         self.shows(preset="noise-fire")
 
@@ -103,6 +104,13 @@ class _Lamp:
         if path == "/api/settings/display":
             self.brightness = int(form.get("brightness", self.brightness))
             return 200, {"brightness": self.brightness}
+        if path == "/api/settings/sensor":
+            if self.inside is None:
+                return 404, {"error": "not found"}
+            offset = self.inside - float(form["actualC"]) if "actualC" in form else 0
+            self.weather = {"temperatureC": self.inside - offset, "humidityPercent": 48 if offset else 21,
+                            "temperatureOffsetC": offset}
+            return 200, self.weather
         if path == "/api/settings/time":
             self.zone = form.get("timezone", self.zone)
             return 200, {"timezone": self.zone}
@@ -553,14 +561,40 @@ def test_pictures_in_turn_from_the_owners_own_list(home):
 
 @pytest.mark.parametrize("weather, said", [
     ({}, "У лампы нет датчика температуры."),
-    ({"temperatureC": 21.4}, "Датчик в лампе показывает 21 градус."),
-    ({"temperatureC": 22.6, "humidityPercent": 42.0}, "Датчик в лампе показывает 23 градуса, влажность 42 процента."),
-    ({"temperatureC": 11.0, "humidityPercent": 31.0}, "Датчик в лампе показывает 11 градусов, влажность 31 процент."),
-    ({"temperatureC": 0.2}, "Датчик в лампе показывает 0 градусов."),
+    ({"temperatureC": 36.4, "humidityPercent": 20.8},
+     "Внутри лампы 36 градусов: её греют свои же огоньки, в комнате прохладнее."),
+    ({"temperatureC": 31.0, "temperatureOffsetC": 0},
+     "Внутри лампы 31 градус: её греют свои же огоньки, в комнате прохладнее. Скажи, сколько на настоящем "
+     "градуснике, — поправлю."),
+    ({"temperatureC": 22.6, "humidityPercent": 42.0, "temperatureOffsetC": 13.8},
+     "В комнате 23 градуса, влажность 42 процента."),
+    ({"temperatureC": 21.0, "temperatureOffsetC": 9.5}, "В комнате 21 градус."),
 ])
 def test_climate(home, weather, said):
     home.lamp.weather = weather
     assert home.do("climate") == said
+
+
+def test_thermometer_is_mended_by_a_word(home):
+    """30.12: «она показывает 36 градусов, это бред» — датчик греют огоньки, а настоящее число знает только человек."""
+    home.lamp.inside = 36.0
+    assert home.say("На градуснике 22, поправь лампу") == (
+        ("thermometer", "22"), "Поправил. В комнате 22 градуса, влажность 48 процентов.")
+    assert home.do("climate") == "В комнате 22 градуса, влажность 48 процентов."
+    assert home.say("убери у лампы поправку")[1] == "Поправку убрал: лампа снова показывает, сколько внутри неё самой."
+
+
+def test_thermometer_asks_for_the_true_number(home):
+    home.lamp.inside = 36.0
+    assert home.say("лампа врёт, показывает 36 градусов")[1] == "Сколько на настоящем градуснике? Скажи — поправлю."
+    assert home.say("двадцать два")[1] == "Поправил. В комнате 22 градуса, влажность 48 процентов."
+    assert home.say("двадцать два")[0] != ("thermometer", "22")  # второй раз это уже не о градусах
+
+
+def test_thermometer_of_an_older_lamp_and_a_slip_of_the_tongue(home):
+    assert home.do("thermometer", "22") == "Поправлять градусы лампа научится с новой прошивкой."
+    home.lamp.inside = 36.0
+    assert home.do("thermometer", "82") == "В комнате столько не бывает: жду от 5 до 40 градусов."
 
 
 # ------------------------------------------------------------------ рисует модель

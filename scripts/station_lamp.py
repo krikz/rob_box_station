@@ -289,6 +289,16 @@ class Lamp:
             raise LampError("rejected", f"просила {value}, лампа подтвердила {confirmed}")
         return confirmed
 
+    # ---------------------------------------------------------------- градусник
+
+    def correct(self, actual: float) -> Optional[dict]:
+        """``POST /api/settings/sensor`` формой ``actualC=22``: сколько в комнате по настоящему градуснику — дальше
+        лампа вычитает свой нагрев сама; 0 — поправку снять. Отдаёт, что она показывает теперь. ``None`` — в прошивке
+        этого ещё нет."""
+        fields = {"actualC": f"{actual:g}"} if actual else {"reset": "1"}
+        status, raw = self._ask("POST", "/api/settings/sensor", _form(fields), FORM)
+        return None if status == 404 else self._done(status, raw)
+
     # ---------------------------------------------------------------- часы
 
     def adopt_timezone(self, zone: str) -> None:
