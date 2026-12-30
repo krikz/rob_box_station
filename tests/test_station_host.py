@@ -2093,6 +2093,21 @@ def test_slow_internet_is_told_apart(monkeypatch, online, took, pulse, told):
     assert sh.internet_now() == told
 
 
+def test_failed_turn_is_closed_in_the_memory_of_the_talk(monkeypatch):
+    """30.12: модель молчала сорок пять секунд, просьба осталась без ответа, и следующий ход исполнил и её."""
+    said, told = [], []
+    past = types.SimpleNamespace(_turns={"t1": 1, "t2": 2}, said=lambda *line, **given: said.append((line, given)))
+    live = types.SimpleNamespace(offline=types.SimpleNamespace(text=lambda key: f"фраза {key}"))
+
+    async def trouble(key: str) -> None:
+        told.append(key)
+
+    live.trouble = trouble
+    monkeypatch.setattr(sh, "net_trouble", lambda: "")
+    asyncio.run(sh.turn_failed(types.SimpleNamespace(engine=types.SimpleNamespace(log=past)), live))
+    assert told == ["llm_fail"] and said == [(("t2", "t2-failed", "фраза llm_fail"), {"delivered": True})]
+
+
 @pytest.mark.parametrize("pulse, asked", [(0.03, 2), (0.46, 1)])
 def test_question_is_not_doubled_on_the_road(monkeypatch, pulse, asked):
     """Модель думает дольше хеджа. Дома спросим ещё раз, а в машине второй такой же вопрос, 85 КБ, задержит первый."""

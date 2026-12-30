@@ -209,6 +209,11 @@ class Larder:
                     self._loads[url] = self._load(url, at)
                     return
 
+    def following(self) -> list:
+        """Что лежит за тем, что звучит: по порядку."""
+        with self._lock:
+            return list(self._loads.values())[1:]
+
     def clear(self) -> None:
         with self._lock:
             self._close()

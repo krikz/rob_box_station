@@ -487,6 +487,17 @@ def test_at_home_nothing_is_packed(monkeypatch):
     assert heard.provider == "yandex" and slow.calls == 1 and sent[0][1] == LONG
 
 
+@pytest.mark.parametrize("lost, packed", [(False, True), (True, False)])
+def test_phrase_after_a_lost_one_goes_packed(pace, lost, packed):
+    """Трубку облако берёт быстро, а фраза не дошла: связь узкая. Интернета нет вовсе — это другое."""
+    pace.lost = lost
+    yandex, sent = _yandex()
+    broken = _Fake("minimax", [st.SttError("offline", "timeout")])
+    assert st.SttChain([broken], hedge_s=5).hear(LONG, rush=True).error == "offline" and pace.slow is packed
+    assert st.SttChain([yandex], gain_max=0).hear(LONG).text == "игорёк"
+    assert sent[0][1] == (b"OggS" if packed else LONG)
+
+
 def test_on_the_road_without_a_packer_both_are_asked_as_before(road):
     slow, y = _Fake("minimax", ["поздно"], delay=0.5), _Fake("yandex", ["быстро"])
     assert st.SttChain([slow, y], hedge_s=5).hear(LONG, rush=True).provider == "yandex" and slow.calls == 1

@@ -793,6 +793,34 @@ def test_without_the_internet_the_cloud_is_not_waited_for(room, monkeypatch, nam
     assert len(room.phrases) == asked and room.live.said == said and len(checked) == (name > 0.5)
 
 
+@pytest.mark.parametrize("name, lost, asked, turns", [(0.97, False, 3, 1), (0.3, False, 1, 0), (0.97, True, 1, 0)],
+                         ids=["звали", "не звали", "интернета нет"])
+def test_phrase_that_got_lost_on_the_way_is_sent_again(room, monkeypatch, name, lost, asked, turns):
+    """30.12 в машине каждая вторая просьба не доходила до облака, и повторять её приходилось человеку."""
+    room.hears, room.error = {"igorek": name}, "offline"
+    monkeypatch.setattr(sh, "net_trouble", lambda: "no_internet" if lost else "")
+    room.recognise = [("", lambda: setattr(room.guard, "lost", lost)), ("", _nothing),
+                      ("Игорёк, как дела", lambda: setattr(room, "error", ""))]
+    room.turn = [(["Отлично."], _nothing)]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.5)
+    _serve(room)
+    assert len(room.phrases) == asked and len(room.heard) == turns
+    assert room.live.said == ["thinking"] * (asked > 1) + ["no_internet"] * lost
+
+
+def test_phrase_is_not_sent_again_forever(room, monkeypatch):
+    room.hears, room.error = {"igorek": 0.97}, "offline"
+    monkeypatch.setattr(sh, "net_trouble", lambda: "")
+    now = [0.0]
+    monkeypatch.setattr(sh, "steady", lambda: now[0])
+    room.recognise = [("", lambda: now.__setitem__(0, now[0] + 8)) for _ in range(9)]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.5)
+    _serve(room)
+    assert len(room.phrases) == 4 and room.live.said == ["thinking", "stt_fail"]
+
+
 @pytest.mark.parametrize("name, turns", [(0.95, 1), (0.3, 0)])
 def test_request_is_heard_though_the_cloud_lost_the_name(room, name, turns):
     """25.12: «Чек выведи на лампу часы» — имя слышала только своя модель, колонка молчала, и человек звал снова."""

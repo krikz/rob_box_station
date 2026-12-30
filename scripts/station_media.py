@@ -30,6 +30,7 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Callable, Iterator, NamedTuple, Optional
 
+import station_net
 from station_words import akin, alike, same, words_of
 
 PODCAST, RADIO, BOOK, TALE, SONG, NOISE = "podcast", "radio", "book", "tale", "song", "noise"
@@ -37,7 +38,9 @@ AGENT = "rob_box_station (+https://github.com/krikz/rob_box_station)"
 #: Сеть у колонки домашняя: имя сервера находится не с первого раза, ответ иногда теряется. Ждём одного ответа столько,
 #: а повторяем, пока не прошло столько: человек ждёт. Но второй раз пробуем всегда.
 WAIT_S, PATIENCE_S = 6.0, 10.0
-SEARCH = "https://itunes.apple.com/search"
+SEARCH, LOOKUP = "https://itunes.apple.com/search", "https://itunes.apple.com/lookup"
+#: Лента молчит столько секунд — соединение умерло: открыть новое и читать с того места, где она оборвалась. Так — раз.
+FEED_S, FEED_TRIES = 8.0, 2
 #: Австрийский — первым: немецкий и финский провайдеры в России обрывают на 14–33 КБ (27.12, на новом месте).
 STATIONS = [f"https://{host}.api.radio-browser.info/json/stations/search" for host in ("at1", "de1", "fi1")]
 BOOKS = "https://archive.org"
@@ -96,12 +99,14 @@ _NOT_NOW = frozenset((408, 425, 429))
 
 
 class Show(NamedTuple):
-    """Передача, станция или книга. ``link`` — лента RSS, поток или имя книги на archive.org."""
+    """Передача, станция или книга. ``link`` — лента RSS, поток или имя книги на archive.org; ``apple`` — номер передачи
+    у Apple: её последние выпуски знает и он (:func:`latest`)."""
 
     kind: str
     title: str
     link: str
     by: str = ""
+    apple: int = 0
 
 
 class Item(NamedTuple):
@@ -160,7 +165,7 @@ def fetch(url: str, start: int = 0, timeout: float = WAIT_S, patience: float = P
             trouble: BaseException = exc
         except (OSError, http.client.HTTPException) as exc:  # имя не нашлось, рукопожатие затянулось, ответ не HTTP
             trouble = exc
-        if attempt > 1 and time.monotonic() - began > patience:
+        if attempt > 1 and (time.monotonic() - began > patience or station_net.PACE.gone):
             raise Offline(f"{urllib.parse.urlsplit(url).netloc}: {trouble}") from trouble
         time.sleep(0.3 * attempt)
 
@@ -228,11 +233,11 @@ def _rows(path: Path) -> list:
 def known_podcasts(folder: Path, words: str, topic: bool = False) -> list:
     """Передачи из комплекта: по имени, а спросили «про что-то» — по теме. Без слов — все, кроме сказок."""
     asked, found = words_of(words), []
-    for names, link, known in _rows(folder / "shows.txt"):
+    for names, link, known, apple in _rows(folder / "shows.txt"):
         named = not topic and any(alike(asked, words_of(name)) for name in names.split(","))
         about = all(any(same(one, word) for word in known.split()) for one in asked) if asked else "сказки" not in known
         if named or about and (topic or not asked):
-            found.append(Show(PODCAST, names.split(",")[0], link))
+            found.append(Show(PODCAST, names.split(",")[0], link, apple=int(apple or 0)))
     return found
 
 
@@ -296,7 +301,7 @@ def _searched(term: str, asked: list, topic: bool, only: Optional[set], now: dat
         alive = (item.get("releaseDate") or "") >= since and count >= ENOUGH
         if only and name < 2:
             continue
-        show = Show(PODCAST, title.strip(), link, (item.get("artistName") or "").strip())
+        show = Show(PODCAST, title.strip(), link, (item.get("artistName") or "").strip(), item.get("collectionId") or 0)
         rows.append(_Row(
             show, (-name, not alive, count < ENOUGH, len(rows)), bool(_named(typed, title)),
             name == 3 and (alive or len(asked) > 1) or name == 2 and alive and len(asked) > 1,
@@ -352,19 +357,42 @@ def _item(entry) -> Optional[Item]:
 
 
 def _feed(link: str) -> Iterator:
-    """Лента по порядку: сперва — слово ``"serial"``, если передачу слушают с начала, потом выпуски."""
-    try:
-        with fetch(link, timeout=15, headers=SQUEEZED) as answer:
-            for _, element in ET.iterparse(unpacked(answer)):
-                if element.tag == f"{_ITUNES}type" and (element.text or "").strip().lower() == "serial":
-                    yield "serial"
-                elif element.tag == "item":
-                    item = _item(element)
-                    element.clear()  # ленты бывают в мегабайты, а памяти немного
-                    if item:
-                        yield item
-    except (*_BROKEN, ET.ParseError) as exc:
-        raise Offline(f"лента: {exc}") from exc
+    """Лента по порядку: сперва — слово ``"serial"``, если передачу слушают с начала, потом выпуски. Оборвалась — прочесть
+    ещё раз, пропустив то, что уже отдано."""
+    given = 0
+    for left in reversed(range(FEED_TRIES)):
+        passed = 0
+        try:
+            with fetch(link, timeout=FEED_S, headers=SQUEEZED) as answer:
+                for piece in _pieces_of_feed(answer):
+                    passed += 1
+                    if passed > given:
+                        given = passed
+                        yield piece
+                return
+        except (*_BROKEN, ET.ParseError) as exc:
+            if not left or station_net.PACE.gone:
+                raise Offline(f"лента {urllib.parse.urlsplit(link).netloc}: {exc}") from exc
+
+
+def _pieces_of_feed(answer) -> Iterator:
+    for _, element in ET.iterparse(unpacked(answer)):
+        if element.tag == f"{_ITUNES}type" and (element.text or "").strip().lower() == "serial":
+            yield "serial"
+        elif element.tag == "item":
+            item = _item(element)
+            element.clear()  # ленты бывают в мегабайты, а памяти немного
+            if item:
+                yield item
+
+
+def latest(show: Show, most: int = 12) -> list:
+    """Последние выпуски передачи, какими их знает Apple: лента у каждой на своём сервере, и в дороге он бывает нем, а
+    Apple отвечает. Имена и места у выпусков те же, что в ленте."""
+    rows = _json(LOOKUP, id=show.apple, media="podcast", entity="podcastEpisode", limit=most, country="RU")
+    return [Item(" ".join((row.get("trackName") or "").split()), row["episodeUrl"], row.get("episodeGuid")
+                 or row["episodeUrl"], (row.get("trackTimeMillis") or 0) // 1000, (row.get("releaseDate") or "")[:10])
+            for row in rows.get("results", []) if row.get("episodeUrl") and row.get("episodeFileExtension") == "mp3"]
 
 
 # ------------------------------------------------------------------ радио
@@ -459,9 +487,9 @@ def tales(folder: Path, words: str) -> list:
     ночь» просили не так."""
     asked, shows, called = [word for word in words_of(words) if not word.startswith("сказк")], [], []
     title = words_of(_NOT_A_TITLE.sub(" ", " ".join(asked)))
-    for names, link, known in _rows(folder / "shows.txt"):
+    for names, link, known, apple in _rows(folder / "shows.txt"):
         if known == "сказки":
-            shows.append(Show(TALE, names.split(",")[0], link))
+            shows.append(Show(TALE, names.split(",")[0], link, apple=int(apple or 0)))
             its = [[word for word in words_of(name) if not word.startswith("сказк")] for name in names.split(",")]
             if any(alike(asked, name) or alike(title, name) for name in its):
                 called.append(shows[-1])
@@ -471,10 +499,13 @@ def tales(folder: Path, words: str) -> list:
     def look(show: Show) -> list:
         """Сказано всё имя — раньше, чем только оно без «для ребёнка»."""
         try:
-            ranks = [(4 * _named(asked, item.title) + _named(title, item.title), show, item)
-                     for item in _feed(show.link) if item != "serial"]
+            try:
+                items = [item for item in _feed(show.link) if item != "serial"]
+            except Offline:
+                items = latest(show, 200) if show.apple else []
         except Offline:
             return []
+        ranks = [(4 * _named(asked, item.title) + _named(title, item.title), show, item) for item in items]
         return [row for row in ranks if row[0]]
 
     with ThreadPoolExecutor(len(shows)) as pool:
