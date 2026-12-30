@@ -124,6 +124,17 @@ def test_first_picture_at_once_then_by_the_clock(room):
     assert room.told[1].endswith("Уже нарисовано: Кит пускает фонтан.")
 
 
+def test_the_talk_knows_that_the_lamp_draws_by_itself(room):
+    """30.12 хозяин объяснял гостю, что лампа рисует под радио, а модель его поправила: «сам не перерисовываю»."""
+    assert room.follow.told == ""
+    room.follow.every(5)
+    assert room.follow.told.startswith("every 5 min you yourself draw") and "the last one" not in room.follow.told
+    room.follow.turn()
+    assert "the last one — «Кит»" in room.follow.told
+    room.follow.every(0)
+    assert room.follow.told == ""
+
+
 def test_busy_lamp_is_waited_for(room):
     room.light.answers = ["busy", ""]
     room.follow.every(5)

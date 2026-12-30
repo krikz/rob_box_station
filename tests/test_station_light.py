@@ -1424,8 +1424,11 @@ def test_what_does_not_come_out_is_not_told(home):
     ("обновляй лампу раз в десять минут", 10), ("рисуй под музыку", None), ("больше не меняй картинку", 0)])
 def test_how_often_to_change(home, phrase, minutes):
     home.do("on")
+    assert home.light.doing() == ""
     home.light.follower = follower = _Follower()
     assert home.say(phrase)[1] == "Хорошо." and follower.asked == minutes
+    follower.told = "every 5 min"  # и модель разговора об этом знает
+    assert home.light.doing() == "every 5 min"
 
 
 def test_enough_is_for_the_lamp_only_while_it_draws(home):

@@ -481,6 +481,10 @@ class Light:
                 "follow": bool(self.follower and self.follower.on), "pictures": self._offered(),
                 "dance": not self._book.get("still") if self._alive() else None}
 
+    def doing(self) -> str:
+        """Что колонка делает с лампой сама, без просьбы; ничего — пусто."""
+        return self.follower.told if self.follower else ""
+
     def _glance(self) -> None:
         """Спросить лампу, как она. Адрес сменился — найдёт её первая же просьба, а не страница."""
         try:

@@ -412,3 +412,13 @@ def test_other_questions_are_not_about_that(text):
 
 def test_first_of_january_is_the_holiday_itself():
     assert _countdown(-3600).asked("когда новый год") == "Новый год уже наступил! С праздником!"
+
+
+@pytest.mark.parametrize("mode, days, lamp, told", [
+    (sm.LOUD, -2, True, "light a salute on the lamp and cheer"), (sm.LOUD, -2, False, "aloud and cheer at full volume"),
+    (sm.LAMP, -2, True, "say nothing aloud"), (sm.LAMP, -2, False, ""), (sm.OFF, -2, True, ""), ("", -2, True, ""),
+    (sm.LOUD, 0.5, True, ""), (sm.LOUD, -60, True, "")])
+def test_the_talk_knows_what_is_arranged_for_midnight(mode, days, lamp, told):
+    """После полуночи и летом обещать нечего."""
+    line = sm.arranged(mode, MIDNIGHT + days * 86400, lamp)
+    assert told in line and bool(line) is bool(told)

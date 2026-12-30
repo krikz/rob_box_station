@@ -385,6 +385,9 @@ async def turns():
         out[name] = await turn("Игорёк, скажи по-китайски «как дела»", [
             ToolCall("c1", "command", {"speech": "你好吗?"})], who="Папа", aloud=aloud)
     out["voice_after_chat"] = await turn("Игорёк, как у тебя дела?", [ToolCall("c1", "command", {"speech": "Хорошо."})])
+    usual, stand.doing = stand.doing, lambda: {"lamp": "every 5 min you yourself draw"}  # что она делает сама
+    out["doing"] = await turn("Игорёк, ты сам рисуешь на лампе?", [ToolCall("c1", "command", {"speech": "Сам."})])
+    stand.doing = usual
     out["music_volume"] = await turn("Игорёк, сделай музыку потише", [])
     ticks = asyncio.ensure_future(count_ticks())
     out["search"] = await turn("Игорёк, найди, кто открыл пенициллин", [
@@ -919,6 +922,12 @@ def test_who_writes_from_the_chat_and_what_languages_it_speaks(contract):
     assert '"languages":"any"' in asked and _turn(contract, "from_chat")["said"] == ["你好吗?"]
     after = _turn(contract, "voice_after_chat")["asked"]
     assert '"writes"' not in after and '"name":null' in after and '"languages":"any"' in after
+
+
+def test_model_knows_what_the_speaker_does_by_itself(contract):
+    """30.12 лампа рисовала под радио, хозяин объяснял это гостю, а модель его поправила: «сам не перерисовываю»."""
+    assert '<robot_tasks>{"lamp":"every 5 min you yourself draw"}</robot_tasks>' in _turn(contract, "doing")["asked"]
+    assert "robot_tasks" not in _turn(contract, "voice_after_chat")["asked"]
 
 
 def test_music_is_turned_down_with_the_same_knob(contract):

@@ -1132,6 +1132,16 @@ def device_facts(offered=()) -> str:
             + JOKE_RULES)
 
 
+def doing_now(player, light) -> dict:
+    """Что колонка делает сама, пока с ней говорят, — в каждый ход модели (раздел ``robot_tasks``). 30.12 лампа рисовала
+    под радио, хозяин объяснял это гостю, а колонка поправила: «лампу я сам под музыку не перерисовываю»."""
+    about, new_year = player.about() if player else {}, os.environ.get(station_midnight.SETTING, "")
+    told = {"plays": f"{about['show']}: {about['title']}" if about.get("playing") else "",
+            "lamp": light.doing() if light else "",
+            "new_year": station_midnight.arranged(new_year, time.time(), bool(light and light.known()))}
+    return {name: line for name, line in told.items() if line}
+
+
 #: 29.12 в поздравлении бабушке прозвучало «warmth в доме».
 SPEECH_FACT = (
     "- Speak pure Russian: not a single English word or Latin letter inside a Russian sentence, unless it is a name or "
@@ -1777,6 +1787,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     stand.rbx_tv = tv
     station_tv.install_tool(stand, tv)
     stand.rbx_player = player
+    stand.doing = lambda: doing_now(player, light)
     if player:
         station_player.install_tool(stand, player)
         player.screen = tv.known

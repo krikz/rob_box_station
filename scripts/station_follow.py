@@ -137,6 +137,13 @@ class Follow:
     def on(self) -> bool:
         return self._period > 0
 
+    @property
+    def told(self) -> str:
+        """Что она делает сама — модели разговора: по описанию тула видно, что умеет, а не что делает сейчас."""
+        last = f", the last one — «{self._drawn[-1]}»" if self._drawn else ""
+        return (f"every {round(self._period / MINUTE)} min you yourself draw a new picture on the lamp, after what plays "
+                f"and what is said nearby{last}; «больше не меняй» stops it") if self.on else ""
+
     def every(self, minutes: Optional[int] = None) -> str:
         """Раз в столько минут, первую — сразу; 0 — больше не менять. Что сказать человеку."""
         was, minutes = self.on, USUAL_MIN if minutes is None else min(minutes, MOST_MIN)
