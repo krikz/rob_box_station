@@ -89,6 +89,9 @@ SPOT, ARRIVE_S, ARRIVE_MOST_S, STARTS_IN = 400, 2.0, 300.0, 20
 LEAVES_IN, HUNGRY = 4, 30
 #: Столько ждёт тул модели: он держит всю колонку, а искать пылесос по сети — секунды.
 PATIENCE_S = 1.5
+#: Не ответил странице — столько секунд не искать его снова. 30.12 колонка ехала в машине, а страница была открыта, и
+#: домашний пылесос искали каждые пять секунд, по пять секунд — на связи, которой и так еле хватало.
+SILENT_S = 120.0
 _POWERS = ("тихо", "как обычно", "сильнее обычного", "в полную силу")
 #: Сменить пора, когда осталось меньше, процентов.
 _WORN = 10
@@ -108,6 +111,8 @@ class Vacuum:
         self._path, self._book = base / "vacuum.json", {}
         self._lock, self._hand = threading.RLock(), ThreadPoolExecutor(1)
         self._until, self._offered, self._moving, self._asks, self._watch = 0.0, 0.0, False, False, 0
+        #: С какого часа странице снова можно искать его; чем он не ответил в прошлый раз — об этом в журнале раз.
+        self._look_from, self._trouble = 0.0, ""
         self.places, self._target = Places(base / "vacuum_map.json"), None
         try:
             book = json.loads(self._path.read_text(encoding="utf-8"))
@@ -215,12 +220,15 @@ class Vacuum:
         return {field: self._book.get(field, "") for field in ("name", "model", "host")} if self._book else {}
 
     def glance(self) -> str:
-        """Как у него дела — странице колонки. Она спрашивает каждые несколько секунд, поэтому в журнал не пишем."""
-        try:
-            with self._lock:
-                return _told(self._seen(self._reach()))
-        except (MiioError, OSError):
-            return "Не отвечает: выключен или вне вайфая."
+        """Как у него дела — странице колонки. Она спрашивает каждые несколько секунд, поэтому в журнал не пишем, а не
+        ответил — пока и не ищем."""
+        if self._clock() >= self._look_from:
+            try:
+                with self._lock:
+                    return _told(self._seen(self._reach()))
+            except (MiioError, OSError):
+                self._look_from = self._clock() + SILENT_S
+        return "Не отвечает: выключен или вне вайфая."
 
     def _keep(self, book: dict) -> None:
         keep_json(self._path, book, 0o600)  # в книге ключ
@@ -233,9 +241,12 @@ class Vacuum:
             device = self._device(book["host"], book["token"], book["device"])
             try:
                 device.hail()
+                self._look_from, self._trouble = 0.0, ""
                 return device
             except MiioError as exc:
-                self.log(f"🧹 по прежнему адресу его нет: {exc}")
+                if str(exc) != self._trouble:
+                    self.log(f"🧹 по прежнему адресу его нет: {exc}")
+                self._trouble = str(exc)
         for hail in self._search(self._own_ip()):
             if hail.device == book["device"]:
                 self._keep({**book, "host": hail.host})

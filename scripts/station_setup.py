@@ -14,6 +14,7 @@
 Чистые функции (разбор пакетов Improv, проверка настроек, форма) — без D-Bus, их гоняет ``tests/test_station_setup.py``.
 """
 import asyncio  # без ``from __future__ import annotations``: dbus-next читает сигнатуры D-Bus из аннотаций
+import contextlib
 import html
 import ipaddress
 import json
@@ -859,15 +860,15 @@ class SettingsServer:
             if 0 < size <= self.BODY_MAX:
                 body = await asyncio.wait_for(reader.readexactly(size), 20)
             status, page, *kind = await self._handle(method, target, body, headers)
-        except (asyncio.TimeoutError, asyncio.IncompleteReadError, ValueError, asyncio.LimitOverrunError):
+        except (asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, ConnectionError,
+                ValueError):
             status, page, kind = "400 Bad Request", "bad request", []
         data = page if isinstance(page, bytes) else page.encode("utf-8")
         writer.write(f"HTTP/1.0 {status}\r\nContent-Type: {kind[0] if kind else HTML}\r\n"
                      f"Content-Length: {len(data)}\r\nConnection: close\r\n\r\n".encode() + data)
-        try:
+        with contextlib.suppress(ConnectionError):  # не дождались и закрыли страницу: в машине связь рвётся
             await writer.drain()
-        finally:
-            writer.close()
+        writer.close()
 
     async def _wifi_info(self) -> Dict[str, object]:
         status = wpa_status(await wpa("status"))
