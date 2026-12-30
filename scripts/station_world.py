@@ -169,11 +169,42 @@ def _is_summer(zone: Zone, moment: datetime) -> bool:
     return begin <= local < end if begin < end else not end <= local < begin
 
 
-def find(where: str) -> Optional[Zone]:
-    """Пояс города или страны в любом падеже: «во Владивостоке», «Нью-Йорком»."""
+def named(where: str) -> tuple:
+    """Город или страна в любом падеже: как записаны здесь и их пояс. Нет таких — ``("", None)``."""
     said = words_of(where)
     said = said[1:] if said[:1] and said[0] in ("в", "во", "на") else said
-    return next((zone for zone in ZONES if any(alike(words_of(name), said) for name in zone.names)), None)
+    return next(((name, zone) for zone in ZONES for name in zone.names if alike(words_of(name), said)), ("", None))
+
+
+def find(where: str) -> Optional[Zone]:
+    """Пояс города или страны в любом падеже: «во Владивостоке», «Нью-Йорком»."""
+    return named(where)[1]
+
+
+#: Как эти пояса зовут страница настроек и лампа: чьё у них лето и на сколько минут они впереди Гринвича.
+_POSIX = {("", 0): "UTC0", ("", 120): "EET-2", ("", 180): "MSK-3", ("", 240): "SAMT-4", ("", 300): "YEKT-5",
+          ("", 360): "OMST-6", ("", 420): "KRAT-7", ("", 480): "IRKT-8", ("", 540): "YAKT-9", ("", 600): "VLAT-10",
+          ("", 660): "MAGT-11", ("", 720): "PETT-12", ("eu", 60): "CET-1CEST,M3.5.0,M10.5.0/3",
+          ("eu", 120): "EET-2EEST,M3.5.0/3,M10.5.0/4", ("us", -300): "EST5EDT,M3.2.0/2,M11.1.0/2",
+          ("us", -480): "PST8PDT,M3.2.0/2,M11.1.0/2"}
+
+
+def _hours(minutes: int) -> str:
+    whole, rest = divmod(abs(minutes), 60)
+    return f"{'-' * (minutes < 0)}{whole}{f':{rest:02d}' * bool(rest)}"
+
+
+def posix(zone: Zone) -> str:
+    """Пояс строкой POSIX — часам колонки и лампы: базы поясов у них нет. Знак в ней обратный: ``MSK-3`` — это на три
+    часа впереди Гринвича."""
+    known, own = _POSIX.get((zone.summer, zone.minutes)), f"LMT{_hours(-zone.minutes)}"
+    if known or not zone.summer:
+        return known or own
+    # на лето часы переводят по зимнему времени места, обратно — уже по летнему; Европа вся разом — по Гринвичу
+    late = zone.minutes if zone.summer == "eu" else 0
+    turns = [f"M{month}.{which if which > 0 else 5}.{(weekday + 1) % 7}/{_hours(at + late + hour)}"
+             for (month, weekday, which, at), hour in zip(_SUMMER[zone.summer], (0, 60))]
+    return ",".join((f"{own}LST", *turns))
 
 
 def _spoken(where: str) -> str:

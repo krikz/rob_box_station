@@ -289,6 +289,8 @@ class Stand:
         self.session = Session(AGENT, clock=self._clock, wake_words=self.wake, owners=tuple(owners))
         #: Что колонка делает сама, пока с ней говорят (``station_host.doing_now``): словарь, ничего — пустой.
         self.doing: Callable[[], dict] = dict
+        #: Где она: город, а в поездке — и дом (``station_place.Place.position``).
+        self.where: Callable[[], dict] = dict
         self.tools = Tools(self)
         counter = CallCounter()
         llm, system = assemble_llm(providers, counter, prompt=personality_prompt(parse_persona(persona)),
@@ -331,11 +333,12 @@ class Stand:
         from rob_box_dialog.speaker_adapter import speaker_block  # noqa: PLC0415
         from rob_box_dialog_host import tts_voice_registry as voices  # noqa: PLC0415
 
-        now, doing = datetime.now(), self.doing()
+        now, doing, where = datetime.now(), self.doing(), self.where()
         facts = [row["fact"] for row in self.memory.get_facts(limit=FACTS_SHOWN, speaker_id=HOME)]
         speaker = {**speaker_block(snapshot.speaker), **({"writes": self._writes} if self._writes else {})}
         return {"now": moment_told(now) if now.year >= YEAR else "", "speaker": speaker,
                 **({"speaker_memory": {"facts": facts}} if facts else {}), **({"robot_tasks": doing} if doing else {}),
+                **({"position": where} if where else {}),
                 "tts_context": {"languages": voices.spoken_languages(self.voice_provider, self.voice_now()),
                                 **(station_whisper.TOLD if station_whisper.on() else {})}}
 

@@ -94,6 +94,7 @@ import station_kws  # noqa: E402  (записи обращений — учит�
 import station_light  # noqa: E402  (лампа mylamp в домашней сети)
 import station_list  # noqa: E402  (списки покупок и дел)
 import station_loud  # noqa: E402  (громкость: «давай до 80»)
+import station_media  # noqa: E402  (адреса подкастов и радио — и вся загрузка из сети)
 import station_media_ask  # noqa: E402  (просьба к проигрывателю)
 import station_name  # noqa: E402  (звали ли колонку: имя в тексте и в звуке)
 import station_net  # noqa: E402  (соединения с облаками — заранее и надолго)
@@ -107,6 +108,7 @@ import station_offline  # noqa: E402  (фразы заранее — звуча�
 import station_opus  # noqa: E402  (голосовые сообщения)
 import station_over  # noqa: E402  (имя поверх своего голоса)
 import station_page  # noqa: E402  (страница колонки: пульт и письма)
+import station_place  # noqa: E402  («мы приехали в Казань»: город и часы)
 import station_player  # noqa: E402  (подкасты, радио, книги и сказки)
 import station_routine  # noqa: E402  (сценарии: «спокойной ночи» — и всё погасло)
 import station_song  # noqa: E402  (пение CHIMERA — тоже без сети)
@@ -1026,8 +1028,9 @@ def net_trouble() -> str:
     return "" if station_net.online() else "no_internet"
 
 
-def save_setting(name: str, value: str) -> None:
-    """Записать одну настройку в ``settings.json`` (как страница) и в окружение процесса."""
+def save_setting(name: str, value: str, personal: bool = False) -> None:
+    """Записать одну настройку в ``settings.json`` (как страница) и в окружение процесса. ``personal`` — личное: в журнал
+    только в кавычках, их содержимое из жалобы вырезают."""
     try:
         data = json.loads(SETTINGS.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -1035,7 +1038,35 @@ def save_setting(name: str, value: str) -> None:
     data[name] = value
     station_keep.keep(SETTINGS, json.dumps(data, ensure_ascii=False, indent=1))
     os.environ[name] = value
-    log(f"⚙ {name} = {value!r} сохранено")
+    log(f"⚙ {name} = {quoted(value) if personal else repr(value)} сохранено")
+
+
+def settle_in(place: str, zone: str, light=None) -> None:
+    """Колонка теперь здесь: город — погоде, пояс — часам, своим и на лампе."""
+    save_setting("RBX_PLACE", place, personal=True)
+    if zone != os.environ.get("RBX_TZ"):
+        save_setting("RBX_TZ", zone)
+        set_timezone()
+        if light:
+            light.new_timezone()
+
+
+#: Дольше карту не ждём: большие города колонка знает и без неё.
+MAP_S = 12.0
+
+
+def on_the_map(said: str) -> "station_place.Spot | None":
+    """Место на карте Open-Meteo, по которой колонка узнаёт и погоду. Молчит — исключение."""
+    until = time.monotonic() + MAP_S
+
+    def fetch(url: str) -> dict:
+        left = until - time.monotonic()
+        if left <= 0:
+            raise TimeoutError(f"за {MAP_S:.0f} с не ответила")
+        with station_media.fetch(url, timeout=min(left, station_media.WAIT_S), patience=left) as answer:
+            return json.load(answer)
+
+    return station_place.look(said, fetch)
 
 
 def wifi_now() -> dict:
@@ -1151,20 +1182,20 @@ SPEECH_FACT = (
 def home_fact() -> str:
     """Где стоит колонка: 29.12 погоду «на улице» модель назвала московскую, а на «будет ли снег на Новый год»
     спросила, в каком городе. И что она слышит: на «ты подслушиваешь?» отвечать надо как есть."""
-    import station_setup as setup  # noqa: PLC0415
-
-    guess = "" if os.environ.get("RBX_PLACE", "").strip() else " (a guess by the time zone)"
     own_ear = station_name.learnt(WAKE_WORDS) and os.environ.get("RBX_EAR_GATE", "1").strip() != "0"
-    return (f"- Home city: {setup.home_place(os.environ)}{guess}. Weather, sunset, traffic, «у нас», «на улице» "
-            "without a city are about it: never ask which city. Another one is set on the settings page.\n"
-            + TRIP_FACT + EARS_FACT * bool(own_ear))
+    return PLACE_FACT + TRIP_FACT + EARS_FACT * bool(own_ear)
 
 
+#: Сам город — в каждом ходе (``station_place.Place.position``): его меняют на ходу.
+PLACE_FACT = (
+    "- `city` in <position> is where you are now. Weather, sunset, traffic, «у нас», «на улице» without a city are "
+    "about it: never ask which city.\n")
 #: 30.12 семья звала колонку с собой на праздники, а она дважды отказала: «меня не перевезти, останусь здесь».
 TRIP_FACT = (
     "- People take you along: to relatives, to a cottage, on a holiday. All you need there is a socket and Wi-Fi (they "
     "give it from a phone: improv-wifi.com), and everything you remember comes with you. Invited — be glad to go, never "
-    "say you must stay at home.\n")
+    "say you must stay at home. There they tell you «Игорёк, мы приехали в Казань», and your weather, clock and New "
+    "Year follow; back again — «Игорёк, мы снова дома».\n")
 
 
 #: Как она слушает (README, «Имя»). Своего уха нет или оно не решает — слышит облако, и обещать нечего.
@@ -1635,7 +1666,7 @@ def llm_chain() -> list:
 def said_in_log(stand, said) -> str:
     """Ответ хода для журнала. О чём напомнить, что запомнено и что за сценарии — слова человека, а журнал уходит с
     жалобой в открытый GitHub: такой ответ — в кавычках, их содержимое оттуда вырезают."""
-    told = [book.told for name in ("rbx_alarms", "rbx_routines", "rbx_lists")
+    told = [book.told for name in ("rbx_alarms", "rbx_routines", "rbx_lists", "rbx_place")
             if (book := getattr(stand, name, None)) and book.told]
     memory = getattr(stand, "rbx_memory", None)
     his = any(words in line for words in told for line in said)
@@ -1708,7 +1739,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     tv = station_tv.Tv(BASE, log, lambda: wifi_now()["ip"])
     player = station_player.open_player(BASE, log, aplay_cmd(station_player.RATE), station_pages)
     rows = [station_alarm.tool_row(), station_memory.tool_row(), station_routine.tool_row(), station_list.tool_row(),
-            *(station_song.tool_table(singer.songs, singer.library) if singer else ())]
+            station_place.tool_row(), *(station_song.tool_table(singer.songs, singer.library) if singer else ())]
     rows += [station_light.tool_row(light)] if light else []
     rows += [station_frame.tool_row()] if frame.known() else []
     rows += [station_mood.tool_row()] if frame.known() or light and light.known() else []
@@ -1726,6 +1757,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
                         (station_song.SAY_TOOL, station_song.SAY_WORDS),
                         (station_routine.ROUTINE_TOOL, station_routine.ROUTINE_WORDS),
                         (station_list.LIST_TOOL, station_list.LIST_WORDS),
+                        (station_place.PLACE_TOOL, station_place.PLACE_WORDS),
                         (station_mood.MOOD_TOOL, station_mood.MOOD_WORDS),
                         (station_frame.FRAME_TOOL, station_frame.FRAME_WORDS),
                         (station_chimera.CRY_TOOL, station_chimera.CRY_WORDS)):
@@ -1746,7 +1778,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     own = sorted({REPORT_TOOL, PHONE_TOOL, station_alarm.ALARM_TOOL, station_light.LAMP_TOOL, station_mood.MOOD_TOOL,
                   station_memory.FORGET_TOOL, station_player.PLAY_TOOL, station_chimera.CRY_TOOL, station_tv.TV_TOOL,
                   station_vacuum.VACUUM_TOOL, station_routine.ROUTINE_TOOL, station_frame.FRAME_TOOL,
-                  station_list.LIST_TOOL,
+                  station_list.LIST_TOOL, station_place.PLACE_TOOL,
                   *station_song.TOOLS} & offered)
     log(f"🧰 тулы хоста у модели: {', '.join(own) if own else 'нет — жалобу и звонок делает код по словам'}")
     providers, lines = llm_chain(), station_net.steady_brains()
@@ -1822,6 +1854,13 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     if light:  # песочные часы: лампа знает о таймере, а таймер — как себя показать
         light.fields.timer, stand.rbx_alarms.show = stand.rbx_alarms.timer, light.show_timer
     station_alarm.install_tool(stand, stand.rbx_alarms)
+    stand.rbx_place = station_place.Place(
+        BASE, log, look=on_the_map, accept=lambda place, zone: settle_in(place, zone, light),
+        guess=lambda zone: setup.home_place({"RBX_TZ": zone}),
+        bells=lambda: any(alarm.at for alarm in stand.rbx_alarms.items))
+    stand.where = stand.rbx_place.position
+    station_place.install_tool(stand, stand.rbx_place,
+                               lambda: getattr(getattr(stand, "rbx_live", None), "writer", ""))
     log(f"ядро готово за {time.time() - t0:.1f} с (вейк: {', '.join(WAKE_WORDS)})")
     return stand
 
@@ -2065,6 +2104,15 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         save_setting(station_midnight.SETTING, midnight)
         live.answer(rest, station_midnight.agreed(midnight, bool(light and light.known())))
         await live.drain()
+        return True
+    place = None if getattr(alarms, "ringing", ()) else getattr(live, "place", None)
+    asks = "?" * text.rstrip().endswith("?")  # «мы уже в Казани?» — вопрос, а не новость
+    where = place.asked(rest + asks, getattr(live, "called", True), writer) if place else None
+    if where:  # «мы приехали в Казань, какая тут погода?»: город и часы — здешние, а потом — остальное
+        said = await reply_of(live, place.do, where, busy="searching")
+        live.did(rest, station_place.PLACE_TOOL, {"do": where.do, "town": where.where}, said)
+        if where.rest and not place.puzzled:
+            await follow((where.rest,), live, updater, reporter, bt, mic, hfp)
         return True
     frame, for_frame = getattr(live, "frame", None), station_frame.addressed(rest)
     wall = frame.asked(rest) if frame else None
@@ -2504,6 +2552,29 @@ async def mail_carrier(live: "LiveOut", in_call, every: float = 5.0, expect=lamb
                 expect()
 
 
+#: Как часто смотреть, в какой мы сети: сразу после запуска и потом. Столько после приветствия тот, кто включил колонку,
+#: ещё рядом.
+NET_SOON_S, NET_S, NEAR_S = 5.0, 60.0, 180.0
+
+
+async def place_keeper(live: "LiveOut", greeted: bool, expect=lambda: None, pause=asyncio.sleep,
+                       clock=time.monotonic) -> None:
+    """Знакомая сеть — значит, и место: вернуть его город и часы. Незнакомая — спросить, куда приехали, но только сразу
+    после приветствия (``greeted``): позже спрашивать может быть некого."""
+    began = clock()
+    while live.place:
+        await pause(NET_S if clock() - began > NEAR_S else NET_SOON_S)
+        if live.busy() or not live.waiting:
+            continue
+        ask = greeted and clock() - began < NEAR_S
+        said = await asyncio.to_thread(lambda: live.place.seen(wifi_now()["ssid"], ask))
+        if said and (ask or NIGHT[1] <= time.localtime().tm_hour < NIGHT[0]):
+            live.speak(said)
+            await live.drain()
+            if live.place.asking():
+                expect()
+
+
 async def start_hfp(live: "LiveOut", mic: Mic, ring: "Ring"):
     """Звонки через телефон (``station_hfp``, #16): ``RBX_HFP=0`` — выключить (bluealsa остаётся как у Алисы)."""
     if os.environ.get("RBX_HFP", "1").strip().lower() in ("0", "off", "false", "no"):
@@ -2560,8 +2631,9 @@ def nobody_waits(uptime: Path = Path("/proc/uptime")) -> bool:
         return False
 
 
-def announce_start(live: "LiveOut", version: str) -> None:
+def announce_start(live: "LiveOut", version: str) -> bool:
     """Голосом сказать, что колонка поднялась (#15: «когда стартуешь, ничего не говоришь, непонятно, запустился ли»).
+    Сказала — ``True``: рядом кто-то есть.
 
     Новая версия — «Обновился до …» (синтезом: версия меняется, заранее её не запишешь), иначе офлайн-фраза.
     """
@@ -2571,7 +2643,8 @@ def announce_start(live: "LiveOut", version: str) -> None:
         before = mark.read_text(encoding="utf-8").strip()
     except OSError:
         before = ""
-    if nobody_waits():
+    silent = nobody_waits()
+    if silent:
         log("🔊 о запуске молчу: ночь или так просили")
     elif before and version and before != version:
         live.speak(f"Обновился до версии {version}. Слушаю.")
@@ -2581,6 +2654,7 @@ def announce_start(live: "LiveOut", version: str) -> None:
         mark.write_text(version, encoding="utf-8")
     except OSError:
         pass
+    return not silent
 
 
 async def serve(voice: Voice, args: argparse.Namespace) -> None:
@@ -2756,8 +2830,9 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         threading.Thread(target=guard.run, daemon=True).start()
         asyncio.ensure_future(asyncio.to_thread(station_door.shut, log))
     fifo = open_mic_fifo()  # None, пока нет явного RBX_MIC_FIFO: живой хост не меняется (#5027)
-    announce_start(live, version)
+    greeted = announce_start(live, version)
     live.refresh_offline(delay=8.0)  # пока сеть есть — досинтезировать фразы на случай, когда её не будет
+    asyncio.ensure_future(place_keeper(live, greeted, lambda: mic.flush() or expect_answer(buttons, ring)))
     alarms = getattr(live, "alarms", None)
     if alarms:
         light, singer = getattr(live, "light", None), getattr(live, "singer", None)
@@ -2964,7 +3039,7 @@ class LiveOut:
         self.loud = station_loud.Loud(lambda: volume_percent(STATION_STATE["volume"]),
                                       lambda percent, keep: set_volume(volume_at(percent), keep), log)
         self.countdown, self.world = station_midnight.Countdown(), station_world.World()
-        self.will = station_midnight.Will()
+        self.will, self.place = station_midnight.Will(), getattr(stand, "rbx_place", None)
         self.jokes = getattr(stand, "rbx_jokes", None)
         self.games, self.lists = getattr(stand, "rbx_games", None), getattr(stand, "rbx_lists", None)
         self.diary = getattr(stand, "rbx_diary", None)
@@ -3307,7 +3382,7 @@ class LiveOut:
     def asking(self) -> bool:
         """Спросила ли колонка сама, а не моделью: «на когда поставить?», «запустить пылесос?». Второй раз — уже нет."""
         return any([one.asking() for one in (self.alarms, self.vacuum, self.memory, self.mail, self.offer, self.games,
-                                             self.lists, self.call) if one])
+                                             self.lists, self.call, self.place) if one])
 
     def patience(self) -> float:
         """Сколько ждать ответа без имени: гость у трубки терпеливее, чем колонка с вопросом."""
@@ -3765,8 +3840,10 @@ async def start_setup(stand, mic: Mic, ring: Ring, buttons: "Buttons", page=None
         global LED_BRIGHT
         anew = bool(keys) or new["RBX_WAKE"] != ",".join(WAKE_WORDS) or (
             new.get("RBX_VOICE", "") != os.environ.get("RBX_VOICE", ""))
+        zone, light = os.environ.get("RBX_TZ"), getattr(stand, "rbx_light", None)
         os.environ.update(new)
-        set_timezone()
+        if set_timezone() != zone and light:
+            light.new_timezone()
         LED_BRIGHT = int(new["RBX_LED"])
         set_volume(int(new["RBX_VOLUME"]))
         ring.idle()

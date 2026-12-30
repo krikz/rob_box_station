@@ -1,6 +1,7 @@
 """Который час в другом городе и где уже Новый год — считает код."""
 import asyncio
 import sys
+import time
 import types
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -144,6 +145,37 @@ def test_zones_are_right_all_the_year_round(city, name):
                 for minutes in (-61, -1, 1, 61):
                     at = around + timedelta(minutes=minutes)
                     assert zone.shift(at) == at.replace(tzinfo=timezone.utc).astimezone(real).utcoffset(), (city, at)
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="на Windows нет tzset")
+def test_zone_written_for_the_clock_means_the_same(monkeypatch):
+    """Пояс, который колонка ставит часам, — тот же, что и в таблице: два года и каждый переход."""
+    try:
+        for zone in sw.ZONES:
+            monkeypatch.setenv("TZ", sw.posix(zone))
+            time.tzset()
+            moments = [datetime(2026, 1, 1, 12) + timedelta(hours=67 * step) for step in range(261)]
+            for year in (2026, 2027):
+                for turn in sw._SUMMER.get(zone.summer, ()):
+                    around = sw._turn(year, *turn) - timedelta(minutes=0 if zone.summer == "eu" else zone.minutes)
+                    moments += [around + timedelta(minutes=minutes) for minutes in (-61, -1, 1, 61)]
+            for moment in moments:
+                gone = time.localtime(moment.replace(tzinfo=timezone.utc).timestamp()).tm_gmtoff
+                assert timedelta(seconds=gone) == zone.shift(moment), (zone.names[0], sw.posix(zone), moment)
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def test_zones_of_the_page_and_of_the_lamp_keep_their_names():
+    """Страница настроек и лампа узнают пояс по строке — своя, пусть и о том же, им чужая."""
+    import station_setup
+
+    ours = {sw.posix(zone) for zone in sw.ZONES}
+    assert set(station_setup.TIMEZONES) <= ours
+    assert {"EET-2EEST,M3.5.0/3,M10.5.0/4", "EST5EDT,M3.2.0/2,M11.1.0/2", "PST8PDT,M3.2.0/2,M11.1.0/2"} <= ours
+    assert sw.posix(sw.find("Дели")) == "LMT-5:30" and sw.posix(sw.find("Лондон")) == "LMT0LST,M3.5.0/1,M10.5.0/2"
+    assert sw.named("во владивостоке")[0] == "Владивосток" and sw.named("на луне") == ("", None)
 
 
 def test_station_answers_by_the_code(monkeypatch):
