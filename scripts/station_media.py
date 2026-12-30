@@ -256,7 +256,7 @@ def podcasts(words: str, topic: bool = False, only: Optional[set] = None, today:
     rows = _searched(_TOPICS.get(" ".join(asked), words), asked, topic, only, now)
     if not only and not any(row.called for row in rows):
         if hint and sum(row.near for row in rows) < FEW_ROWS:
-            rows = _also(rows, terms(), asked, topic, now)
+            rows = _also(rows, [term for term in terms() if words_of(term) != asked], asked, topic, now)
         fits = _judged(f"{'Тема' if topic else 'Просьба'}: {words}\nСейчас: {now:%Y-%m}", [row.about for row in rows],
                        judge) if judge and rows else None
         if fits is not None:
