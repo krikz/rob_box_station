@@ -218,7 +218,7 @@ def test_playlist_is_saved_and_started():
 
 @pytest.mark.parametrize("actual, sent", [(22.0, b"actualC=22"), (21.5, b"actualC=21.5"), (0.0, b"reset=1")])
 def test_lamp_is_told_how_warm_it_is(actual, sent):
-    net = _Net(200, b'{"temperatureC": 22.0, "rawC": 36.4, "offsetC": 14.4}')
+    net = _Net(200, b'{"temperatureC": 22.0, "rawC": 36.4, "offsetC": -14.4}')
     assert _lamp(net).correct(actual)["temperatureC"] == 22.0
     method, url, body = net.calls[0][:3]
     assert (method, url, body) == ("POST", f"{BASE}/api/settings/sensor", sent)

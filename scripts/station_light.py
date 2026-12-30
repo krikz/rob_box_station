@@ -69,6 +69,12 @@ _STAYS = "Сам картинки больше не меняю."
 _TOLD = ("now", "list", "climate", "thermometer", "studio", "address", "sleep")
 #: Сколько градусов бывает в комнате: другое — оговорка.
 _ROOM_C = (5, 40)
+#: Почему лампа не поправила градусы: её слово → что сказать человеку.
+_UNMENDED = {
+    "not-warm-yet": "Лампа ещё не прогрелась: её включили недавно. Скажи то же самое минут через двадцать.",
+    "no-sensor": "Датчик в лампе молчит, поправлять нечего.",
+    "too-far": "Так сильно лампа сама себя не греет. Проверь: нужны градусы в комнате, рядом с лампой.",
+}
 
 #: Как ещё называют эффекты, которые лежат в самой лампе.
 _ALSO = {"noise-fire": ("камин", "костёр", "пламя"), "fire-particles": ("искры", "светлячки"), "rain": ("ливень",),
@@ -1034,28 +1040,34 @@ class Light:
         return self._show(lamp, turn)
 
     def _climate(self, _lamp: Lamp, seen: dict, _what: str) -> str:
-        """Датчик стоит рядом с огоньками, и они его греют: пока лампу не поправили, это её тепло, а не комнаты."""
+        """Датчик стоит рядом с огоньками, и они его греют. С прошивки v0.5.1 лампа своё тепло вычитает сама, а у прежней
+        это её тепло, а не комнаты."""
         if seen.get("temperatureC") is None:
             return "У лампы нет датчика температуры."
-        if seen.get("temperatureOffsetC"):
+        if "temperatureOffsetC" in seen:
             return _room(seen)
-        said = f"Внутри лампы {_degrees(seen)}: её греют свои же огоньки, в комнате прохладнее."
-        return said + (" Скажи, сколько на настоящем градуснике, — поправлю." if "temperatureOffsetC" in seen else "")
+        return f"Внутри лампы {_degrees(seen)}: её греют свои же огоньки, в комнате прохладнее."
 
     def _thermometer(self, lamp: Lamp, _seen: dict, what: str) -> str:
-        """«На градуснике 22, поправь лампу»: дальше она вычитает своё тепло сама."""
+        """«На градуснике 22, поправь лампу»: по этому числу она узнаёт, на сколько греет свой датчик."""
         if not what:
             self._how_warm = True
             return "Сколько на настоящем градуснике? Скажи — поправлю."
         actual = float(what)
         if actual and not _ROOM_C[0] <= actual <= _ROOM_C[1]:
             return f"В комнате столько не бывает: жду от {_ROOM_C[0]} до {_ROOM_C[1]} градусов."
-        shows = lamp.correct(actual)
+        try:
+            shows = lamp.correct(actual)
+        except LampError as exc:
+            refused = next((said for word, said in _UNMENDED.items() if word in exc.detail), "")
+            if not refused:
+                raise
+            return refused
         if shows is None:
             return "Поправлять градусы лампа научится с новой прошивкой."
-        if not actual:
-            return "Поправку убрал: лампа снова показывает, сколько внутри неё самой."
-        return f"Поправил. {_room(shows)}"
+        if shows.get("temperatureC") is None:
+            return _UNMENDED["no-sensor"]
+        return f"{'Поправил' if actual else 'Поправку убрал'}. {_room(shows)}"
 
     def _dawn(self, lamp: Lamp, _seen: dict, what: str) -> str:
         """Рассвет к будильнику: от темноты до утреннего света за ``what`` секунд. Прежняя картинка и яркость вернутся,
