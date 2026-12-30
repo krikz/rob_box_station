@@ -23,6 +23,7 @@ import subprocess
 import time
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
+from station_clock import steady
 
 CHUNK = 25
 #: Шлюз Hands-Free на телефоне (``Handsfree Audio Gateway`` в ``bluetoothctl info``).
@@ -365,7 +366,7 @@ class Hfp:
         while self.at is not None:
             line = await self.at.events.get()
             if line == "DISCONNECTED":
-                released = time.time() < self.released_until
+                released = steady() < self.released_until
                 self.log("📞 AT-канал закрыт: Hands-Free отпущен, разговор в телефоне" if released
                          else "📞 телефон отключился")
                 self.at = None
@@ -425,10 +426,10 @@ class Hfp:
     async def release(self) -> None:
         """Отпустить Hands-Free у телефона: разговор остаётся в телефоне (см. :data:`RELEASE_HOLD_S`)."""
         path = self._device_path
-        if not path or time.time() - self._released_at < 5:
+        if not path or steady() - self._released_at < 5:
             return  # два «разговор начался» подряд (09.11: callsetup 2→0→3) — одна отпускалка
-        self._released_at = time.time()
-        self.released_until = time.time() + RELEASE_HOLD_S
+        self._released_at = steady()
+        self.released_until = steady() + RELEASE_HOLD_S
         try:
             bus = await self._connect()
             intro = await bus.introspect("org.bluez", path)
@@ -466,7 +467,7 @@ class Hfp:
         """Фоном: телефон подключился — открыть AT-канал и подтянуть книгу (первый «набери» без ожидания)."""
         while True:
             try:
-                if self.at is None and time.time() >= self.released_until and not await self.attach():
+                if self.at is None and steady() >= self.released_until and not await self.attach():
                     await self.ask_hfp()
                 if self.at is not None and not self.book:
                     await self.load_book()
@@ -483,9 +484,9 @@ class Hfp:
         devices = {ifaces["org.bluealsa.PCM1"]["Device"].value for p, ifaces in objects.items()
                    if "org.bluealsa.PCM1" in ifaces and "Device" in ifaces["org.bluealsa.PCM1"]}
         for dev in sorted(devices):
-            if time.time() - self._asked.get(dev, 0) < 300:  # отказал — не дёргать телефон каждые 15 с
+            if steady() - self._asked.get(dev, 0) < 300:  # отказал — не дёргать телефон каждые 15 с
                 continue
-            self._asked[dev] = time.time()
+            self._asked[dev] = steady()
             bus = await self._connect()
             intro = await bus.introspect("org.bluez", dev)
             device = bus.get_proxy_object("org.bluez", dev, intro).get_interface("org.bluez.Device1")
@@ -504,7 +505,7 @@ class Hfp:
 
     async def load_book(self, max_age: float = 3600) -> int:
         """Контакты телефона (``AT+CPBR`` кусками по 100); свежие — из памяти. ``-1`` — телефон не дал."""
-        if self.book and time.time() - self.book_at < max_age:
+        if self.book and steady() - self.book_at < max_age:
             return len(self.book)
         if self.at is None:
             return -1
@@ -515,7 +516,7 @@ class Hfp:
         if not total:
             return -1
         book, bad = [], 0
-        t0 = time.time()
+        t0 = steady()
         # кусками по CHUNK: 09.11 Redmi отвечал на 1..40 за 0,2 с, а на 1..100 молчал (битая запись в куске) —
         # кусок не прошёл, значит, поштучно, битую запись пропускаем
         for start in range(1, total + 1, CHUNK):
@@ -532,8 +533,8 @@ class Hfp:
             book += [c for c in (parse_cpbr(l) for l in lines) if c]
         if not book:
             return -1
-        self.book, self.book_at = book, time.time()
-        self.log(f"📞 книга телефона: {len(book)} контактов за {time.time() - t0:.1f} с"
+        self.book, self.book_at = book, steady()
+        self.log(f"📞 книга телефона: {len(book)} контактов за {steady() - t0:.1f} с"
                  + (f", не прочитались {bad}" if bad else ""))
         return len(book)
 

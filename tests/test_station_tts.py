@@ -244,3 +244,86 @@ def test_no_network_is_told_at_once(voice):
     with pytest.raises(sh._NoAudioYet):
         asyncio.run(voice.say("Семь утра."))
     assert not _Aplay.runs
+
+
+# ------------------------------------------------------------------ заранее
+
+
+def test_speech_is_taken_at_once_and_heard_later():
+    """30.12, машина: пока звучит одна фраза сказки, следующая уже здесь, и туннель ей не страшен."""
+    singer, called = _Singer("M", pieces=(b"1", b"2", b"3")), []
+
+    async def talk() -> list:
+        ahead = tts.Ahead(tts.Voices(print).speech([("M", singer.stream)]))
+        ahead.then(lambda: called.append(True))
+        assert ahead.fetching and not called
+        await asyncio.sleep(0.05)
+        assert called and not ahead.fetching and not ahead.failed, "вся речь здесь, хотя её ещё не слушали"
+        return [piece.samples async for piece in ahead]
+
+    assert asyncio.run(talk()) == [b"M1", b"M2", b"M3"]
+
+
+@pytest.mark.parametrize("broken", ["отказ", "обрыв"])
+def test_speech_that_did_not_come_is_known_beforehand(broken):
+    async def stream():
+        if broken == "отказ":
+            raise OSError("туннель")
+        yield tts.Piece(b"1")
+        yield tts.Piece(b"", finish_reason="error")
+
+    async def talk() -> None:
+        ahead = tts.Ahead(stream())
+        await asyncio.sleep(0.01)
+        assert ahead.failed
+        if broken == "отказ":
+            with pytest.raises(OSError, match="туннель"):
+                [piece async for piece in ahead]
+
+    asyncio.run(talk())
+
+
+def test_dropped_speech_lets_the_singer_go():
+    singer = _Singer("M", delay=5)
+
+    async def talk() -> None:
+        ahead = tts.Ahead(tts.Voices(print).speech([("M", singer.stream)]))
+        await asyncio.sleep(0.01)
+        ahead.drop()
+        await asyncio.sleep(0.01)
+
+    asyncio.run(talk())
+    assert singer.dropped
+
+
+def test_hero_keeps_his_voice_when_there_is_time():
+    """Посреди сказки MiniMax запнулся, и героя договаривал Яндекс. До своей очереди фраза ждёт, и её просят дважды;
+    обычного терпения это не меняет."""
+    voices, spare = tts.Voices(lambda line: None), _Singer("Y")
+    tries = iter((_Singer("M", error="ReadError"), _Singer("M", delay=0.08)))
+    usual = voices.patience
+
+    async def talk() -> list:
+        speech = voices.speech([("M", lambda: next(tries).stream())] * 2 + [("Y", spare.stream)], patience=0.3)
+        return [piece.samples async for piece in speech]
+
+    assert asyncio.run(talk()) == [b"M1", b"M2"] and not spare.called and voices.patience == usual
+
+
+def test_phrase_made_ahead_is_not_asked_for_again(voice):
+    done = []
+    voice.tts, voice.spare = _Singer("M"), _Singer("Y")
+
+    async def talk() -> None:
+        ahead = voice.ahead("Жили-были.", "дед")
+        await asyncio.sleep(0.01)
+        voice.tts = _Singer("M")
+        await voice.say("Жили-были.", voice="дед", ahead=ahead, fetched=lambda: done.append(True))
+        assert not voice.tts.called and done
+        broken = tts.Ahead(_Singer("M", error="туннель").stream())
+        await asyncio.sleep(0.01)
+        await voice.say("Жили-были.", voice="дед", ahead=broken)
+        assert voice.tts.called, "заранее не вышло — просим заново"
+
+    asyncio.run(talk())
+

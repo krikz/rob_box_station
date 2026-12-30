@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 import types
 from datetime import datetime, timezone
 from pathlib import Path
@@ -387,6 +388,22 @@ def test_settling_in_changes_the_clock_and_the_lamp(tmp_path, monkeypatch):
     from station_setup import mask_speech
 
     assert "Омск" not in mask_speech("\n".join(log))
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="на Windows нет tzset")
+def test_clock_of_this_process_really_moves(tmp_path, monkeypatch):
+    for name in ("RBX_PLACE", "RBX_TZ", "TZ"):
+        monkeypatch.setenv(name, "MSK-3")
+    monkeypatch.setattr(sh, "log", lambda line: None)
+    monkeypatch.setattr(sh, "SETTINGS", tmp_path / "settings.json")
+    try:
+        sh.set_timezone()
+        place = sp.Place(tmp_path, lambda line: None, look=lambda said: MAP["шерегеш"], accept=sh.settle_in)
+        assert "Часы перевёл на четыре часа вперёд" in place.do(Order("go", "шерегеш"))
+        assert time.localtime().tm_gmtoff == 7 * 3600
+    finally:
+        monkeypatch.undo()
+        time.tzset()
 
 
 def test_map_is_not_waited_for_too_long(monkeypatch):

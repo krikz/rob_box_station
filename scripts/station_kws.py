@@ -21,6 +21,7 @@ from collections import deque
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
+from station_clock import steady
 from station_name import HEARD, LOUD_PEAK, MAYBE, RATE, in_text, loud, words_of
 
 MISS_WINDOW_S = 15.0
@@ -117,7 +118,7 @@ class KwsCollector:
     def observe(self, pcm: bytes, text: str, wake_words: Iterable[str], name: float = 0.0, provider: str = "",
                 now: Optional[float] = None) -> str:
         """Фраза после STT → ``pos``/``miss``/``pending`` (ждёт окно промаха)/пусто. ``neg`` пишет :meth:`settle`."""
-        now = time.time() if now is None else now
+        now = steady() if now is None else now
         self.settle(now)
         where = in_text(text, wake_words)
         meta = {"text": text, "name": round(name, 3), "stt": provider}
@@ -133,7 +134,7 @@ class KwsCollector:
 
     def settle(self, now: Optional[float] = None, window: float = MISS_WINDOW_S) -> None:
         """Фразы старше окна промаха без обращения следом — чужие: трудные записываются, прочие забываются."""
-        now = time.time() if now is None else now
+        now = steady() if now is None else now
         while self.recent and now - self.recent[0][0] > window:
             _t, pcm, text, name, provider = self.recent.popleft()
             if words_of(text) and name >= HARD:
@@ -147,7 +148,7 @@ class KwsCollector:
         Сюда же попадает сама фраза ``now``, если имя в ней узнал код, а не облако. Возвращает, сколько было попыток
         до удачной (для лога «вейк с N-й попытки»): она сама — не попытка.
         """
-        now = time.time() if now is None else now
+        now = steady() if now is None else now
         self.settle(now, window)
         tries = [r for r in self.recent if 0 <= now - r[0] <= window and (r[3] >= HARD or r[0] == now)]
         self.recent.clear()

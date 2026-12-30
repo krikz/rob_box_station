@@ -87,7 +87,7 @@ async def on_complete(msgs, tools, settings):
     shown[:] = [str(message.content) for message in msgs]
     about_face.extend(re.findall(".{0,80}expression.{0,40}", str([msgs, tools])))
     if not script:
-        raise AssertionError("модель позвали больше раз, чем в сценарии")
+        raise AssertionError(f"модель позвали больше раз, чем в сценарии: {shown[-2:]}")
     return LLMResponse(content="", tool_calls=(script.pop(0),), finish_reason="tool_calls")
 
 
@@ -421,6 +421,20 @@ async def turns():
     out["aside_at_last"] = await turn("Который час в Риме", [], later + 400)
     stand.backlog.note_addressed(later + 403)  # после имени говорят дальше — host.name_alone
     out["name_before_request"] = await turn("Игорёк", [], later + 403)
+    mumbled = []
+    stand.mumbled = lambda: mumbled.append(1)
+    label = "[ответ действием: perform tale — сделано]"
+    tale = {"kind": "tale", "segments": ["Жила-была Маша.", "Хочу паспорт!"], "role_per_segment": ["", "Маша"],
+            "cast": [{"name": "Маша", "gender": "female"}]}
+    out["tale_at_last"] = await turn("Игорёк, расскажи сказку про Машу", [
+        ToolCall("c1", "command", {"speech": label}), ToolCall("c2", "command", {"perform": tale})], later + 700)
+    out["after_tale"] = await turn("Игорёк, а что было дальше?", [
+        ToolCall("c1", "command", {"speech": "Дальше — про волшебную печать, извольте."})], later + 720)
+    out["after_tale"]["shown"] = list(shown)
+    out["promised"] = await turn("Игорёк, давай", [ToolCall("c1", "command", {"speech": "Слушай."})], later + 740)
+    out["promised"]["shown"] = list(shown)
+    out["mumbled"] = await turn("Игорёк, ну как?", [ToolCall("c1", "command", {"speech": label})] * 2, later + 760)
+    out["mumbled"]["told"] = len(mumbled)
     out["came"] = await turn("Игорёк, ну всё, доехали наконец, Красная Поляна, ура", [
         ToolCall("c1", "home_city", {"do": "came", "town": "Красная Поляна"})], later + 900)
     out["where"] = await turn("Игорёк, а где мы?", [ToolCall("c1", "command", {"speech": "В горах."})], later + 960)
@@ -783,6 +797,20 @@ def test_host_sees_that_the_model_has_asked(contract):
         True, True, False, False]
     assert _turn(contract, "asked")["said"] == ["На какое время?"]
     assert _turn(contract, "no_such_time")["asks"]  # переспросил код
+
+
+def test_label_instead_of_a_tale_is_asked_again(contract):
+    """30.12 на просьбу о сказке модель трижды ответила меткой прошлого хода — «[ответ действием: perform tale —
+    сделано]», — и колонка сказала «не расслышал». Теперь спрашивает ещё раз, а рассказанное видит сказкой, не меткой."""
+    tale, after = _turn(contract, "tale_at_last"), _turn(contract, "after_tale")
+    assert tale["model_calls"] == 2 and tale["said"] == ["Жила-была Маша.", "Хочу паспорт!"]
+    assert "Жила-была Маша. Хочу паспорт!" in after["shown"] and "ответ действием" not in str(after["shown"])
+    assert _turn(contract, "mumbled")["model_calls"] == 2 and _turn(contract, "mumbled")["told"] == 1
+
+
+def test_go_ahead_after_a_promise_is_an_answer(contract):
+    """30.12: «Сказку про демонов — извольте» — и «Игорёк, давай» дважды в тишину."""
+    assert _turn(contract, "promised")["said"] == ["Слушай."] and "давай" in _turn(contract, "promised")["shown"][-1]
 
 
 def test_yes_after_a_question_is_an_answer(contract):

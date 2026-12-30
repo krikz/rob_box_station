@@ -765,7 +765,7 @@ def air(monkeypatch, tmp_path):
         wpa = _Wpa(around, saved)
         monkeypatch.setattr(ss, "wpa", wpa)
         monkeypatch.setattr(ss.asyncio, "sleep", wpa.sleep)
-        monkeypatch.setattr(ss.time, "time", lambda: wpa.now)
+        monkeypatch.setattr(ss, "steady", lambda: wpa.now)
         return wpa
     return make
 

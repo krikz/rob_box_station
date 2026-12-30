@@ -18,6 +18,8 @@ RATE = 16000
 #: Столько ждём первого звука от MiniMax, с: обычно он через 0,5–1,2 с, самый поздний за день 25.12 — через 2,4.
 #: Тормозит он полосами (26.12 — по 3,3–5,5 с на каждую фразу), поэтому после опоздания следующую фразу ждём меньше.
 PATIENCE_S, HASTE_S = 2.5, 0.8
+#: Фразу, до которой очередь ещё не дошла, ждём дольше и просим у MiniMax дважды: чужой голос посреди сказки хуже.
+AHEAD_S = 4.0
 
 
 class Piece(NamedTuple):
@@ -100,8 +102,9 @@ class Voices:
     def __init__(self, log: Callable[[str], None]) -> None:
         self.log, self.patience = log, PATIENCE_S
 
-    async def speech(self, voices: Sequence[tuple]) -> AsyncIterator:
-        """Куски речи. ``voices`` — (имя, поток) по порядку; отказали все — исключение первого."""
+    async def speech(self, voices: Sequence[tuple], patience: float = 0.0) -> AsyncIterator:
+        """Куски речи. ``voices`` — (имя, поток) по порядку; отказали все — исключение первого. ``patience`` — сколько
+        ждать каждого, если фраза ещё не нужна: опоздание не считается."""
         left, waiting, error = list(voices), {}, None
         try:
             while left or waiting:
@@ -109,7 +112,7 @@ class Voices:
                     name, begin = left.pop(0)
                     stream = begin()
                     waiting[asyncio.ensure_future(_until_sound(stream))] = name, stream
-                done, _ = await asyncio.wait(waiting, timeout=self.patience if left else None,
+                done, _ = await asyncio.wait(waiting, timeout=(patience or self.patience) if left else None,
                                              return_when=asyncio.FIRST_COMPLETED)
                 for task in done:
                     name, stream = waiting.pop(task)
@@ -121,7 +124,8 @@ class Voices:
                     late = name != voices[0][0]
                     if late:
                         self.log(f"🔊 {voices[0][0]} молчит — говорит {name}")
-                    self.patience = HASTE_S if late or not left else PATIENCE_S
+                    if not patience:
+                        self.patience = HASTE_S if late or not left else PATIENCE_S
                     yield task.result()
                     async for piece in stream:
                         yield piece
@@ -130,3 +134,52 @@ class Voices:
         finally:
             for task in waiting:
                 task.cancel()
+
+
+class Ahead:
+    """Речь, которую забирают из сети сразу и целиком, а звучит она, когда дойдёт очередь.
+
+    30.12 сказки слушали в машине: перед каждой фразой — секунда тишины на синтез, а в туннеле рассказ рвался. Теперь
+    следующие фразы готовы, пока звучит эта."""
+
+    def __init__(self, speech: AsyncIterator) -> None:
+        self._pieces: asyncio.Queue = asyncio.Queue()
+        self._whole = False
+        self._task = asyncio.ensure_future(self._take(speech))
+
+    async def _take(self, speech: AsyncIterator) -> None:
+        try:
+            broken = False
+            async for piece in speech:
+                broken = broken or piece.finish_reason == "error"
+                self._pieces.put_nowait(piece)
+            self._whole = not broken
+            self._pieces.put_nowait(None)
+        except Exception as exc:  # noqa: BLE001 — сеть, отказ: об этом узнает тот, кто слушает
+            self._pieces.put_nowait(exc)
+
+    @property
+    def fetching(self) -> bool:
+        return not self._task.done()
+
+    @property
+    def failed(self) -> bool:
+        """Речь не дошла или оборвалась: к своей очереди фразу просят заново — сеть могла и вернуться."""
+        return self._task.done() and not self._whole
+
+    def then(self, call: Callable[[], None]) -> None:
+        """Позвать, когда речь дошла, — или стало ясно, что не дойдёт."""
+        self._task.add_done_callback(lambda _task: call())
+
+    async def __aiter__(self):
+        while True:
+            piece = await self._pieces.get()
+            if piece is None:
+                return
+            if isinstance(piece, Exception):
+                raise piece
+            yield piece
+
+    def drop(self) -> None:
+        """Не понадобится."""
+        self._task.cancel()
