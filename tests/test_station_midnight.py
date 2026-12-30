@@ -422,3 +422,27 @@ def test_the_talk_knows_what_is_arranged_for_midnight(mode, days, lamp, told):
     """После полуночи и летом обещать нечего."""
     line = sm.arranged(mode, MIDNIGHT + days * 86400, lamp)
     assert told in line and bool(line) is bool(told)
+
+
+@pytest.mark.parametrize("first, mode, then, wish", [
+    ("не кричи на Новый год", sm.LAMP, "нет, кричи, мы передумали", sm.LOUD),
+    ("не кричи на Новый год", sm.LAMP, "мы передумали", sm.LOUD),
+    ("на Новый год поздравь нас громко", sm.LOUD, "нет, не кричи", sm.LAMP),
+    ("на Новый год поздравь нас громко", sm.LOUD, "передумали", sm.LAMP),
+    ("на Новый год поздравь нас громко", sm.LOUD, "помолчи", ""), ("не кричи на Новый год", sm.LAMP, "громко", ""),
+    ("не кричи на Новый год", sm.LAMP, "передумали, включи радио", "")])
+def test_people_change_their_minds(first, mode, then, wish):
+    """30.12 на «нет, кричи, мы передумали» модель пообещала кричать, а настройка осталась прежней."""
+    now = [0.0]
+    will = sm.Will(clock=lambda: now[0])
+    assert will.asked(then, mode) == "" and will.asked(first, "") == mode and will.asked(then, mode) == wish
+    now[0] += 10 * sm.AFTER_S
+    assert will.asked(then, mode) == ""
+
+
+def test_countdown_remembers_what_was_asked_before():
+    countdown = _countdown(2 * 86400)
+    countdown.asked("а в Токио?")
+    assert not countdown.near and countdown.asked("сколько до нового года")
+    countdown.asked("а в Токио?")
+    assert countdown.near

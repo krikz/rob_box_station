@@ -182,6 +182,34 @@ FACTS = (
     "что …» — suggest these exact words when it fits.\n")
 
 
+#: Что-то сказать — его голосом: этот ответ. Звонок — другое: там он сам.
+_SAY = frozenset("скажи скажите расскажи расскажите прочитай прочти поздравь поздравьте пожелай поздоровайся загадай "
+                 "попрощайся произнеси повтори ответь позови пригласи придумай объяви похвали".split())
+#: «Голосом Деда Мороза», «от имени Снегурочки», а в конце просьбы — и «как Баба-Яга».
+_AS = {who: re.compile(rf"[\s,]*\b(?:(?:голосом|голоском|от имени|от лица)\s+(?:{whose})"
+                       rf"|как\s+(?:{as_who})(?=[\s.!?]*$))", re.IGNORECASE)
+       for who, whose, as_who in (
+           ("Дед Мороз", r"дед(?:а|ушки)\s+мороза", r"дед(?:ушка)?\s+мороз"),
+           ("Снегурочка", r"снегур(?:оч)?ки", r"снегур(?:оч)?ка"),
+           ("Баба-Яга", r"баб(?:ы|ки|ушки)[\s-]+(?:яги|[её]жки)", r"баб(?:а|ка|ушка)[\s-]+(?:яга|[её]жка)"))}
+
+
+def borrowed(text: str) -> tuple:
+    """«Поздравь нас голосом Деда Мороза» → чей голос и просьба без этих слов. Просят не о том — пусто и она же."""
+    if _SAY & set(words_of(text)):
+        for who, rule in _AS.items():
+            bare, found = rule.subn("", text)
+            if found:
+                return who, bare.strip(" ,")
+    return "", text
+
+
+def speaks_as(who: str) -> str:
+    """Модели: этим голосом прозвучит весь ответ — и слова пусть будут его."""
+    role = next(guest.role for guest in GUESTS if guest.who == who).format(now="").strip()
+    return f"{who}: your whole answer will sound in this voice, so say it as {who}, without roles. {role}"
+
+
 def manner(voice: Optional[str]) -> Optional[dict]:
     """Голос, темп и тон гостя по его имени; говорит не гость — ``None``."""
     return next((dict(guest.voice) for guest in GUESTS if guest.who == voice), None)

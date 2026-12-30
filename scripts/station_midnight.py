@@ -114,6 +114,32 @@ def asked(text: str) -> str:
     return LOUD if _NIGHT.search(said) and _CRY.search(said) else ""
 
 
+#: Следом за такой просьбой — о том же: «нет, кричи, мы передумали». Ни слова сверх этих.
+_AGAIN = frozenset("нет да не ой а и ну ладно все же таки лучше давай давайте тогда мы я пусть будет надо можно громко "
+                   "погромче вслух нас всех пожалуйста кричи ори шуми радуйся поздравь поздравляй передумал передумала "
+                   "передумали".split())
+
+
+class Will:
+    """Как встречать полночь — и следом «нет, кричи, мы передумали». 30.12 на это модель пообещала кричать, а настройка
+    осталась прежней."""
+
+    def __init__(self, clock: Callable[[], float] = time.time) -> None:
+        self._clock, self._told = clock, float("-inf")
+
+    def asked(self, text: str, mode: str) -> str:
+        """То же, что :func:`asked`. ``mode`` — как решено сейчас: «передумали», и только, — значит наоборот."""
+        words, near = set(words_of(text)), self._clock() - self._told < AFTER_S
+        wish = asked(text)
+        if not wish and near and words and words <= _AGAIN:
+            said = " ".join(words_of(text))
+            changed = any(word.startswith("передумал") for word in words)
+            wish = LAMP if _HUSH.search(said) else LOUD if _CRY.search(said) or "поздравь" in words else (
+                (LAMP if mode == LOUD else LOUD) if changed else "")
+        self._told = self._clock() if wish else self._told
+        return wish
+
+
 #: «Сколько осталось до Нового года?» — и ни слова больше: «…во Владивостоке», «…на лампе» — уже не сюда.
 _HOW_LONG = frozenset("сколько когда скоро".split())
 _UNITS_ASKED = {"дн": DAY, "сут": DAY, "час": HOUR, "минут": MINUTE, "секунд": 1}
@@ -154,12 +180,14 @@ class Countdown:
 
     def __init__(self, clock: Callable[[], float] = time.time) -> None:
         self._clock, self._told = clock, float("-inf")
+        #: Перед этой фразой спрашивали о том же: «а в Токио?» ответит :mod:`station_world`.
+        self.near = False
 
     def asked(self, text: str) -> str:
         """Ответ на такой вопрос или пусто: фраза о другом."""
         words, now = words_of(text), self._clock()
         rest, unit, again = [word for word in words if word not in _ROUND], _unit(words), now - self._told < AFTER_S
-        self._told = float("-inf")
+        self._told, self.near = float("-inf"), again
         rest = [word for word in rest if not _unit([word])]
         named = rest[-2:] in (["нового", "года"], ["новый", "год"], ["новым", "годом"]) and (
             len(rest) == 3 and rest[0] in _HOW_LONG)

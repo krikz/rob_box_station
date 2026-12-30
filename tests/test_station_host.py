@@ -56,6 +56,18 @@ def test_whispered_request_goes_on_without_that_word():
         assert (live.hush(said), live._voice.hushed) == (asked, hushed)
 
 
+def test_the_whole_answer_in_a_borrowed_voice():
+    """«Поздравь нас голосом Деда Мороза»: им звучит весь ответ, а заготовленное «сейчас, соображаю» — своим."""
+    live = object.__new__(sh.LiveOut)
+    live._queue, live._letter = asyncio.Queue(), None
+    assert live.dress("Игорёк, поздравь нас голосом Деда Мороза") == "Игорёк, поздравь нас"
+    live._put("Сейчас, соображаю.", "свой", "thinking")
+    live._put("С Новым годом!", "свой", "")
+    assert live.dress("Игорёк, который час") == "Игорёк, который час"
+    live._put("Полдень.", "свой", "")
+    assert [live._queue.get_nowait()[1] for _ in range(3)] == ["свой", "Дед Мороз", "свой"]
+
+
 @pytest.mark.parametrize("words, kept", [("говори шёпотом", True), ("говори вслух", False)])
 def test_whisper_is_kept_in_the_settings(monkeypatch, tmp_path, words, kept):
     """Перезапуск ночью не должен никого разбудить: шёпот переживает его до утра."""
@@ -82,6 +94,7 @@ def test_how_to_meet_the_new_year_is_kept_in_the_settings(monkeypatch, tmp_path,
     monkeypatch.setattr(sh, "SETTINGS", tmp_path / "settings.json")
     monkeypatch.setenv(sh.station_midnight.SETTING, "")
     live = _Live()
+    live.will = sh.station_midnight.Will()
     live.alarms = types.SimpleNamespace(asked=lambda _rest: pytest.fail("просьба ушла будильнику"))
     live.light = types.SimpleNamespace(known=lambda: False, asked=lambda _rest: pytest.fail("просьба ушла лампе"))
     assert asyncio.run(sh.code_command(f"Игорёк, {words}", live, None, None, None, None))
@@ -2319,7 +2332,7 @@ def test_a_letter_from_the_chat_is_told_apart(monkeypatch):
         pass
 
     live = types.SimpleNamespace(begin=lambda at: None, letter=lambda aloud, who="": contextlib.nullcontext(["Привет!"]),
-                                 drain=drained, alarms=None)
+                                 drain=drained, alarms=None, dress=lambda text: text)
     monkeypatch.setattr(sh, "log", lines.append)
     monkeypatch.setattr(sh, "safe_code_command", no_code)
     monkeypatch.setattr(sh, "said_in_log", lambda stand, said: "«…»")

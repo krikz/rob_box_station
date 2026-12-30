@@ -158,3 +158,22 @@ def test_station_answers_by_the_code(monkeypatch):
     monkeypatch.setattr(sh, "log", lambda line: None)
     assert asyncio.run(sh.code_command("Игорёк, сколько времени в Токио?", live, None, None, None, None))
     assert said and said[0].startswith("В Токио сейчас ")
+
+
+@pytest.mark.parametrize("asked", [
+    "сколько до нового года во владивостоке", "Сколько времени осталось до Нового года во Владивостоке?",
+    "а сколько ещё до нового года там, во Владивостоке?", "во Владивостоке сколько осталось до нового года"])
+def test_how_long_till_the_new_year_there(world, asked):
+    """30.12 модель решила, что во Владивостоке осталось двадцать минут, а было больше суток."""
+    assert world.asked(asked) == ("Во Владивостоке до Нового года — два дня и час: наступит послезавтра в пять вечера "
+                                  "по нашему времени.")
+
+
+def test_and_in_another_city(world):
+    """«А в Токио?» — о том, о чём спрашивали только что: о времени или о том, сколько ждать."""
+    assert world.asked("а в Токио?") == ""
+    assert "до Нового года" in world.asked("а в Токио?", eve=True) and "до Нового года" in world.asked("а в Лондоне?")
+    assert "сейчас" in world.asked("сколько времени в Токио") and "сейчас" in world.asked("а в Лондоне?")
+    assert world.asked("сколько до нового года на лампе") == ""
+    world.set(2026, 12, 31, 14, 0)
+    assert world.asked("сколько до нового года во Владивостоке") == "Во Владивостоке Новый год уже наступил!"
