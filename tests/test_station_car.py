@@ -3,6 +3,7 @@
 import asyncio
 import json
 import shutil
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,6 +11,7 @@ import car_kit
 import pytest
 import station_car as sc
 import station_car_told as told
+import station_trace as st
 from station_elm import CarError, Elm
 
 ADDRESS = "AA:00:00:00:00:02"
@@ -47,6 +49,7 @@ class Clock:
             self.at.pop(when)()
         if self.now >= self.until:
             raise asyncio.CancelledError
+        await asyncio.sleep(0)  # и у других есть дела: вопрос человека ждать не должен
 
 
 @pytest.fixture
@@ -97,6 +100,20 @@ def test_short_questions_right_after_a_talk_about_the_car(station):
     assert car.asked("что с машиной") and car.asked("а бензин?").do == "fuel"
     clock.now += sc.NEAR_S + 1
     assert car.asked("бензин") is None
+
+
+def test_in_the_car_one_word_is_a_question(station):
+    """30.12, из машины: «Игорёк, расход», «Игорёк, ошибки» — и каждый раз она шла к модели, в облако."""
+    clock = Clock()
+    car = station(book=KNOWN, clock=clock)
+    assert car.asked("расход") is None  # машины рядом нет — слово может быть о чём угодно
+    car.do(sc.Order("speed"))
+    clock.now += sc.NEAR_S + 1
+    assert [car.asked(word).do for word in ("расход", "ошибки", "машина", "скорость")] == [
+        "burn", "errors", "check", "speed"]
+    assert car.asked("привет") is None and car.asked("бензин").do == "fuel"  # заговорили о другом, а машина всё рядом
+    car.do(sc.Order("leave"))
+    assert car.asked("громче") is None and car.asked("бензин") is None
 
 
 @pytest.mark.parametrize("question, reply", [
@@ -287,6 +304,72 @@ def test_unknown_or_freed_car_is_not_searched_for(station):
     assert car._link.asked == []
 
 
+# ---------------------------------------------------------------- чёрный ящик
+
+
+def _boxed(car, clock, parcels):
+    """Чёрный ящик по тем же часам, что и дорога; рисовать здесь нечем и незачем."""
+    trace = st.Trace(car._path.parent, car.log, clock=lambda: 1_800_000_000 + clock.now, free=lambda: 1 << 30,
+                     draw=lambda path, base, since, log: [b"png"])
+    trace.deliver = lambda words, files: files and parcels.append((words, files)) or "Хозяин"
+    trace.tell, car.trace = car.tell, trace
+    return trace
+
+
+def _came(parcels, how_many=1):
+    """Посылку собирает свой поток."""
+    until = time.monotonic() + 5
+    while len(parcels) < how_many and time.monotonic() < until:
+        time.sleep(0.005)
+    return parcels
+
+
+def test_the_whole_way_is_written_down_with_the_consumption_counted(station):
+    pids = {pid: value for pid, value in car_kit.CRUISE.items() if pid != 0x10}
+    pids.update({0x06: "83", 0x07: "87", 0x11: "28", 0x14: "8A80", 0x15: "2AFF"})
+    clock = Clock(until=130)
+    car = station(car_kit.Car(pids=pids), {**KNOWN, "volume": 1.6}, clock=clock)
+    trace = _boxed(car, clock, [])
+    _drive(car)
+    trace._write()
+    titles, rows = st.read(trace.files()[0])
+    last = dict(zip(titles, rows[-1][1:]))
+    assert len(rows) > 100 and last["Скорость, км/ч"] == "90" and last["Обороты, об/мин"] == "2300"
+    assert last["Поправка топлива долгая, %"] == "5,5" and last["Кислород до катализатора, В"] == "0,69"
+    assert last["Кислород после, В"] == "0,21" and last["Дроссель, %"] == "16" and float(
+        last["Расход, л/ч"].replace(",", ".")) == pytest.approx(4.35, abs=0.1)
+
+
+def test_the_way_is_written_for_as_long_as_asked_and_sent(station):
+    clock, parcels = Clock(until=400), []
+    car = station(book=KNOWN, clock=clock)
+    _boxed(car, clock, parcels)
+    order = car.asked("запиши показания на две минуты")
+    clock.at[100] = lambda: asyncio.ensure_future(_ask())
+
+    async def _ask():
+        station.said.append(await car._answer(order))
+
+    _drive(car)
+    assert [(st.STARTED,)] in station.said and station.said[-1] == st.SENDING
+    words, files = _came(parcels)[0]
+    rows = files[-1][1].decode("utf-8-sig").splitlines()  # до записи — сто секунд дороги: их здесь нет
+    assert files[0] == (files[-1][0].replace(".csv", "_1.png"), b"png") and 110 <= len(rows) < 300
+    assert "Поездка" in words
+
+
+def test_recorded_way_is_sent_when_the_car_is_far_away(station):
+    clock, parcels = Clock(until=70), []
+    car = station(book=KNOWN, clock=clock)
+    trace = _boxed(car, clock, parcels)
+    assert car.do(car.asked("пришли графики")) == [st.EMPTY] and not car._link.asked
+    _drive(car)
+    car._link.trouble, asked = "absent", len(car._link.asked)
+    assert car.do(sc.Order("enough")) == [st.SENDING] and _came(parcels) and len(car._link.asked) == asked
+    trace.deliver = lambda words, files: ""
+    assert car.do(sc.Order("charts")) == [st.NO_CHAT]
+
+
 # ---------------------------------------------------------------- колонка и модель
 
 
@@ -305,6 +388,8 @@ def test_model_gets_facts_and_answers_itself(station):
     assert data["errors"] == [{"code": "P0420", "what": "Катализатор плохо чистит выхлоп.", "how_urgent": "можно",
                                "advice": ""}]
     assert asyncio.run(stand.tools._t_car({"what": "заведи"}))[0] is False
+    written = asyncio.run(stand.tools._t_car({"what": "record", "minutes": 5}))[1]
+    assert written["speaker_would_say"] == st.STARTED and car.trace._until - car.trace._since == 300
 
 
 def test_slow_car_answers_the_model_later_by_itself(station, monkeypatch):

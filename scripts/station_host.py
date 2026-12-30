@@ -122,7 +122,6 @@ import station_stand  # noqa: E402  (разговор на ядре: памят�
 import station_stt  # noqa: E402  (STT: MiniMax → Яндекс, хедж)
 import station_telegram  # noqa: E402  (чат с колонкой для тех, кто не дома)
 import station_telegram_page  # noqa: E402  (страница, на которой его заводят)
-import station_trace  # noqa: E402  (чёрный ящик машины: графики и таблица поездки)
 import station_tts  # noqa: E402  (голос: MiniMax, а молчит — Яндекс)
 import station_unsaid  # noqa: E402  (прервали на полуслове — досказать)
 import station_tv  # noqa: E402  (телевизор с приставкой на Android)
@@ -3286,8 +3285,8 @@ class LiveOut:
             self.car.tell = lambda line: loop.call_soon_threadsafe(self.speak, line)
             self.car.learn = lambda phrases: loop.call_soon_threadsafe(self.learn, phrases)
             self.car.ready, self.car.online = lambda line: self.offline.ready(line), station_net.online
-            self.car.trace = trace = station_trace.Trace(BASE, log)  # чёрный ящик: графики и таблица — в Телеграм
-            trace.tell, chat = self.car.tell, getattr(stand, "rbx_chat", None)
+            trace, chat = self.car.trace, getattr(stand, "rbx_chat", None)  # чёрный ящик: графики — в Телеграм
+            trace.tell = self.car.tell
             trace.deliver = chat.parcel if chat else trace.deliver
         #: (текст, голос, офлайн-ключ | Render песни | готовый звук)
         self._queue: asyncio.Queue = asyncio.Queue()

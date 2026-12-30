@@ -12,6 +12,7 @@ import zlib
 from pathlib import Path
 from typing import NamedTuple, Optional
 
+from station_trace import SAYS
 from station_trip import RUNS_RPM
 from station_words import numeral, plural, spelled
 
@@ -284,7 +285,7 @@ def trip(km: float, seconds: float) -> list:
 def phrases(faults: Faults, codes: list = ()) -> dict:
     """Всё, что озвучить заранее: ключ → фраза. ``codes`` — ошибки, которые у этой машины уже бывали."""
     said = [HELLO, KNOWN, FREE, FORGOT, CLEAN, OLD_ERROR, NEW_ERROR, _MANY, MAYBE, READ_ONLY, DIPSTICK, EARLY, NOTED,
-            ONLINE_ONLY, "Средний расход за поездку."]
+            ONLINE_ONLY, "Средний расход за поездку.", *SAYS]
     for table in (_ADVICE, HABITS, _USUAL, ALARMS, TROUBLE, _COUNTS):
         said += table.values()
     said += [words for rungs in (_ENGINE, _TANK, _CHARGING, _RESTING, _AREAS) for _, words in rungs]

@@ -32,6 +32,31 @@ def test_every_language_of_a_car_is_read_the_same(car):
     assert told["burn"] is None and told["mileage"] is None  # такого эта машина не говорит
 
 
+def test_mixture_oxygen_and_throttle_are_read():
+    car = car_kit.Car(pids={0x06: "80", 0x07: "87", 0x0E: "94", 0x11: "28", 0x14: "8A80", 0x15: "10FF", 0x44: "8000"})
+    names = "short_trim long_trim timing throttle before_cat after_cat lambda short_trim_2".split()
+
+    async def look(elm):
+        return [await elm.read(name) for name in names]
+
+    assert _talk(car, look) == [0, pytest.approx(5.5, abs=0.05), 10, pytest.approx(15.7, abs=0.05), 0.69, 0.08, 1, None]
+
+
+@pytest.mark.parametrize("before, named", [("6", True), ("3", True), ("A", False), ("0", False), ("", False)])
+def test_language_is_named_outright_and_searched_for_when_the_car_is_another(before, named):
+    """Живой адаптер-копия, 30.12: «ATSPA6» — «начни с шестого» — он понял как язык «A», и колонка его запомнила."""
+    car = car_kit.Car("6")
+
+    async def look():
+        elm = se.Elm(car_kit.Pipe(car), lambda line: None)
+        await elm.open(before)
+        await elm.wake()
+        return elm.protocol, await elm.read("coolant")
+
+    assert asyncio.run(look()) == ("6", 90)
+    assert (f"ATSP{before}" in car.asked and before != "0") == named and ("ATSP0" in car.asked) == (before != "6")
+
+
 def test_what_the_car_does_not_know_is_not_asked():
     car = car_kit.Car(pids={0x05: "82"})
 

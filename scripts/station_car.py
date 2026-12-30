@@ -22,8 +22,9 @@ from typing import Callable, Optional
 import station_car_told as told
 from station_car_ask import Order, asked
 from station_car_link import Air, Link, is_adapter
-from station_elm import SENSORS, CarError, Elm
+from station_elm import LANGUAGE, SENSORS, CarError, Elm
 from station_keep import keep_json
+from station_trace import Trace
 from station_trip import (DIESEL, FAIR_KM, GOES_KMH, LONG_KM, REMEMBERED, RUNS_RPM, Guard, Trip, burning,
                           compared)
 from station_words import quoted
@@ -43,6 +44,10 @@ RUNS_V = 13.0
 TICK_S, WARM_EVERY, SLOW_EVERY, SILENT_MOST, STILL_S = 1.0, 10, 60, 8, 600.0
 #: Разрыв короче этого поездку не кончает, с: тоннель, встряска адаптера.
 GAP_S = 600.0
+#: Это — чёрному ящику и диагносту, по столько за взгляд: спросить всё разом — секунды две, а скорость важнее. Датчики
+#: кислорода — рядом: их сравнивают между собой.
+ALSO, AT_ONCE = ("before_cat", "after_cat", "short_trim", "long_trim", "load", "throttle", "timing", "lambda", "intake",
+                 "pressure", "short_trim_2", "long_trim_2", "oil", "outside", "mileage"), 4
 #: Кто сделал машину — первые три знака номера кузова.
 _MAKERS = {mark: name for name, marks in {
     "Lada": "XTA", "УАЗ": "XTT", "ГАЗ": "X96 XTH", "Renault": "X7L VF1", "Hyundai": "Z94 X7M KMH TMA NLH",
@@ -68,6 +73,8 @@ class Car:
         self.learn: Callable[[dict], object] = lambda phrases: None
         self.ready: Callable[[str], bool] = lambda line: True
         self.online: Callable[[], bool] = lambda: True
+        #: Чёрный ящик: показания раз в секунду, а по просьбе — графики. Кому нести, скажет хост.
+        self.trace = Trace(base, log)
         self._path, self._faults = base / "car.json", told.Faults(base / "assets" / "car" / "codes.txt")
         self._book: dict = {}
         try:
@@ -100,9 +107,14 @@ class Car:
         address = name.removeprefix("dev_").replace("_", ":").replace("-", ":").upper()
         return is_adapter(name) or address in (self._book.get("address"), self._link.address)
 
+    def rides(self) -> bool:
+        """Машина рядом: на связи — или была только что, посреди поездки."""
+        return self._elm is not None or self._trip.km > 0 and self._clock() - self._ticked < GAP_S
+
     def asked(self, text: str) -> Optional[Order]:
-        """Фраза человека → вопрос или ``None``: решит модель."""
-        order = asked(text, near=self._clock() < self._until)
+        """Фраза человека → вопрос или ``None``: решит модель. В машине вопрос — и одно слово: «расход», «ошибки»
+        (30.12 с ними она ходила к модели, в облако)."""
+        order = asked(text, near=self._clock() < self._until or self.rides())
         if order and order.guess and not self.known():
             order = None
         self._until = self._clock() + NEAR_S if order else 0.0
@@ -155,6 +167,8 @@ class Car:
     async def _answer(self, order: Order) -> list:
         if order.do == "erase":
             return [(told.READ_ONLY,)]
+        if order.do in ("enough", "charts"):  # записанное уже здесь, машина для этого не нужна
+            return [(self.trace.stop() if order.do == "enough" else self.trace.send(),)]
         async with self._lock:
             if order.do in ("leave", "forget"):
                 self._free = True
@@ -188,6 +202,10 @@ class Car:
         if do == "volume":
             self._keep(volume=order.litres)
             return [(told.NOTED,)]
+        if do == "record":
+            await self._read("speed", "rpm", "coolant", "volts")
+            self._write_down()
+            return [(self.trace.start(order.minutes),)]
         if do in ("check", "errors"):
             await self._read_errors()
         names = {"check": ("coolant", "fuel", "volts", "rpm"), "engine": ("coolant",), "battery": ("volts", "rpm"),
@@ -232,7 +250,8 @@ class Car:
                     if not fresh and attempt == 1:
                         continue
                 raise
-        self._keep(language=self._elm.protocol)
+        language = self._elm.protocol
+        self._keep(language=language if LANGUAGE.fullmatch(language) else None)
         if "maker" not in self._book:
             self._keep(maker=_MAKERS.get(await self._elm.maker(), ""))
         if fresh:
@@ -272,6 +291,10 @@ class Car:
                 value = await self._elm.volts()
             self._seen[name] = value
         return self._seen
+
+    def _write_down(self) -> None:
+        """Показания — чёрному ящику, вместе с расходом: сказанным машиной или посчитанным."""
+        self.trace.put({**self._seen, "burn": burning(self._seen, self._book.get("volume", 0.0))})
 
     async def _read_errors(self) -> list:
         """Ошибки — и те из них, о которых колонка ещё не говорила."""
@@ -369,6 +392,9 @@ class Car:
             raise CarError("asleep", "приехали")
         if self._silent:
             return
+        also = [name for name in ALSO if self._elm.can(name)]
+        part = turn % max(-(-len(also) // AT_ONCE), 1)
+        await self._read(*also[part * AT_ONCE:(part + 1) * AT_ONCE])
         if turn % WARM_EVERY == 0:
             await self._read("coolant", "volts")
         if turn % SLOW_EVERY == 0:
@@ -381,6 +407,7 @@ class Car:
                 await self._call(told.errors(new, [], self._faults, new=True))
         self._trip.feed(min(now - self._ticked, 5.0), seen, self._book.get("volume", 0.0))
         self._ticked = now
+        self._write_down()
         await self._call([(told.ALARMS[name],) for name in self._guard.notice(now, seen) if name in told.ALARMS])
         if now - self._saved > 300 and self._trip.km > FAIR_KM:
             self._saved = now
@@ -403,14 +430,14 @@ class Car:
 CAR_TOOL = "car"
 #: С этих слов говорят о машине; без них тула у модели нет.
 CAR_WORDS = tuple("машин автомоб авто двигат мотор бензин топлив дизел солярк обд obd чек ошибк аккумул генератор "
-                  "оборот перегре расход заправ бак масл колес завод завест поездк".split())
+                  "оборот перегре расход заправ бак масл колес завод завест поездк показани график".split())
 CAR_FACTS = (
     "- The person's car: through a Bluetooth OBD2 adapter in its socket you read its instruments with the "
     f"`{CAR_TOOL}` tool. You only read: you cannot start, stop, lock or heat the car, nor erase its errors — say so if "
     "asked. Your code greets the driver and warns about overheating, new errors, a dying battery and low fuel by "
     "itself. To join a car the person sits in it with the ignition on and says «Игорёк, подключись к машине».\n")
 _DEEDS = ("check", "errors", "engine", "fuel", "burn", "battery", "rpm", "speed", "oil", "outside", "mileage", "trip",
-          "join", "leave")
+          "join", "leave", "record", "enough", "charts")
 
 
 def tool_row() -> tuple:
@@ -419,9 +446,11 @@ def tool_row() -> tuple:
         "wastes fuel. Call it for any question about their own car («можно с этим ехать?», «почему он так много "
         "ест?», «хватит бензина до дома?») and answer from the result only, in one or two short sentences: the "
         "person is driving. `how_urgent`: «стоп» — stop the car now, «скоро» — drive gently and see a mechanic "
-        "soon, «можно» — not urgent. `burn` — consumption and advice, `check` — everything at once.")
+        "soon, «можно» — not urgent. `burn` — consumption and advice, `check` — everything at once. `record` — write "
+        "the instruments down (for `minutes`, if named), `enough` — finish, `charts` — send the charts and the table "
+        "of the last trip: all three end with files in the owner's Telegram.")
     return CAR_TOOL, text, {"type": "object", "required": ["what"], "properties": {
-        "what": {"type": "string", "enum": list(_DEEDS)}}}
+        "what": {"type": "string", "enum": list(_DEEDS)}, "minutes": {"type": "number"}}}
 
 
 def install_tool(stand, car: Car) -> None:
@@ -431,7 +460,9 @@ def install_tool(stand, car: Car) -> None:
         what = str(args.get("what") or "")
         if what not in _DEEDS:
             return False, {"status": "rejected", "detail": f"машина не знает «{what}»"}
-        job = asyncio.ensure_future(asyncio.to_thread(car.do, Order(what)))
+        minutes = args.get("minutes")
+        order = Order(what, minutes=float(minutes) if isinstance(minutes, (int, float)) and minutes > 0 else 0.0)
+        job = asyncio.ensure_future(asyncio.to_thread(car.do, order))
         if not (await asyncio.wait({job}, timeout=PATIENCE_S))[0]:
             job.add_done_callback(lambda done: [car.tell(line) for line in done.result()])
             return True, {"status": "done", "detail": "ещё соединяюсь; что ответит машина, колонка скажет сама"}

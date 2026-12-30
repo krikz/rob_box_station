@@ -18,6 +18,9 @@ from typing import Callable, NamedTuple, Optional
 ANSWER_S, RESET_S, SEARCH_S = 5.0, 4.0, 25.0
 #: Адаптер работает и от 12, и от 24 вольт. Чего в бортовой сети не бывает, то дешёвый адаптер выдумал.
 VOLTS = (6.0, 32.0)
+#: Языки машин по номерам ``ATSP``: 3–5 — старая линия, 6–9 — CAN. Его и называем: просьбу «начни с шестого, а нет —
+#: ищи» (``ATSPA6``) копия понимает как язык «A», грузовой (30.12).
+LANGUAGE = re.compile("[3-9]")
 _HEX = re.compile(r"(?:[0-9A-F]{2})+")
 
 
@@ -38,22 +41,41 @@ class Sensor(NamedTuple):
     value: Callable[[int], float]
 
 
+def _trim(raw: int) -> float:
+    return raw * 100 / 128 - 100
+
+
+def _oxygen(raw: int) -> float:
+    return (raw >> 8) / 200
+
+
 #: Температуры — в градусах, ``air`` — воздух в двигатель, г/с, ``pressure`` — давление во впуске, кПа, ``burn`` —
 #: расход, л/ч, ``runs`` — секунды с запуска, ``lamp_km`` и ``clear_km`` — сколько проехали с лампой «чек» и с тех пор,
-#: как ошибки стёрли.
+#: как ошибки стёрли. ``…_trim`` — на сколько процентов машина льёт больше задуманного: сейчас и по привычке, ``_2`` —
+#: второй ряд цилиндров. ``before_cat`` и ``after_cat`` — датчики кислорода до и после катализатора, В, ``lambda`` —
+#: какой смеси она хочет: 1 — ровно столько воздуха, сколько нужно.
 SENSORS = {
     "load": Sensor(0x04, 1, lambda raw: raw * 100 / 255),
     "coolant": Sensor(0x05, 1, lambda raw: raw - 40),
+    "short_trim": Sensor(0x06, 1, _trim),
+    "long_trim": Sensor(0x07, 1, _trim),
+    "short_trim_2": Sensor(0x08, 1, _trim),
+    "long_trim_2": Sensor(0x09, 1, _trim),
     "pressure": Sensor(0x0B, 1, float),
     "rpm": Sensor(0x0C, 2, lambda raw: raw / 4),
     "speed": Sensor(0x0D, 1, float),
+    "timing": Sensor(0x0E, 1, lambda raw: raw / 2 - 64),
     "intake": Sensor(0x0F, 1, lambda raw: raw - 40),
     "air": Sensor(0x10, 2, lambda raw: raw / 100),
+    "throttle": Sensor(0x11, 1, lambda raw: raw * 100 / 255),
+    "before_cat": Sensor(0x14, 2, _oxygen),
+    "after_cat": Sensor(0x15, 2, _oxygen),
     "runs": Sensor(0x1F, 2, float),
     "lamp_km": Sensor(0x21, 2, float),
     "fuel": Sensor(0x2F, 1, lambda raw: raw * 100 / 255),
     "clear_km": Sensor(0x31, 2, float),
     "volts": Sensor(0x42, 2, lambda raw: raw / 1000),
+    "lambda": Sensor(0x44, 2, lambda raw: raw / 32768),
     "outside": Sensor(0x46, 1, lambda raw: raw - 40),
     "fuel_kind": Sensor(0x51, 1, float),
     "oil": Sensor(0x5C, 1, lambda raw: raw - 40),
@@ -117,7 +139,7 @@ class Elm:
         self.pipe, self._log = pipe, log
         #: Кем назвался и на каком языке говорит машина.
         self.name, self.protocol = "", ""
-        self._rest, self._known = b"", set()
+        self._rest, self._known, self._fixed = b"", set(), False
 
     # ---------------------------------------------------------------- адаптер
 
@@ -167,7 +189,8 @@ class Elm:
             raise CarError("adapter", "не назвался")
         for command in ("ATE0", "ATL0", "ATS0", "ATH1", "ATAT1"):
             await self.ask(command)
-        if not language or "OK" not in await self.ask(f"ATSPA{language}"):
+        self._fixed = bool(LANGUAGE.fullmatch(language)) and "OK" in await self.ask(f"ATSP{language}")
+        if not self._fixed:
             await self.ask("ATSP0")
         self._log(f"🚗 адаптер {self.name}, спрашиваю машину")
 
@@ -183,6 +206,10 @@ class Elm:
             here = {first + place for mask in bits for place in range(1, 33) if mask >> (32 - place) & 1}
             self._known |= here
             if first == 0x00 and not here:
+                if self._fixed:  # адаптер переставили в другую машину: пусть поищет её язык сам
+                    self._fixed = False
+                    await self.ask("ATSP0")
+                    return await self.wake()
                 raise CarError("asleep", " | ".join(lines) or "молчит")
             first += 0x20
             if first not in here or first > 0xC0:

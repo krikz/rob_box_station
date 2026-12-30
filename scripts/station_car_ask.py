@@ -5,16 +5,18 @@ from __future__ import annotations
 import re
 from typing import NamedTuple, Optional
 
+from station_when import MINUTE, Phrase, spans
 from station_words import VALUES, words_of
 
 
 class Order(NamedTuple):
     """Что узнать или сделать. ``guess`` — машину не назвали («сколько бензина?»): отвечать, только если колонка с ней
-    уже знакома. ``litres`` — объём двигателя, если его и назвали."""
+    уже знакома. ``litres`` — объём двигателя, если его и назвали, ``minutes`` — сколько записывать."""
 
     do: str
     guess: bool = False
     litres: float = 0.0
+    minutes: float = 0.0
 
 
 #: Слово → его смысл. Незнакомое слово, кроме :data:`_FILLERS`, — вопрос не отсюда: «сколько стоит бензин». «Машинки»
@@ -29,7 +31,7 @@ _SENSE = re.compile("|".join(f"(?P<{sense}>{words})" for sense, words in {
     "check": "проверь(?:те)?|проверить|посмотри(?:те)?|посмотреть|глянь|погляди|узнай|опроси|считай|прочитай|прочти",
     "exam": "диагностик(?:а|и|у|е|ой)|проверк[ау]|продиагностируй",
     "tell": "расскажи(?:те)?|скажи(?:те)?|покажи(?:те)?|доложи",
-    "how": "что|как|чего|почему|отчего|зачем",
+    "how": "что|че|чо|как|чего|почему|отчего|зачем",
     "is": "есть|нет|нету|какие|какая|какой|каков[аы]?|какое|какую|сколько|много|мало",
     "za": "за",
     "not": "не",
@@ -59,6 +61,13 @@ _SENSE = re.compile("|".join(f"(?P<{sense}>{words})" for sense, words in {
     "leave": "отключи(?:те|сь|тесь|ть|ться)?|отключайся|отсоединись|отцепись",
     "forget": "забудь|отвяжи",
     "erase": "сбрось|сбросить|сотри|стереть|удали|удалить|убери|погаси|потуши|очисти",
+    "write": "запиши(?:те)?|записать|записывай(?:те)?|записывать|пиши(?:те)?|писать|сними|снимай",
+    "record": "запись|записи",
+    "begin": "начни(?:те)?|начинай|веди|включи",
+    "stop": "останови(?:те)?|закончи(?:те)?|заканчивай|прекрати(?:те)?|заверши|выключи|стоп|достаточно",
+    "send": "пришли(?:те)?|прислать|отправь(?:те)?|отправить|отправляй|скинь(?:те)?|вышли|перешли",
+    "chart": r"график(?:и|ов|ами)?|таблиц(?:а|у|ы)|диаграмм\w+|csv|цсв",
+    "there": r"телег(?:а|у|е)|телеграм\w*|тг",
 }.items()))
 _FILLERS = set("а и ну ка же да ли то на в во по у к ко с со от из до о об про мне нам меня тебя мой моя моей мою "
                "моего моему моем нас наш наша нашей нашу нашего нашему себя там тут он она его ее ей ему ты сейчас "
@@ -66,6 +75,7 @@ _FILLERS = set("а и ну ка же да ли то на в во по у к ко
                "вот сделай проведи попробуй быстренько слушай средний блютуз блютус блютузу блютуза bluetooth модуль "
                "модулю 2 два ту".split())
 _ASKS = "how is za check tell"
+_BESIDE = "car engine adapter state trip write record begin send chart there tell"
 #: Смыслы, без которых это не вопрос; те, что рядом ничего не меняют; что узнать. Порядок важен: первое совпадение.
 _RULES = [(set(needed.split()), set(f"{needed} {beside}".split()), do) for needed, beside, do in (
     ("erase error", "car engine light", "erase"),
@@ -91,9 +101,17 @@ _RULES = [(set(needed.split()), set(f"{needed} {beside}".split()), do) for neede
     ("engine how", "tell state check", "check"), ("engine check", "state", "check"),
     ("engine state", "tell is", "check"),
     ("adapter how", "state check car", "check"), ("adapter check", "car", "check"),
+    # чёрный ящик: «запиши показания», «сделай запись поездки», «хватит записывать», «пришли графики в телегу»
+    *(("write " + what, _BESIDE, "record") for what in ("state", "trip")),
+    *((f"{enough} {what}", _BESIDE, "enough") for enough in ("stop", "left") for what in ("write", "record")),
+    *((f"send {what}", _BESIDE, "charts") for what in ("chart", "record", "state", "trip")),
+    ("chart tell", _BESIDE, "charts"), ("chart car", _BESIDE, "charts"), ("chart trip", _BESIDE, "charts"),
+    ("record state", _BESIDE, "record"), ("record car", _BESIDE, "record"), ("record trip", _BESIDE, "record"),
 )]
 #: То же одним словом — сразу после разговора о машине: «а бензин?», «а сколько градусов?».
-_NEAR = [({"temp"}, set(f"temp {_ASKS}".split()), "engine")]
+_NEAR = [(set(needed.split()), set(f"{needed} {beside}".split()), do) for needed, beside, do in (
+    ("temp", _ASKS, "engine"), ("car", _ASKS, "check"), ("chart", _BESIDE, "charts"), ("record", "begin", "record"),
+)]
 #: «Двигатель один и шесть», «объём двигателя 1,6», «мотор полтора литра». Десятые называют и без «и».
 _VOLUME = re.compile(r"(?:(?:у меня|об[ъь]?ем|в машине|стоит|машина|машины|двигател[ья]|мотора?) ?)+"
                      r"(?P<whole>\w+)(?: (?:и )?(?P<tenth>\w+))?(?: литр\w*)?")
@@ -106,6 +124,12 @@ def asked(text: str, near: bool = False) -> Optional[Order]:
     volume = _volume(" ".join(words_of(text)))
     if volume:
         return Order("volume", litres=volume)
+    whole = Phrase(text)
+    long = next(spans(whole.line), None)
+    if long:  # «запиши показания на десять минут», «сделай запись на десять минут и пришли графики»
+        order = asked(whole.cut(long.start, long.end).spoken(), near) if long.link != "через" else None
+        wrote = order and (order.do == "record" or order.do == "charts" and "запис" in whole.line)
+        return order._replace(do="record", minutes=long.seconds / MINUTE) if wrote else None
     found = [_SENSE.fullmatch(word) for word in words_of(text) if word not in _FILLERS]
     if not found or not all(found):
         return None
