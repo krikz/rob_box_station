@@ -291,9 +291,21 @@ def test_device_facts_know_new_years_eve_when_it_is_near(monkeypatch, now, offer
     ({}, "", {}), ({"playing": False, "show": "Радио", "title": "Маяк"}, "", {}),
     ({"playing": True, "show": "Радио «Маяк»", "title": "Любэ - Конь"}, "every 5 min you yourself draw",
      {"plays": "Радио «Маяк»: Любэ - Конь", "lamp": "every 5 min you yourself draw"})])
-def test_model_is_told_what_goes_on_by_itself(about, lamp, doing):
-    player, light = types.SimpleNamespace(about=lambda: about), types.SimpleNamespace(doing=lambda: lamp)
+def test_model_is_told_what_goes_on_by_itself(monkeypatch, about, lamp, doing):
+    monkeypatch.delenv(sh.station_midnight.SETTING, raising=False)
+    player = types.SimpleNamespace(about=lambda: about)
+    light = types.SimpleNamespace(doing=lambda: lamp, known=lambda: True)
     assert sh.doing_now(player, light) == doing and sh.doing_now(None, None) == {}
+
+
+def test_model_is_told_that_midnight_is_arranged(monkeypatch):
+    """30.12 дома крик в полночь был включён, а на «ты нас поздравишь?» модель просила сказать, чтобы включили."""
+    eve = time.mktime(time.strptime("2026-12-30 12", "%Y-%m-%d %H"))
+    monkeypatch.setattr(sh.time, "time", lambda: eve)
+    monkeypatch.setenv(sh.station_midnight.SETTING, sh.station_midnight.LOUD)
+    light = types.SimpleNamespace(doing=lambda: "", known=lambda: True)
+    assert "light a salute on the lamp and cheer" in sh.doing_now(None, light)["new_year"]
+    assert "salute" not in sh.doing_now(None, None)["new_year"]
 
 
 def test_device_facts_know_the_alarm_only_with_its_tool(monkeypatch):

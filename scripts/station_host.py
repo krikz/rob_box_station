@@ -1135,9 +1135,11 @@ def device_facts(offered=()) -> str:
 def doing_now(player, light) -> dict:
     """Что колонка делает сама, пока с ней говорят, — в каждый ход модели (раздел ``robot_tasks``). 30.12 лампа рисовала
     под радио, хозяин объяснял это гостю, а колонка поправила: «лампу я сам под музыку не перерисовываю»."""
-    about, lamp = player.about() if player else {}, light.doing() if light else ""
-    plays = {"plays": f"{about['show']}: {about['title']}"} if about.get("playing") else {}
-    return {**plays, **({"lamp": lamp} if lamp else {})}
+    about, new_year = player.about() if player else {}, os.environ.get(station_midnight.SETTING, "")
+    told = {"plays": f"{about['show']}: {about['title']}" if about.get("playing") else "",
+            "lamp": light.doing() if light else "",
+            "new_year": station_midnight.arranged(new_year, time.time(), bool(light and light.known()))}
+    return {name: line for name, line in told.items() if line}
 
 
 #: 29.12 в поздравлении бабушке прозвучало «warmth в доме».

@@ -82,12 +82,20 @@ _QUIETER = {
            "Понял, радуюсь молча: в полночь — салют на лампе, а голосом ни звука."),
     False: ("Хорошо, в новогоднюю ночь промолчу.", "Понял, в полночь буду радоваться молча."),
 }
+_SALUTE_TOLD = ", light a salute on the lamp"
 _SMALL_UNITS = {MINUTE: ("минута", "минуты", "минут"), 1: ("секунда", "секунды", "секунд")}
 _FACTS = (
-    "- New Year's Eve: at midnight your code (not you) can count the last ten seconds aloud{salute} and cheer at full "
-    "volume for five minutes. People switch it with the words «Игорёк, на Новый год поздравь нас громко» and «Игорёк, "
-    "не кричи на Новый год», or on the settings page. None of your tools does it: asked to greet them at midnight, "
-    "tell these exact words and never promise it yourself.\n")
+    "- New Year's Eve: at midnight you can count the last ten seconds aloud{salute} and cheer at full volume for five "
+    "minutes. These words switch it, not your tools: «Игорёк, на Новый год поздравь нас громко» and «Игорёк, не кричи "
+    "на Новый год», or the settings page. `new_year` in <robot_tasks> says it is arranged: asked, gladly promise it as "
+    "your own. No such line — it is off: tell these exact words and promise nothing.\n")
+#: Что о полуночи уже решено — модели, в каждый ход. 30.12 на «ты нас поздравишь?» она отвечала «это делает мой код, не
+#: я» и просила сказать слова, которые дома давно сказаны.
+_ARRANGED = {
+    LOUD: "arranged already: at midnight you will count the last ten seconds aloud{salute} and cheer at full volume "
+          "for five minutes; «не кричи на Новый год» calls it off",
+    LAMP: "arranged already: at midnight you will light a salute on the lamp and say nothing aloud",
+}
 
 
 def year_words(year: int) -> str:
@@ -171,7 +179,15 @@ def agreed(mode: str, lamp: bool) -> str:
 
 def facts(now: float, lamp: bool) -> str:
     """Что о празднике знает модель — в декабре и первого января: в остальное время о нём не спрашивают."""
-    return _FACTS.format(salute=", light a salute on the lamp" * lamp) if station_fields.seasonal(now) else ""
+    return _FACTS.format(salute=_SALUTE_TOLD * lamp) if station_fields.seasonal(now) else ""
+
+
+def arranged(mode: str, now: float, lamp: bool) -> str:
+    """Что колонка сделает в эту полночь сама: просили — знает и модель. После полуночи обещать уже нечего."""
+    if mode not in _ARRANGED or mode == LAMP and not lamp:
+        return ""
+    ahead = station_fields.seasonal(now) and now < station_fields.new_year(now)[0]
+    return _ARRANGED[mode].format(salute=_SALUTE_TOLD * lamp) if ahead else ""
 
 
 def tight(pcm: bytes) -> bytes:
