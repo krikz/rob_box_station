@@ -66,12 +66,16 @@ def frames(lines: list, protocol: str) -> dict:
     """Строки адаптера → что сказал каждый блок машины: ``{блок: [ответ, …]}``. Строки не из цифр («SEARCHING…», «NO
     DATA») и ответы, от которых дошло не всё, пропадают.
 
-    ``protocol`` — номер языка из ``ATDPN``: с 6 по C — CAN, прочие старше, и длинный ответ они присылают порознь."""
+    ``protocol`` — номер языка из ``ATDPN``: с 6 по C — CAN, прочие старше, и длинный ответ они присылают порознь.
+    Короткий адрес блока в CAN — три цифры, но адаптер-копия печатает и четыре, «07E8»: 30.12 машина отвечала, а
+    колонка велела включить зажигание. Байты — всегда парами, поэтому лишний ноль виден по длине строки."""
     can = protocol in "6789ABC"
     digits = (8 if protocol in "79" else 3) if can else 6
     said, long = {}, {}
     for line in lines:
         line = line.replace(" ", "").upper()
+        if digits == 3 and len(line) % 2 == 0:
+            line = line.removeprefix("0")
         ecu, body = line[:digits], line[digits:]
         if not re.fullmatch("[0-9A-F]+", ecu) or not _HEX.fullmatch(body):
             continue

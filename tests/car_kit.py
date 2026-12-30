@@ -17,13 +17,14 @@ class Car:
     ``errors`` и ``maybe`` — по блокам: ``{"7E8": ["P0301"]}``."""
 
     def __init__(self, protocol="6", pids=None, errors=None, maybe=None, number="XTA210990Y2766389", ignition=True,
-                 volts="14.1V", name="ELM327 v1.5", deaf=()):
+                 volts="14.1V", name="ELM327 v1.5", deaf=(), wide=False):
         self.protocol, self.pids = protocol, dict(CRUISE if pids is None else pids)
         self.errors, self.maybe, self.number = errors or {}, maybe or {}, number
         self.ignition, self.volts, self.name = ignition, volts, name
         #: Команды, которых этот адаптер не знает; что у него спросили; команда, на которой он задумался насовсем.
         self.deaf, self.asked, self.stuck = set(deaf), [], ""
         self.echo, self.spaces, self.headers = True, True, False
+        self.wide = wide  # короткий адрес блока печатает четырьмя цифрами: «07E8»
         self.main = {"7": "18DAF110", "9": "18DAF110"}.get(protocol, "7E8" if protocol in "68" else "486B10")
 
     def answer(self, command: str) -> str:
@@ -101,6 +102,7 @@ class Car:
         return [self._line(ecu, frame) for frame in frames]
 
     def _line(self, ecu: str, data: bytes) -> str:
+        ecu = ecu.zfill(4) if ecu and self.wide else ecu
         parts = ([ecu] if ecu else []) + [f"{byte:02X}" for byte in data]
         return " ".join(parts) + " " if self.spaces else "".join(parts)
 
