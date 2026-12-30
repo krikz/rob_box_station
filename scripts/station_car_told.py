@@ -112,6 +112,15 @@ NOT_TOLD = {
 }
 DIPSTICK, EARLY = "Уровень масла машина не меряет: проверь щупом.", "Пока рано судить: едем недавно."
 NOTED, ONLINE_ONLY = "Запомнил, теперь посчитаю расход.", "Это скажу, когда появится интернет."
+STANDING, ENGINE_OFF = "Стоим.", "Двигатель не работает."
+#: «Около семидесяти километров в час», «около двух тысяч оборотов»: точное число заранее не озвучишь.
+_TENS = "десяти двадцати тридцати сорока пятидесяти шестидесяти семидесяти восьмидесяти девяноста".split()
+_SPEEDS = {10 * place: f"Около {words} километров в час."
+           for place, words in enumerate([*_TENS, "ста", *(f"ста {ten}" for ten in _TENS[:8])], 1)}
+_TURNS = {turns: f"Около {words} оборотов." for turns, words in {
+    750: "семисот пятидесяти", 1000: "тысячи", 1500: "полутора тысяч", 2000: "двух тысяч",
+    2500: "двух с половиной тысяч", 3000: "трёх тысяч", 3500: "трёх с половиной тысяч", 4000: "четырёх тысяч",
+    4500: "четырёх с половиной тысяч", 5000: "пяти тысяч", 5500: "пяти с половиной тысяч", 6000: "шести тысяч"}.items()}
 #: О каком расходе речь: за ним — :func:`litres`.
 MEAN, LATELY, USUALLY = "Средний расход за поездку.", "Расход за последнюю минуту.", "В прошлых поездках было так."
 #: Коды, что встречаются чаще прочих: их фразы озвучиваем заранее. Попался другой — как только встретится.
@@ -270,21 +279,31 @@ def doctor(seen: dict, faults: Faults, signs: list, ready: bool) -> list:
 
 
 def rpm(seen: dict) -> list:
+    """Обороты: точно, а без интернета — «около двух тысяч»."""
     turns = seen.get("rpm")
     if turns is None:
         return [(NOT_TOLD["rpm"],)]
+    if turns < RUNS_RPM:
+        return [(ENGINE_OFF,)]
     near = int(50 * round(turns / 50))
-    return [(f"{numeral(near).capitalize()} {plural(near, 'оборот', 'оборота', 'оборотов')} в минуту."
-             if turns >= RUNS_RPM else "Двигатель не работает.",)]
+    return [(f"{numeral(near).capitalize()} {plural(near, 'оборот', 'оборота', 'оборотов')} в минуту.",
+             _around(_TURNS, turns))]
 
 
 def speed(seen: dict) -> list:
+    """Скорость: точно, а без интернета — до десяти километров в час."""
     fast = seen.get("speed")
     if fast is None:
         return [(NOT_TOLD["speed"],)]
     near = int(round(fast))
-    return [(f"{numeral(near).capitalize()} {plural(near, 'километр', 'километра', 'километров')} в час."
-             if near else "Стоим.",)]
+    if not near:
+        return [(STANDING,)]
+    return [(f"{numeral(near).capitalize()} {plural(near, 'километр', 'километра', 'километров')} в час.",
+             _around(_SPEEDS, fast))]
+
+
+def _around(book: dict, value: float) -> str:
+    return book[min(book, key=lambda near: abs(near - value))]
 
 
 def oil(seen: dict) -> list:
@@ -320,7 +339,7 @@ def trip(km: float, seconds: float) -> list:
 def phrases(faults: Faults, codes: list = ()) -> dict:
     """Всё, что озвучить заранее: ключ → фраза. ``codes`` — ошибки, которые у этой машины уже бывали."""
     said = [HELLO, KNOWN, FREE, FORGOT, CLEAN, OLD_ERROR, NEW_ERROR, _MANY, MAYBE, READ_ONLY, DIPSTICK, EARLY, NOTED,
-            ONLINE_ONLY, MEAN, LATELY, USUALLY, *SAYS]
+            ONLINE_ONLY, MEAN, LATELY, USUALLY, STANDING, ENGINE_OFF, *_SPEEDS.values(), *_TURNS.values(), *SAYS]
     for table in (_ADVICE, HABITS, _USUAL, ALARMS, TROUBLE, _COUNTS):
         said += table.values()
     said += [words for rungs in (_ENGINE, _TANK, _CHARGING, _RESTING, _AREAS) for _, words in rungs]

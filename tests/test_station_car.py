@@ -204,7 +204,9 @@ def test_without_the_internet_only_voiced_phrases_are_said(station):
     car.ready, car.online = voiced.__contains__, lambda: False
     said = car.do(car.asked("какие ошибки у машины"))
     assert said[:2] == ["Есть ошибка.", "Дело в зажигании."] and set(said) <= voiced
-    assert car.do(car.asked("какие обороты")) == [told.ONLINE_ONLY]
+    assert car.do(car.asked("какие обороты")) == ["Около двух с половиной тысяч оборотов."]
+    assert car.do(car.asked("с какой скоростью едем")) == ["Около девяноста километров в час."]
+    assert car.do(car.asked("какой пробег")) == [told.ONLINE_ONLY]
     car.online = lambda: True
     assert car.do(car.asked("почему горит чек"))[1] == "Свечи накала."
 

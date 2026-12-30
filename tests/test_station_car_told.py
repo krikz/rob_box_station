@@ -116,6 +116,8 @@ def test_everything_the_driver_needs_sounds_without_the_internet():
             assert not _offline(told.battery({"volts": tenth / 10, "rpm": rpm}))
     for tenth in range(30, 250):
         assert not _offline(told.burn(tenth / 10, list(told.HABITS)[:2], "more"))
+    for number in range(0, 180):
+        assert not _offline(told.speed({"speed": number}) + told.rpm({"rpm": 35 * number}))
     for code in FAULTS._known:  # номер кода без интернета не прозвучит, а чья это часть — всегда
         assert [line[0][:4] for line in _offline(told.errors([code], [], FAULTS))] == ["Код "] or FAULTS.find(code).hint
     for table in (told.ALARMS, told.TROUBLE):
@@ -132,6 +134,7 @@ def test_an_error_met_once_is_voiced_whole():
 
 
 def test_voiced_phrases_fit_the_speaker():
-    """30.12 на флешке колонки свободно семь мегабайт. Секунда речи в Opus — 4 КБ, в секунде букв четырнадцать."""
-    assert sum(map(len, BOOK)) / 14 * 4 / 1024 < 2.5
+    """30.12 на флешке колонки свободно пять мегабайт — и ещё три, когда прежние фразы переложат в Opus. Секунда речи в
+    нём — 4 КБ, в секунде букв четырнадцать."""
+    assert sum(map(len, BOOK)) / 14 * 4 / 1024 < 2.8
     assert len(told.phrases(FAULTS)) == len(BOOK)
