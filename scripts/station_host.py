@@ -3183,6 +3183,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             asked, trouble, wishes = steady(), "", None
             own_words = functools.partial(asyncio.to_thread, station_own_words.asked, BASE, pcm, own, log)
             to_us = (early and loud or buttons.armed()) and not ringing
+            # гул дороги глушит и имя: слышно оно еле-еле — просьбе верим, если ясно слышно и слово
+            faint = loud and name >= station_apart.FAINT_SLOW and not to_us and not ringing
             if guard.lost:  # облака не дождаться: 27.12 его ждал каждый шум, 15–20 с, и колонка «висла»
                 trouble = await asyncio.to_thread(net_trouble) if early or buttons.armed() else "no_internet"
             if trouble:
@@ -3192,19 +3194,20 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                     voice.hear, pcm, early or ringing or buttons.armed()))
                 patience = 0.0 if station_net.PACE.slow else OWN_S
                 # поверх своего голоса своё ухо не спрашиваем: «расход» могла сказать и сама колонка
-                if to_us and not buttons.doubted and not (await asyncio.wait({cloud}, timeout=patience))[0]:
+                if (to_us or faint) and not buttons.doubted and not (
+                        await asyncio.wait({cloud}, timeout=patience))[0]:
                     riding = getattr(getattr(live, "car", None), "here", False)
-                    wish = await own_words(frozenset() if riding else station_own_words.CAR)
+                    wish = await own_words(frozenset() if riding else station_own_words.CAR, True)
                     if wish and not cloud.done():
                         log(f"🎤 {seconds:.1f} с → облако молчит {steady() - asked:.2f} с, а своё ухо разобрало")
                         if await own_deed(wish, guard.lost, live, buttons, updater, reporter, bt, mic, hfp):
-                            if early:
+                            if early or faint:
                                 kws.unheard(pcm, name, wish[0])
                             if ring.state == "think":
                                 ring.idle()
                             mic.flush()
                             continue
-                    wishes = () if wish or riding else None  # второй раз не пробуем: без облака этого не сделать
+                    wishes = () if wish else None  # второй раз не пробуем: без облака этого не сделать
                 heard = await cloud
             if heard.error == "offline" and to_us and not guard.lost:
                 wishes = await own_words() if wishes is None else wishes
@@ -3232,6 +3235,10 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                     mute = why in ("no_net", "no_internet")
                     if not wishes or not await own_deed(wishes, mute, live, buttons, updater, reporter, bt, mic, hfp):
                         await unanswered(live, why, station_pending.Wish(pcm, name, armed))
+                elif faint:
+                    wishes = await own_words(hasty=True) if wishes is None else wishes
+                    if wishes and await own_deed(wishes, guard.lost, live, buttons, updater, reporter, bt, mic, hfp):
+                        kws.unheard(pcm, name, wishes[0])
                 if ring.state == "think":
                     ring.idle()
                 if heard.error == "limited":

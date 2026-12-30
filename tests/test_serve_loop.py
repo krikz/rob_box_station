@@ -862,7 +862,7 @@ def test_own_ear_does_not_wait_for_a_slow_cloud(room, monkeypatch, wish, able, a
     room.turn = [([], lambda: room.live.speak("Отлично."))]
     monkeypatch.setattr(sh, "OWN_S", 60.0 if slow_net else 0.02)
     monkeypatch.setattr(sh.station_net.Pace, "slow", slow_net)
-    monkeypatch.setattr(sh.station_own_words, "asked", lambda base, pcm, own, log, skip: wish)
+    monkeypatch.setattr(sh.station_own_words, "asked", lambda base, pcm, own, log, skip, hasty: hasty and wish)
     monkeypatch.setattr(sh, "own_deed", deed)
     room.mic.record(1.0, QUIET)
     room.mic.phrase(1.5)
@@ -881,7 +881,7 @@ def test_words_about_the_car_wait_for_the_cloud_at_home(room, monkeypatch, here,
     car = None if here is None else types.SimpleNamespace(here=here, start=_nothing, asked=lambda _text: None)
     monkeypatch.setattr(_Live, "car", car, raising=False)
     monkeypatch.setattr(sh, "OWN_S", 0.0)
-    monkeypatch.setattr(sh.station_own_words, "asked", lambda base, pcm, own, log, skip: asked.append(skip) or ())
+    monkeypatch.setattr(sh.station_own_words, "asked", lambda base, pcm, own, log, skip, hasty: asked.append(skip) or ())
     room.hears = {"igorek": 0.97}
     room.recognise, room.turn = [("Игорёк, как дела", lambda: time.sleep(0.1))], [([], _nothing)]
     room.mic.record(1.0, QUIET)
@@ -989,6 +989,31 @@ def test_model_that_missed_the_net_is_asked_again_with_the_same_words(road, monk
     _serve(road)
     assert road.heard == ["Игорёк, какая погода"] * 3 and len(road.phrases) == 1 and not road.live.pending.wish
     assert road.live.said == ["will_answer", "answers_now"] * 2
+
+
+@pytest.mark.parametrize("name, wish, done", [
+    (0.4, ("какой расход",), [("какой расход",)]), (0.4, (), []), (0.2, ("какой расход",), [])],
+    ids=["слово ясное", "слова нет", "и имени нет"])
+@pytest.mark.parametrize("lost", [True, False], ids=["интернета нет", "облако молчит"])
+def test_name_drowned_by_the_road_is_believed_when_the_word_is_clear(room, monkeypatch, name, wish, done, lost):
+    """Гул в 6 дБ под голосом — и имя слышно в 58 фразах из 90, а хотя бы слабо — в 76. Слабому имени одному не верим:
+    им бывает и чужая речь, — но вместе с ясным «расходом» это просьба."""
+    did: list = []
+
+    async def deed(wishes, mute, *others) -> bool:
+        did.append(wishes)
+        return True
+
+    room.hears, room.guard.lost = {"igorek": name}, lost
+    monkeypatch.setattr(sh, "OWN_S", 0.0)
+    monkeypatch.setattr(sh.station_own_words, "asked", lambda base, pcm, own, log, *skip, hasty=True: hasty and wish)
+    monkeypatch.setattr(sh, "own_deed", deed)
+    room.recognise = [("да нет, не надо", lambda: time.sleep(0.2))]
+    room.turn = [(NOT_TO_US, _nothing)]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.5)
+    _serve(room)
+    assert did == done and not room.live.said
 
 
 GO_ON = sh.station_own_words.MEANT["prodolzhai"]
