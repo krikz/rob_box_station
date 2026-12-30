@@ -78,6 +78,7 @@ import station_artist  # noqa: E402  (рисует тех, кого нет в н
 import station_back  # noqa: E402  (интернет появился — сказать об этом)
 import station_bell  # noqa: E402  (как они звонят)
 import station_book  # noqa: E402  (книжки анекдотов и загадок)
+import station_car  # noqa: E402  (машина через адаптер OBD2)
 import station_chimera  # noqa: E402  (крики зверей)
 import station_clock  # noqa: E402  (время — у интернета, сроки — по часам, которые не прыгают)
 import station_diary  # noqa: E402  («что ты тут делал без меня?»)
@@ -165,6 +166,8 @@ TTS_STREAM = os.environ.get("RBX_TTS_STREAM", "1") != "0"
 AHEAD = int(os.environ.get("RBX_AHEAD", "3"))
 #: Сеть пропала посреди рассказа — столько ждём, что вернётся, и столько раз начинаем фразу заново.
 LOST_S, TRIES = 60.0, 3
+#: Офлайн-фразы не доозвучены: сеть пропала — ещё раз через столько, а дальше всё реже.
+AGAIN_S = 300.0
 #: Запас звука перед стартом ``aplay`` в потоке: куски приходят неровно, без запаса речь рвётся. Первый у MiniMax —
 #: 0,35 с, второй (ещё 0,8 с) обычно через 0,08 с, но раз в десяток фраз — через секунду (замер 26.12).
 PREBUF_S = float(os.environ.get("RBX_PREBUF_S", "1.0"))
@@ -1194,6 +1197,7 @@ def device_facts(offered=()) -> str:
     lamp = station_light.LAMP_FACTS + station_games.FLAG_FACTS if station_light.LAMP_TOOL in offered else ""
     sweeps = station_vacuum.VACUUM_TOOL in offered
     vacuum = station_vacuum.VACUUM_FACTS if sweeps else station_vacuum.NO_VACUUM_FACTS
+    drives = station_car.CAR_FACTS if station_car.CAR_TOOL in offered else ""
     shows = station_tv.TV_TOOL in offered
     alarms = station_alarm.ALARM_FACTS if station_alarm.ALARM_TOOL in offered else ""
     listening = station_player.PLAYER_FACTS if station_player.PLAY_TOOL in offered else ""
@@ -1218,7 +1222,7 @@ def device_facts(offered=()) -> str:
             "сказку шёпотом» (this answer only), «Игорёк, что ты делал без меня?» (your deeds of the day: pictures, "
             "songs, games).\n"
             + (HUSH_FACT if hears else BUTTON_FACT) + known + report + station_mail.MAIL_FACTS + phone + not_here
-            + alarms + station_midnight.facts(time.time(), bool(lamp)) + lamp + vacuum
+            + alarms + station_midnight.facts(time.time(), bool(lamp)) + lamp + vacuum + drives
             + station_tv.TV_FACTS * shows + listening + singing + station_games.GAME_FACTS + station_guest.FACTS
             + JOKE_RULES)
 
@@ -1798,10 +1802,12 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     light = station_light.open_light(BASE, log, lambda: wifi_now()["ip"], artist)
     frame = station_frame.Frame(BASE, log, lambda: wifi_now()["ip"], artist)
     vacuum = station_vacuum.Vacuum(BASE, log, lambda: wifi_now()["ip"])
+    car = station_car.Car(BASE, log)
     tv = station_tv.Tv(BASE, log, lambda: wifi_now()["ip"])
     player = station_player.open_player(BASE, log, aplay_cmd(station_player.RATE), station_pages)
     rows = [station_alarm.tool_row(), station_memory.tool_row(), station_routine.tool_row(), station_list.tool_row(),
-            station_place.tool_row(), *(station_song.tool_table(singer.songs, singer.library) if singer else ())]
+            station_place.tool_row(), station_car.tool_row(),
+            *(station_song.tool_table(singer.songs, singer.library) if singer else ())]
     rows += [station_light.tool_row(light)] if light else []
     rows += [station_frame.tool_row()] if frame.known() else []
     rows += [station_mood.tool_row()] if frame.known() or light and light.known() else []
@@ -1822,6 +1828,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
                         (station_place.PLACE_TOOL, station_place.PLACE_WORDS),
                         (station_mood.MOOD_TOOL, station_mood.MOOD_WORDS),
                         (station_frame.FRAME_TOOL, station_frame.FRAME_WORDS),
+                        (station_car.CAR_TOOL, station_car.CAR_WORDS),
                         (station_chimera.CRY_TOOL, station_chimera.CRY_WORDS)):
         only_when_named(tool, words)
     reword_tool(station_chimera.CRY_TOOL, station_chimera.CRY_TOOL_DESCRIPTION)
@@ -1840,7 +1847,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     own = sorted({REPORT_TOOL, PHONE_TOOL, station_alarm.ALARM_TOOL, station_light.LAMP_TOOL, station_mood.MOOD_TOOL,
                   station_memory.FORGET_TOOL, station_player.PLAY_TOOL, station_chimera.CRY_TOOL, station_tv.TV_TOOL,
                   station_vacuum.VACUUM_TOOL, station_routine.ROUTINE_TOOL, station_frame.FRAME_TOOL,
-                  station_list.LIST_TOOL, station_place.PLACE_TOOL,
+                  station_list.LIST_TOOL, station_place.PLACE_TOOL, station_car.CAR_TOOL,
                   *station_song.TOOLS} & offered)
     log(f"🧰 тулы хоста у модели: {', '.join(own) if own else 'нет — жалобу и звонок делает код по словам'}")
     providers, lines = llm_chain(), station_net.steady_brains()
@@ -1885,6 +1892,8 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     stand.rbx_duck = station_duck.Duck(BASE, log)
     stand.rbx_vacuum = vacuum
     station_vacuum.install_tool(stand, vacuum)
+    stand.rbx_car = car
+    station_car.install_tool(stand, car)
     stand.rbx_tv = tv
     station_tv.install_tool(stand, tv)
     stand.rbx_player = player
@@ -2252,6 +2261,11 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
             await asyncio.to_thread(player.do, station_media_ask.Order("pause"))
         said = await reply_of(live, tv.do, telly, busy="tv_wakes")
         live.did(rest, station_tv.TV_TOOL, telly._asdict(), said, "" if tv.known() else "not_joined")
+        return True
+    car = getattr(live, "car", None)
+    ride = car.asked(rest) if car else None
+    if ride:  # «что с машиной?», «какой расход», следом «а бензин?»
+        await station_car.answer(live, rest, ride)
         return True
     loud = getattr(live, "loud", None)
     louder = loud.asked(rest, aside=bool(wish)) if loud else None
@@ -2876,12 +2890,17 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         threading.Thread(target=live.light.watch, daemon=True).start()
     if getattr(live, "tv", None):
         threading.Thread(target=live.tv.watch, daemon=True).start()
+    car = getattr(live, "car", None)
+    if car:
+        car.start()
     threading.Thread(target=keep_forecast, daemon=True).start()
 
     def on_bt(name: str, up: bool) -> None:
-        """Телефон подключился — перезвон и «Телефон подключён»; отключился — две ноты вниз и «отключён»."""
-        live.tone("connect" if up else "disconnect")
-        live.say_offline("bt_on" if up else "bt_off")
+        """Телефон подключился — перезвон и «Телефон подключён»; отключился — две ноты вниз и «отключён». Адаптер в
+        машине — не телефон: о ней колонка скажет сама."""
+        if not (car and car.owns(name)):
+            live.tone("connect" if up else "disconnect")
+            live.say_offline("bt_on" if up else "bt_off")
         if not up and buttons.improv:
             loop.call_later(1.0, lambda: asyncio.ensure_future(buttons.improv.advertise()))
 
@@ -3138,6 +3157,7 @@ class LiveOut:
         self.duck = getattr(stand, "rbx_duck", None)
         self.vacuum, self.mail = getattr(stand, "rbx_vacuum", None), getattr(stand, "rbx_mail", None)
         self.memory, self.tv = getattr(stand, "rbx_memory", None), getattr(stand, "rbx_tv", None)
+        self.car = getattr(stand, "rbx_car", None)
         self.routines, self.spent = getattr(stand, "rbx_routines", None), getattr(voice, "spent", None)
         self.player, self.offer = getattr(stand, "rbx_player", None), station_offer.Offer()
         self.loud = station_loud.Loud(lambda: volume_percent(STATION_STATE["volume"]),
@@ -3155,14 +3175,19 @@ class LiveOut:
         loop = asyncio.get_running_loop()
         for device in filter(None, (self.light, self.frame, self.vacuum, self.tv)):
             device.tell = lambda line, lamp=device is self.light: loop.call_soon_threadsafe(self.later, line, lamp)
+        if self.car:  # за рулём не спят: о беде — вслух и ночью
+            self.car.tell = lambda line: loop.call_soon_threadsafe(self.speak, line)
+            self.car.learn = lambda phrases: loop.call_soon_threadsafe(self.learn, phrases)
+            self.car.ready, self.car.online = lambda line: self.offline.ready(line), station_net.online
         #: (текст, голос, офлайн-ключ | Render песни | готовый звук)
         self._queue: asyncio.Queue = asyncio.Queue()
         self._ahead: dict = {}  # какие из них уже озвучиваются: ``id`` фразы в очереди → ``station_tts.Ahead``
         self.unsaid = station_unsaid.Unsaid()
         self._stand = stand
         self._t1 = 0.0
-        self.offline = station_offline.OfflinePhrases(OFFLINE_DIR, log)
+        self.offline = station_offline.OfflinePhrases(OFFLINE_DIR, log, opus=station_opus.Opus(BASE, log))
         self._refreshing: asyncio.Future | None = None
+        self._again_s = AGAIN_S
         stand.rbx_live = self
         self._player = asyncio.ensure_future(self._play())
         doing = getattr(stand, "doing", dict)
@@ -3208,9 +3233,22 @@ class LiveOut:
         async def run() -> None:
             await asyncio.sleep(delay)
             voice = self.voice() or ""
-            await self.offline.refresh(lambda text, v: self._voice.synth_pcm(text, v or None), voice)
+            done = await self.offline.refresh(lambda text, v: self._voice.synth_pcm(text, v or None), voice)
+            # в дороге сеть то есть, то нет: дозвучить позже, но не долбиться
+            self._again_s = AGAIN_S if done else min(2 * self._again_s, 3600.0)
+            if self.offline.cut:
+                asyncio.get_running_loop().call_later(self._again_s, self.refresh_offline)
 
         self._refreshing = asyncio.ensure_future(run())
+
+    def learn(self, phrases: dict) -> None:
+        """Ещё фразы, которые должны звучать без сети. Прежние озвучиваются — эти следом за ними."""
+        if self.offline.learn(phrases):
+            going = self._refreshing
+            if going is not None and not going.done():
+                going.add_done_callback(lambda _done: self.refresh_offline())
+            else:
+                self.refresh_offline(delay=8.0)
 
     def begin(self, t1: float) -> None:
         self._t1 = t1
@@ -3283,7 +3321,7 @@ class LiveOut:
                     await self._voice.play_pcm(key, self._mic, mark)
                 else:
                     key = key or self.offline.key_for(line)
-                    cached = self.offline.pcm(key) if key else None
+                    cached = await asyncio.to_thread(self.offline.pcm, key) if key else None
                     if key == "tone":
                         await self._voice.play_pcm(station_offline.tone(line), self._mic, mark)
                     elif cached:  # заранее синтезированная — сразу, без сети

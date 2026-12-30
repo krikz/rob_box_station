@@ -49,7 +49,9 @@ def test_voice_change_resynthesizes_and_keeps_old_until_done(tmp_path):
     asyncio.run(cache.refresh(_synth(calls, fail_after=3), "V2"))  # «a» новым голосом, на «b» сеть пропала
     assert _sounds_like(cache.pcm("a"), "V2", "Раз.")
     assert _sounds_like(cache.pcm("b"), "V1", "Два.")  # старым голосом лучше, чем тишина
-    assert cache.missing("V2") == ["b"]
+    assert cache.missing("V2") == ["b"] and cache.cut
+    asyncio.run(cache.refresh(_synth(calls), "V2"))
+    assert cache.missing("V2") == [] and not cache.cut
 
 
 def test_text_change_resynthesizes(tmp_path):
@@ -88,6 +90,52 @@ def test_phrases_that_are_gone_free_the_room(tmp_path):
     cache = so.OfflinePhrases(tmp_path, print, {"a": "Раз."})
     cache.prune()
     assert [path.name for path in tmp_path.glob("*.raw")] == ["a.raw"] and cache.pcm("b") is None
+
+
+class _Opus:
+    """Программа понарошку: «сжимает» в короткую метку, а открывает — прежним звуком."""
+
+    def __init__(self, works=True):
+        self.works, self.kept = works, {}
+
+    def pack(self, sound):
+        if not self.works:
+            return b""
+        name = b"OggS%d" % len(self.kept)
+        self.kept[name] = sound
+        return name
+
+    def open(self, message):
+        return self.kept[message]
+
+
+def test_hundreds_of_phrases_take_even_less_room(tmp_path):
+    """Ответы о машине — две сотни фраз, а свободно на колонке семь мегабайт: лежат они в Opus."""
+    opus, calls = _Opus(), []
+    cache = so.OfflinePhrases(tmp_path, print, {"a": "Раз."}, opus=opus)
+    assert cache.learn({"car-1": "Бак полный."}) and not cache.learn({"car-1": "Бак полный."})
+    assert not cache.ready("Бак полный.")
+    assert asyncio.run(cache.refresh(_synth(calls), "V")) == 2
+    assert sorted(path.name for path in tmp_path.glob("*.[io]*")) == ["a.ima", "car-1.ogg"]
+    assert cache.ready("Бак полный.") and cache.key_for("Бак полный.") == "car-1" and not cache.ready("Бак пустой.")
+    assert len(cache.pcm("car-1")) == len(_speech("V", "Бак полный.")) // 3 * 2  # 16 кГц вместо 24
+    assert asyncio.run(cache.refresh(_synth(calls), "V")) == 0 and len(calls) == 2
+
+
+def test_without_the_program_they_lie_as_the_others(tmp_path):
+    cache = so.OfflinePhrases(tmp_path, print, {}, opus=_Opus(works=False))
+    cache.learn({"car-1": "Бак полный."})
+    asyncio.run(cache.refresh(_synth([]), "V"))
+    assert (tmp_path / "car-1.ima").exists() and _sounds_like(cache.pcm("car-1"), "V", "Бак полный.")
+
+
+def test_full_flash_is_left_for_what_matters(tmp_path, monkeypatch):
+    monkeypatch.setattr(so.shutil, "disk_usage", lambda _path: type("Room", (), {"free": so.ROOM - 1}))
+    log, calls = [], []
+    cache = so.OfflinePhrases(tmp_path, log.append, {"a": "Раз."})
+    cache.learn({"car-1": "Бак полный.", "car-2": "В баке половина."})
+    assert asyncio.run(cache.refresh(_synth(calls), "V")) == 1 and calls == [("Раз.", "V")]
+    assert any("тесно" in line for line in log)
 
 
 def test_no_room_to_shrink_is_not_silence(tmp_path):

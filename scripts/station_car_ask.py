@@ -1,0 +1,118 @@
+"""Вопрос о машине словами: то, что понятно без модели (ADR-0148). Остальное решает модель — у неё есть тул."""
+
+from __future__ import annotations
+
+import re
+from typing import NamedTuple, Optional
+
+from station_words import VALUES, words_of
+
+
+class Order(NamedTuple):
+    """Что узнать или сделать. ``guess`` — машину не назвали («сколько бензина?»): отвечать, только если колонка с ней
+    уже знакома. ``litres`` — объём двигателя, если его и назвали."""
+
+    do: str
+    guess: bool = False
+    litres: float = 0.0
+
+
+#: Слово → его смысл. Незнакомое слово, кроме :data:`_FILLERS`, — вопрос не отсюда: «сколько стоит бензин». «Машинки»
+#: здесь нет: она игрушечная или стиральная.
+_SENSE = re.compile("|".join(f"(?P<{sense}>{words})" for sense, words in {
+    "car": "машин[аыуе]|машиной|автомобил(?:ь|я|ю|е|ем)|авто|тачк[аиуе]|тачкой|ласточк[аиуе]|ласточкой",
+    "engine": "двигател(?:ь|я|ю|е|ем)|мотор(?:а|у|е|ом)?|движ(?:ок|ка|ку|ке|ком)",
+    "adapter": r"адаптер(?:а|у|е|ом)?|обд2?|одиби2?|обиди2?|о[бд]иби|obd\w*|odb\w*|elm\w*",
+    "error": r"ошибк\w*|ошибок|чек(?:а|у|ом)?|неисправност\w+|поломк\w+",
+    "light": r"горит|горел[аи]?|загорел(?:ся|ась|ось|ись)|мигает|замигал\w*|лампочк\w+|значок|панел\w+|приборк\w+",
+    "check": "проверь(?:те)?|проверить|посмотри(?:те)?|посмотреть|глянь|погляди|узнай|опроси|считай|прочитай|прочти",
+    "exam": "диагностик[аиуе]|проверк[ау]|продиагностируй",
+    "tell": "расскажи(?:те)?|скажи(?:те)?|покажи(?:те)?|доложи",
+    "how": "что|как|чего|почему|отчего|зачем",
+    "is": "есть|нет|нету|какие|какая|какой|каков[аы]?|какое|какую|сколько|много|мало",
+    "za": "за",
+    "state": r"состояни\w+|дела|самочувствие|чувствует|порядке?|норме|нормально|жив[аы]?|случилось|происходит|творится"
+             r"|показани\w+|данные|работает|исправн\w+",
+    "temp": r"температур\w+|градус(?:ов|а)?|прогрел(?:ся|ась|ось)?|нагрел(?:ся|ась)|перегрел(?:ся|ась)|греется"
+            r"|перегревается|прогрет\w?|горяч\w+|холодн\w+|теплы[йе]|теплая|остыл[аи]?",
+    "fuel": r"бензин(?:а|у|ом|е)?|топлив[аоу]|топливом|солярк[аиу]|горюч\w+|бак(?:е|а)?",
+    "left": "осталось|остался|полный|полон",
+    "burn": "расход(?:а|у|ом|е)?",
+    "eats": "жрет|ест|кушает|расходует|тратит",
+    "rpm": "оборот(?:ы|ов|ах|ами|ам)",
+    "speed": "скорост(?:ь|и|ью)|быстро",
+    "go": "едем|едет|летим|движемся|едешь",
+    "battery": r"аккумулятор(?:а|у|е|ом)?|ак+ум(?:а|у|е|ом)?|напряжени[еяю]|напряжением|вольт(?:аж)?|генератор(?:а|у|е|ом)?",
+    "charges": "заряжен|заряжается|заряжает|заряда?|зарядк[аи]",
+    "oil": "масл[ао]|маслом",
+    "level": "уровень|уровня",
+    "board": "бортом?|борту",
+    "mileage": "пробег(?:а|е|ом)?|накатал[аи]?|намотал[аи]?",
+    "join": "подключи(?:те|сь|тесь|ть|ться)?|подключайся|соединись|соединиться|найди|настрой|привяжи|познакомься"
+            "|свяжись",
+    "leave": "отключи(?:те|сь|тесь|ть|ться)?|отключайся|отсоединись|отцепись",
+    "forget": "забудь|отвяжи",
+    "erase": "сбрось|сбросить|сотри|стереть|удали|удалить|убери|погаси|потуши|очисти",
+}.items()))
+_FILLERS = set("а и ну ка же да ли на в во по у к ко с со от из до о об про мне нам меня тебя мой моя моей мою моего "
+               "нас наш наша нашей нашу нашего себя там тут он она его ее ей ему ты сейчас теперь давай можешь можно "
+               "нужно надо уже еще опять снова тогда пожалуйста все это этот эта мы вот сделай проведи быстренько "
+               "слушай блютуз блютус bluetooth модуль модулю 2 два ту".split())
+_ASKS = "how is za check tell"
+#: Смыслы, без которых это не вопрос; те, что рядом ничего не меняют; что узнать. Порядок важен: первое совпадение.
+_RULES = [(set(needed.split()), set(f"{needed} {beside}".split()), do) for needed, beside, do in (
+    ("erase error", "car engine light", "erase"),
+    ("forget adapter", "car", "forget"),
+    ("leave car", "adapter", "leave"), ("leave adapter", "car", "leave"),
+    ("join car", "adapter", "join"), ("join adapter", "car", "join"),
+    ("oil", f"{_ASKS} temp level car engine state", "oil"),
+    ("burn", f"{_ASKS} fuel car engine go", "burn"), ("eats car", f"{_ASKS} fuel", "burn"),
+    ("eats fuel", f"{_ASKS} engine", "burn"),
+    ("board temp", f"{_ASKS} car", "outside"),
+    ("engine temp", f"{_ASKS} car state", "engine"), ("car temp", f"{_ASKS} engine", "engine"),
+    ("fuel", f"{_ASKS} left level car", "fuel"),
+    ("rpm", f"{_ASKS} engine car", "rpm"),
+    ("speed", f"{_ASKS} go car", "speed"),
+    ("battery", f"{_ASKS} charges state car engine", "battery"), ("charges car", _ASKS, "battery"),
+    ("mileage", f"{_ASKS} car", "mileage"),
+    ("error", f"{_ASKS} light state car engine", "errors"),
+    ("exam", "check car engine", "check"),
+    ("car how", "tell state check", "check"), ("car check", "state", "check"), ("car state", "tell", "check"),
+    ("engine how", "tell state check", "check"), ("engine check", "state", "check"), ("engine state", "tell", "check"),
+    ("adapter how", "state check car", "check"), ("adapter check", "car", "check"),
+)]
+#: То же одним словом — сразу после разговора о машине: «а бензин?», «а сколько градусов?».
+_NEAR = [({"temp"}, set(f"temp {_ASKS}".split()), "engine")]
+#: «Двигатель один и шесть», «объём двигателя 1,6», «мотор полтора литра». Десятые называют и без «и».
+_VOLUME = re.compile(r"(?:(?:у меня|об[ъь]?ем|в машине|стоит|машина|машины|двигател[ья]|мотора?) ?)+"
+                     r"(?P<whole>\w+)(?: (?:и )?(?P<tenth>\w+))?(?: литр\w*)?")
+#: Машину назвали — или то, что бывает только у неё.
+_NAMED = {"car", "engine", "adapter"}
+
+
+def asked(text: str, near: bool = False) -> Optional[Order]:
+    """Фраза без имени колонки → вопрос или ``None``: решит модель. ``near`` — о машине только что говорили."""
+    volume = _volume(" ".join(words_of(text)))
+    if volume:
+        return Order("volume", litres=volume)
+    found = [_SENSE.fullmatch(word) for word in words_of(text) if word not in _FILLERS]
+    if not found or not all(found):
+        return None
+    senses = {match.lastgroup for match in found}
+    if len(senses) == 1 and not near and senses != {"exam"}:
+        return None  # «бензин» или «ошибка» сами по себе — ещё не вопрос
+    do = next((do for needed, allowed, do in _RULES + _NEAR * near if needed <= senses <= allowed), "")
+    return Order(do, guess=not near and not senses & _NAMED) if do else None
+
+
+def _volume(line: str) -> float:
+    """Объём двигателя в литрах; не про него или таких не бывает — 0."""
+    match = _VOLUME.fullmatch(line) if re.search("двигател|мотор", line) else None
+    if not match:
+        return 0.0
+    if match["whole"] == "полтора":
+        return 1.5
+    told = [match["whole"], "0" if (match["tenth"] or "литр").startswith("литр") else match["tenth"]]
+    whole, tenth = (int(word) if word.isdigit() else VALUES.get(word, -1) for word in told)
+    volume = whole + tenth / 10 if 0 <= tenth < 10 else -1.0
+    return volume if 0.6 <= volume <= 8.0 else 0.0

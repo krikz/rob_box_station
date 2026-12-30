@@ -1158,6 +1158,50 @@ def test_routine_does_everything_at_once_and_tells_after(monkeypatch, tmp_path):
     assert not stand.rbx_routines.running
 
 
+def test_question_about_the_car_is_answered_by_the_code(monkeypatch, tmp_path):
+    """«Какой расход» — без модели и по фразам: каждая озвучена заранее. Чего в пути не озвучили, пробуем ещё раз."""
+    stand, voice, went = _with_routine(monkeypatch, tmp_path, ())
+    net, deeds = [], []
+    car = types.SimpleNamespace(asked=lambda text: "расход" if "расход" in text else None, known=lambda: True,
+                                do=lambda order: ["Средний расход за поездку.", "Семь литров на сто."])
+    stand.rbx_car = car
+    monkeypatch.setattr(sh.station_car, "answer", _car_answer(sh.station_car.answer))
+    monkeypatch.setattr(sh, "remember_deed", lambda _stand, *deed: deeds.append(deed[:3]))
+    monkeypatch.setattr(sh, "OFFLINE_DIR", tmp_path / "offline")
+    monkeypatch.setattr(sh, "AGAIN_S", 0.02)
+
+    async def synth(line, _voice):
+        net.append(line)
+        if len(net) == 2:
+            raise OSError("тоннель")
+        return b"\0" * 4800
+
+    async def ride() -> tuple:
+        voice.slow, voice.synth_pcm = asyncio.Event(), synth
+        voice.slow.set()
+        live = sh.LiveOut(stand, voice, None)
+        live.offline.phrases.clear()
+        real = live.refresh_offline
+        monkeypatch.setattr(live, "refresh_offline", lambda delay=0.0: real())  # восьми секунд после старта не ждём
+        car.learn({"car-1": "Средний расход за поездку.", "car-2": "Семь литров на сто."})
+        done = await sh.code_command("Игорёк, какой расход", live, None, None, None, None)
+        for _ in range(100):
+            await asyncio.sleep(0.01)
+            if car.ready("Семь литров на сто."):
+                break
+        live.close()
+        return done, car.ready("Средний расход за поездку."), car.ready("Семь литров на сто.")
+
+    assert asyncio.run(ride()) == (True, True, True)
+    assert [line for line in went if line != "щелчок"] == ["Средний расход за поездку.", "Семь литров на сто."]
+    assert deeds == [("какой расход", "car", {"what": "burn"})] and len(net) == 3
+
+
+def _car_answer(answer):
+    """Настоящий ответ, а вопрос уже понят: здесь важно, как его озвучат."""
+    return lambda live, rest, _order: answer(live, rest, sh.station_car.Order("burn"))
+
+
 def test_routine_may_ask_the_model_too(monkeypatch, tmp_path):
     """«Расскажи, какая погода» — дело для модели. Слова сценария внутри сценария — просто слова: иначе по кругу."""
     asked = []
