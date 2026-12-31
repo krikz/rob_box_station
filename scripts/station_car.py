@@ -5,7 +5,7 @@
 как штурман», «давать рекомендации по расходу» — и без карт.
 
 Слова разбирает :mod:`station_car_ask`, Bluetooth — :mod:`station_car_link`, язык адаптера — :mod:`station_elm`, счёт
-поездки — :mod:`station_trip`, фразы — :mod:`station_car_told`. Интернет нужен, только чтобы расслышать вопрос: ответы
+поездки — :mod:`station_trip`, передачи — :mod:`station_gears`, фразы — :mod:`station_car_told`. Интернет нужен, только чтобы расслышать вопрос: ответы
 озвучены заранее. Колонка машину лишь читает.
 
 У машины свой поток и свой цикл событий: Bluetooth отвечает секундами, а хост в это время слушает и говорит."""
@@ -25,6 +25,7 @@ from station_car_ask import Order, again, asked
 from station_car_link import Air, Link, is_adapter
 from station_doctor import Doctor
 from station_elm import CATALYST, CYLINDERS, LANGUAGE, SENSORS, CarError, Elm, Proof
+from station_gears import Coach, Gears
 from station_keep import keep_json
 from station_trace import COLUMNS, Trace
 from station_trip import (DIESEL, FAIR_KM, GOES_KMH, LONG_KM, REMEMBERED, RUNS_RPM, Guard, Trip, burning,
@@ -98,6 +99,7 @@ class Car:
         self._proofs = {(row[0], row[1]): Proof(*row) for row in self._book.get("proofs") or []}
         self._no_proofs = False
         self.trace.more = self._report
+        self._gears = self._gearbox()
         self._begin()
         self._count_last_trip()
 
@@ -126,8 +128,8 @@ class Car:
         """Фраза человека → вопрос или ``None``: решит модель. В машине вопрос — и одно слово: «расход», «ошибки»
         (30.12 с ними она ходила к модели, в облако)."""
         order = asked(text, near=self._clock() < self._until or self.here, volumes=self._clock() < self._wonders)
-        if order and order.guess and not self.known():
-            order = None
+        if order and (order.guess and not self.known() or order.do == "hush" and not self._book.get("coach")):
+            order = None  # «не подсказывай» — это и об игре в загадки
         if order is None and self._clock() < self._until and again(text):
             order = self._last
         self._until, self._last, self._words = self._clock() + NEAR_S if order else 0.0, order, words_of(text)
@@ -187,6 +189,8 @@ class Car:
     async def _answer(self, order: Order) -> list:
         if order.do in ("erase", "oil_lamp"):  # это известно и без машины
             return [(told.READ_ONLY if order.do == "erase" else told.OIL_LAMP,)]
+        if order.do in ("coach", "hush"):
+            return self._coaching(order.do == "coach")
         if order.do in ("enough", "charts"):  # записанное уже здесь, машина для этого не нужна
             return [(self.trace.stop() if order.do == "enough" else self.trace.send(),)]
         if order.do == "volume":  # назвали дома — тоже запомнить: до 31.12 «машину не слышу», и объём пропадал
@@ -204,7 +208,9 @@ class Car:
                     return [(told.FREE,)]
                 self._proofs.clear()
                 self._keep(address=None, language=None, make=None, told=None, channel=None, volume=None, averages=None,
-                           signs=None, proofs=None, lamp_km=None, clear_km=None)  # другой адаптер — другая и машина
+                           signs=None, proofs=None, lamp_km=None, clear_km=None, gears=None,
+                           coach=None)  # другой адаптер — другая и машина
+                self._gears = self._gearbox()
                 return [(told.FORGOT,)]
             met, self._free = not self.known(), False
             try:
@@ -243,19 +249,35 @@ class Car:
                  "burn": ("rpm", *self._fuel_from()), "trip": ("rpm",), "errors": ()}.get(do, (do,))
         seen = await self._read(*names)
         if do == "check":
-            return told.check(seen, self._faults, self._doctor.signs())
+            return told.check(seen, self._faults, self._signs())
         if do == "errors":
             return told.errors(seen["errors"], seen["maybe"], self._faults)
         if do in ("burn", "trip"):
             return (told.trip(self._trip.km, self._trip.seconds) if do == "trip" else []) + self._burnt(seen, order.now)
         return getattr(told, do)(seen)
 
+    def _coaching(self, on: bool) -> list:
+        """Подсказывать ли передачи. Просьбу помнит и в следующих поездках: сказать «хватит» просто."""
+        self._keep(coach=on or None)
+        self._gears.asked = on
+        return [(told.COACH[self._gears.kind] if on else told.HUSH,)]
+
+    def _gearbox(self) -> Gears:
+        """Коробка, какой её помнит книжка."""
+        gears = Gears(self._book.get("gears"))
+        gears.asked = bool(self._book.get("coach"))
+        return gears
+
+    def _signs(self, codes: list = ()) -> list:
+        """Подозрения: что видно по датчикам и по коробке."""
+        return self._doctor.signs(codes) + ["slips"] * self._gears.slips()
+
     def _about_proofs(self, do: str) -> list:
         """Ответ, для которого двигатель проверял себя сам."""
         codes, proofs = self._codes(), list(self._proofs.values())
         if do == "misfire":
             return told.misfire(codes, proofs, self._faults)
-        signs = self._doctor.signs(codes)
+        signs = self._signs(codes)
         if do == "catalyst":
             return told.catalyst(codes, proofs, [name for name in signs if name in ("worn", "copes")], self._faults)
         return told.doctor(self._seen, self._faults, signs, self._doctor.ready(), proofs)
@@ -448,7 +470,7 @@ class Car:
                 "fuel_is_wasted_on": self._trip.habits(), "sensors": self._doctor.numbers(),
                 "self_tests": {name: "failed" if spent > 1 else f"passed, {100 * spent:.0f} % of the limit"
                                for name, spent in told.strains(proofs).items()},
-                "misfires_of_the_trip": told.missed(proofs),
+                "misfires_of_the_trip": told.missed(proofs), "gearbox": self._gears.facts(seen),
                 "other_readings": {column.title: round(seen[name], column.places) for name, column in COLUMNS.items()
                                    if name in rounded and name not in names}}
 
@@ -456,6 +478,7 @@ class Car:
 
     def _begin(self) -> None:
         self._trip, self._guard, self._doctor, self._turn, self._silent = Trip(), Guard(), Doctor(), 0, 0
+        self._coach = Coach(self._gears)
         #: Когда в последний раз смотрели на приборы, записывали поездку и видели, что машина жива: едет или заведена.
         self._ticked = self._saved = self._alive = self._clock()
 
@@ -474,7 +497,9 @@ class Car:
 
     def _save_trip(self) -> None:
         """Питание в машине пропадает без предупреждения: чем кончится поездка, надо записать раньше."""
-        average = self._trip.average
+        average, gears = self._trip.average, self._gears.notes()
+        if gears:
+            self._keep(gears=gears)
         if average and self._trip.km >= LONG_KM:
             self._keep(trip=round(average, 2))
 
@@ -511,7 +536,8 @@ class Car:
         """Один взгляд на приборы — и сказать, если что не так."""
         now, turn, self._turn = self._clock(), self._turn, self._turn + 1
         self._fresh.clear()
-        seen = await self._read("speed", "rpm", *self._fuel_from())
+        coaches = bool(self._book.get("coach"))  # советует — значит, на приборы смотрит чаще, а на прочее реже
+        seen = await self._read("speed", "rpm", *["load"] * coaches, *self._fuel_from())
         self._silent = self._silent + 1 if seen["rpm"] is None else 0
         if (seen["rpm"] or 0) >= RUNS_RPM or (seen["speed"] or 0) >= GOES_KMH:
             self._alive = now
@@ -522,8 +548,9 @@ class Car:
         if self._silent:
             return
         also = [name for name in ALSO if self._elm.can(name) and name not in self._fresh]
-        part = turn % max(-(-len(also) // AT_ONCE), 1)
-        await self._read(*also[part * AT_ONCE:(part + 1) * AT_ONCE])
+        many = 1 if coaches else AT_ONCE
+        part = turn % max(-(-len(also) // many), 1)
+        await self._read(*also[part * many:(part + 1) * many])
         if turn % WARM_EVERY == 0:
             await self._read("coolant", "volts")
         if turn % SLOW_EVERY == 0:
@@ -538,11 +565,16 @@ class Car:
         if turn % PROOFS_EVERY == SLOW_EVERY // 2:
             await self._read_proofs()
         passed = min(now - self._ticked, 5.0)
+        self._gears.feed(passed, seen if "load" in self._fresh else {**seen, "load": None})
+        if len(self._gears.lines) > 1:  # какая передача у этой машины высшая — теперь известно
+            self._trip.TOP_GEAR = 1.17 * self._gears.lines[-1]
         self._trip.feed(passed, seen, self._book.get("volume", 0.0))
         self._doctor.look(passed, seen, self._fresh)
         self._ticked = now
         self._write_down()
         await self._call([(told.ALARMS[name],) for name in self._guard.notice(now, seen) if name in told.ALARMS])
+        if coaches:
+            await self._call([(told.HINTS[name],) for name in self._coach.notice(now, seen)])
         if now - self._saved > 300 and self._trip.km > FAIR_KM:
             self._saved = now
             self._save_trip()
@@ -550,7 +582,7 @@ class Car:
     async def _suspect(self) -> None:
         """Датчики показали то, о чём лампа молчит, — сказать, один раз за жизнь машины: повторит, если спросят."""
         before = self._book.get("signs") or []
-        new = [name for name in self._doctor.signs() if name not in before]
+        new = [name for name in self._signs() if name not in before]
         if new:
             self._keep(signs=[*before, *new])
             await self._call([(words,) for words in told.SIGNS[new[0]]])
@@ -582,7 +614,8 @@ CAR_FACTS = (
     "the driver and warns about overheating, new errors, a dying battery and low fuel by itself. To join a car the "
     "person sits in it with the ignition on and says «Игорёк, подключись к машине».\n")
 _DEEDS = ("check", "doctor", "catalyst", "misfire", "errors", "engine", "fuel", "burn", "battery", "rpm", "speed",
-          "oil", "outside", "mileage", "trip", "everything", "join", "leave", "record", "enough", "charts")
+          "oil", "outside", "mileage", "trip", "everything", "join", "leave", "record", "enough", "charts", "coach",
+         "hush")
 
 
 def tool_row() -> tuple:
@@ -597,7 +630,8 @@ def tool_row() -> tuple:
         "`catalyst` — the catalytic converter, `misfire` — misfires by cylinder, `everything` — a question about any "
         "other instrument: load, timing, pressures, throttle, mixture, oxygen sensors. `record` — write "
         "the instruments down (for `minutes`, if named), `enough` — finish, `charts` — send the charts and the table "
-        "of the last trip: all three end with files in the owner's Telegram.")
+        "of the last trip: all three end with files in the owner's Telegram. `coach` — from now on tell the driver "
+        "aloud when to change gear, `hush` — stop telling.")
     return CAR_TOOL, text, {"type": "object", "required": ["what"], "properties": {
         "what": {"type": "string", "enum": list(_DEEDS)}, "minutes": {"type": "number"}}}
 

@@ -198,6 +198,6 @@ def test_an_error_met_once_is_voiced_whole():
 
 def test_voiced_phrases_fit_the_speaker():
     """30.12 на флешке колонки свободно пять мегабайт — и ещё три, когда прежние фразы переложат в Opus. Секунда речи в
-    нём — 4 КБ, в секунде букв четырнадцать."""
-    assert sum(map(len, BOOK)) / 14 * 4 / 1024 < 2.8
+    нём — 4 КБ, в секунде букв четырнадцать. 31.12 прибавились подсказки о передачах: потолок — 2,9."""
+    assert sum(map(len, BOOK)) / 14 * 4 / 1024 < 2.9
     assert len(told.phrases(FAULTS)) == len(BOOK)

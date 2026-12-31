@@ -429,6 +429,62 @@ def test_unknown_or_freed_car_is_not_searched_for(station):
     assert car._link.asked == []
 
 
+# ---------------------------------------------------------------- передачи
+
+#: Коробка, которую колонка уже знает: обороты на км/ч у пяти передач, 30.12.2026.
+BOX = {"cells": [[496, 60], [436, 63], [398, 1570], [368, 4329], [343, 4678]], "all": 11276, "clutch": 122, "stops": 6}
+#: Четвёртая, 68 км/ч, 2700 оборотов, полгаза: пора повыше.
+FOURTH = {0x04: "66", 0x0C: "2A30", 0x0D: "44"}
+
+
+def _gears_told(station):
+    return [line for line in station.said if line in told.HINTS.values()]
+
+
+def test_asked_to_the_speaker_tells_when_to_change_gear(station):
+    machine = car_kit.Car(pids={**car_kit.CRUISE, **FOURTH})
+    car = station(machine, {**KNOWN, "gears": BOX}, clock=Clock(until=300))
+    assert car.do(car.asked("подсказывай передачи")) == [told.COACH["hand"]] and car._book["coach"]
+    _drive(car)
+    assert _gears_told(station) == [told.HINTS["up"]]  # один раз, а дальше водителю виднее
+    station.said.clear()
+    _drive(station(machine, clock=Clock(until=300)))  # назавтра просьба ещё в силе
+    assert _gears_told(station) == [told.HINTS["up"]]
+
+
+def test_nobody_asked_and_the_speaker_keeps_silent_about_gears(station):
+    car = station(car_kit.Car(pids={**car_kit.CRUISE, **FOURTH}), {**KNOWN, "gears": BOX}, clock=Clock(until=300))
+    assert car.asked("не подсказывай") is None  # это и об игре в загадки
+    _drive(car)
+    assert _gears_told(station) == []
+
+
+def test_enough_of_hints(station):
+    car = station(car_kit.Car(pids={**car_kit.CRUISE, **FOURTH}), {**KNOWN, "gears": BOX, "coach": True},
+                  clock=Clock(until=300))
+    assert car.do(car.asked("хватит подсказывать")) == [told.HUSH] and "coach" not in car._book
+    _drive(car)
+    assert _gears_told(station) == []
+
+
+def test_gearbox_is_learnt_on_the_way_and_forgotten_with_the_adapter(station):
+    machine = car_kit.Car()
+    third = {0x0C: "3390", 0x0D: "3C"}  # 60 км/ч, 3300 оборотов
+    car = station(machine, KNOWN, clock=Clock(until=700, at={300: lambda: machine.pids.update(third)}))
+    assert car.do(sc.Order("coach")) == [told.COACH[""]]  # коробки ещё не знает — присмотрится
+    _drive(car)
+    assert len(car._gears.lines) == 2 and car._book["gears"]["cells"] and car._gears.kind == "hand"
+    assert car.facts()["gearbox"]["gears_seen_so_far"] == 2
+    asyncio.run(car._answer(sc.Order("forget")))
+    assert not {"gears", "coach"} & set(car._book) and car._gears.lines == []
+
+
+def test_automatic_gearbox_needs_no_hints(station):
+    own = {"cells": [[436, 60], [398, 90]], "all": 4000, "clutch": 0, "stops": 9}
+    car = station(book={**KNOWN, "gears": own})
+    assert car.do(car.asked("говори, когда переключать передачи")) == [told.COACH["self"]]
+
+
 # ---------------------------------------------------------------- диагноз по датчикам
 
 
