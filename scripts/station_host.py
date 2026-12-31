@@ -2536,13 +2536,14 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         await live.drain()
         return True
     jokes = getattr(live, "jokes", None)
-    joke = jokes.asked(rest) if jokes else ""
+    joke = jokes.asked(rest, live.offline.ready if live.only_ready else bool) if jokes else ""
     if joke:  # «расскажи анекдот», «ещё один»: у модели их десяток, а выдуманные не смешны
         live.earcon()
         if diary:
             diary.note("joke", joke[:40])
         live.answer(rest, joke)
         await live.drain()
+        live.learn(jokes.stock(), station_jokes.AHEAD)  # на место рассказанного — следующий
         return True
     move = games.asked(rest) if games else None
     if move:  # «загадай число», «брось кубик», «давай поиграем»
@@ -2643,11 +2644,15 @@ async def own_deed(wishes: tuple, mute: bool, live: "LiveOut", buttons: "Buttons
         live._stand.tools._t_chimera_perform({"creature": beast, "text": wishes[0]})  # noqa: SLF001
         await live.drain()
         return True
-    live.called, live.only_ready = True, mute
+    live.called, live.only_ready, live.unvoiced = True, mute, False
     try:
         for wish in wishes:
             log(f"👂 без облака: «{wish}»")
             if await safe_code_command(f"{WAKE_WORDS[0]}, {wish}", live, updater, reporter, bt, mic, hfp):
+                briefly = station_phrases.BRIEFLY.get(wishes[-1])
+                if live.unvoiced and briefly:  # «Таймер на двадцать минут поставил» не прозвучит, а «Таймер поставил» — да
+                    live.say_offline(briefly)
+                    await live.drain()
                 live.pending.drop()
                 return True
     finally:
@@ -3206,6 +3211,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     fifo = open_mic_fifo()  # None, пока нет явного RBX_MIC_FIFO: живой хост не меняется (#5027)
     greeted = announce_start(live, version, buttons.deaf())
     live.refresh_offline(delay=8.0)  # пока сеть есть — досинтезировать фразы на случай, когда её не будет
+    if getattr(live, "jokes", None):
+        live.learn(live.jokes.stock(), station_jokes.AHEAD)
     asyncio.ensure_future(place_keeper(live, greeted, lambda: mic.flush() or expect_answer(buttons, ring)))
     alarms = getattr(live, "alarms", None)
     if alarms:
@@ -3461,8 +3468,8 @@ class LiveOut:
     #: Чьим голосом просили ответить: «поздравь нас голосом Деда Мороза».
     guise = ""
     #: Интернета нет и у голоса: говорить только озвученное заранее (:func:`own_deed`). Когда подсказали, какие слова
-    #: колонка понимает и так.
-    only_ready, _hinted = False, float("-inf")
+    #: колонка понимает и так. ``unvoiced`` — ответ был, но прозвучать не смог.
+    only_ready, unvoiced, _hinted = False, False, float("-inf")
     #: Сколько раз просили замолчать — и праздник ли сейчас (``station_midnight``): он идёт и в паузах между криками.
     hushes, partying = 0, False
     #: Ядро закрыло ход словами «не ответил — повтори»: что делать дальше, решает :func:`gave_up`.
@@ -3581,9 +3588,9 @@ class LiveOut:
         await self.aside()
         return await self._voice.synth_pcm(text, voice or None)
 
-    def learn(self, phrases: dict) -> None:
+    def learn(self, phrases: dict, instead: str = "") -> None:
         """Ещё фразы, которые должны звучать без сети. Прежние озвучиваются — эти следом за ними."""
-        if self.offline.learn(phrases):
+        if self.offline.learn(phrases, instead):
             going = self._refreshing
             if going is not None and not going.done():
                 going.add_done_callback(lambda _done: self.refresh_offline())
@@ -3795,6 +3802,7 @@ class LiveOut:
                 return
         if self.only_ready and not key and not self.offline.ready(line):
             log(f"🔇 без интернета не озвучить: {quoted(line)}")
+            self.unvoiced = True
             return
         self._queue.put_nowait((line, voice if key else self.guise or voice, key))
         if self._now and self._since:  # что-то уже звучит — эту успеем озвучить

@@ -50,6 +50,10 @@ PHRASES: Dict[str, List[str]] = {
     # что понятно и без облака (:mod:`station_phrases`): машина на связи, а интернета в дороге нет
     "own_words": ["А про машину, громкость и подкасты спрашивай: это я понимаю и без интернета.",
                   "Про машину и подкасты можно и без интернета: просто скажи, что нужно."],
+    # дело сделано, а ответ о нём без сети не озвучить (:data:`station_phrases.BRIEFLY`)
+    "timer_set": ["Таймер поставил.", "Засёк."],
+    "timer_off": ["Отменил.", "Хорошо, отменил."],
+    "done": ["Готово.", "Сделал."],
     "stt_fail": ["Не могу разобрать речь: распознавание не отвечает. Попробуй ещё раз.",
                  "Распознавание речи молчит. Повтори чуть позже.",
                  "Не получилось распознать — сервис не отвечает. Ещё раз?"],
@@ -235,9 +239,14 @@ class OfflinePhrases:
         norm = " ".join((text or "").split())
         return next((vid for vid, t in self.variants().items() if t == norm), "")
 
-    def learn(self, phrases: Dict[str, str]) -> bool:
-        """Ещё фразы, ключ → текст: их просят озвучить заранее. Есть новые — ``True``."""
-        fresh = {key: [text] for key, text in phrases.items() if key not in self.phrases}
+    def learn(self, phrases: Dict[str, str], instead: str = "") -> bool:
+        """Ещё фразы, ключ → текст: их просят озвучить заранее. Есть новые — ``True``. ``instead`` — начало ключа: прежние
+        с ним больше не нужны, и звук их уходит."""
+        if instead:
+            for key in [key for key in self.phrases if key.startswith(instead) and key not in phrases]:
+                del self.phrases[key]
+            self._drop([vid for vid in self._index() if vid.startswith(instead) and vid not in phrases])
+        fresh = {key: [" ".join(text.split())] for key, text in phrases.items() if key not in self.phrases}
         self.phrases.update(fresh)
         self._many |= set(fresh)
         return bool(fresh)
@@ -328,9 +337,12 @@ class OfflinePhrases:
 
     def prune(self) -> None:
         """Убрать звук фраз, которых больше нет."""
-        index, known = self._index(), self.variants()
-        stale = [vid for vid in index if vid not in known]
+        known = self.variants()
+        self._drop([vid for vid in self._index() if vid not in known])
+
+    def _drop(self, stale: list) -> None:
         if stale:
+            index = self._index()
             for vid in stale:
                 while path := self._sound(vid):
                     path.unlink()

@@ -14,10 +14,12 @@ import station_alarm_ask  # noqa: E402
 import station_car_ask  # noqa: E402
 import station_hearing  # noqa: E402
 import station_hfp  # noqa: E402
+import station_jokes  # noqa: E402
 import station_lamp_ask  # noqa: E402
 import station_loud  # noqa: E402
 import station_media_ask  # noqa: E402
 import station_midnight  # noqa: E402
+import station_offline  # noqa: E402
 import station_over  # noqa: E402
 import station_phrases as sp  # noqa: E402
 import station_song  # noqa: E402
@@ -97,9 +99,14 @@ def test_code_understands_everything_else():
     night = {"novyi_god": station_midnight.LOUD, "ne_krichi": station_midnight.LAMP}
     assert {(do, station_midnight.asked(phrase)) for do, phrase in sp.ROWS if do in night} == set(night.items())
     numbered = {do for do in sp.WISHES if " " in do}
-    known = {*CAR, *MEDIA, *LAMP, *PHONE, *night, "prazdnik", "bez_taimera", "stop", "gromche", "tishe", "pesnya", *sp.IDLE,
-             *numbered, ""}
+    known = {*CAR, *MEDIA, *LAMP, *PHONE, *night, "prazdnik", "bez_taimera", "stop", "gromche", "tishe", "anekdot", "pesnya",
+             *sp.IDLE, *numbered, ""}
     assert known == set(sp.WISHES)
+
+
+def test_short_answers_are_among_the_voiced_ones():
+    assert set(sp.BRIEFLY.values()) <= set(station_offline.PHRASES)
+    assert {phrase for phrase in sp.BRIEFLY if "минут" in phrase} >= {"поставь таймер на двадцать минут"}
 
 
 def test_every_song_of_the_book_can_be_asked_for():
@@ -111,6 +118,13 @@ def test_every_song_of_the_book_can_be_asked_for():
             assert asked and asked[3] == ("хором" in phrase), phrase
             sung.add(song and asked[0])
     assert sung == {*singer.songs, ""} - {"lullaby"}  # «колыбельную» — какую-нибудь, а не одну и ту же
+
+
+def test_every_way_to_ask_for_a_joke_is_understood(tmp_path):
+    (tmp_path / "assets").mkdir()
+    shutil.copyfile(ROOT / "assets" / "jokes.txt", tmp_path / "assets" / "jokes.txt")
+    jokes = station_jokes.Jokes(tmp_path, print)
+    assert all(jokes.asked(phrase) for do, phrase in sp.ROWS if do == "anekdot")
 
 
 def test_ways_of_a_rule():
