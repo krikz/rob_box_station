@@ -16,6 +16,7 @@ if [ ! -x venv/bin/python ]; then  # на песочнице нет ensurepip �
   venv/bin/python -m pip install -q numpy omegaconf pyarrow pyyaml soundfile
 fi
 venv/bin/python corpora.py
+[ -f data/corpus_cabin.npz ] || venv/bin/python cabin.py
 [ -f data/synth.npz ] || venv/bin/python synth.py
 [ -x out/kws_run.x86_64 ] || bash build_kws.sh
 if [ -n "$since" ]; then
