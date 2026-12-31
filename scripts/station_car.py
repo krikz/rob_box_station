@@ -313,9 +313,8 @@ class Car:
         before, now = (self._book.get("exams") or [{}])[-1], sheet.summary(seen, tests, codes, time.time())
         self._keep(exams=[*(self._book.get("exams") or []), now][-EXAMS:])
         shifts = sheet.changes(before, now)
-        lasts = bool(lasting) and not codes
         wiped = 0 < cleared < WIPED_KM or len(waits) >= WIPED_TESTS and cleared < WIPED_LONG_AGO
-        grade, verdict = told.verdict(seen["errors"], seen["maybe"], signs, tests, waits, self._faults)
+        grade, verdict = told.verdict(seen["errors"], seen["maybe"], signs, tests, waits, self._faults, lasting, wiped)
         remarks = [(1, f"Стереть нельзя: {', '.join(lasting)}. Машина забудет об этом сама, когда убедится, что причины "
                        "больше нет.")] * bool(lasting) + [(1, told.WIPED)] * wiped
         remarks += [(1, " ".join(told.SIGNS[name])) for name in signs]
@@ -335,7 +334,7 @@ class Car:
             {told.BLOCKS.get(who, f"блок {who}"): name for who, name in blocks.items()}, strange, shifts)
         self._bring(exam, f"{exam.title}, {sheet.day(now['at'])}. {verdict}")
         worse = None if not shifts else shifts[0][0]
-        lines = told.inspected(seen, self._faults, signs, self._doctor.ready(), proofs, wiped, lasts, worse)
+        lines = told.inspected(seen, self._faults, signs, self._doctor.ready(), proofs, wiped, lasting, worse)
         return lines + [(told.SHEET if self.trace.deliver("", []) else told.NO_SHEET,)]
 
     def _bring(self, exam: "sheet.Exam", words: str) -> None:

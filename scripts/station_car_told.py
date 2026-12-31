@@ -101,8 +101,8 @@ SENSORS_LATER = "Чтобы судить по датчикам, мне нужн�
 #: Полная проверка: пока спрашивает машину, — и чем кончить. Подробности — листом (:mod:`station_car_sheet`).
 INSPECTING = "Проверяю всё, что машина о себе знает. Это секунд двадцать."
 SHEET, NO_SHEET = "Подробности — картинками в Телеграме.", "Подключи ко мне Телеграм — буду присылать туда и лист проверки."
-WIPED = "Память ошибок недавно чистили или снимали аккумулятор: машина ещё не успела проверить себя заново."
-LASTS = "Лампа погашена, но причину машина ещё помнит."
+WIPED = "Но память ошибок недавно чистили или снимали аккумулятор: машина ещё не успела проверить себя заново."
+LASTS = "Ошибки стёрли, и лампа погасла, но причину машина ещё помнит."
 WORSENED, BETTER = "С прошлой проверки кое-что стало хуже.", "С прошлой проверки стало лучше."
 #: Чего машина ещё не проверила (:meth:`station_elm.Elm.unfinished`).
 WAITS = {"misfire": "пропуски зажигания", "fuel": "подача топлива", "parts": "датчики и проводка",
@@ -325,27 +325,37 @@ def doctor(seen: dict, faults: Faults, signs: list, ready: bool, proofs: list = 
     return lines + ([] if set(signs) - {"worn", "copes"} else [(REST_FINE if codes or failed else SENSORS_FINE,)])
 
 
-def inspected(seen: dict, faults: Faults, signs: list, ready: bool, proofs: list, wiped: bool, lasts: bool,
+def inspected(seen: dict, faults: Faults, signs: list, ready: bool, proofs: list, wiped: bool, lasting: list,
               worse: Optional[bool]) -> list:
-    """Полная проверка вслух: то же, что диагностика, — и чего она не скажет: ошибки стёрли недавно (``wiped``), лампа
-    погашена, а причина нет (``lasts``), с прошлого раза стало хуже или лучше (``worse``; ``None`` — всё по-прежнему)."""
+    """Полная проверка вслух: то же, что диагностика, — и чего она не скажет: ошибки стёрли, а причину машина помнит
+    (``lasting`` — какую), стёрли недавно (``wiped``), с прошлого раза стало хуже или лучше (``worse``; ``None`` — всё
+    по-прежнему). «Ошибок нет» в такой день — ещё не «всё хорошо», поэтому об этом — сразу, а не в конце."""
     lines = doctor(seen, faults, signs, ready, proofs)
-    return (lines + [(LASTS,)] * lasts + [(WIPED,)] * (wiped and not lasts)
-            + ([] if worse is None else [(WORSENED if worse else BETTER,)]))
+    if lines[0] == (CLEAN,) and lasting:
+        lines[:1] = [(LASTS,), (faults.find(lasting[0]).what,)]
+    elif lines[0] == (CLEAN,) and wiped:
+        lines[1:1] = [(WIPED,)]
+    return lines + ([] if worse is None else [(WORSENED if worse else BETTER,)])
 
 
-def verdict(stored: list, fresh: list, signs: list, tests: dict, waits: list, faults: Faults) -> tuple:
+def verdict(stored: list, fresh: list, signs: list, tests: dict, waits: list, faults: Faults, lasting: list = (),
+            wiped: bool = False) -> tuple:
     """Строка наверху листа: 0 — всё хорошо, 1 — есть замечания, 2 — ехать нельзя, — и словами, теми же, что вслух
-    (:func:`errors`). ``waits`` — самопроверки, которых двигатель ещё не закончил."""
+    (:func:`errors`, :func:`inspected`). ``waits`` — самопроверки, которых двигатель ещё не закончил. По этой строке
+    покупают машину: стёртые ошибки — не «всё в порядке»."""
     found = sorted((faults.find(code) for code in stored or fresh), key=lambda one: URGENT.index(one.urgent))
     failed = [name for name, spent in tests.items() if spent > 1]
     if found:
         many = _COUNTS.get(len(found), _MANY) if stored else MAYBE
         return 2 if found[0].urgent == STOP else 1, f"{many} {found[0].what} {_ADVICE[found[0].urgent]}"
+    if lasting:
+        return 1, f"{LASTS} {faults.find(lasting[0]).what}"
     if failed:
         return 1, f"Ошибок нет, но самопроверку не прошли: {', '.join(failed)}."
     if signs:
         return 1, f"Ошибок нет, но есть замечания. {SIGNS[signs[0]][0]}"
+    if wiped:
+        return 1, f"{CLEAN} {WIPED}"
     if not tests:
         return 0, "Ошибок нет. О самопроверках двигателя машина не рассказывает."
     return 0, ("Ошибок нет. Самопроверки, какие двигатель успел закончить, пройдены." if waits else

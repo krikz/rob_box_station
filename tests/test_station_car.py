@@ -579,12 +579,15 @@ def test_errors_wiped_before_the_sale_are_seen(station, monkeypatch):
     """Продавец погасил лампу: ошибок нет, а машина ещё не успела проверить себя и причину помнит."""
     fresh = {**car_kit.CRUISE, 0x01: "00776565", 0x31: "0007"}
     _, said, sheets, _ = _inspected(station, car_kit.Car(pids=fresh), monkeypatch=monkeypatch)
-    assert said[0] == "Ошибок нет." and told.WIPED in said
+    assert said[:2] == ["Ошибок нет.", told.WIPED]  # сразу, а не после «по датчикам всё в порядке»
     assert sheets[0].grade == 1 and "катализатор" in sheets[0].waits
+    assert sheets[0].verdict == f"Ошибок нет. {told.WIPED}"
     station.log.clear()
     remembers = car_kit.Car(pids=fresh, lasting={"7E8": ["P0300"]})
-    _, said, _, _ = _inspected(station, remembers, monkeypatch=monkeypatch)
-    assert told.LASTS in said and told.WIPED not in said  # об одном и том же дважды не говорит
+    _, said, sheets, _ = _inspected(station, remembers, monkeypatch=monkeypatch)
+    assert said[:2] == [told.LASTS, "Пропуски зажигания в разных цилиндрах."]  # какую именно — спросят первым делом
+    assert "Ошибок нет." not in said and told.WIPED not in said  # об одном и том же дважды не говорит
+    assert (sheets[0].grade, sheets[0].verdict) == (1, " ".join(said[:2]))
 
 
 def test_sheet_says_the_same_as_the_voice(station, monkeypatch):
