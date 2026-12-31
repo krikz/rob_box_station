@@ -23,9 +23,15 @@ class _Home:
         self.breaks, self.back, self.taken, self.running = breaks, back, taken, set(running)
         self.now, self.at, self.cured, self.joined = 0.0, HOTSPOT, False, True
         self.levels = dict.fromkeys(saved, "2")
-        self.log, self.did, self.asked, self.lost = [], [], [], []
-        self.guard = watch.Guard(self.log.append, self.online, self.shell, self.nap, lambda: self.now,
-                                 lambda: self.now >= self.taken)
+        self.log, self.did, self.asked, self.lost, self.cuts = [], [], [], [], []
+        self.guard = watch.Guard(self._note, self.online, self.shell, self.nap, lambda: self.now,
+                                 lambda: self.now >= self.taken,
+                                 lambda: self.cuts.append((self.now, watch.station_net.PACE.lost)) or 3)
+
+    def _note(self, line: str) -> None:
+        """Починка — в ``log``; сам обрыв и возвращение видны по ``cuts`` и ``PACE.lost``."""
+        if not line.startswith(("🌐 интернет пропал", "🌐 интернет снова")):
+            self.log.append(line)
 
     def online(self) -> bool:
         return self.now < self.breaks or self.now >= self.back or self.cured or self.at in self.good
@@ -82,7 +88,33 @@ class _Home:
 def remembered(monkeypatch) -> list:
     calls: list = []
     monkeypatch.setattr(watch, "remember_networks", calls.append)
+    monkeypatch.setattr(watch.station_net, "PACE", watch.station_net.Pace())
     return calls
+
+
+def test_everybody_who_waits_for_a_cloud_is_told_at_once():
+    """30.12, машина: связь пропала посреди дела, и колонка до минуты молча ждала — «завис»."""
+    home = _Home(back=80.0)
+    home.live(39)
+    assert not home.cuts
+    home.live(130)
+    assert home.cuts == [(50, True)]  # первая неудача — в 40, через десять секунд ясно; новых соединений уже не начинают
+    assert not watch.station_net.PACE.lost
+
+
+def test_short_hiccup_cuts_nothing():
+    home = _Home(breaks=39.0, back=42.0).live(200)
+    assert not home.cuts and 40 in home.lost
+
+
+def test_guard_looks_at_once_when_asked():
+    """Облако молчит подозрительно долго: ждать двадцать секунд до проверки незачем."""
+    home = _Home(breaks=1e9)
+    home.guard.look()
+    home.guard.turn()
+    assert home.now == 0.0
+    home.guard.turn()
+    assert home.now == watch.CHECK_S
 
 
 def test_short_hiccup_is_let_alone_but_the_host_knows_of_it():
@@ -114,7 +146,7 @@ def test_other_network_is_no_better_so_it_mends_this_one():
     ("reassociate", 1, "подключиться к Wi-Fi заново"), ("dhcpcd -n wlan0", 2, "взять адрес заново"),
     ("S99ztailscale stop", 3, "остановить Tailscale"), ("ifconfig wlan0 up", 4, "выключить и включить Wi-Fi")])
 def test_goes_from_the_harmless_to_the_rough_and_tells_what_has_helped(cure, tried, name):
-    home = _Home(cure).live(400)
+    home = _Home(cure).live(300)
     assert len(home.did) == tried and home.log[-1] == f"🌐 интернет вернулся, помогло: {name}"
     assert len([line for line in home.log if "не помогло" in line]) == tried - 1
 
@@ -132,14 +164,46 @@ def test_nothing_helps_so_it_waits_and_tries_again():
     assert _Home(back=600.0).live(700).log[-1] == "🌐 интернет вернулся сам"
 
 
-def test_tailscale_comes_back_unless_it_is_to_blame_twice():
-    home = _Home("S99ztailscale stop").live(1000)
-    assert "tailscaled" not in home.running
-    home.live(5000)
+def _starts(home: _Home) -> list:
+    """Когда Tailscale запускали снова."""
+    moments, plain = [], home.guard._shell
+
+    def shell(command: str) -> tuple:
+        if command.endswith("ztailscale start"):
+            moments.append(home.now)
+        return plain(command)
+
+    home.guard._shell = shell
+    return moments
+
+
+def test_tailscale_comes_back_when_the_net_holds():
+    """30.12 в машине интернет возвращался сам, а Tailscale после этого молчал час: письма и журнал не доходили."""
+    home = _Home("S99ztailscale stop")
+    starts = _starts(home)
+    home.live(1000)
     assert "tailscaled" in home.running and home.log[-1].endswith("снова запускаю Tailscale")
-    home.cured, home.breaks = False, home.now
-    home.live(home.now + 9000)
-    assert "tailscaled" not in home.running
+    assert len(starts) == 1 and starts[0] < 420
+    home.cured, home.breaks = False, home.now  # ещё один обрыв, через десять минут: снова ни при чём
+    home.live(home.now + 700)
+    assert "tailscaled" in home.running and len(starts) == 2
+
+
+def test_tailscale_that_breaks_the_net_waits_longer_and_longer(monkeypatch):
+    home = _Home()
+    monkeypatch.setattr(home, "online", lambda: "tailscaled" not in home.running)
+    home.guard._online, starts = home.online, _starts(home)
+    home.live(10 * 3600)
+    waits = [round((later - sooner) / 3600) for sooner, later in zip(starts, starts[1:])]
+    assert waits[:2] == [1, 4] and len(starts) == 4
+
+
+def test_tailscale_waits_for_the_net_not_for_the_clock():
+    """Интернета не было двадцать минут: три минуты считаются с того, как он вернулся."""
+    home = _Home(back=1300.0)
+    starts = _starts(home)
+    home.live(3000)
+    assert len(starts) == 1 and starts[0] >= 1300 + watch.WAITS_S[0]
 
 
 @pytest.mark.parametrize("joined, taken", [(False, 1e9), (True, 0.0)])

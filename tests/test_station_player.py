@@ -32,11 +32,18 @@ def _items(show: Show, count: int = 3, seconds: int = 60) -> list:
 
 
 class _Catalogue:
-    """Каталог без сети. ``down`` — сети нет."""
+    """Каталог без сети. ``down`` — сети нет, ``gone`` — каких записей больше нет: начала адресов."""
 
     def __init__(self) -> None:
-        self.down, self.fetched = False, 0
+        self.down, self.fetched, self.gone = False, 0, ()
         self.shows = {show.link: _items(show) for show in (SHOW, OTHER, NUTS, TALES)}
+
+    def fetch(self, url):
+        if self.down:
+            raise station_media.Offline("нет сети")
+        if url.startswith(self.gone):
+            raise station_media.Gone(f"404 {url}")
+        return types.SimpleNamespace(close=lambda: None)
 
     def items(self, show):
         self.fetched += 1
@@ -47,7 +54,7 @@ class _Catalogue:
     def known_podcasts(self, folder, words, topic=False):
         return [] if words == "вязание" else [SHOW, OTHER]
 
-    def podcasts(self, words, topic=False, judge=None):
+    def podcasts(self, words, topic=False, judge=None, hint=None):
         return []
 
     def radios(self, folder, words):
@@ -63,6 +70,9 @@ class _Catalogue:
 
     def songs(self, words):
         return [FIRE, LIVE] if "Firestarter" in words else []
+
+    def of_songs(self, folder, words):
+        return [JAZZ] if words == "песни про джаз" else []
 
     def known_radio(self, folder, words):
         return words == "джаз"
@@ -88,14 +98,27 @@ class _Stream:
 
     opened: list = []
     length, breaks, ends, mute, title = 600, 10**9, "", (), ""
+    #: Докуда хватит скачанного, когда сети нет, — кусков от начала; скачан ли выпуск целиком. Докуда он дошёл по капле:
+    #: сеть есть, но не поспевает.
+    stored, whole, came = 10**9, False, 10**9
 
-    def __init__(self, program, url, start, endless, log) -> None:
-        self.breaks = 0 if url in self.mute else self.breaks
+    def __init__(self, program, url, start, endless, log, load=None) -> None:
+        self.url, self.breaks = url, 0 if url in self.mute else self.breaks
         self.start, self.at, self.trouble, self.closed = start, start, "", False
         self.size = 0 if endless else self.length * BYTES
         _Stream.opened.append((url, start))
 
+    @property
+    def loaded(self) -> int:
+        return min(self.stored, self.came, self.length) * BYTES
+
+    @property
+    def dry(self) -> bool:
+        return self.at >= self.stored * BYTES
+
     def read(self, wait=0.25):
+        if (self.dry or self.at >= self.came * BYTES) and not self.closed:
+            return None
         if self.closed or self.at >= min(self.length, self.breaks) * BYTES:
             self.trouble = self.ends if self.at >= self.breaks * BYTES else ""
             return b""
@@ -107,6 +130,25 @@ class _Stream:
 
     def close(self) -> None:
         self.closed = True
+
+
+class _Larder:
+    """Запас, который ничего не качает: помнит, что открывали и о чём просили впрок."""
+
+    def __init__(self) -> None:
+        self.opened, self.provided, self.cleared, self.after = [], [], 0, []
+
+    def following(self) -> list:
+        return self.after
+
+    def open(self, url, at) -> None:
+        self.opened.append((url, at))
+
+    def provide(self, following) -> None:
+        self.provided.append(list(following))
+
+    def clear(self) -> None:
+        self.cleared += 1
 
 
 class _Speaker:
@@ -153,17 +195,30 @@ class _Stand:
 
     def __init__(self, base: Path) -> None:
         self.base, self.quiet, self.told, self.catalogue, self.mic = base, True, [], _Catalogue(), _Mic()
-        self.log, self.finder = [], None
+        self.log, self.finder, self.players = [], None, []
         self.start()
 
     def start(self) -> None:
+        self.larder = _Larder()
         self.player = station_player.Player(self.base, self.log.append, ["aplay"], self.finder,
-                                            catalogue=self.catalogue, stream=_Stream,
+                                            catalogue=self.catalogue, stream=_Stream, larder=self.larder,
                                             online=lambda: not self.catalogue.down,
                                             nap=lambda seconds: time.sleep(0.001))
+        self.players.append(self.player)
         self.player.mic, self.player.quiet, self.player.tell = self.mic, lambda: self.quiet, self.told.append
         self.offered = []
         self.player.offer = lambda phrase, asks=False: self.offered.append((phrase, asks))
+
+    def over(self) -> None:
+        """Тест кончился — уняться и потокам: опоздавший допишет своё в списки следующего."""
+        rests = []
+        for player in self.players:
+            if player._thread:
+                rests.append(threading.Event())
+                player._turn = lambda here=rests[-1]: (here.set(), threading.Event().wait())
+            player.pause()
+        _Speaker.limit = 10**9
+        assert all(here.wait(5.0) for here in rests)
 
     def finds(self, *shows) -> _Finder:
         self.finder = _Finder(*shows)
@@ -191,15 +246,16 @@ class _Stand:
 @pytest.fixture
 def stand(tmp_path, monkeypatch) -> _Stand:
     _Stream.opened, _Stream.length, _Stream.breaks, _Stream.ends = [], 600, 10**9, ""
-    _Stream.mute, _Stream.title = (), ""
+    _Stream.mute, _Stream.title, _Stream.stored, _Stream.whole, _Stream.came = (), "", 10**9, False, 10**9
     _Speaker.all, _Speaker.limit = [], 0
+    monkeypatch.setattr(station_player, "NIGHT", (24, 0))  # когда бы ни шёл тест, на улице день
+    monkeypatch.setattr(station_player, "CHECK_S", 0.0)
     monkeypatch.setattr(station_player.subprocess, "Popen", _Speaker)
     monkeypatch.setattr(station_player, "SETTLE_S", 0.01)
     monkeypatch.setattr(station_player, "pipe_size", lambda pipe, size: None)
     stand = _Stand(tmp_path)
     yield stand
-    stand.player.pause()
-    _Speaker.limit = 10**9
+    stand.over()
 
 
 def test_plays_and_closes_the_microphone(stand):
@@ -234,7 +290,7 @@ def test_does_not_start_over_a_word_said_at_the_last_moment(stand):
     stand.do("start", PODCAST)
     stand.heard(30)
     stand.player.hold()
-    assert stand.until(lambda: not stand.player.sounding)
+    assert stand.until(lambda: _Speaker.all[0].dead)
     stand.quiet = False
     count = len(_Speaker.all)
     _Speaker.limit += 1000
@@ -314,6 +370,7 @@ def test_song_is_half_a_minute_and_then_silence(stand):
     _Stream.length = 30
     said = stand.do("start", SONG, "The Prodigy Firestarter")
     assert "«Firestarter», The Prodigy" in said and "телевизор" not in said, "телевизора дома нет"
+    assert "блютузу" in said, "а целиком песня есть у телефона"
     assert stand.do("now") == "Песня «Firestarter», The Prodigy."
     stand.heard(30)
     assert stand.until(lambda: not stand.player.playing) and _Stream.opened == [("https://apple/1.m4a", 0)]
@@ -331,8 +388,14 @@ def test_whole_song_is_for_the_tv(stand):
     assert set(stand.offered) == {("включи на телевизоре The Prodigy Firestarter", False)}  # на «давай» — туда
 
 
+def test_songs_are_a_station(stand):
+    """30.12 модель попросила «новогодние песни для детей» песней — и заиграли полминуты одной."""
+    assert stand.do("start", SONG, "песни про джаз") == "Включаю радио «Джаз»." and stand.player.show == JAZZ
+
+
 def test_song_that_is_not_there_or_was_not_named(stand):
-    assert stand.do("start", SONG, "квадратура круга") == "Такой песни я не нашёл."
+    assert stand.do("start", SONG, "квадратура круга") == (
+        "Такой песни я не нашёл. Включи её на телефоне и подключи его ко мне по блютузу — сыграю.")
     assert stand.do("start", SONG) == "Какую песню включить?" and not stand.offered
     stand.player.screen = lambda: True
     assert {stand.do("start", SONG, "квадратура круга")[-10:] for _ in range(40)} == {"телевизоре?"[-10:], " Поискать?"}
@@ -442,13 +505,352 @@ def test_falls_silent_at_the_time_asked(stand):
     assert stand.until(lambda: not stand.player.playing) and stand.until(lambda: not stand.mic.media)
 
 
-@pytest.mark.parametrize("ends, said", [("offline", "Интернет пропал"), ("format", "Этот звук я играть не умею")])
-def test_trouble_is_told_and_the_place_is_kept(stand, ends, said):
-    _Stream.breaks, _Stream.ends = 100, ends
+def test_trouble_is_told_and_the_place_is_kept(stand):
+    _Stream.breaks, _Stream.ends = 100, "format"
     stand.do("start", PODCAST)
     stand.heard(100)
-    assert stand.until(lambda: stand.told) and stand.told[0].startswith(said) and not stand.player.playing
+    assert stand.until(lambda: stand.told) and stand.told[0].startswith("Этот звук я играть не умею")
+    assert not stand.player.playing and stand.book()["places"]["https://feed/1#1"] == {"at": 50 * BYTES}
+
+
+# ------------------------------------------------------------------ в машине: сеть есть только в посёлках
+
+
+def _into_a_dead_zone(stand, blocks: int) -> None:
+    """Включили подкаст, скачалось столько кусков, а дальше сети нет."""
+    _Stream.stored, stand.quiet = blocks, False
+    stand.do("start", PODCAST)
+    stand.catalogue.down = stand.quiet = True
+
+
+def test_what_was_loaded_ends_and_the_show_goes_on_by_itself(stand):
+    """30.12, Шифу из машины: интернет есть в посёлках, а между ними километров по двадцать без связи."""
+    _into_a_dead_zone(stand, 100)
+    stand.heard(100)
+    assert stand.until(lambda: stand.told) and stand.told[0] in station_player.PHRASES["ran_dry"]
+    assert stand.player.playing and stand.player.waiting and stand.until(lambda: not stand.mic.media)
     assert stand.book()["places"]["https://feed/1#1"] == {"at": 50 * BYTES}
+    _Stream.stored = 120  # связь мелькнула: полминуты звука не накопилось — молчим и ждём
+    time.sleep(0.05)
+    assert len(stand.told) == 1 and stand.player.waiting
+    _Stream.stored = 100 + station_player.ENOUGH // BYTES + 1
+    stand.heard(50)
+    assert len(stand.told) == 2 and stand.told[1] in station_player.PHRASES["goes_on"] and not stand.player.waiting
+    assert stand.player.tells_of_net()  # второй раз о том же колонка не скажет
+    assert _Stream.opened == [("https://feed/1/1.mp3", 0)]  # поток тот же: ни повтора, ни пропуска
+    assert stand.player._at == 150 * BYTES
+
+
+def test_nothing_has_sounded_yet_and_there_is_no_net(stand):
+    _into_a_dead_zone(stand, 3)
+    assert stand.until(lambda: stand.told) and stand.told[0] in station_player.PHRASES["air_lost"]
+    assert not _Speaker.all and stand.player.waiting
+    _Stream.stored = 10**9
+    stand.heard(5)  # и те три куска, что уже были, не пропали
+    assert stand.player._at == 5 * BYTES
+
+
+def test_hears_its_name_while_the_sound_comes_drop_by_drop(stand, monkeypatch):
+    """30.12, «Игорёк завис»: сеть была, а звук по ней не поспевал, и микрофон стоял заглушённым две минуты."""
+    monkeypatch.setattr(station_player, "HUNGRY_S", 0.05)
+    _Stream.came = 100
+    stand.do("start", PODCAST)
+    stand.heard(100)
+    assert stand.until(lambda: not stand.mic.media) and stand.player.playing
+    assert stand.until(lambda: stand.told) and stand.told[0] in station_player.PHRASES["gathers"]
+    _Stream.came = 100 + 99  # звук копится, начинать рано: снова смолкнет через десять секунд
+    time.sleep(0.05)
+    assert not stand.mic.media
+    _Stream.came = 100 + 100
+    stand.heard(100)
+    assert stand.until(lambda: not stand.mic.media)  # не поспел и во второй раз — копить вдвое больше
+    _Stream.came = 200 + 199
+    time.sleep(0.05)
+    assert not stand.mic.media and len(stand.told) == 1  # сказано один раз
+    _Stream.came = 10**9
+    stand.heard(30)
+    assert stand.mic.media and stand.player._at == 230 * BYTES
+
+
+def test_what_is_gathered_is_not_more_than_the_larder_holds(stand, monkeypatch):
+    """Памяти нет — запас держит полминуты. Ждать больше — ждать вечно."""
+    monkeypatch.setattr(station_player, "HUNGRY_S", 0.05)
+    monkeypatch.setattr(station_player, "GATHER_S", 1000.0)
+    _Stream.came = 100
+    stand.do("start", PODCAST)
+    stand.heard(100)
+    assert stand.until(lambda: not stand.mic.media)
+    _Stream.came = 100 + station_player.GATHER_MOST // BYTES + 1
+    stand.heard(10)
+
+
+@pytest.mark.parametrize("stubborn, killed", [(False, False), (True, True)])
+def test_stuck_speaker_is_asked_first_and_killed_last(stubborn, killed):
+    """От SIGKILL ломается общий микшер, и молчит всё, что звучит после: 30.12 так смолкли и радио, и ответы."""
+    done: list = []
+
+    def wait(timeout) -> int:
+        if stubborn:
+            raise station_player.subprocess.TimeoutExpired("aplay", timeout)
+        return 0
+
+    station_player._put_down(types.SimpleNamespace(terminate=lambda: done.append("просьба"), wait=wait,
+                                                   kill=lambda: done.append("силой")))
+    assert done == ["просьба", "силой"][:1 + killed]
+
+
+def test_server_is_silent_though_there_is_a_net(stand):
+    _into_a_dead_zone(stand, 100)
+    stand.catalogue.down = False
+    stand.heard(100)
+    assert stand.until(lambda: stand.told) and stand.told[0] in station_player.PHRASES["server_mute"]
+    assert stand.player.playing and stand.player.waiting
+    _Stream.stored = 10**9
+    stand.heard(5)
+    assert stand.told[1] in station_player.PHRASES["goes_on"] and stand.player._at == 105 * BYTES
+
+
+def _servers(monkeypatch, *silent: str) -> None:
+    """Интернет есть, а эти серверы молчат: с них не пришло ни байта."""
+    monkeypatch.setattr(_Stream, "dry", property(lambda stream: stream.url.startswith(silent)))
+
+
+def test_server_that_never_spoke_gives_way_to_another_show(stand, monkeypatch):
+    stand.catalogue.shows[OTHER.link] = [Item("Синтетик, часть 1", "https://other/1.mp3", "other1")]
+    _servers(monkeypatch, "https://feed/")
+    stand.do("start", PODCAST)
+    stand.heard(5)
+    assert stand.told == ["Сервер с этой записью молчит, ищу другую.",
+                          "Включаю подкаст «Синтетик»: «Синтетик, часть 1»."]
+    assert stand.player._feeds.mute("https://feed/1/1.mp3") and "done" not in str(stand.book()["places"])
+
+
+def test_all_the_servers_are_silent(stand, monkeypatch):
+    """Перебрать две передачи и замолчать до лучшей связи, а не говорить об этом каждую минуту."""
+    stand.catalogue.shows[OTHER.link] = [Item("Синтетик, часть 1", "https://other/1.mp3", "other1")]
+    _servers(monkeypatch, "https://")
+    stand.do("start", PODCAST)
+    assert stand.until(lambda: stand.player.waiting)
+    time.sleep(0.05)
+    assert stand.told[0] == stand.told[2] == "Сервер с этой записью молчит, ищу другую." and len(stand.told) == 4
+    assert stand.told[-1] in station_player.PHRASES["server_mute"] and stand.player.waiting
+
+
+@pytest.mark.parametrize("night, patience", [((24, 0), station_player.WAIT_S), ((0, 24), station_player.WAIT_NIGHT_S)])
+def test_net_is_not_waited_for_forever(stand, monkeypatch, night, patience):
+    """Интернет вернулся в три часа ночи: радио никого не будит."""
+    monkeypatch.setattr(station_player, "NIGHT", night)
+    passed = [0.0]
+    stand.player._clock = lambda: time.monotonic() + passed[0]
+    _into_a_dead_zone(stand, 100)
+    stand.heard(100)
+    assert stand.until(lambda: stand.player.waiting)
+    passed[0] = patience - 5
+    time.sleep(0.05)
+    assert stand.player.waiting
+    passed[0] = patience + 5
+    assert stand.until(lambda: not stand.player.playing) and len(stand.told) == 1
+    _Stream.stored = 10**9
+    time.sleep(0.05)
+    assert not stand.player.playing and stand.do("resume") == "Продолжаю."  # а попросят — с того же места
+    stand.heard(1)
+    assert _Stream.opened[-1] == ("https://feed/1/1.mp3", 100 * BYTES)
+
+
+def test_stop_while_waiting_for_the_net(stand):
+    _into_a_dead_zone(stand, 100)
+    stand.heard(100)
+    assert stand.until(lambda: stand.player.waiting)
+    stand.do("stop")
+    _Stream.stored = 10**9
+    time.sleep(0.05)
+    assert not stand.player.playing and len(stand.told) == 1
+
+
+def test_radio_comes_back_with_the_net(stand):
+    _Stream.breaks, _Stream.ends = 320, "offline"
+    stand.do("start", RADIO)
+    stand.catalogue.down = True
+    stand.heard(320)
+    assert stand.until(lambda: stand.told) and stand.told[0] in station_player.PHRASES["air_lost"]
+    assert stand.player.waiting and len(_Stream.opened) == 1
+    _Stream.breaks, stand.catalogue.down = 10**9, False
+    stand.heard(5)
+    assert stand.told[1] in station_player.PHRASES["goes_on"] and len(_Stream.opened) == 2
+
+
+def test_next_episodes_are_loaded_when_this_one_is_here(stand, monkeypatch):
+    monkeypatch.setattr(station_player, "PROVIDE_S", 0.01)
+    stand.do("start", PODCAST)
+    stand.heard(5)
+    assert not stand.larder.provided and stand.larder.opened == [("https://feed/1/1.mp3", 0)]
+    _Stream.whole = True
+    stand.heard(5)
+    assert stand.until(lambda: stand.larder.provided)
+    assert stand.larder.provided[-1] == [("https://feed/1/2.mp3", 0), ("https://feed/1/3.mp3", 0)]
+
+
+def test_next_episodes_are_loaded_on_pause_too(stand, monkeypatch):
+    """Заправка, интернет есть: «включи подкаст», «пауза» — и за кофе. В дорогу копятся и следующие."""
+    monkeypatch.setattr(station_player, "PROVIDE_S", 0.01)
+    stand.do("start", PODCAST)
+    stand.heard(5)
+    stand.do("pause")
+    assert not stand.larder.provided
+    _Stream.whole = True
+    assert stand.until(lambda: stand.larder.provided) and not stand.player.playing
+    stand.do("resume")
+    stand.heard(5)
+
+
+def _load(number: int, share: float) -> types.SimpleNamespace:
+    """Следующий выпуск, минута звука, скачан на столько."""
+    return types.SimpleNamespace(url=f"https://feed/1/{number}.mp3", size=600 * BYTES, at=int(600 * BYTES * share),
+                                 whole=share == 1)
+
+
+@pytest.mark.parametrize("stored, whole, after, lost, said", [
+    (650, False, (), False, "Накачал на минуту. Качаю дальше."),
+    (110, False, (), True, "Накачал меньше чем на минуту. Интернета сейчас нет."),
+    (10**9, True, (), False, "Накачал на две минуты: этот выпуск целиком."),
+    (10**9, True, (1,), False, "Накачал на четыре минуты: этот выпуск целиком и следующий тоже."),
+    (10**9, True, (1, 1, 0.5), False, "Накачал на семь минут: этот выпуск целиком и ещё 2 за ним.")])
+def test_how_much_is_loaded_ahead(stand, stored, whole, after, lost, said):
+    _Stream.stored, _Stream.whole, _Stream.length = stored, whole, 1230
+    stand.catalogue.shows[SHOW.link] = _items(SHOW, seconds=123)
+    stand.larder.after = [_load(number, share) for number, share in enumerate(after, 2)]
+    stand.player.lost = lambda: lost
+    stand.do("start", PODCAST)
+    stand.heard(30)
+    assert stand.do("stock") == said
+
+
+def test_air_is_not_loaded_ahead(stand):
+    assert stand.do("stock") == station_player.IDLE
+    stand.do("start", RADIO)
+    stand.heard(1)
+    assert "оно идёт в эфире" in stand.do("stock")
+
+
+def test_after_a_tale_nothing_is_loaded(stand, monkeypatch):
+    """После сказки — тишина: могли и уснуть."""
+    monkeypatch.setattr(station_player, "PROVIDE_S", 0.01)
+    _Stream.whole = True
+    stand.do("start", TALE)
+    stand.heard(10)
+    assert not stand.larder.provided
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_next_episode_is_named_when_there_is_a_voice_for_it(stand, lost):
+    """Без сети имя выпуска не озвучить: звучат слова, записанные заранее."""
+    _Stream.length = 20
+    stand.player.lost = lambda: lost
+    stand.do("start", PODCAST)
+    stand.heard(25)
+    assert (stand.told[0] in station_player.PHRASES["next_part"]) is lost
+    assert lost or stand.told[0] == "Дальше — «Запуск завтра, часть 2»."
+
+
+def test_what_was_loaded_is_dropped_for_the_radio_and_after_a_long_pause(stand, monkeypatch):
+    monkeypatch.setattr(station_player, "KEEP_S", 0.01)
+    stand.do("start", PODCAST)
+    stand.heard(5)
+    stand.do("pause")
+    assert stand.until(lambda: stand.larder.cleared == 1)
+    stand.do("start", RADIO)
+    stand.heard(1)
+    assert stand.larder.cleared >= 2
+
+
+def _gone(stand, *starts: str) -> None:
+    """Этих записей на сервере больше нет."""
+    stand.catalogue.gone, _Stream.ends = starts, "gone"
+    _Stream.mute = tuple(item.url for items in stand.catalogue.shows.values() for item in items
+                         if item.url.startswith(starts))
+
+
+def test_removed_episode_gives_way_to_the_next(stand):
+    _gone(stand, "https://feed/1/1", "https://feed/1/2")
+    stand.do("start", PODCAST)
+    stand.heard(5)
+    assert stand.told == ["Этого выпуска на сервере уже нет, ищу другой.",
+                          "Включаю подкаст «Запуск завтра»: «Запуск завтра, часть 3»."]
+    assert stand.do("start", PODCAST, "запуск завтра").endswith("часть 3».")  # к удалённым больше не возвращаемся
+
+
+def test_removed_podcast_gives_way_to_another_one(stand):
+    """30.12, машина: «включи подкаст китайский» — записи удалены годы назад, а колонка сказала «интернет пропал»."""
+    _gone(stand, "https://feed/1/")
+    stand.do("start", PODCAST, "космос", topic=True)
+    stand.heard(5)
+    assert stand.told == ["Этого выпуска на сервере уже нет, ищу другой.",
+                          "Включаю подкаст «Синтетик»: «Синтетик, часть 1»."]
+    assert stand.do("start", PODCAST, "космос", topic=True) == "Включаю подкаст «Синтетик»: «Синтетик, часть 1»."
+
+
+def test_another_podcast_is_chosen_by_meaning(stand, monkeypatch):
+    """«Китайские» пропал, а рядом в каталоге — «Великий китайский диджитал»: просили-то уроки. Решает модель."""
+    lessons = Show(PODCAST, "Читай Китай", "https://feed/9")
+    stand.catalogue.shows[lessons.link] = _items(lessons)
+    asked = []
+
+    def podcasts(words, topic=False, judge=None, hint=None):
+        asked.append((words, topic, judge, hint))
+        return [SHOW, lessons, OTHER] if topic else [SHOW, OTHER]
+
+    monkeypatch.setattr(stand.catalogue, "known_podcasts", lambda *given: [])
+    monkeypatch.setattr(stand.catalogue, "podcasts", podcasts)
+    stand.player._judge, stand.player._hint = judge, hint = object(), object()
+    _gone(stand, "https://feed/1/")
+    stand.do("start", PODCAST, "китайский")
+    stand.heard(5)
+    assert stand.told[1] == "Включаю подкаст «Читай Китай»: «Читай Китай, часть 1»."
+    assert asked == [("китайский", False, judge, hint), ("китайский", True, judge, hint)]
+    assert stand.do("other") == "Включаю подкаст «Синтетик»: «Синтетик, часть 1»."
+
+
+def test_nothing_is_left_of_what_was_asked(stand):
+    _gone(stand, "https://feed/")
+    stand.do("start", PODCAST)
+    assert stand.until(lambda: len(stand.told) == 2) and not stand.player.playing
+    assert stand.told[-1] == "Другой не нашлось. Назови какую-нибудь, и я её поищу."
+    assert stand.do("start", PODCAST, "космос", topic=True) == "Такого подкаста я не нашёл."
+
+
+def test_net_was_lost_while_looking_for_another_episode(stand, monkeypatch):
+    _gone(stand, "https://feed/1/1")
+    monkeypatch.setattr(stand.player, "tell", lambda said: (stand.told.append(said),
+                                                            setattr(stand.catalogue, "down", True)))
+    stand.do("start", PODCAST)
+    assert stand.until(lambda: len(stand.told) == 2) and stand.told[-1] in station_player.PHRASES["keeps_waiting"]
+    assert not stand.player._empty  # о самой передаче это ничего не говорит
+    monkeypatch.setattr(stand.player, "tell", stand.told.append)
+    stand.catalogue.down = False
+    stand.heard(5)
+    assert stand.told[-1] == "Включаю подкаст «Запуск завтра»: «Запуск завтра, часть 2»."
+
+
+@pytest.mark.parametrize("kind, lost, instead", [
+    (TALE, "Этой сказки", "Включаю сказку «Папины сказки, часть 2»."),
+    (BOOK, "Этой главы", "Включаю книгу «Щелкунчик»: «Щелкунчик, часть 2».")])
+def test_removed_tale_and_chapter(stand, kind, lost, instead):
+    _gone(stand, "https://feed/3/1", "nuts/1")
+    stand.do("start", kind)
+    stand.heard(5)
+    assert stand.told[0].startswith(lost) and stand.told[1] == instead
+
+
+def test_stop_while_looking_for_another_episode(stand, monkeypatch):
+    _gone(stand, "https://feed/1/1")
+    gate, plain = threading.Event(), stand.catalogue.fetch
+    monkeypatch.setattr(stand.catalogue, "fetch", lambda url: gate.wait(5) and plain(url))
+    stand.do("start", PODCAST)
+    assert stand.until(lambda: stand.told)
+    stand.do("stop")
+    gate.set()
+    time.sleep(0.05)
+    assert len(stand.told) == 1 and not stand.player.playing
 
 
 def test_station_that_is_not_in_the_kit(stand):
@@ -561,7 +963,7 @@ def test_no_internet_is_not_the_fault_of_the_station(stand):
     stand.do("start", RADIO, "голос кореи")
     stand.catalogue.down = True
     assert stand.until(lambda: stand.told) and not finder.forgotten
-    assert stand.told == ["Интернет пропал. Появится — скажи «продолжи», и я продолжу."]
+    assert len(stand.told) == 1 and stand.told[0] in station_player.PHRASES["air_lost"]
 
 
 def test_station_that_went_silent_is_not_changed(stand):
@@ -584,9 +986,74 @@ def test_station_cut_at_the_second_second_gives_way(stand):
 
 
 def test_no_network_while_searching(stand):
+    """30.12 из машины «включи подкаст про космос» просили трижды. Теперь просят раз, а дальше старается она."""
     stand.catalogue.down = True
-    assert stand.do("start", PODCAST, "космос", topic=True) == "Интернет не отвечает. Попробуй чуть позже."
-    assert not stand.player.playing and stand.do("resume").startswith("Продолжать пока нечего")
+    assert stand.do("start", PODCAST, "космос", topic=True) in station_player.PHRASES["keeps_waiting"]
+    assert not stand.player.playing and stand.player.near() and not stand.told
+    assert stand.do("now") == "Ещё ищу: связь плохая. Найду — включу."
+    stand.catalogue.down = False
+    stand.heard(5)
+    assert stand.told == ["Включаю подкаст «Запуск завтра»: «Запуск завтра, часть 1»."]
+    assert stand.player._promise.order is None and "Сейчас" not in stand.do("now")
+
+
+@pytest.mark.parametrize("words", ["не надо", "хватит искать", "выключи", "всё, не ищи"])
+def test_no_longer_wanted(stand, words):
+    stand.catalogue.down = True
+    stand.do("start", PODCAST, "космос", topic=True)
+    order = stand.player.asked(words)
+    assert order.do == "stop" and stand.player.do(order) == "Хорошо, больше не ищу."
+    stand.catalogue.down = False
+    time.sleep(0.05)
+    assert not stand.player.playing and not stand.told and stand.player.asked("не надо") is None
+
+
+def test_something_else_is_wanted(stand):
+    stand.catalogue.down = True
+    stand.do("start", PODCAST, "космос", topic=True)
+    stand.catalogue.down = False
+    assert stand.do("start", RADIO, "джаз") == "Включаю радио «Джаз»."
+    time.sleep(0.05)
+    assert stand.player.show == JAZZ and not stand.told
+
+
+@pytest.mark.parametrize("words", ["попробуй ещё раз", "ну попробуй снова", "поищи ещё", "ещё раз попробуй", "ищи дальше"])
+def test_once_more(stand, words):
+    """30.12: «попробуй ещё раз» — а модель ответила, что в этой реплике просьбы не прозвучало."""
+    assert stand.player.asked(words) is None
+    stand.catalogue.down = True
+    stand.do("start", PODCAST, "космос", topic=True)
+    stand.player._promise.drop()
+    stand.catalogue.down = False
+    order = stand.player.asked(words)
+    assert (order.do, order.kind, order.what, order.topic) == ("start", PODCAST, "космос", True)
+    assert stand.player.do(order).startswith("Включаю подкаст") and stand.player.asked(words) is None
+
+
+def test_next_episode_when_there_is_no_net(stand):
+    """Продолжили вчерашнее, дослушали, а что дальше — неизвестно: сети нет. Появилась — следующий."""
+    first, second = stand.catalogue.shows[SHOW.link][:2]
+    stand.player._begin(SHOW, first, 0)
+    stand.heard(10)
+    stand.catalogue.down, _Stream.length = True, 20
+    stand.heard(10)
+    assert stand.until(lambda: stand.told) and stand.told[0] in station_player.PHRASES["keeps_waiting"]
+    stand.catalogue.down, _Stream.length = False, 600
+    stand.heard(5)
+    assert stand.player.item == second and stand.told[1] == "«Запуск завтра, часть 2»."
+
+
+def test_what_is_next_is_learnt_while_there_is_a_net(stand, monkeypatch):
+    """«Включи подкаст» — недослушанный: ленты не открывали, а в дорогу нужны и следующие."""
+    monkeypatch.setattr(station_player, "PROVIDE_S", 0.01)
+    _Stream.whole = True
+    stand.player._begin(SHOW, stand.catalogue.shows[SHOW.link][0], 0)
+    stand.heard(50)
+    assert stand.until(lambda: stand.player._items)
+    while not stand.larder.provided:
+        stand.heard(5)
+    assert stand.larder.provided[-1] == [("https://feed/1/2.mp3", 0), ("https://feed/1/3.mp3", 0)]
+    assert stand.catalogue.fetched == 1
 
 
 def test_stations_whose_sound_does_not_get_here(stand, monkeypatch):
@@ -598,7 +1065,7 @@ def test_stations_whose_sound_does_not_get_here(stand, monkeypatch):
 def test_silent_server_is_not_a_lost_internet(stand):
     """27.12: каталог радио молчал, колонка сказала «интернет не отвечает», и человек пошёл чинить Wi-Fi."""
     stand.catalogue.down, stand.player._online = True, lambda: True
-    assert stand.do("start", PODCAST, "космос", topic=True).startswith("Сервер, где я это ищу, не отвечает.")
+    assert stand.do("start", PODCAST, "космос", topic=True) in station_player.PHRASES["keeps_trying"]
 
 
 def test_nothing_found(stand):
@@ -620,6 +1087,43 @@ def test_model_does_not_wait_for_a_long_search(stand, monkeypatch):
     gate.set()
     assert stand.until(lambda: stand.told) and stand.told[0].startswith("Включаю подкаст")
     assert stand.player.answer(Order("pause")) == "Хорошо."
+
+
+@pytest.mark.parametrize("meanwhile, playing", [("stop", None), ("start", FM), ("now", TALES)])
+def test_what_was_found_too_late_does_not_interrupt(stand, monkeypatch, meanwhile, playing):
+    """30.12 сказку искали десять секунд, за это время попросили радио — и она его перебила."""
+    gate, tales = threading.Event(), stand.catalogue.tales
+    monkeypatch.setattr(station_player, "PATIENCE_S", 0.02)
+    monkeypatch.setattr(stand.catalogue, "tales", lambda *args: gate.wait(5) and tales(*args))
+    assert stand.player.answer(Order("start", TALE, "мороз иванович")) == "Ищу, сейчас включу."
+    stand.do(meanwhile, *([RADIO] if meanwhile == "start" else []))
+    gate.set()
+    stand.player._hand.submit(int).result(5)  # искать закончили
+    assert stand.player.show == playing and stand.player.playing is bool(playing)
+    assert stand.until(lambda: stand.told) if meanwhile == "now" else not stand.told
+
+
+def test_the_newer_of_two_long_searches_wins(stand, monkeypatch):
+    gate, tales = threading.Event(), stand.catalogue.tales
+    monkeypatch.setattr(station_player, "PATIENCE_S", 0.02)
+    monkeypatch.setattr(stand.catalogue, "tales", lambda *args: gate.wait(5) and tales(*args))
+    stand.player.answer(Order("start", TALE, "мороз иванович"))
+    stand.player.answer(Order("start", PODCAST, "запуск завтра"))
+    gate.set()
+    stand.player._hand.submit(int).result(5)
+    assert stand.until(lambda: stand.told) and stand.player.show == SHOW
+    assert len(stand.told) == 1 and stand.told[0].startswith("Включаю подкаст")
+
+
+def test_another_tale_is_any_other_one(stand, monkeypatch):
+    more = Show(TALE, "Кудрявые сказки", "https://feed/9")
+    stand.catalogue.shows[more.link] = _items(more)
+    shows = [(TALES, None), (more, None)]
+    monkeypatch.setattr(stand.catalogue, "tales",
+                        lambda folder, words: [(TALES, stand.catalogue.shows[TALES.link][1])] if words else shows)
+    stand.do("start", TALE, "мороз иванович")
+    assert stand.do("other") == "Включаю сказку «Кудрявые сказки, часть 1»."
+    assert stand.do("other") == "Включаю сказку «Папины сказки, часть 2»."
 
 
 def test_tool_of_the_model(stand):
@@ -665,3 +1169,46 @@ def test_player_is_only_where_its_program_is(tmp_path):
 def test_it_knows_what_can_be_put_off(stand, deed, whole, can):
     """Таймер сна у проигрывателя свой, а «включи свет» — не станция."""
     assert stand.player.can(deed, whole) is can and not _Stream.opened
+
+
+KNIT = Show(PODCAST, "Петля за петлёй", "https://feed/4", "", 44)
+
+
+@pytest.fixture
+def shelf(stand) -> _Stand:
+    """На полке — одна передача: о вязании. В коротком списке комплекта такой нет."""
+    folder = stand.base / "assets" / "player"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "shelf.txt").write_text(
+        f"{KNIT.title}|{KNIT.apple}|{KNIT.link}|как связать первый шарф|вязание,рукоделие|все|уроки|4\n", encoding="utf-8")
+    stand.catalogue.shows[KNIT.link] = _items(KNIT)
+    return stand
+
+
+def test_podcast_from_the_shelf_is_not_searched_for(shelf, monkeypatch):
+    """30.12, машина: каталог Apple не отвечал, и подкаст «не находился»."""
+    monkeypatch.setattr(shelf.catalogue, "podcasts", lambda *_args, **_given: pytest.fail("Apple спрошен"))
+    assert shelf.do("start", PODCAST, "вязание", topic=True) == (
+        "Включаю подкаст «Петля за петлёй»: «Петля за петлёй, часть 1».")
+
+
+def test_something_near_from_the_shelf_when_the_search_is_silent(shelf, monkeypatch):
+    def silent(*_args, **_given):
+        raise station_media.Offline("нет сети")
+
+    monkeypatch.setattr(shelf.catalogue, "podcasts", silent)
+    assert "Петля за петлёй" in shelf.do("start", PODCAST, "вязание")
+
+
+def test_chosen_is_played_and_the_rest_are_for_another(shelf):
+    choice = shelf.player.choice
+    assert choice.do(choice.asked("найди подкаст про вязание")).startswith("Есть один вариант. «Петля за петлёй»")
+    assert choice.asking() and not shelf.player.playing
+    assert "«Петля за петлёй, часть 1»" in choice.do(choice.asked("давай"))
+    shelf.heard(3)
+    assert shelf.player.choose(SHOW, [KNIT]) == "Включаю подкаст «Запуск завтра»: «Запуск завтра, часть 1»."
+    assert "Петля за петлёй" in shelf.do("other")
+
+
+def test_model_asks_to_suggest(shelf):
+    assert shelf.do("suggest", PODCAST, "вязание").endswith("Включить?") and shelf.player.choice.asking()

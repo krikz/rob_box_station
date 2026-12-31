@@ -15,6 +15,8 @@ from station_words import words_of
 
 #: Столько после анекдота «ещё один» — о нём.
 NEAR_S = 600.0
+#: Сколько анекдотов озвучено впрок — их просят и в дороге, где голос взять неоткуда — и как зовут такие офлайн-фразы.
+STOCK, AHEAD = 6, "joke-"
 _FILL = (r"(?:(?:а|и|ну|ка|же|давай|может|можешь|мне|нам|скучно|пожалуйста|лучше|теперь|тогда|еще|хочу|хотим|знаешь"
          r"|раз|разок"
          r"|расскажи(?:те)?|рассказывай|рассказать|скажи|послушать|услышать|(?:какой|какую|что) нибудь|хороший|смешной"
@@ -38,8 +40,13 @@ class Jokes:
         self._clock, self.book = clock, Book(base, "jokes", log)
         self._near, self._topic = float("-inf"), ""
 
-    def asked(self, text: str) -> str:
-        """Анекдот на эту просьбу — или пусто: просят не его, или такого в книжке нет."""
+    def stock(self) -> dict:
+        """Что озвучить впрок, ключ → текст. Рассказали один — в запас встаёт следующий."""
+        return {f"{AHEAD}{joke.key}": joke.text for joke in self.book.coming(STOCK)}
+
+    def asked(self, text: str, ready: Callable[[str], bool] = lambda _text: True) -> str:
+        """Анекдот на эту просьбу — или пусто: просят не его, или такого в книжке нет. ``ready`` — прозвучит ли он:
+        без интернета годятся только озвученные."""
         said, near = " ".join(words_of(text)), self._clock() - self._near < NEAR_S
         self._near = float("-inf")  # расскажет — отметит снова
         match = _ASKS.fullmatch(said) or _FUNNY.fullmatch(said)
@@ -48,7 +55,7 @@ class Jokes:
         topic = (match.groupdict().get("about") or "") if match else ""
         if near and not topic and (not match or _ANOTHER & set(said.split())):
             topic = self._topic  # «ещё один» — о том же, «расскажи анекдот» — о чём угодно
-        joke = self.book.pick(topic)
+        joke = self.book.pick(topic, ready)
         if joke is None:
             return ""
         self._near, self._topic = self._clock(), topic

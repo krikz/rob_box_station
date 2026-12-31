@@ -490,6 +490,10 @@ class Light:
                 "follow": bool(self.follower and self.follower.on), "pictures": self._offered(),
                 "dance": not self._book.get("still") if self._alive() else None}
 
+    def doing(self) -> str:
+        """Что колонка делает с лампой сама, без просьбы; ничего — пусто."""
+        return self.follower.told if self.follower else ""
+
     def _glance(self) -> None:
         """Спросить лампу, как она. Адрес сменился — найдёт её первая же просьба, а не страница."""
         try:
@@ -555,6 +559,8 @@ class Light:
                 seen = Lamp(known, self._transport, KNOWN_S).status()
                 if is_lamp(seen):
                     self._meet(seen)
+                    if self._book.get("moved"):
+                        self._same_time(Lamp(known, self._transport))
                     return Lamp(known, self._transport), self._corrected(seen)
             except LampError as exc:
                 self.log(f"💡 по прежнему адресу лампы нет: {exc}")
@@ -579,12 +585,30 @@ class Light:
         """Можно ли показать картинку, которую рисует колонка: есть чем, и лампа чужие кадры берёт."""
         return self.fields.ready() and station_fields.takes_frames(self._book.get("version"))
 
-    def _same_time(self, lamp: Lamp) -> None:
-        """Часы на лампе идут по её поясу. Хозяин его не выбрал — пусть будет как у колонки."""
+    def new_timezone(self) -> None:
+        """Колонка переехала: часам на лампе — туда же. Не отвечает — когда отзовётся."""
+        if self.known():
+            self._keep(moved=True)
+            threading.Thread(target=self._move_clock, daemon=True).start()
+
+    def _move_clock(self) -> None:
         try:
-            lamp.adopt_timezone(os.environ.get("TZ", ""))
+            with self._lock:
+                self._reach()
+        except LampError as exc:
+            self.log(f"💡 часы на лампе переведу потом: {exc}")
+
+    def _same_time(self, lamp: Lamp) -> None:
+        """Часы на лампе идут по её поясу. Хозяин его не выбрал или все переехали — пусть будет как у колонки."""
+        moved = bool(self._book.get("moved"))
+        try:
+            lamp.adopt_timezone(os.environ.get("TZ", ""), moved)
         except LampError as exc:
             self.log(f"💡 пояс колонки лампа не взяла: {exc}")
+            if exc.kind == "offline":
+                return
+        if moved:
+            self._keep(moved=False)
 
     def _corrected(self, seen: dict) -> dict:
         """Состояние лампы, в котором уже есть то, что колонка зажгла только что."""

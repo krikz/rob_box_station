@@ -390,6 +390,27 @@ def test_found_lamp_gets_our_timezone_unless_the_owner_chose_one(home, monkeypat
     assert home.lamp.zone == now
 
 
+def test_clock_of_the_lamp_moves_with_the_speaker(home, monkeypatch):
+    """Приехали в другой пояс: на лампе он уже стоял, и часы показывали бы домашнее время. Спит — переведёт потом,
+    один раз: дальше пояс на странице лампы выбирают сами."""
+    home.lamp.zone = "MSK-3"
+    monkeypatch.setenv("TZ", "KRAT-7")
+    home.light.new_timezone()
+    assert home.lamp.zone == "MSK-3", "лампы в этом доме ещё не видели"
+    home.do("now")
+    home.lamp.there = False
+    home.light.new_timezone()
+    assert home.lamp.zone == "MSK-3" and "потом" in home.log[-1]
+    home.lamp.there = True
+    home.restarted().do(station_light.Order("now", ""))
+    assert home.lamp.zone == "KRAT-7"
+    home.lamp.zone = "SAMT-4"
+    home.do("now")
+    assert home.lamp.zone == "SAMT-4"
+    home.light.new_timezone()
+    assert home.lamp.zone == "KRAT-7"
+
+
 def test_lamp_that_fails_is_not_reported_as_done(home):
     home.do("now")
     home.lamp.broken = True
@@ -1587,8 +1608,11 @@ def test_what_does_not_come_out_is_not_told(home):
     ("обновляй лампу раз в десять минут", 10), ("рисуй под музыку", None), ("больше не меняй картинку", 0)])
 def test_how_often_to_change(home, phrase, minutes):
     home.do("on")
+    assert home.light.doing() == ""
     home.light.follower = follower = _Follower()
     assert home.say(phrase)[1] == "Хорошо." and follower.asked == minutes
+    follower.told = "every 5 min"  # и модель разговора об этом знает
+    assert home.light.doing() == "every 5 min"
 
 
 def test_enough_is_for_the_lamp_only_while_it_draws(home):

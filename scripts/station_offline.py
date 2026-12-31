@@ -1,10 +1,11 @@
 """Офлайн-фразы колонки: синтезируются заранее, пока сеть есть, и звучат, когда облака нет (Шифу 09.11).
 
 Без них колонка при сбое сети, STT или модели просто молчала, и было непонятно, работает она или нет. Фразы
-синтезирует тот же MiniMax тем же голосом, что говорит колонка, и кладёт в ``BASE/offline/<ключ>.ima`` (24 кГц моно,
-IMA ADPCM: вчетверо меньше ``.raw``, а места на колонке восемь мегабайт); ``index.json`` помнит текст и голос каждого
-файла — сменился голос или текст, фраза пересинтезируется в фоне, старая звучит до замены. Каталог не в ``assets/``: его
-не трогает обновление.
+синтезирует тот же MiniMax тем же голосом, что говорит колонка, и кладёт в ``BASE/offline/<ключ>.ogg`` — Opus, девять
+килобайт на фразу, а места на колонке восемь мегабайт; нет программы, которая его считает, — ``.ima``, втрое больше.
+``index.json`` помнит текст и голос каждого файла — сменился голос или текст, фраза пересинтезируется в фоне, старая
+звучит до замены. Каталог не в ``assets/``: его не трогает обновление. Ответы о машине (:meth:`OfflinePhrases.learn`)
+лежат здесь же: их две сотни.
 
 Тоны (:func:`tone`) считает код — они звучат даже на чистой колонке, где ни одной фразы ещё нет.
 """
@@ -16,6 +17,7 @@ import hashlib
 import json
 import math
 import random
+import shutil
 import struct
 from pathlib import Path
 from typing import Awaitable, Callable, Dict, List, Optional, Tuple
@@ -23,10 +25,13 @@ from typing import Awaitable, Callable, Dict, List, Optional, Tuple
 from station_keep import keep, keep_json
 
 RATE = 24000
+#: Звук для Opus, отсчётов в секунду; столько места должно остаться на флешке, чтобы озвучивать фразы сотнями, байт.
+PACK_RATE, ROOM = 16000, 3 * 2 ** 20
 
 #: Ключ → варианты. Короткие: звучат, когда что-то не так, и не должны мешать. Шифу 09.11: «делай вариации, чтоб
 #: было несколько, а не однотипно каждый раз» — колонка берёт случайный вариант, не повторяя прошлый подряд. Новую
-#: сперва дают послушать своему уху: в «Беру кисти» её голосом оно слышало имя (0,63), в «С добрым утром» — «стоп».
+#: сперва дают послушать своему уху: в «Беру кисти» её голосом оно слышало имя (0,63), в «С добрым утром» и «Я снова
+#: в сети» — «стоп».
 #: Нулевой вариант — прежний текст: его файл ``<ключ>`` уже синтезирован и переиспользуется.
 PHRASES: Dict[str, List[str]] = {
     "started": ["Игорёк на связи, слушаю.", "Я снова тут. Зовите, если что.", "Игорёк проснулся и готов помогать."],
@@ -39,6 +44,22 @@ PHRASES: Dict[str, List[str]] = {
     "no_internet": ["Вайфай есть, а интернета в нём нет. Попробую починить сам, дай мне пару минут.",
                     "К вайфаю я подключён, но интернета он не даёт. Уже чиню, спроси чуть позже.",
                     "Интернет пропал, хотя вайфай на месте. Без него не отвечу, но починить попробую."],
+    # связь мигнула, а просьбу помнит (:mod:`station_pending`)
+    "will_answer": ["Интернета нет. Вернётся — отвечу сам.", "Связи сейчас нет. Появится — отвечу сам."],
+    "answers_now": ["Интернет вернулся, отвечаю.", "Связь есть, отвечаю."],
+    # что понятно и без облака (:mod:`station_phrases`): машина на связи, а интернета в дороге нет
+    "own_words": ["А про машину, громкость и подкасты спрашивай: это я понимаю и без интернета.",
+                  "Про машину и подкасты можно и без интернета: просто скажи, что нужно."],
+    # дело сделано, а ответ о нём без сети не озвучить (:data:`station_phrases.BRIEFLY`)
+    "timer_set": ["Таймер поставил.", "Засёк."],
+    "timer_off": ["Отменил.", "Хорошо, отменил."],
+    "done": ["Готово.", "Сделал."],
+    # звонок: звонит телефон, а имя без интернета не произнести (:func:`station_hfp.briefly`)
+    "calling": ["Звоню.", "Набираю."],
+    "who_to_call": ["Не разобрал имя. Кому позвонить?", "Кому позвонить? Повтори имя."],
+    "nobody_to_call": ["Такого имени в телефоне не нашёл.", "В книге телефона никого похожего нет."],
+    "several_to_call": ["Таких в телефоне несколько. Скажи имя вместе с фамилией.", "Их несколько. Назови и фамилию."],
+    "not_called": ["Позвонить не вышло. Проверь, подключён ли ко мне телефон.", "Не дозваниваюсь. Телефон ко мне подключён?"],
     "stt_fail": ["Не могу разобрать речь: распознавание не отвечает. Попробуй ещё раз.",
                  "Распознавание речи молчит. Повтори чуть позже.",
                  "Не получилось распознать — сервис не отвечает. Ещё раз?"],
@@ -48,13 +69,39 @@ PHRASES: Dict[str, List[str]] = {
                  "Мозги в облаке не отвечают. Спроси ещё раз чуть позже.",
                  "Ответа от модели нет, попробуй повторить."],
     "tts_fail": ["Не получается говорить: синтез речи не отвечает.", "Голос пропал: синтез речи не отвечает."],
+    # посреди сказки: в машине въехали в туннель
+    "net_lost": ["Связь пропала. Вернётся — расскажу дальше.", "Потерял интернет. Подожди чуть-чуть, доскажу."],
+    # передача, которую слушают в дороге: скачанное кончилось, эфир пропал, и всё снова на месте
+    "ran_dry": ["Скачанное кончилось, а интернета нет. Появится — продолжу сам.",
+                "Дальше скачать не успел: связи нет. Вернётся — продолжу сам."],
+    "air_lost": ["Интернет пропал. Появится — продолжу сам.", "Связи нет. Вернётся — включу снова сам."],
+    "goes_on": ["Интернет вернулся, продолжаю.", "Связь на месте, идём дальше."],
+    # сервер молчит при живом интернете; звук идёт медленнее, чем играет
+    "server_mute": ["Запись пока не загружается. Получится — продолжу сам.",
+                    "Эту запись пока не отдают. Отдадут — продолжу сам."],
+    "gathers": ["Связь слабая. Накоплю немного и продолжу.", "Звук не поспевает: коплю, сейчас продолжу."],
+    # просили включить, а связь подвела: дальше пробует сама (:mod:`station_promise`)
+    "keeps_trying": ["Связь плохая. Ищу дальше, найду — включу сам.", "Пока не отвечают. Попробую ещё и включу сам."],
+    "keeps_waiting": ["Интернета нет. Появится — найду и включу сам.", "Связи сейчас нет. Вернётся — включу сам."],
+    "next_part": ["Дальше — следующий выпуск.", "Слушаем следующий."],
+    # тридцать первого включили без интернета (:mod:`station_midnight`): без розетки часы стоят
+    "no_time": ["Проснулся без интернета и не знаю, который час. Чтобы встретить Новый год вовремя, дайте мне интернет "
+                "хоть на минуту.",
+                "Часы у меня сбились, а интернета нет. Дайте мне его хоть на минуту, иначе полночь пропущу."],
+    # «обновись» в дороге: файлы выпуска приходят по одному (:mod:`station_update`)
+    "update_cut": ["Связь оборвалась, но часть обновления я уже скачал. Повтори просьбу — продолжу с того же места.",
+                   "Не докачал: пропала связь. Скачанное сохранил — попроси ещё раз, и я продолжу."],
+    # долго не было — и вот он (:mod:`station_back`)
+    "net_back": ["Интернет появился.", "Снова есть интернет.", "Интернет снова есть, спрашивай."],
     # слова ядра (``understand.progress``): модель молчит шестую секунду — синтеза после этого ждать уже незачем
     "thinking": ["Секунду, думаю.", "Сейчас, соображаю.", "Дай подумать.", "Минутку, обдумываю."],
     # три из них — слова ядра (``search.progress``): поиск в интернете не ответил за полсекунды
     "searching": ["Сейчас найду.", "Секунду, ищу.", "Уже ищу.", "Сейчас поищу.", "Сейчас посмотрю."],
     "sing": ["Сейчас спою.", "Распеваюсь, секунду.", "Прочищаю горло."],
     "sing_fail": ["Голос сел, спеть не вышло.", "Не поётся: горло подвело."],
-    "mic_off": ["Микрофон выключен.", "Не слушаю, микрофон выключен.", "Всё, я ничего не слышу."],
+    # 30.12 в машине: «горит красный светодиод, и он ни на что не реагирует» — дважды сам нажал эту кнопку
+    "mic_off": ["Микрофон выключен, я тебя не слышу. Чтобы включить, нажми на мне кнопку с микрофоном.",
+                "Ничего не слышу: микрофон выключен. Нажми на мне кнопку с микрофоном, и я снова слушаю."],
     "mic_on": ["Микрофон включён.", "Снова слушаю.", "Микрофон включён, я тут."],
     "quiet": ["Молчу. Позовёшь — отвечу.", "Всё, молчу. А чтобы совсем не слушать, на мне есть кнопка с микрофоном."],
     "restarting": ["Перезапускаюсь, через минуту вернусь.", "Сейчас перезагружусь, минутку.",
@@ -95,6 +142,7 @@ PHRASES: Dict[str, List[str]] = {
     "vacuum_stop": ["Остановил.", "Пылесос встал."],
     "vacuum_home": ["Едет на базу.", "Отправил его на базу."],
     "tv_wakes": ["Стучусь к телевизору.", "Телевизор просыпается, секунду."],
+    "car_meets": ["Знакомлюсь с машиной, это до полуминуты.", "Ищу машину, подожди полминуты."],
     "vacuum_lost": ["Пылесос в сети не вижу. Проверь, что он включён и что вайфай у нас с ним один.",
                     "Не нахожу пылесос. Он заряжен? И вайфай у нас должен быть один."],
 }
@@ -138,8 +186,13 @@ class OfflinePhrases:
     """Кэш заранее синтезированных фраз с вариантами: ``pick`` — какой сказать, ``pcm`` — звук или ``None``,
     ``refresh`` — досинтезировать недостающее."""
 
-    def __init__(self, folder: Path, log: Callable[[str], None], phrases: Optional[Dict[str, object]] = None) -> None:
+    def __init__(self, folder: Path, log: Callable[[str], None], phrases: Optional[Dict[str, object]] = None, *,
+                 opus=None) -> None:
         self.folder, self.log = Path(folder), log
+        #: Программа, которая сжимает (:class:`station_opus.Opus`), и ключи фраз, которых сотни.
+        self._opus, self._many = opus, set()
+        #: Озвучка оборвалась: пропала сеть.
+        self.cut = False
         source = PHRASES if phrases is None else phrases
         #: ключ → список вариантов (строка — один вариант)
         self.phrases: Dict[str, List[str]] = {k: ([v] if isinstance(v, str) else list(v)) for k, v in source.items()}
@@ -192,28 +245,66 @@ class OfflinePhrases:
         norm = " ".join((text or "").split())
         return next((vid for vid, t in self.variants().items() if t == norm), "")
 
+    def learn(self, phrases: Dict[str, str], instead: str = "") -> bool:
+        """Ещё фразы, ключ → текст: их просят озвучить заранее. Есть новые — ``True``. ``instead`` — начало ключа: прежние
+        с ним больше не нужны, и звук их уходит."""
+        if instead:
+            for key in [key for key in self.phrases if key.startswith(instead) and key not in phrases]:
+                del self.phrases[key]
+            self._drop([vid for vid in self._index() if vid.startswith(instead) and vid not in phrases])
+        fresh = {key: [" ".join(text.split())] for key, text in phrases.items() if key not in self.phrases}
+        self.phrases.update(fresh)
+        self._many |= set(fresh)
+        return bool(fresh)
+
+    def ready(self, text: str) -> bool:
+        """Прозвучит ли эта фраза без сети."""
+        vid = self.key_for(text)
+        return bool(vid) and self._sound(vid) is not None
+
     # ------------------------------------------------------------------ файлы
 
     def _file(self, vid: str) -> Path:
         return self.folder / f"{vid}.ima"
 
     def _sound(self, vid: str) -> Optional[Path]:
-        """Где лежит звук варианта. Несжатый — от версии до 26.12, пока до него не дошёл :meth:`_shrink`."""
-        return next((path for path in (self._file(vid), self.folder / f"{vid}.raw") if path.exists()), None)
+        """Где лежит звук варианта. В IMA и несжатый — от прежних версий, пока до него не дошёл :meth:`_shrink`."""
+        return next((path for path in (self.folder / f"{vid}.ogg", self._file(vid), self.folder / f"{vid}.raw")
+                     if path.exists()), None)
 
     def _shrink(self) -> None:
-        """Сжать то, что озвучила прежняя версия: синтезировать заново незачем."""
+        """Сжать то, что озвучили прежние версии: синтезировать заново незачем. 30.12 полторы сотни фраз в IMA занимали
+        четыре мегабайта из семи свободных."""
         freed = 0
-        for path in self.folder.glob("*.raw"):
-            pcm = path.read_bytes()
-            self._put(path.stem, packed(pcm))
+        for path in [*self.folder.glob("*.raw"), *(self.folder.glob("*.ima") if self._opus else ())]:
+            data = path.read_bytes()
+            small = self._put(path.stem, data if path.suffix == ".raw" else audioop.adpcm2lin(data, 2, None)[0])
+            if small.suffix == path.suffix:  # программы нет: лежать этому как лежало
+                break
             path.unlink()
-            freed += len(pcm) - self._file(path.stem).stat().st_size
+            freed += len(data) - small.stat().st_size
         if freed:
             self.log(f"📦 офлайн-фразы сжаты, свободного места больше на {freed / 2 ** 20:.1f} МБ")
 
-    def _put(self, vid: str, small: bytes) -> None:
-        keep(self._file(vid), small)
+    def _put(self, vid: str, pcm: bytes) -> Path:
+        """Записать звук: в Opus, а нет программы — в IMA."""
+        small = self._opus.pack(audioop.ratecv(pcm, 2, 1, RATE, PACK_RATE, None)[0]) if self._opus else b""
+        path = self.folder / f"{vid}.ogg" if small else self._file(vid)
+        keep(path, small or packed(pcm))
+        return path
+
+    def _store(self, vid: str, pcm: bytes, text: str, voice: str) -> None:
+        """Записать звук фразы — и что это за фраза."""
+        path = self._put(vid, pcm)
+        if path.suffix == ".ogg":
+            self._file(vid).unlink(missing_ok=True)  # прежний голос, если был
+        index = self._index()
+        index[vid] = {"sha": _digest(text, voice), "voice": voice, "text": text, "bytes": path.stat().st_size}
+        self._save_index(index)
+
+    def _roomy(self) -> bool:
+        """Хватит ли места на сотни фраз: на полной флешке колонка не запишет ни будильник, ни письмо."""
+        return shutil.disk_usage(self.folder).free > ROOM
 
     def _index(self) -> dict:
         try:
@@ -237,6 +328,8 @@ class OfflinePhrases:
             data = path.read_bytes() if path else b""
         except OSError:
             return None
+        if data and path.suffix == ".ogg":
+            data = self._opus.open(data) if self._opus else b""
         return (audioop.adpcm2lin(data, 2, None)[0] if data and path.suffix == ".ima" else data) or None
 
     def fresh(self, vid: str, voice: str) -> bool:
@@ -244,13 +337,18 @@ class OfflinePhrases:
         return entry.get("sha") == _digest(self.variants().get(vid, ""), voice) and self._sound(vid) is not None
 
     def missing(self, voice: str) -> list:
-        return [vid for vid in self.variants() if not self.fresh(vid, voice)]
+        index = self._index()  # один раз: фраз бывает и триста
+        return [vid for vid, text in self.variants().items()
+                if (index.get(vid) or {}).get("sha") != _digest(text, voice) or self._sound(vid) is None]
 
     def prune(self) -> None:
         """Убрать звук фраз, которых больше нет."""
-        index, known = self._index(), self.variants()
-        stale = [vid for vid in index if vid not in known]
+        known = self.variants()
+        self._drop([vid for vid in self._index() if vid not in known])
+
+    def _drop(self, stale: list) -> None:
         if stale:
+            index = self._index()
             for vid in stale:
                 while path := self._sound(vid):
                     path.unlink()
@@ -260,13 +358,14 @@ class OfflinePhrases:
     async def refresh(self, synth: Callable[[str, str], Awaitable[bytes]], voice: str) -> int:
         """Досинтезировать варианты, которых нет или которые другим голосом/текстом. Возвращает, сколько сделано.
 
-        Сбой синтеза (сети нет) — не ошибка: останется старый файл, попытка — при следующем старте или смене голоса.
+        Сбой синтеза (сети нет) — не ошибка: останется старый файл, а ``cut`` скажет, что стоит попробовать ещё раз.
         """
+        self.cut = False
         try:
             await asyncio.to_thread(self._shrink)
         except OSError as exc:  # места нет — прежние файлы звучат и несжатыми
             self.log(f"📦 офлайн-фразы не сжаты: {exc}")
-        todo = self.missing(voice)
+        todo = await asyncio.to_thread(self.missing, voice)
         if not todo:
             return 0
         try:
@@ -276,20 +375,20 @@ class OfflinePhrases:
             return 0
         texts, done = self.variants(), 0
         for vid in todo:
+            if vid in self._many and not self._roomy():
+                self.log("📦 офлайн-фразы: на флешке тесно, остальные озвучу, когда понадобятся")
+                break
             text = texts[vid]
             try:
                 pcm = await synth(text, voice)
             except Exception as exc:  # noqa: BLE001 — сети нет, ключа нет: просто позже
                 self.log(f"📦 офлайн-фраза «{vid}» не синтезирована: {type(exc).__name__}")
+                self.cut = True
                 break
             if not pcm:
                 continue
-            small = packed(pcm)
             try:
-                self._put(vid, small)
-                index = self._index()
-                index[vid] = {"sha": _digest(text, voice), "voice": voice, "text": text, "bytes": len(small)}
-                self._save_index(index)
+                await asyncio.to_thread(self._store, vid, pcm, text, voice)  # доли секунды, а хост говорит и слушает
                 done += 1
             except OSError as exc:
                 self.log(f"📦 офлайн-фраза «{vid}» не записана: {exc}")

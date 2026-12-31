@@ -3,11 +3,13 @@ import email.message
 import gzip
 import io
 import json
+import re
 import socket
 import sys
 import threading
 import types
 import urllib.error
+import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -127,6 +129,55 @@ def test_the_model_is_not_asked_about_a_name(served):
     assert media.podcasts("женская эволюция", judge=lambda _text: 1 / 0)[0].title == "Женская Эволюция"
 
 
+def _typed(term: str) -> str:
+    """Начало адреса поиска по этим словам."""
+    return f"{media.SEARCH}?{urllib.parse.urlencode({'term': term})}&"
+
+
+DIALOGUES, CHINA = "Диалоги на китайском языке", "ВЕЛИКИЙ КИТАЙСКИЙ ДИДЖИТАЛ"
+LESSONS = _found((CHINA, 21, "2026-12-09", "Маркетинг"), (DIALOGUES, 80, "2025-06-23", "Изучаем языки"))
+NOT_THAT = json.dumps({"results": [
+    {"collectionName": "Бок о бок с Китаем", "feedUrl": "https://feed/9", "trackCount": 40,
+     "releaseDate": "2026-12-20T10:00:00Z", "primaryGenreName": "Политика", "artistName": "Автор"}]}, ensure_ascii=False)
+
+
+def test_request_in_plain_words_is_searched_the_way_shows_are_called(served):
+    """30.12 Шифу никак не мог включить уроки китайского: каталогу нужны слова из названия, а не «с … изучения»."""
+    served[_typed("с китайским языком изучения")], served[_typed("китайский язык")] = NOT_THAT, LESSONS
+    heard, shown = [], []
+
+    def judge(question: str) -> str:
+        shown.extend(question.splitlines())
+        return '{"fits": [%s]}' % next(line for line in shown if DIALOGUES in line).split(".")[0]
+
+    def hint(words: str) -> str:
+        heard.append(words)
+        return '{"terms": ["китайский язык", "сеть оборвалась"]}'  # второй поиск не ответит: хватит и первого
+
+    found = media.podcasts("с китайским языком изучения", today=TODAY, judge=judge, hint=hint)
+    assert [show.title for show in found] == [DIALOGUES] and heard == ["с китайским языком изучения"]
+    assert shown[0] == "Просьба: с китайским языком изучения" and len(shown) == 5  # и то, что нашлось сразу
+
+
+@pytest.mark.parametrize("answer", ["", "не знаю", '{"terms": 5}', '{"terms": []}', None])
+def test_without_a_hint_there_is_what_was_found(served, answer):
+    served[_typed("для изучения китайского")] = NOT_THAT
+    found = media.podcasts("для изучения китайского", today=TODAY, hint=lambda _words: answer)
+    assert [show.title for show in found] == ["Бок о бок с Китаем"]
+
+
+@pytest.mark.parametrize("rows, words, asked", [
+    ([("Китайские", 18, "2014-12-08", "Образование")] * 4, "китайский", True),  # похоже на имя, но давно молчит
+    ([("Китайские", 18, "2026-12-08", "Образование")], "китайский", False),
+    ([("Читай Китай: китайский на слух", 8, "2026-12-23", "Изучаем языки")], "читай китай", False),
+    ([("Закат империи", 60, "2022-01-10", "История")], "закат империи", False)])  # кончился, но назвали его
+def test_when_the_name_is_enough(served, rows, words, asked):
+    served[media.SEARCH], calls = _found(*rows), []
+    media.podcasts(words, today=TODAY, judge=lambda text: calls.append(text) or '{"fits": [1]}',
+                   hint=lambda text: 1 / 0)
+    assert bool(calls) is asked
+
+
 def test_named_show_is_taken_even_if_it_is_over(served):
     served[media.SEARCH] = ABOUT_AI
     assert media.podcasts("искусственный интеллект", today=TODAY)[0].title == "Искусственный интеллект"
@@ -157,18 +208,53 @@ def test_any_show_is_not_a_tale():
 @pytest.mark.parametrize("words, title", [
     ("джаз", "Радио Джаз"), ("наше", "Наше Радио"), ("европу плюс", "Европа Плюс"), ("спокойную", "Релакс ФМ"),
     ("для сна", "Релакс ФМ"), ("классическую", "Орфей"), ("новогоднюю", "Русская зима"), ("", "Европа Плюс"),
-    ("русский рок", "Наше Радио"), ("rock fm", "Рок ФМ"), ("для работы", "Лоу-фай")])
+    ("русский рок", "Наше Радио"), ("rock fm", "Рок ФМ"), ("для работы", "Лоу-фай"),
+    # так просит модель: 30.12 на «новогодние песни» включилось американское разговорное радио
+    ("новогодние песни", "Русская зима"), ("новогоднее настроение", "Русская зима"), ("музыка", "Европа Плюс"),
+    ("новогодние песни для детей", "Русская зима"), ("рождественские песни", "Рекорд Кристмас"),
+    ("зарубежные новогодние хиты", "Рекорд Кристмас"), ("электронная музыка", "Радио Рекорд"),
+    ("советские песни", "Советские песни"), ("музыка из фильмов", "Музыка кино"), ("хиты", "Хит ФМ"),
+    ("хит фм", "Хит ФМ"), ("песни для детей", "Детское радио"), ("приятная электронная музыка", "Радио Рекорд"),
+    ("хорошая музыка для гостей", "Европа Плюс"), ("старые советские", "Советские песни"),
+    ("старую музыку", "Ретро ФМ"), ("старое", "Старое радио"), ("весёлую музыку", "Русское Радио"),
+    ("песни из мультфильмов", "Детское радио"), ("музыку поспокойнее", "Релакс ФМ")])
 def test_station_by_name_or_genre(words, title):
     found = media.radios(FOLDER, words)
     assert found[0].title == title and len(found) == len(set(found))
 
 
-def test_station_that_is_not_in_the_kit_is_somebody_elses_work():
-    assert media.radios(FOLDER, "эхо") == []
+@pytest.mark.parametrize("words, known", [
+    ("Японии", "япон"), ("японская музыка", "япон"), ("на испанском", "испан"), ("аргентинское танго", "танго"),
+    ("Индии", "инди[йя]"), ("индийское", "индийская"), ("инди", "инди(?![йя])"), ("португальское фаду", "")])
+def test_station_of_a_far_country_is_in_the_kit(words, known):
+    """30.12 в машине «радио Индии» искали тридцать пять секунд: семь станций подряд молчали. А «инди» — не Индия."""
+    rows = {link: said for _, link, said, _ in media._rows(FOLDER / "world.txt")}
+    found = media.radios(FOLDER, words)
+    assert all(re.search(known, rows[show.link]) for show in found) and bool(found) == bool(known)
+
+
+def test_stations_to_choose_from_come_with_a_word_about_them():
+    assert all(about for _, about in media.stations(FOLDER, "джаз") + media.stations(FOLDER, "франции"))
+    assert {"Вести ФМ", "Звезда"}.isdisjoint(show.title for show, _ in media.stations(FOLDER, ""))
+    assert "Вести ФМ" in [show.title for show, _ in media.stations(FOLDER, "новости")]
+
+
+@pytest.mark.parametrize("words", ["эхо", "марсианская музыка", "песни о любви", "новое", "хорошее"])
+def test_station_that_is_not_in_the_kit_is_somebody_elses_work(words):
+    assert media.radios(FOLDER, words) == []
+
+
+@pytest.mark.parametrize("words, title", [
+    ("новогодние песни для детей", "Русская зима"), ("детские песни", "Детское радио"), ("музыка", "Европа Плюс"),
+    ("песни цоя", ""), ("песню про ёлочку", ""), ("в лесу родилась ёлочка", ""), ("новогодняя", "")])
+def test_songs_are_a_station_and_a_song_is_a_song(words, title):
+    """30.12 на «новогодние песни для детей» играли полминуты одной песни из магазина."""
+    assert [show.title for show in media.of_songs(FOLDER, words)][:1] == [title] * bool(title)
 
 
 @pytest.mark.parametrize("words, known", [
     ("джаз", True), ("европу плюс", True), ("релакс фм", True), ("новости", True), ("спокойную классическую", False),
+    ("новогоднее", True), ("хип-хоп", True), ("песню", False),
     ("звезду", False), ("маяк", False), ("огонь", False), ("лампу", False), ("звёздное небо", False), ("радио", False)])
 def test_radio_nobody_called_radio(words, known):
     """«Включи звезду» — скорее лампе: такую станцию надо назвать радио."""
@@ -217,9 +303,56 @@ def test_broken_feed_is_no_network(served):
         list(media.items(media.Show("podcast", "Передача", "https://feed")))
 
 
+def _episodes(*titles: str) -> str:
+    """Ответ Apple на вопрос о выпусках: первой строкой — сама передача."""
+    return json.dumps({"results": [{"wrapperType": "track", "kind": "podcast"}] + [
+        {"wrapperType": "podcastEpisode", "trackName": title, "episodeUrl": f"https://x.ru/{number}.mp3",
+         "episodeGuid": f"g{number}", "trackTimeMillis": 61500, "releaseDate": "2026-12-25T10:00:00Z",
+         "episodeFileExtension": "m4a" if title == "Видео" else "mp3"} for number, title in enumerate(titles)]},
+        ensure_ascii=False)
+
+
+def test_latest_episodes_are_known_to_apple(served):
+    served[media.LOOKUP] = _episodes("Свежий  выпуск", "Видео")
+    assert media.latest(media.Show("podcast", "Передача", "https://feed", apple=77), 5) == [
+        media.Item("Свежий выпуск", "https://x.ru/0.mp3", "g0", 61, "2026-12-25")]
+    assert "id=77" in served["asked"][0] and "limit=5" in served["asked"][0]
+
+
+def test_every_show_of_the_kit_is_known_to_apple():
+    """Лента молчит — выпуски подскажет он: 30.12 «Космос» в машине не открылся ни разу."""
+    rows = media._rows(FOLDER / "shows.txt")
+    assert all(len(row) == 4 and row[3].isdigit() for row in rows) and len({row[3] for row in rows}) == len(rows)
+    assert media.known_podcasts(FOLDER, "космос", topic=True)[0].apple
+
+
+def test_feed_that_breaks_off_is_read_on(monkeypatch):
+    """Соединение умерло посреди ленты: второе дочитывает, и ничего не приходит дважды."""
+    text = FEED.format(kind="<itunes:type>serial</itunes:type>").encode("utf-8")
+    class Torn(io.BytesIO):
+        status, headers = 200, {}
+
+        def read(self, size: int = -1) -> bytes:
+            if self.tell() >= text.index(b"<item><title>\xd0\x92\xd0\xb8"):  # до «Видео» дошло
+                raise TimeoutError("The read operation timed out")
+            return super().read(min(size, 64) if size > 0 else 64)
+
+    answers = [Torn(text), _answer(text)]
+    monkeypatch.setattr(media, "fetch", lambda *args, **given: answers.pop(0))
+    assert [piece if piece == "serial" else piece.key for piece in media._feed("https://feed")] == ["serial", "b", "a"]
+    answers += [Torn(text), Torn(text)]
+    with pytest.raises(media.Offline, match="лента feed: The read"):
+        list(media._feed("https://feed"))
+
+
+def test_tale_is_found_though_its_feed_is_silent(served):
+    served[media.LOOKUP] = _episodes("Колобок")
+    assert {item.title for show, item in media.tales(FOLDER, "колобок")} == {"Колобок"}
+
+
 def test_tale_is_found_by_the_title_of_an_episode(served):
     lines = (FOLDER / "shows.txt").read_text(encoding="utf-8").splitlines()
-    links = [line.split("|")[1] for line in lines if line.endswith("|сказки")]
+    links = [line.split("|")[1] for line in lines if "|сказки|" in line]
     served[links[1]] = FEED.format(kind="").replace("Второй\n  выпуск", "Золушка (Новая версия)")
     served[links[3]] = FEED.format(kind="").replace("Первый выпуск", "Золушка")
     found = media.tales(FOLDER, "золушку")
@@ -231,10 +364,34 @@ def test_tale_is_found_by_the_title_of_an_episode(served):
 
 @pytest.mark.parametrize("words, title", [
     ("на ночь", "Сказка на ночь"), ("перед сном", "Сказка на ночь"), ("папину", "Папины сказки"),
-    ("русскую народную", "Русские народные сказки"), ("русская народная сказка", "Русские народные сказки")])
+    ("русскую народную", "Русские народные сказки"), ("русская народная сказка", "Русские народные сказки"),
+    ("на ночь для ребёнка", "Сказка на ночь"), ("добрую сказку перед сном детям", "Сказка на ночь")])
 def test_tale_by_the_name_of_the_show(served, words, title):
     """29.12 на «сказку на ночь» нашлась «Перу. Как на земле появилась ночь»."""
     assert [(show.title, item) for show, item in media.tales(FOLDER, words)] == [(title, None)] and not served["asked"]
+
+
+@pytest.mark.parametrize("words", [
+    "для ребёнка", "детям", "детскую сказку", "для маленьких", "добрую сказку для дочки", "короткую", "внучке",
+    "для ребёнка пяти лет"])
+def test_any_tale_will_do_for_a_child(served, words):
+    """30.12 сказку с именем «для ребёнка» колонка искала одиннадцать секунд и не нашла."""
+    shows = media.tales(FOLDER, words)
+    assert shows == media.tales(FOLDER, "") and not served["asked"]
+
+
+@pytest.mark.parametrize("words", ["про золушку для ребёнка", "для детей про золушку", "детскую сказку золушка"])
+def test_for_whom_is_not_a_part_of_the_title(served, words):
+    link = media.tales(FOLDER, "")[1][0].link
+    served[link] = FEED.format(kind="").replace("Первый выпуск", "Золушка")
+    assert [item.title for _, item in media.tales(FOLDER, words)] == ["Золушка"]
+
+
+def test_the_whole_title_goes_before_a_part_of_it(served):
+    link = media.tales(FOLDER, "")[1][0].link
+    feed = FEED.format(kind="").replace("Второй\n  выпуск", "Золушка")
+    served[link] = feed.replace("Первый выпуск", "Добрая Золушка")
+    assert [item.title for _, item in media.tales(FOLDER, "добрую золушку")] == ["Добрая Золушка", "Золушка"]
 
 
 def test_chapters_of_a_book(served):
@@ -288,6 +445,19 @@ def test_network_is_asked_again_but_not_forever(monkeypatch, troubles, came, tri
     assert len(asked) == tries
 
 
+@pytest.mark.parametrize("code, trouble", [
+    (404, media.Gone), (410, media.Gone), (423, media.Gone), (416, media.TooFar), (429, media.Offline),
+    (451, media.Barred)])
+def test_what_is_gone_is_told_apart_from_a_silent_server(monkeypatch, code, trouble):
+    def answer(request, **given):
+        raise urllib.error.HTTPError(request.full_url, code, "нет", email.message.Message(), None)
+
+    monkeypatch.setattr(media, "_opener", lambda: types.SimpleNamespace(open=answer))
+    with pytest.raises(media.Offline) as refused:
+        media.fetch("https://x.ru/1.mp3")
+    assert type(refused.value) is trouble
+
+
 @pytest.mark.parametrize("status, headers", [
     (b"ICY 200 OK", {"icy-name": "Radio"}), (b"HTTP/1.0 200 OK", {"Content-Type": "audio/mpeg"})])
 def test_old_server_that_does_not_speak_http(monkeypatch, status, headers):
@@ -339,10 +509,31 @@ def test_clean_version_goes_before_the_other(served):
     assert [show.link for show in media.songs("песня")] == ["https://apple/1.m4a", "https://apple/0.m4a"]
 
 
+def _in_the_store(country: str) -> str:
+    """Начало адреса этого магазина: страна в адресе идёт после слов."""
+    return f"{media.SEARCH}?term=%D0%A8%D0%B0%D0%BC%D0%B0%D0%BD+%D0%AF+%D1%80%D1%83%D1%81%D1%81%D0%BA%D0%B8%D0%B9" \
+           f"&media=music&entity=song&country={country}"
+
+
+def test_song_is_by_the_one_who_was_named(served):
+    """30.12, машина: на «Шаман, Я русский» играла перепевка SHAMANOV без слов: самого SHAMAN в нашем магазине нет."""
+    served[_in_the_store("RU")] = _sold(("Я РУССКИЙ", "SHAMANOV", "Я РУССКИЙ", ""), ("Шаман", "Кипелов", "Шаман", ""))
+    served[_in_the_store("US")] = _sold(("Я РУССКИЙ", "SHAMAN", "Я РУССКИЙ", ""), ("Я РУССКИЙ", "SHAMANOV", "Сингл", ""))
+    assert [f"{show.by} — {show.title}" for show in media.songs("Шаман Я русский")] == [
+        "SHAMAN — Я РУССКИЙ", "SHAMANOV — Я РУССКИЙ", "Кипелов — Шаман"]
+
+
+def test_one_store_is_enough_and_none_is_no_net(served):
+    served[_in_the_store("US")] = _sold(("Я РУССКИЙ", "SHAMAN", "Я РУССКИЙ", ""))
+    assert [show.by for show in media.songs("Шаман Я русский")] == ["SHAMAN"]
+    with pytest.raises(media.Offline):
+        media.songs("Другая песня")
+
+
 def test_song_without_sound_is_not_a_song(served):
     served[media.SEARCH] = json.dumps({"results": [{"trackName": "Тишина", "artistName": "Никто"}, {}]})
     assert media.songs("тишина") == []
-    assert media.songs(" ") == [] and len(served["asked"]) == 1, "без названия и не спрашиваем"
+    assert media.songs(" ") == [] and len(served["asked"]) == 2, "без названия не спрашиваем ни в одном магазине"
 
 
 def test_song_is_its_only_item():

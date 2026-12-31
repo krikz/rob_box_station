@@ -635,6 +635,20 @@ def test_it_is_joined_from_the_remote_and_remembered(stranger):
     assert stranger.tv.join("127.0.0.1")["name"] == "DQ08"
 
 
+def test_tv_that_is_not_here_is_not_offered(home):
+    """30.12 в машине колонка трижды звала к телевизору, который остался дома."""
+    assert home.tv.known() and not home.tv.here()
+    home.lose()
+    home.tended()
+    assert not home.tv.here()
+    home.tended(back=True)
+    assert home.tv.here()
+    home.lose()
+    home.tended()
+    assert home.tv.here()  # уснула, но она дома
+    assert not home.again().here()  # выключили из розетки, увезли, включили
+
+
 def test_silence_and_a_changed_mind_are_told_apart(home):
     home.box.trusts.clear()
     assert "больше не впускает" in home.say("телевизор потише")
@@ -781,7 +795,8 @@ def test_the_speaker_does_not_take_itself_for_a_tv(tmp_path, monkeypatch):
     monkeypatch.setattr(station_tv.socket, "create_connection",
                         lambda address, _wait: asked.append(address[0]) or contextlib.nullcontext())
     found = Tv(tmp_path, print, lambda: "192.168.1.119").near()
-    assert found == asked and len(found) == 253 and "192.168.1.119" not in found
+    assert sorted(found) == sorted(asked)  # спрашивают разом, и порядок у потоков свой
+    assert len(found) == 253 and "192.168.1.119" not in found
 
 
 @pytest.mark.parametrize("who", ["DQ08\nSN-2\n33\n", "sh: getprop: not found\n" * 3, ""])

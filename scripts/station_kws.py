@@ -8,7 +8,9 @@
   чужой речи в обучении хватает открытых корпусов, а дома записывать её незачем. Имя слышно уверенно, а облако его не
   записало и звать снова не стали — это ``miss``: может, человек махнул рукой.
 * ``index.jsonl`` — строка на файл: вид, текст облака, насколько слышно имя, чьё распознавание.
-* На ``/data`` всегда остаётся ``RBX_KWS_FREE_MB`` (8) свободных: обновлению и офлайн-фразам нужно место.
+* Фраза ложится сжатой (Ogg Opus, ``station_opus``) и целиком: семь килобайт вместо семидесяти. 30.12 в машине на флешке
+  было меньше 8 МБ — и из целой дороги просьб, на которых своему уху и учиться, не сохранилось ни одной.
+* На ``/data`` всегда остаётся ``RBX_KWS_FREE_MB`` (4) свободных: обновлению и офлайн-фразам нужно место.
 """
 from __future__ import annotations
 
@@ -18,15 +20,18 @@ import os
 import time
 import wave
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
+from station_clock import steady
 from station_name import HEARD, LOUD_PEAK, MAYBE, RATE, in_text, loud, words_of
 
 MISS_WINDOW_S = 15.0
 #: Чужая фраза, в которой имя слышно хотя бы так, — трудная: на ней модель учится. Легче — не пишется.
 HARD = 0.2
-CLIP_S = 2.4
+#: Столько от фразы пишется: имя — в её начале. Сжатая — целиком: в ней и просьба. Во сколько раз она короче, не меньше.
+CLIP_S, WHOLE_S, PACKED = 2.4, 8.0, 6
 
 
 def _mb(name: str, default: float) -> int:
@@ -50,13 +55,15 @@ class KwsCollector:
     """Копит секунды фраз по видам; ``observe`` — на каждую фразу после STT, ``promote_misses`` — на обращение."""
 
     def __init__(self, folder: Path, log: Callable[[str], None], free_path: Optional[Path] = None,
-                 peak: int = LOUD_PEAK) -> None:
-        """``peak`` — пик, тише которого имя без слов облака — шум (``station_name.loud``)."""
+                 peak: int = LOUD_PEAK, pack: Optional[Callable[[bytes], bytes]] = None) -> None:
+        """``peak`` — пик, тише которого имя без слов облака — шум (``station_name.loud``); ``pack`` — сжать звук, пусто —
+        не вышло. Сжимается фраза в своём потоке: это десятая доля секунды, а человек ждёт ответа."""
         self.folder, self.log, self.peak = Path(folder), log, peak
+        self._pack, self._pen = pack, ThreadPoolExecutor(1) if pack else None
         self.free_path = Path(free_path) if free_path else self.folder.parent
         self.caps = {"pos": _mb("RBX_KWS_CAP_POS_MB", 5), "neg": _mb("RBX_KWS_CAP_NEG_MB", 10),
                      "miss": _mb("RBX_KWS_CAP_MISS_MB", 4)}
-        self.min_free = _mb("RBX_KWS_FREE_MB", 8)
+        self.min_free = _mb("RBX_KWS_FREE_MB", 4 if pack else 8)
         self.recent: deque = deque(maxlen=12)  # (время, pcm, текст, имя, провайдер) фраз без имени, ждут окно промаха
         self._used: dict = {}
         self._seq = 0
@@ -67,7 +74,7 @@ class KwsCollector:
     def used(self, kind: str) -> int:
         if kind not in self._used:
             path = self.folder / kind
-            self._used[kind] = sum(f.stat().st_size for f in path.glob("*.wav")) if path.exists() else 0
+            self._used[kind] = sum(f.stat().st_size for f in path.glob("real__*")) if path.exists() else 0
         return self._used[kind]
 
     def _free(self) -> int:
@@ -92,32 +99,44 @@ class KwsCollector:
     # ------------------------------------------------------------------ запись
 
     def save(self, kind: str, chunk: bytes, meta: dict) -> str:
-        data = wav_bytes(chunk)
-        if not self._room(kind, len(data)):
+        """Фразу — на флешку. Ответ — её имя там, пусто — места нет."""
+        if not self._room(kind, len(chunk) // (PACKED if self._pack else 1)):
             return ""
+        self._seq += 1  # несколько промахов пишутся в одну миллисекунду — имя не должно совпасть
+        now = time.time()
+        name = f"real__{int(now * 1000)}_{self._seq}"
+        job = (kind, name, chunk, {"at": round(now, 1), **meta})
+        if self._pen:
+            self._pen.submit(self._write, *job)
+        else:
+            self._write(*job)
+        return name
+
+    def _write(self, kind: str, name: str, chunk: bytes, meta: dict) -> None:
         try:
+            small = self._pack(chunk) if self._pack else b""
+            name, data = (f"{name}.ogg", small) if small else (f"{name}.wav", wav_bytes(chunk[:int(RATE * CLIP_S) * 2]))
             (self.folder / kind).mkdir(parents=True, exist_ok=True)
-            self._seq += 1  # несколько промахов пишутся в одну миллисекунду — имя не должно совпасть
-            name = f"real__{int(time.time() * 1000)}_{self._seq}.wav"
             (self.folder / kind / name).write_bytes(data)
             self._used[kind] = self.used(kind) + len(data)
             with open(self.folder / "index.jsonl", "a", encoding="utf-8") as idx:
-                idx.write(json.dumps({"file": f"{kind}/{name}", "kind": kind, "at": round(time.time(), 1), **meta},
-                                     ensure_ascii=False) + "\n")
-            return name
+                idx.write(json.dumps({"file": f"{kind}/{name}", "kind": kind, **meta}, ensure_ascii=False) + "\n")
         except OSError as exc:
             self.log(f"kws: пример не сохранён: {exc}")
-            return ""
 
-    @staticmethod
-    def _head(pcm: bytes) -> bytes:
+    def close(self) -> None:
+        """Дописать начатое."""
+        if self._pen:
+            self._pen.shutdown()
+
+    def _head(self, pcm: bytes) -> bytes:
         """Начало фразы вместе с запасом до неё — там имя."""
-        return pcm[: int(RATE * CLIP_S) * 2]
+        return pcm[: int(RATE * (WHOLE_S if self._pack else CLIP_S)) * 2]
 
     def observe(self, pcm: bytes, text: str, wake_words: Iterable[str], name: float = 0.0, provider: str = "",
                 now: Optional[float] = None) -> str:
         """Фраза после STT → ``pos``/``miss``/``pending`` (ждёт окно промаха)/пусто. ``neg`` пишет :meth:`settle`."""
-        now = time.time() if now is None else now
+        now = steady() if now is None else now
         self.settle(now)
         where = in_text(text, wake_words)
         meta = {"text": text, "name": round(name, 3), "stt": provider}
@@ -131,9 +150,14 @@ class KwsCollector:
         self.recent.append((now, pcm, text, name, provider))
         return "pending"
 
+    def unheard(self, pcm: bytes, name: float, wish: str = "") -> None:
+        """Звали, а облако молчало: что сказали, разберёт человек; ``wish`` — что разобрало своё ухо. На этих фразах и
+        учатся слова, понятные без облака: дома, на хорошей связи, их ни шума машины, ни таких просьб нет."""
+        self.save("pos", self._head(pcm), {"text": "", "name": round(name, 3), "why": "no_cloud", "own": wish})
+
     def settle(self, now: Optional[float] = None, window: float = MISS_WINDOW_S) -> None:
         """Фразы старше окна промаха без обращения следом — чужие: трудные записываются, прочие забываются."""
-        now = time.time() if now is None else now
+        now = steady() if now is None else now
         while self.recent and now - self.recent[0][0] > window:
             _t, pcm, text, name, provider = self.recent.popleft()
             if words_of(text) and name >= HARD:
@@ -147,7 +171,7 @@ class KwsCollector:
         Сюда же попадает сама фраза ``now``, если имя в ней узнал код, а не облако. Возвращает, сколько было попыток
         до удачной (для лога «вейк с N-й попытки»): она сама — не попытка.
         """
-        now = time.time() if now is None else now
+        now = steady() if now is None else now
         self.settle(now, window)
         tries = [r for r in self.recent if 0 <= now - r[0] <= window and (r[3] >= HARD or r[0] == now)]
         self.recent.clear()

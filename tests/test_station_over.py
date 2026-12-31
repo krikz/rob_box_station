@@ -125,7 +125,7 @@ def test_what_is_a_request_to_start_anew(text, anew):
 def mic() -> sh.Mic:
     """Микрофон без ``arecord``: кадры даёт тест."""
     mic = object.__new__(sh.Mic)
-    mic.q, mic.fronts, mic.user_muted, mic.tap = queue.Queue(maxsize=1000), [ECHO], False, None
+    mic.q, mic.fronts, mic.tap = queue.Queue(maxsize=1000), [ECHO], None
     mic._released, mic._muted = False, False
     return mic
 

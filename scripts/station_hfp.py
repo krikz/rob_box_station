@@ -23,6 +23,7 @@ import subprocess
 import time
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
+from station_clock import steady
 
 CHUNK = 25
 #: Шлюз Hands-Free на телефоне (``Handsfree Audio Gateway`` в ``bluetoothctl info``).
@@ -77,6 +78,12 @@ def call_command(text: str, active: bool = False) -> Tuple[str, str]:
     return "", ""
 
 
+def briefly(reply: str) -> str:
+    """Чем заменить ответ, когда интернета нет и имя озвучить некому: ключ офлайн-фразы."""
+    return next(key for start, key in (("Звоню", "calling"), ("Перезваниваю", "calling"), ("Сбросил", "done"),
+                                       ("Нашёл несколько", "several_to_call"), ("", "not_called")) if reply.startswith(start))
+
+
 def number_to_dial(text: str) -> str:
     """Номер, который фраза звонка велит набрать напрямую, мимо книги контактов; ``""`` — в ней имя или это не набор.
 
@@ -86,13 +93,18 @@ def number_to_dial(text: str) -> str:
     return who if action == "dial" and _NUMBER_RE.match(who) else ""
 
 
-def _stem(word: str) -> str:
-    """«Киру», «Кира», «Киром» → «кир»: падеж русского имени срезается грубо (окончание 1–3 буквы)."""
-    w = word.lower().replace("ё", "е")
-    for end in ("ому", "ему", "ой", "ей", "ом", "ем", "ую", "ю", "у", "е", "а", "я", "ы", "и", "ь"):
-        if len(w) - len(end) >= 3 and w.endswith(end):
-            return w[: -len(end)]
-    return w
+#: Окончания имён; беглая гласная: «Павел» — «Павлу», «отец» — «отцу», «Игорёк» — «Игорьку».
+_ENDINGS = ("ому", "ему", "ого", "его", "ой", "ей", "ом", "ем", "ым", "им", "ую", "ою", "ею", "ю", "у", "е", "а", "я", "ы",
+            "и", "ь", "й")
+_FLEETING = (("ел", "л"), ("ец", "ц"), ("ек", "ьк"), ("ок", "к"), ("лев", "льв"))
+
+
+def _stems(word: str) -> set:
+    """«Киру», «Кира», «Киром» → «кир». Окончание срезается грубо и всеми способами сразу: «Андрей» — это и «андре», как в
+    «Андрею», и «андр». До 31.12 способ был один, и «позвони Сергею» отвечало «не нашёл» — и так каждому десятому имени."""
+    word = word.lower().replace("ё", "е")
+    cut = {word[:-len(end)] for end in _ENDINGS if word.endswith(end) and len(word) - len(end) >= 2}
+    return {word, *cut, *(word.removesuffix(end) + short for end, short in _FLEETING if word.endswith(end))}
 
 
 def parse_cpbr(line: str) -> Optional[Tuple[str, str]]:
@@ -107,15 +119,15 @@ def parse_cpbr(line: str) -> Optional[Tuple[str, str]]:
 def find_contacts(who: str, book: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
     """Контакты, чьё имя совпало со словами просьбы по основам («Киру» → «Кир»); нет точных — по началу слова
     («Кир» → «Кирилл»)."""
-    want = [_stem(w) for w in re.findall(r"\w+", who) if len(w) >= 2]
+    want = [_stems(w) for w in re.findall(r"\w+", who) if len(w) >= 2]
     if not want:
         return []
     exact, prefix = [], []
     for number, name in book:
-        words = [_stem(w) for w in re.findall(r"\w+", name)]
-        if all(any(n == q for n in words) for q in want):
+        words = [_stems(w) for w in re.findall(r"\w+", name)]
+        if all(any(asked & own for own in words) for asked in want):
             exact.append((number, name))
-        elif all(any(n.startswith(q) for n in words) for q in want):
+        elif all(any(max(own, key=len).startswith(tuple(stem for stem in asked if len(stem) > 2)) for own in words) for asked in want):
             prefix.append((number, name))
     seen, out = set(), []
     # точное имя есть — только оно: 09.11 «позвони Киру» переспрашивало «Кир, …Кириченко, Кирилл …»
@@ -282,6 +294,7 @@ class Hfp:
         self.at: Optional[AtChannel] = None
         self.device = ""  # «CC:42:10:02:44:57»
         self.book: List[Tuple[str, str]] = []
+        self.on_book: Callable[[], object] = lambda: None  # книга пришла
         self.book_at = 0.0
         self.ringing = ""
         self.in_call = False
@@ -365,7 +378,7 @@ class Hfp:
         while self.at is not None:
             line = await self.at.events.get()
             if line == "DISCONNECTED":
-                released = time.time() < self.released_until
+                released = steady() < self.released_until
                 self.log("📞 AT-канал закрыт: Hands-Free отпущен, разговор в телефоне" if released
                          else "📞 телефон отключился")
                 self.at = None
@@ -425,10 +438,10 @@ class Hfp:
     async def release(self) -> None:
         """Отпустить Hands-Free у телефона: разговор остаётся в телефоне (см. :data:`RELEASE_HOLD_S`)."""
         path = self._device_path
-        if not path or time.time() - self._released_at < 5:
+        if not path or steady() - self._released_at < 5:
             return  # два «разговор начался» подряд (09.11: callsetup 2→0→3) — одна отпускалка
-        self._released_at = time.time()
-        self.released_until = time.time() + RELEASE_HOLD_S
+        self._released_at = steady()
+        self.released_until = steady() + RELEASE_HOLD_S
         try:
             bus = await self._connect()
             intro = await bus.introspect("org.bluez", path)
@@ -466,7 +479,7 @@ class Hfp:
         """Фоном: телефон подключился — открыть AT-канал и подтянуть книгу (первый «набери» без ожидания)."""
         while True:
             try:
-                if self.at is None and time.time() >= self.released_until and not await self.attach():
+                if self.at is None and steady() >= self.released_until and not await self.attach():
                     await self.ask_hfp()
                 if self.at is not None and not self.book:
                     await self.load_book()
@@ -483,9 +496,9 @@ class Hfp:
         devices = {ifaces["org.bluealsa.PCM1"]["Device"].value for p, ifaces in objects.items()
                    if "org.bluealsa.PCM1" in ifaces and "Device" in ifaces["org.bluealsa.PCM1"]}
         for dev in sorted(devices):
-            if time.time() - self._asked.get(dev, 0) < 300:  # отказал — не дёргать телефон каждые 15 с
+            if steady() - self._asked.get(dev, 0) < 300:  # отказал — не дёргать телефон каждые 15 с
                 continue
-            self._asked[dev] = time.time()
+            self._asked[dev] = steady()
             bus = await self._connect()
             intro = await bus.introspect("org.bluez", dev)
             device = bus.get_proxy_object("org.bluez", dev, intro).get_interface("org.bluez.Device1")
@@ -504,7 +517,7 @@ class Hfp:
 
     async def load_book(self, max_age: float = 3600) -> int:
         """Контакты телефона (``AT+CPBR`` кусками по 100); свежие — из памяти. ``-1`` — телефон не дал."""
-        if self.book and time.time() - self.book_at < max_age:
+        if self.book and steady() - self.book_at < max_age:
             return len(self.book)
         if self.at is None:
             return -1
@@ -515,7 +528,7 @@ class Hfp:
         if not total:
             return -1
         book, bad = [], 0
-        t0 = time.time()
+        t0 = steady()
         # кусками по CHUNK: 09.11 Redmi отвечал на 1..40 за 0,2 с, а на 1..100 молчал (битая запись в куске) —
         # кусок не прошёл, значит, поштучно, битую запись пропускаем
         for start in range(1, total + 1, CHUNK):
@@ -532,9 +545,10 @@ class Hfp:
             book += [c for c in (parse_cpbr(l) for l in lines) if c]
         if not book:
             return -1
-        self.book, self.book_at = book, time.time()
-        self.log(f"📞 книга телефона: {len(book)} контактов за {time.time() - t0:.1f} с"
+        self.book, self.book_at = book, steady()
+        self.log(f"📞 книга телефона: {len(book)} контактов за {steady() - t0:.1f} с"
                  + (f", не прочитались {bad}" if bad else ""))
+        self.on_book()
         return len(book)
 
     async def handle(self, text: str) -> Optional[str]:

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import station_ahead  # noqa: E402
 import station_media  # noqa: E402
 import station_stream  # noqa: E402
 
@@ -77,6 +78,7 @@ def _play(program, answers, start: int = 0, endless: bool = False, blocks: int =
 
 @pytest.fixture(autouse=True)
 def _no_pauses(monkeypatch):
+    monkeypatch.setattr(station_ahead, "RETRY_S", 0.01)
     monkeypatch.setattr(station_stream, "time", type("T", (), {
         "sleep": staticmethod(lambda seconds: None), "monotonic": staticmethod(time.monotonic)}))
 
@@ -107,8 +109,32 @@ def test_broken_connection_goes_on_from_the_same_byte(program, breaks):
 
 
 def test_no_network_is_told_apart_from_the_end(program):
-    sound, _, stream, asked = _play(program, [_Answer(WHOLE, breaks=2000)])
-    assert sound == "AB" and stream.trouble == "offline" and len(asked) == 1 + station_stream.FAILURES
+    """Сети нет, а запись не кончилась: звук замер. Появилась сеть — пошёл с того же байта."""
+    answers = [_Answer(WHOLE, breaks=2000)]
+    sound, _, stream, _ = _play(program, answers, blocks=2)
+    until = time.time() + 5
+    while not stream.dry and time.time() < until:
+        time.sleep(0.01)
+    assert sound == "AB" and stream.read(0.05) is None and stream.dry and not stream.trouble
+    answers.append(lambda start: _Answer(WHOLE[start:], 206))
+    while (block := stream.read()) != b"" and time.time() < until:
+        sound += chr(block[8]) if block else ""
+    assert sound == "ABCDEF" and stream.whole and not stream.dry
+
+
+def test_removed_file_is_not_a_lost_net(program):
+    """Файла больше нет — это ясно с первого раза. А у радио отказ бывает и от перегрузки: пробуем ещё."""
+    gone = [station_media.Gone("404") for _ in range(9)]
+    sound, _, stream, asked = _play(program, gone)
+    assert sound == "" and stream.trouble == "gone" and len(asked) == 1
+    _, _, stream, asked = _play(program, gone, endless=True)
+    assert stream.trouble == "offline" and len(asked) == station_stream.FAILURES
+
+
+def test_barred_station_is_not_asked_again(program):
+    """30.12 на медленной связи пять станций, закрытых для нас, спросили по четыре раза."""
+    _, _, stream, asked = _play(program, [station_media.Barred("451") for _ in range(9)], endless=True)
+    assert stream.trouble == "offline" and len(asked) == 1
 
 
 def test_not_an_mp3(program):
