@@ -99,7 +99,7 @@ def test_code_understands_everything_else():
     night = {"novyi_god": station_midnight.LOUD, "ne_krichi": station_midnight.LAMP}
     assert {(do, station_midnight.asked(phrase)) for do, phrase in sp.ROWS if do in night} == set(night.items())
     numbered = {do for do in sp.WISHES if " " in do}
-    known = {*CAR, *MEDIA, *LAMP, *PHONE, *night, "prazdnik", "bez_taimera", "stop", "gromche", "tishe", "anekdot", "pesnya",
+    known = {*CAR, *MEDIA, *LAMP, *PHONE, *night, "chas", "den", "prazdnik", "bez_taimera", "stop", "gromche", "tishe", "anekdot", "pesnya",
              *sp.IDLE, *numbered, ""}
     assert known == set(sp.WISHES)
 
@@ -250,6 +250,8 @@ def _answer(*answers: tuple, certain: float = 0.0, letters: "str | None" = None)
     ([("продолжи", 0.0), ("машина", -4.0)], {}, ("продолжи", "продолжай", "продолжай слушать")),
     ([("следующий", (sp.SURE + sp.HASTY) / 2), ("машина", -4.0)], {}, ("следующий",)),
     ([("следующий", (sp.SURE + sp.HASTY) / 2), ("машина", -4.0)], {"hasty": True}, ()),  # облако расслышит лучше
+    ([("сколько времени", (sp.SURE + sp.HASTY) / 2), ("машина", -4.0)], {}, ()),  # «…в Омске»
+    ([("сколько времени", 0.0), ("машина", -4.0)], {}, ("сколько времени", "который час")),
     ([("ты тут", 0.0), ("машина", -4.0)], {}, ("ты тут", "ты здесь")),
     ([("ты тут", 0.0), ("машина", -4.0)], {"hasty": True}, ()),  # пусть ответит модель
 ])
