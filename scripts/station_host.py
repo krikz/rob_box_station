@@ -2532,14 +2532,15 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         live.answer(rest, done)
         await live.drain()
         return True
-    jokes = getattr(live, "jokes", None)
-    joke = jokes.asked(rest) if jokes else ""
+    jokes, ready = getattr(live, "jokes", None), live.offline.ready if getattr(live, "only_ready", False) else bool
+    joke = jokes.asked(rest, ready) if jokes else ""
     if joke:  # «расскажи анекдот», «ещё один»: у модели их десяток, а выдуманные не смешны
         live.earcon()
         if diary:
             diary.note("joke", joke[:40])
         live.answer(rest, joke)
         await live.drain()
+        live.learn(jokes.stock(), station_jokes.AHEAD)  # на место рассказанного — следующий
         return True
     move = games.asked(rest) if games else None
     if move:  # «загадай число», «брось кубик», «давай поиграем»
@@ -3203,6 +3204,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     fifo = open_mic_fifo()  # None, пока нет явного RBX_MIC_FIFO: живой хост не меняется (#5027)
     greeted = announce_start(live, version, buttons.deaf())
     live.refresh_offline(delay=8.0)  # пока сеть есть — досинтезировать фразы на случай, когда её не будет
+    if getattr(live, "jokes", None):
+        live.learn(live.jokes.stock(), station_jokes.AHEAD)
     asyncio.ensure_future(place_keeper(live, greeted, lambda: mic.flush() or expect_answer(buttons, ring)))
     alarms = getattr(live, "alarms", None)
     if alarms:
@@ -3578,9 +3581,9 @@ class LiveOut:
         await self.aside()
         return await self._voice.synth_pcm(text, voice or None)
 
-    def learn(self, phrases: dict) -> None:
+    def learn(self, phrases: dict, instead: str = "") -> None:
         """Ещё фразы, которые должны звучать без сети. Прежние озвучиваются — эти следом за ними."""
-        if self.offline.learn(phrases):
+        if self.offline.learn(phrases, instead):
             going = self._refreshing
             if going is not None and not going.done():
                 going.add_done_callback(lambda _done: self.refresh_offline())

@@ -124,6 +124,20 @@ def test_hundreds_of_phrases_take_even_less_room(tmp_path):
     assert asyncio.run(cache.refresh(_synth(calls), "V")) == 0 and len(calls) == 2
 
 
+def test_told_joke_leaves_and_the_next_one_takes_its_place(tmp_path):
+    calls: list = []
+    cache = so.OfflinePhrases(tmp_path, print, {"a": "Раз."}, opus=_Opus())
+    cache.learn({"joke-1": "Первый.", "joke-2": "Второй."}, "joke-")
+    cache.learn({"car-1": "Бак полный."})
+    asyncio.run(cache.refresh(_synth(calls), "V"))
+    assert cache.learn({"joke-2": "Второй.", "joke-3": "Третий."}, "joke-") and not cache.ready("Первый.")
+    assert asyncio.run(cache.refresh(_synth(calls), "V")) == 1 and len(calls) == 5
+    assert sorted(path.name for path in tmp_path.glob("*.ogg")) == ["a.ogg", "car-1.ogg", "joke-2.ogg", "joke-3.ogg"]
+    again = so.OfflinePhrases(tmp_path, print, {"a": "Раз."}, opus=_Opus())  # перезапуск: о прежних знает только каталог
+    again.learn({"joke-3": "Третий."}, "joke-")
+    assert sorted(path.name for path in tmp_path.glob("*.ogg")) == ["a.ogg", "car-1.ogg", "joke-3.ogg"]
+
+
 @pytest.mark.parametrize("older", ["raw", "ima"])
 def test_phrases_of_older_versions_are_packed_without_a_synthesis(tmp_path, older):
     """30.12: 137 фраз в IMA — четыре мегабайта, а свободно на колонке пять."""
