@@ -2494,6 +2494,13 @@ def test_stop_reaches_a_player_that_waits_for_sound():
     assert proc.wait(5) is not None and lines == []  # до SIGKILL не дошло
 
 
+def test_hush_before_the_first_sound_is_not_a_failure():
+    """Замолчать попросили между запуском aplay и первым куском: трубу закрыли мы сами."""
+    proc = _Proc()
+    proc.communicate = lambda data=None: (_ for _ in ()).throw(ValueError("write to closed file"))
+    asyncio.run(sh.wait_player(proc, b"\x00" * 100, 5.0, "тест"))
+
+
 def test_deaf_watchdog_unmutes_after_limit(monkeypatch):
     """Микрофон заглушён «на время речи» дольше DEAF_MAX_S — колонка снова слушает (35 мин глухоты 09.11)."""
     monkeypatch.setattr(sh, "DEAF_MAX_S", 0.0)
