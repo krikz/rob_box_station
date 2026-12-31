@@ -35,12 +35,14 @@ _THINGS = {"сказка": "сказку", "книга": "книгу", "ауди
 
 class Letter(NamedTuple):
     """Фраза со страницы. ``aloud`` — ответить и вслух, ``answer`` — куда положить ответ, ``who`` — кто её написал, если
-    не со страницы, а из чата (:mod:`station_telegram`)."""
+    не со страницы, а из чата (:mod:`station_telegram`). ``again`` — не писали, а сказали, когда не было связи
+    (:mod:`station_pending`)."""
 
     text: str
     aloud: bool
     answer: asyncio.Future
     who: str = ""
+    again: bool = False
 
 
 class Letters:
@@ -49,9 +51,9 @@ class Letters:
     def __init__(self) -> None:
         self._queue: asyncio.Queue = asyncio.Queue()
 
-    async def ask(self, text: str, aloud: bool, who: str = "") -> str:
+    async def ask(self, text: str, aloud: bool, who: str = "", again: bool = False) -> str:
         """Отдать фразу разговору и дождаться, что на неё ответят."""
-        letter = Letter(text, aloud, asyncio.get_running_loop().create_future(), who)
+        letter = Letter(text, aloud, asyncio.get_running_loop().create_future(), who, again)
         self._queue.put_nowait(letter)
         return await asyncio.wait_for(letter.answer, LETTER_S)
 
@@ -70,7 +72,7 @@ class Page:
     ``wifi()`` — имя её сети."""
 
     def __init__(self, live, letters: Letters, state: dict, *, percent: Callable[[], int],
-                 volume: Callable[[int], None], mute: Callable[[bool], None], wifi: Callable[[], str], version: str,
+                 volume: Callable[[int], None], mute: Callable[[bool], bool], wifi: Callable[[], str], version: str,
                  path: Path) -> None:
         self._live, self._letters, self._state, self._percent = live, letters, state, percent
         self._volume, self._mute, self._wifi, self._version, self._path = volume, mute, wifi, version, path
@@ -146,8 +148,11 @@ class Page:
         return ""
 
     async def _to_mic(self, wish: dict) -> str:
-        self._mute(not wish["on"])
-        return "Снова слушаю." if wish["on"] else "Микрофон выключен: меня не позвать, пока не включишь."
+        hears = self._mute(not wish["on"])
+        if wish["on"]:
+            return "Снова слушаю." if hears else ("Микрофон выключен кнопкой на самой колонке, и включить его можно только "
+                                                  "ею: отсюда питания ему не дать.")
+        return "Микрофон выключен: меня не позвать, пока не включишь."
 
     async def _to_player(self, wish: dict) -> str:
         do = str(wish.get("do"))

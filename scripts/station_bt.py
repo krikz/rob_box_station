@@ -133,15 +133,26 @@ class BtMedia:
                 return path
         return None
 
-    async def track(self) -> str:
-        """Что сейчас играет на телефоне: «Исполнитель — Песня». Телефона нет, он на паузе или молчит — пусто."""
+    async def _says(self) -> dict:
+        """Что говорит о себе плеер телефона; телефона нет — пусто."""
         path = await self.player()
         if path is None:
-            return ""
+            return {}
         props, iface = await self._props(path, "org.bluez.MediaPlayer1")
-        told = {name: value.value for name, value in (await props.call_get_all(iface)).items()}
+        return {name: value.value for name, value in (await props.call_get_all(iface)).items()}
+
+    async def track(self) -> str:
+        """Что сейчас играет на телефоне: «Исполнитель — Песня». Телефона нет, он на паузе или молчит — пусто."""
+        told = await self._says()
         track = told.get("Track", {}) if told.get("Status") == "playing" else {}
         return " — ".join(track[part].value for part in ("Artist", "Title") if part in track and track[part].value)
+
+    async def give_way(self, on: bool) -> bool:
+        """Музыка с телефона уступает колонке (``on``) и потом идёт дальше. Было ли чему уступать."""
+        if on and (await self._says()).get("Status") != "playing":
+            return False
+        await self.control("pause" if on else "play")
+        return True
 
     async def control(self, action: str) -> str:
         path = await self.player()

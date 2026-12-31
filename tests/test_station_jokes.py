@@ -136,15 +136,40 @@ def test_after_other_talk_one_more_is_not_a_joke(home):
     assert jokes.asked("ещё один") == ""
 
 
-def test_code_tells_it_and_the_model_knows(home, monkeypatch):
-    """Анекдот рассказал код, а «объясни» — уже к модели: она его видит."""
-    said: list = []
+# ------------------------------------------------------------------ впрок
+
+
+def test_stock_is_the_same_until_one_of_it_is_told(home):
+    """Озвучка стоит денег и места: после перезапуска запас прежний, а рассказали один — в нём сменился один."""
+    first, second = (sj.Jokes(home, pytest.fail) for _ in range(2))
+    stock = first.stock()
+    assert stock == second.stock() and len(stock) == sj.STOCK and all(key.startswith(sj.AHEAD) for key in stock)
+    told = first.asked("расскажи анекдот", lambda text: text in stock.values())
+    assert told in stock.values() and told not in first.stock().values()
+    assert len(set(first.stock().values()) & set(stock.values())) == sj.STOCK - 1 and first.stock() == sj.Jokes(home, print).stock()
+
+
+def test_without_the_internet_only_voiced_jokes_are_told(jokes):
+    voiced = list(jokes.stock().values())[:2]
+    assert {jokes.asked("пошути", voiced.__contains__) for _ in range(2)} == set(voiced)
+    assert jokes.asked("пошути", lambda _text: False) == ""
+
+
+@pytest.mark.parametrize("mute", [False, True], ids=["сеть есть", "сети нет"])
+def test_code_tells_it_and_the_model_knows(home, monkeypatch, mute):
+    """Анекдот рассказал код, а «объясни» — уже к модели: она его видит. На место рассказанного озвучивается следующий."""
+    said, learnt = [], []
 
     async def drain():
         pass
 
-    live = types.SimpleNamespace(jokes=sj.Jokes(home, pytest.fail), earcon=lambda: None, drain=drain,
-                                 answer=lambda asked, told: said.append((asked, told)))
+    book = sj.Jokes(home, pytest.fail)
+    voiced = next(iter(book.stock().values()))
+    live = types.SimpleNamespace(jokes=book, earcon=lambda: None, drain=drain, only_ready=mute,
+                                 offline=types.SimpleNamespace(ready=voiced.__eq__),
+                                 answer=lambda asked, told: said.append((asked, told)),
+                                 learn=lambda phrases, instead: learnt.append((phrases, instead)))
     monkeypatch.setattr(sh, "log", lambda line: None)
     assert asyncio.run(sh.code_command("Игорёк, расскажи анекдот", live, None, None, None, None))
-    assert said[0][0] == "расскажи анекдот" and said[0][1] in {joke.text for joke in BOOK}
+    assert said[0][0] == "расскажи анекдот" and said[0][1] in ({voiced} if mute else {joke.text for joke in BOOK})
+    assert learnt == [(book.stock(), sj.AHEAD)] and said[0][1] not in learnt[0][0].values()

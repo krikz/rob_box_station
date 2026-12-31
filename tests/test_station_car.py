@@ -1,0 +1,509 @@
+"""Машина у колонки: ответы на вопросы, дорога, тишина без нужды и работа без интернета."""
+
+import asyncio
+import json
+import shutil
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import car_kit
+import pytest
+import station_car as sc
+import station_car_told as told
+import station_trace as st
+from station_elm import CarError, Elm
+
+ADDRESS = "AA:00:00:00:00:02"
+ASSETS = Path(sc.__file__).resolve().parents[1] / "assets" / "car"
+
+
+class Link:
+    """Bluetooth понарошку: соединяет с машиной ``car`` или отказывает (``trouble``)."""
+
+    channel = 2
+
+    def __init__(self, car, trouble=""):
+        self.car, self.trouble, self.address, self.low_energy, self.asked, self.pipe = car, trouble, "", False, [], None
+
+    async def open(self, known="", low_energy=False, channel=1):
+        self.asked.append(known)
+        if self.trouble:
+            raise CarError(self.trouble)
+        self.address, self.pipe = ADDRESS, car_kit.Pipe(self.car)
+        elm = Elm(self.pipe, lambda line: None)
+        await elm.hello()
+        return elm
+
+
+class Clock:
+    """Часы, которые идут, только пока колонка ждёт. ``at`` — что случится в такую секунду дороги."""
+
+    def __init__(self, until=0.0, at=None):
+        self.now, self.until, self.at = 1000.0, 1000.0 + until, dict(at or {})
+
+    def __call__(self):
+        return self.now
+
+    async def pause(self, seconds):
+        self.now += seconds
+        for when in [when for when in self.at if self.now >= 1000.0 + when]:
+            self.at.pop(when)()
+        if self.now >= self.until:
+            raise asyncio.CancelledError
+        await asyncio.sleep(0)  # и у других есть дела: вопрос человека ждать не должен
+
+
+@pytest.fixture
+def station(tmp_path):
+    """Колонка: ``make(машина, книга, …)`` → ``Car``; ``said`` — что она сказала сама."""
+    shutil.copytree(ASSETS, tmp_path / "assets" / "car")
+
+    def make(car=None, book=None, trouble="", clock=None):
+        if book is not None:
+            (tmp_path / "car.json").write_text(json.dumps(book), encoding="utf-8")
+        clock = clock or Clock()
+        one = sc.Car(tmp_path, make.log.append, link=Link(car or car_kit.Car(), trouble), clock=clock,
+                     pause=clock.pause)
+        one.tell, one.learn = make.said.append, make.learnt.append
+        return one
+
+    make.said, make.log, make.learnt, make.path = [], [], [], tmp_path / "car.json"
+    return make
+
+
+def _drive(car):
+    """Дорога до конца часов."""
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(car._drive())
+
+
+KNOWN = {"address": ADDRESS, "language": "6", "maker": "Lada"}
+
+
+# ---------------------------------------------------------------- вопросы
+
+
+def test_first_meeting_is_remembered(station):
+    car = station()
+    assert not car.known() and car.asked("какой расход") is None
+    assert car.do(car.asked("подключись к машине")) == [told.KNOWN, "Ошибок нет.", "Двигатель прогрет.",
+                                                        "В баке половина."]
+    book = json.loads(station.path.read_text(encoding="utf-8"))
+    assert (book["address"], book["language"], book["maker"], book["channel"]) == (ADDRESS, "6", "Lada", 2)
+    assert "2766389" not in station.path.read_text(encoding="utf-8") + "".join(station.log)  # номер кузова — личное
+    assert car.known() and station.learnt and car.asked("какой расход").do == "burn"
+
+
+def test_short_questions_right_after_a_talk_about_the_car(station):
+    clock = Clock()
+    car = station(book=KNOWN, clock=clock)
+    assert car.asked("бензин") is None
+    assert car.asked("что с машиной") and car.asked("а бензин?").do == "fuel"
+    clock.now += sc.NEAR_S + 1
+    assert car.asked("бензин") is None
+
+
+def test_in_the_car_one_word_is_a_question(station):
+    """30.12, из машины: «Игорёк, расход», «Игорёк, ошибки» — и каждый раз она шла к модели, в облако."""
+    clock = Clock()
+    car = station(book=KNOWN, clock=clock)
+    assert car.asked("расход") is None  # машины рядом нет — слово может быть о чём угодно
+    car.do(sc.Order("speed"))
+    clock.now += sc.NEAR_S + 1
+    assert [car.asked(word).do for word in ("расход", "ошибки", "машина", "скорость")] == [
+        "burn", "errors", "check", "speed"]
+    assert car.asked("привет") is None and car.asked("бензин").do == "fuel"  # заговорили о другом, а машина всё рядом
+    car.do(sc.Order("leave"))
+    assert car.asked("громче") is None and car.asked("бензин") is None
+
+
+def test_try_again_is_about_the_last_question(station):
+    clock = Clock()
+    car = station(book=KNOWN, clock=clock, trouble="absent")
+    assert car.asked("попробуй ещё раз") is None
+    assert car.do(car.asked("сколько бензина")) == [told.TROUBLE["absent"]]
+    car._link.trouble = ""
+    assert car.do(car.asked("попробуй ещё раз")) == ["В баке половина."]
+    assert car.asked("включи радио") is None and car.asked("попробуй ещё раз") is None  # это уже о радио
+
+
+def test_asked_to_join_once_more_the_speaker_does_not_lose_the_old_adapter(station):
+    """Связь в дороге пропала, «подключись к машине» не вышло — и колонка забыла адаптер: больше сама не искала."""
+    car = station(book={**KNOWN, "channel": 2}, trouble="absent")
+    assert car.do(car.asked("подключись к машине")) == [told.TROUBLE["absent"]]
+    assert car._link.asked == [ADDRESS, ""] and (car._book["address"], car._book["channel"]) == (ADDRESS, 2)
+    car._link.trouble, car._link.asked = "", []
+    assert car.do(car.asked("подключись к машине"))[0] == "Ошибок нет." and car._link.asked == [ADDRESS]
+
+
+def test_another_adapter_is_met_when_the_old_one_is_gone(station):
+    car = station(book={**KNOWN, "address": "AA:00:00:00:00:99"})
+    ready = car._link.open
+
+    async def open_only_the_new(known="", *more):
+        if known:
+            car._link.asked.append(known)
+            raise CarError("absent")
+        return await ready(known, *more)
+
+    car._link.open = open_only_the_new
+    assert car.do(car.asked("подключись к машине"))[0] == told.KNOWN and car._book["address"] == ADDRESS
+
+
+@pytest.mark.parametrize("question, reply", [
+    ("какая температура двигателя", ["Двигатель прогрет.", "Девяносто градусов."]),
+    ("сколько бензина", ["В баке половина."]),
+    ("как аккумулятор", ["Аккумулятор заряжается.", "Около четырнадцати вольт."]),
+    ("какие обороты", ["Две тысячи триста оборотов в минуту."]),
+    ("с какой скоростью едем", ["Девяносто километров в час."]),
+    ("какая температура за бортом", ["За бортом минус пять градусов."]),
+    ("какой пробег", [told.NOT_TOLD["mileage"]]), ("сбрось ошибки", [told.READ_ONLY]), ("какой расход", [told.EARLY]),
+])
+def test_answers(station, question, reply):
+    car = station(book=KNOWN)
+    assert car.do(car.asked(question)) == reply
+
+
+def test_error_in_plain_words(station):
+    car = station(car_kit.Car(errors={"7E8": ["P0302"]}), KNOWN)
+    assert car.do(car.asked("почему горит чек")) == [
+        "Есть ошибка.", "Пропуски зажигания во втором цилиндре.", "Код пэ ноль триста два.",
+        "Ехать можно, но без спешки, а на днях загляни в сервис.",
+        "Не газуй резко, а замигает «чек» — лучше встать: пострадает катализатор."]
+
+
+@pytest.mark.parametrize("trouble", ["absent", "busy", "adapter", "radio"])
+def test_why_there_is_no_answer(station, trouble):
+    car = station(book=KNOWN, trouble=trouble)
+    assert car.do(car.asked("что с машиной")) == [told.TROUBLE[trouble]]
+
+
+def test_car_with_the_ignition_off_still_tells_about_the_battery(station):
+    car = station(car_kit.Car(ignition=False, volts="12.1V"), KNOWN)
+    assert car.do(car.asked("что с машиной")) == [told.TROUBLE["asleep"], told._RESTING[1][1],
+                                                  "Около двенадцати вольт."]
+    assert car.do(car.asked("сколько бензина")) == [told.TROUBLE["asleep"]]
+
+
+def test_line_that_died_in_silence_is_opened_again(station):
+    car = station(book=KNOWN)
+    car.do(car.asked("сколько бензина"))
+    car._link.pipe.cut()
+    assert car.do(car.asked("сколько бензина")) == ["В баке половина."] and len(car._link.asked) == 2
+
+
+def test_adapter_is_let_go_and_forgotten(station):
+    car = station(book=KNOWN)
+    car.do(car.asked("что с машиной"))
+    assert car.here  # едем в ней: своему уху можно верить, что «температура» — о двигателе
+    assert car.do(car.asked("отключись от машины")) == [told.FREE] and car._link.pipe.closed and car.known()
+    assert not car.here
+    assert car.do(car.asked("забудь адаптер")) == [told.FORGOT] and not car.known()
+
+
+def test_volume_of_the_engine_makes_consumption_possible(station):
+    pids = {pid: value for pid, value in car_kit.CRUISE.items() if pid != 0x10}
+    clock = Clock()
+    car = station(car_kit.Car(pids=pids), KNOWN, clock=clock)
+    assert car.asked("один и шесть") is None and not car.asking()
+    assert car.do(car.asked("какой расход")) == [told.NOT_TOLD["burn"]] and car.asking() and not car.asking()
+    clock.now += 10
+    assert car.do(car.asked("один и шесть")) == [told.NOTED]  # спросила — и двигатель называть уже не нужно
+    assert car.do(car.asked("какой расход")) == [told.EARLY] and car._book["volume"] == 1.6 and not car.asking()
+    assert car.do(car.asked("двигатель два литра")) == [told.NOTED] and car._book["volume"] == 2.0
+    assert car.asked("один и шесть") is None
+
+
+def test_consumption_now_and_the_usual_one(station):
+    """30.12, из машины: «расход автомобиля какой сейчас?»"""
+    clock = Clock(until=600)
+    car = station(book={**KNOWN, "averages": [7.9, 8.1, 9.0]}, clock=clock)
+    car.do(sc.Order("speed"))
+    early = car.do(car.asked("какой расход"))  # только что сели: о прошлых поездках сказать уже можно
+    assert early == [told.EARLY, told.USUALLY, "Восемь литров на сто."]
+    _drive(car)
+    now = asyncio.run(car._answer(car.asked("расход автомобиля какой сейчас")))
+    assert now == [(told.LATELY,), ("Шесть литров на сто.",), (told.MEAN,), ("Шесть литров на сто.",),
+                   (told._USUAL["less"],)]
+
+
+# ---------------------------------------------------------------- без интернета
+
+
+def test_without_the_internet_only_voiced_phrases_are_said(station):
+    car = station(car_kit.Car(errors={"7E8": ["P0380"]}), KNOWN)
+    voiced = set(told.phrases(car._faults).values())
+    car.ready, car.online = voiced.__contains__, lambda: False
+    said = car.do(car.asked("какие ошибки у машины"))
+    assert said[:2] == ["Есть ошибка.", "Дело в зажигании."] and set(said) <= voiced
+    assert car.do(car.asked("какие обороты")) == ["Около двух с половиной тысяч оборотов."]
+    assert car.do(car.asked("с какой скоростью едем")) == ["Около девяноста километров в час."]
+    assert car.do(car.asked("какой пробег")) == [told.ONLINE_ONLY]
+    car.online = lambda: True
+    assert car.do(car.asked("почему горит чек"))[1] == "Свечи накала."
+
+
+@pytest.mark.parametrize("request_of_the_own_ear", [
+    "какой расход", "какие ошибки у машины", "какая температура двигателя", "как аккумулятор", "сколько бензина",
+    "что с машиной"])
+def test_words_the_own_ear_knows_are_answered_without_the_internet(station, request_of_the_own_ear):
+    """Без облака колонка сама узнаёт слово и превращает его в такую просьбу."""
+    car = station(book=KNOWN)
+    voiced = set(told.phrases(car._faults).values())
+    car.ready, car.online = voiced.__contains__, lambda: False
+    said = car.do(car.asked(request_of_the_own_ear))
+    assert said and set(said) <= voiced and told.ONLINE_ONLY not in said
+
+
+# ---------------------------------------------------------------- дорога
+
+
+def test_the_way_begins_with_a_word_and_goes_on_in_silence(station):
+    clock = Clock(until=1800)
+    car = station(book=KNOWN, clock=clock)
+    _drive(car)
+    assert station.said == [told.HELLO, "Ошибок нет.", "В баке половина."]
+    assert car._trip.average == pytest.approx(5.84, abs=0.05) and car._trip.km == pytest.approx(45, abs=0.5)
+
+
+def test_new_error_on_the_way_is_told_once_and_the_next_day_it_is_an_old_one(station):
+    machine = car_kit.Car()
+    car = station(machine, KNOWN, clock=Clock(until=900, at={200: lambda: machine.errors.update({"7E8": ["P0420"]})}))
+    _drive(car)
+    assert station.said[3:6] == [told.NEW_ERROR, "Катализатор плохо чистит выхлоп.", "Код пэ ноль четыреста двадцать."]
+    assert station.said.count(told.NEW_ERROR) == 1
+    station.said.clear()
+    _drive(station(machine, clock=Clock(until=300)))
+    assert station.said == [told.HELLO, told.OLD_ERROR, "В баке половина."]
+
+
+def test_overheating_is_told_without_a_question(station):
+    machine = car_kit.Car()
+    _drive(station(machine, KNOWN, clock=Clock(until=200, at={100: lambda: machine.pids.update({0x05: "A5"})})))
+    assert station.said[3:] == [told.ALARMS["over"]]
+
+
+def test_tunnel_does_not_end_the_trip(station):
+    clock = Clock(until=1200)
+    car = station(book=KNOWN, clock=clock)
+    clock.at[600] = lambda: car._link.pipe.cut()
+    _drive(car)
+    assert station.said.count(told.HELLO) == 1 and len(car._link.asked) == 2 and car._trip.km > 27
+
+
+def test_arrival_ends_the_trip_and_its_consumption_is_remembered(station):
+    machine = car_kit.Car()
+
+    def ignition(on):
+        machine.ignition, machine.volts = on, "14.1V" if on else "12.4V"
+
+    clock = Clock(until=6000, at={1200: lambda: ignition(False), 1300: machine.asked.clear,
+                                  4700: lambda: (parked.extend(machine.asked), ignition(True))})
+    parked = []
+    car = station(machine, {**KNOWN, "averages": [5.0, 5.0, 5.0]}, clock=clock)
+    _drive(car)
+    assert station.said.count(told.HELLO) == 2  # стояли час: это уже новая поездка
+    assert "ATRV" in parked and not [one for one in parked if not one.startswith("AT")]  # спящую машину не будим
+    assert car._book["averages"] == [5.0, 5.0, 5.0, pytest.approx(5.84, abs=0.05)]
+
+
+def test_power_cut_at_the_end_of_a_trip_does_not_lose_it(station):
+    _drive(station(book=KNOWN, clock=Clock(until=1000)))
+    assert station(clock=Clock())._book["averages"] == [pytest.approx(5.84, abs=0.05)]
+
+
+def test_car_left_with_the_ignition_on_is_let_go(station):
+    """Двигатель заглушён, а блоки ещё отвечают: вопросами не держать их всю ночь."""
+    machine = car_kit.Car()
+
+    def stop():
+        machine.pids.update({0x0C: "0000", 0x0D: "00"})
+        machine.volts = "12.4V"
+
+    car = station(machine, KNOWN, clock=Clock(until=1500, at={300: stop, 1000: machine.asked.clear}))
+    _drive(car)
+    assert not [one for one in machine.asked if not one.startswith("AT")] and car._elm is None
+
+
+def test_after_a_question_there_is_no_greeting(station):
+    clock = Clock()
+    car = station(book=KNOWN, clock=clock)
+    assert asyncio.run(car._answer(sc.Order("fuel"))) == [("В баке половина.",)]
+    clock.until = clock.now + 300
+    _drive(car)
+    assert station.said == []
+
+
+def test_answers_are_voiced_even_before_the_first_meeting(station):
+    car = station(trouble="absent")
+    car.start()
+    assert station.learnt == []  # о машине не спрашивали — место на колонке не занимаем
+    assert car.do(car.asked("подключись к машине")) == [told.TROUBLE["absent"]]
+    assert station.learnt and json.loads(station.path.read_text(encoding="utf-8")) == {"wanted": True}
+
+
+def test_nobody_is_searched_for_long_at_home(station):
+    car = station(book=KNOWN, trouble="absent", clock=Clock(until=3 * 3600))
+    _drive(car)
+    assert len(car._link.asked) == sc.SEEK_S / sc.AGAIN_S and station.said == []
+
+
+def test_unknown_or_freed_car_is_not_searched_for(station):
+    car = station(book={}, clock=Clock(until=600))
+    _drive(car)
+    assert car._link.asked == []
+    car = station(book=KNOWN, clock=Clock(until=600))
+    asyncio.run(car._answer(sc.Order("leave")))
+    _drive(car)
+    assert car._link.asked == []
+
+
+# ---------------------------------------------------------------- диагноз по датчикам
+
+
+def _with(**pids):
+    """Та же машина, а такие показания — другие: ``p06`` — вопрос 06."""
+    return car_kit.Car(pids={**car_kit.CRUISE, **{int(name[1:], 16): value for name, value in pids.items()}})
+
+
+def test_sensors_tell_what_the_lamp_does_not_and_only_once(station):
+    machine = _with(p06="83", p07="96")  # +2 и +17 %
+    _drive(station(machine, KNOWN, clock=Clock(until=900)))
+    lean = list(told.SIGNS["lean"])
+    assert station.said == [told.HELLO, "Ошибок нет.", "В баке половина.", *lean]
+    station.said.clear()
+    car = station(machine, clock=Clock(until=900))
+    _drive(car)
+    assert station.said == [told.HELLO, "Ошибок нет.", "В баке половина."]  # второй раз сама не скажет
+    assert asyncio.run(car._answer(car.asked("проведи диагностику"))) == [("Ошибок нет.",), *[(line,) for line in lean]]
+    assert car.do(sc.Order("check"))[-1] == lean[0]
+    assert car.facts()["sensors"]["trim_road"] == pytest.approx(19.5, abs=0.1)
+
+
+def test_check_up_of_a_healthy_car(station):
+    machine = _with(p06="80", p07="82")
+    car = station(machine, KNOWN, clock=Clock(until=400))
+    assert car.do(car.asked("проведи диагностику")) == ["Ошибок нет.", told.SENSORS_LATER]  # только что сели
+    _drive(car)
+    assert asyncio.run(car._answer(sc.Order("doctor"))) == [("Ошибок нет.",), (told.SENSORS_FINE,)]
+    machine.errors = {"7E8": ["P0301"]}
+    assert car.do(sc.Order("doctor"))[-1] == told.REST_FINE
+
+
+# ---------------------------------------------------------------- чёрный ящик
+
+
+def _boxed(car, clock, parcels):
+    """Чёрный ящик по тем же часам, что и дорога; рисовать здесь нечем и незачем."""
+    trace = st.Trace(car._path.parent, car.log, clock=lambda: 1_800_000_000 + clock.now, free=lambda: 1 << 30,
+                     draw=lambda path, base, since, log: [b"png"])
+    trace.deliver = lambda words, files: files and parcels.append((words, files)) or "Хозяин"
+    trace.tell, car.trace = car.tell, trace
+    return trace
+
+
+def _came(parcels, how_many=1):
+    """Посылку собирает свой поток."""
+    until = time.monotonic() + 5
+    while len(parcels) < how_many and time.monotonic() < until:
+        time.sleep(0.005)
+    return parcels
+
+
+def test_the_whole_way_is_written_down_with_the_consumption_counted(station):
+    pids = {pid: value for pid, value in car_kit.CRUISE.items() if pid != 0x10}
+    pids.update({0x06: "83", 0x07: "87", 0x11: "28", 0x14: "8A80", 0x15: "2AFF"})
+    clock = Clock(until=130)
+    car = station(car_kit.Car(pids=pids), {**KNOWN, "volume": 1.6}, clock=clock)
+    trace = _boxed(car, clock, [])
+    _drive(car)
+    trace._write()
+    titles, rows = st.read(trace.files()[0])
+    last = dict(zip(titles, rows[-1][1:]))
+    assert len(rows) > 100 and last["Скорость, км/ч"] == "90" and last["Обороты, об/мин"] == "2300"
+    assert last["Поправка топлива долгая, %"] == "5,5" and last["Кислород до катализатора, В"] == "0,69"
+    assert last["Кислород после, В"] == "0,21" and last["Дроссель, %"] == "16" and float(
+        last["Расход, л/ч"].replace(",", ".")) == pytest.approx(4.35, abs=0.1)
+
+
+def test_the_way_is_written_for_as_long_as_asked_and_sent(station):
+    clock, parcels = Clock(until=400), []
+    car = station(book=KNOWN, clock=clock)
+    _boxed(car, clock, parcels)
+    order = car.asked("запиши показания на две минуты")
+    clock.at[100] = lambda: asyncio.ensure_future(_ask())
+
+    async def _ask():
+        station.said.append(await car._answer(order))
+
+    _drive(car)
+    assert [(st.STARTED,)] in station.said and station.said[-1] == st.SENDING
+    words, files = _came(parcels)[0]
+    rows = files[-1][1].decode("utf-8-sig").splitlines()  # до записи — сто секунд дороги: их здесь нет
+    assert files[0] == (files[-1][0].replace(".csv", "_1.png"), b"png") and 110 <= len(rows) < 300
+    assert "Поездка" in words
+
+
+def test_recorded_way_is_sent_when_the_car_is_far_away(station):
+    clock, parcels = Clock(until=70), []
+    car = station(book=KNOWN, clock=clock)
+    trace = _boxed(car, clock, parcels)
+    assert car.do(car.asked("пришли графики")) == [st.EMPTY] and not car._link.asked
+    _drive(car)
+    car._link.trouble, asked = "absent", len(car._link.asked)
+    assert car.do(sc.Order("enough")) == [st.SENDING] and _came(parcels) and len(car._link.asked) == asked
+    trace.deliver = lambda words, files: ""
+    assert car.do(sc.Order("charts")) == [st.NO_CHAT]
+
+
+# ---------------------------------------------------------------- колонка и модель
+
+
+def test_adapter_is_not_taken_for_a_phone(station):
+    car = station(book=KNOWN)
+    assert car.owns("OBDII") and car.owns("AA-00-00-00-00-02") and car.owns("dev_AA_00_00_00_00_02")
+    assert not car.owns("Redmi Note 12S") and not station(book={}).owns("AA-00-00-00-00-02")
+
+
+def test_model_gets_facts_and_answers_itself(station):
+    car = station(car_kit.Car(errors={"7E8": ["P0420"]}), KNOWN)
+    stand = SimpleNamespace(tools=SimpleNamespace())
+    sc.install_tool(stand, car)
+    done, data = asyncio.run(stand.tools._t_car({"what": "check"}))
+    assert done and data["make"] == "Lada" and data["engine_temperature_c"] == 90 and data["fuel_percent"] == 47.8
+    assert data["errors"] == [{"code": "P0420", "what": "Катализатор плохо чистит выхлоп.", "how_urgent": "можно",
+                               "advice": ""}]
+    assert asyncio.run(stand.tools._t_car({"what": "заведи"}))[0] is False
+    written = asyncio.run(stand.tools._t_car({"what": "record", "minutes": 5}))[1]
+    assert written["speaker_would_say"] == st.STARTED and car.trace._until - car.trace._since == 300
+
+
+def test_slow_car_answers_the_model_later_by_itself(station, monkeypatch):
+    monkeypatch.setattr(sc, "PATIENCE_S", 0.05)
+    car, stand = station(book=KNOWN), SimpleNamespace(tools=SimpleNamespace())
+    slow = car.do
+    car.do = lambda order: (sc.time.sleep(0.2), slow(order))[1]
+    sc.install_tool(stand, car)
+
+    async def ask():
+        told_now = await stand.tools._t_car({"what": "fuel"})
+        await asyncio.sleep(0.6)
+        return told_now
+
+    done, data = asyncio.run(ask())
+    assert done and "скажет сама" in data["detail"] and station.said == ["В баке половина."]
+
+
+def test_answer_is_spoken_phrase_by_phrase_and_told_to_the_model(station):
+    spoken, deeds = [], []
+
+    async def drain():
+        return None
+
+    live = SimpleNamespace(car=station(book=KNOWN), earcon=lambda: None, _ring=None, speak=spoken.append, drain=drain,
+                           say_offline=spoken.append, did=lambda *deed: deeds.append(deed))
+    asyncio.run(sc.answer(live, "какая температура двигателя", sc.Order("engine")))
+    assert spoken == ["Двигатель прогрет.", "Девяносто градусов."]
+    assert deeds == [("какая температура двигателя", "car", {"what": "engine"},
+                      "Двигатель прогрет. Девяносто градусов.")]

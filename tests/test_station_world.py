@@ -1,6 +1,7 @@
 """Который час в другом городе и где уже Новый год — считает код."""
 import asyncio
 import sys
+import time
 import types
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -146,6 +147,37 @@ def test_zones_are_right_all_the_year_round(city, name):
                     assert zone.shift(at) == at.replace(tzinfo=timezone.utc).astimezone(real).utcoffset(), (city, at)
 
 
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="на Windows нет tzset")
+def test_zone_written_for_the_clock_means_the_same(monkeypatch):
+    """Пояс, который колонка ставит часам, — тот же, что и в таблице: два года и каждый переход."""
+    try:
+        for zone in sw.ZONES:
+            monkeypatch.setenv("TZ", sw.posix(zone))
+            time.tzset()
+            moments = [datetime(2026, 1, 1, 12) + timedelta(hours=67 * step) for step in range(261)]
+            for year in (2026, 2027):
+                for turn in sw._SUMMER.get(zone.summer, ()):
+                    around = sw._turn(year, *turn) - timedelta(minutes=0 if zone.summer == "eu" else zone.minutes)
+                    moments += [around + timedelta(minutes=minutes) for minutes in (-61, -1, 1, 61)]
+            for moment in moments:
+                gone = time.localtime(moment.replace(tzinfo=timezone.utc).timestamp()).tm_gmtoff
+                assert timedelta(seconds=gone) == zone.shift(moment), (zone.names[0], sw.posix(zone), moment)
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def test_zones_of_the_page_and_of_the_lamp_keep_their_names():
+    """Страница настроек и лампа узнают пояс по строке — своя, пусть и о том же, им чужая."""
+    import station_setup
+
+    ours = {sw.posix(zone) for zone in sw.ZONES}
+    assert set(station_setup.TIMEZONES) <= ours
+    assert {"EET-2EEST,M3.5.0/3,M10.5.0/4", "EST5EDT,M3.2.0/2,M11.1.0/2", "PST8PDT,M3.2.0/2,M11.1.0/2"} <= ours
+    assert sw.posix(sw.find("Дели")) == "LMT-5:30" and sw.posix(sw.find("Лондон")) == "LMT0LST,M3.5.0/1,M10.5.0/2"
+    assert sw.named("во владивостоке")[0] == "Владивосток" and sw.named("на луне") == ("", None)
+
+
 def test_station_answers_by_the_code(monkeypatch):
     said = []
 
@@ -158,3 +190,22 @@ def test_station_answers_by_the_code(monkeypatch):
     monkeypatch.setattr(sh, "log", lambda line: None)
     assert asyncio.run(sh.code_command("Игорёк, сколько времени в Токио?", live, None, None, None, None))
     assert said and said[0].startswith("В Токио сейчас ")
+
+
+@pytest.mark.parametrize("asked", [
+    "сколько до нового года во владивостоке", "Сколько времени осталось до Нового года во Владивостоке?",
+    "а сколько ещё до нового года там, во Владивостоке?", "во Владивостоке сколько осталось до нового года"])
+def test_how_long_till_the_new_year_there(world, asked):
+    """30.12 модель решила, что во Владивостоке осталось двадцать минут, а было больше суток."""
+    assert world.asked(asked) == ("Во Владивостоке до Нового года — два дня и час: наступит послезавтра в пять вечера "
+                                  "по нашему времени.")
+
+
+def test_and_in_another_city(world):
+    """«А в Токио?» — о том, о чём спрашивали только что: о времени или о том, сколько ждать."""
+    assert world.asked("а в Токио?") == ""
+    assert "до Нового года" in world.asked("а в Токио?", eve=True) and "до Нового года" in world.asked("а в Лондоне?")
+    assert "сейчас" in world.asked("сколько времени в Токио") and "сейчас" in world.asked("а в Лондоне?")
+    assert world.asked("сколько до нового года на лампе") == ""
+    world.set(2026, 12, 31, 14, 0)
+    assert world.asked("сколько до нового года во Владивостоке") == "Во Владивостоке Новый год уже наступил!"

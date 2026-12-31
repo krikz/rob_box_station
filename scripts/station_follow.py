@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import audioop
 import collections
+import os
 import threading
 import time
 from datetime import datetime
@@ -24,6 +25,8 @@ from station_stand import PARTS_OF_DAY
 from station_when import HOUR, MINUTE, date_words, span_words
 from station_words import quoted
 
+#: Перезапустилась сама, обновившись, — рисует дальше: раз в сколько минут просили. Выключили из розетки — забыла.
+AGAIN = "RBX_FOLLOW_AGAIN"
 #: Раз в сколько минут, если не сказали, и реже какого срока — уже не «обновляй».
 USUAL_MIN, MOST_MIN = 5, 720
 #: Столько тихо и никто с колонкой не говорит — рисовать не для кого.
@@ -137,11 +140,19 @@ class Follow:
     def on(self) -> bool:
         return self._period > 0
 
+    @property
+    def told(self) -> str:
+        """Что она делает сама — модели разговора: по описанию тула видно, что умеет, а не что делает сейчас."""
+        last = f", the last one — «{self._drawn[-1]}»" if self._drawn else ""
+        return (f"every {round(self._period / MINUTE)} min you yourself draw a new picture on the lamp, after what plays "
+                f"and what is said nearby{last}; «больше не меняй» stops it") if self.on else ""
+
     def every(self, minutes: Optional[int] = None) -> str:
         """Раз в столько минут, первую — сразу; 0 — больше не менять. Что сказать человеку."""
         was, minutes = self.on, USUAL_MIN if minutes is None else min(minutes, MOST_MIN)
         self._period, self._first, self._lost = minutes * MINUTE, True, 0
         self._due = self._alive = self._clock()
+        os.environ[AGAIN] = str(minutes)
         self._around.listen(minutes > 0)
         if minutes and self._thread is None:
             self._thread = threading.Thread(target=self._run, daemon=True)
@@ -205,4 +216,7 @@ class Follow:
 def open_follow(light, around: Around, log: Callable[[str], None]) -> Optional[Follow]:
     """``None`` — придумывать картинки некому: нет ключа ни MiniMax, ни DeepSeek."""
     think = station_deepseek.asker(RULES, timeout=20, temperature=1.0, max_tokens=100)
-    return Follow(light, around, think, log) if think else None
+    follow, minutes = Follow(light, around, think, log) if think else None, int(os.environ.get(AGAIN) or 0)
+    if follow and minutes:
+        follow.every(minutes)
+    return follow

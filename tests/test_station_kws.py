@@ -124,6 +124,27 @@ def test_full_neg_does_not_block_pos(tmp_path, monkeypatch):
     assert sum("neg больше не копится" in line for line in logs) == 1
 
 
+@pytest.mark.parametrize("small, name", [(b"OggS" + bytes(996), "*.ogg"), (b"", "*.wav")], ids=["сжалась", "не сжалась"])
+def test_phrase_is_kept_whole_when_it_is_packed(tmp_path, small, name):
+    """30.12 на флешке было меньше 8 МБ, и из целой дороги просьб не сохранилось ни одной."""
+    given = []
+    kws = sk.KwsCollector(tmp_path, print, pack=lambda pcm: given.append(len(pcm)) or small)
+    assert kws.min_free == 4 * 2 ** 20 and kws.observe(PCM, "Игорёк, какой расход", WAKE, 0.97) == "pos"
+    kws.close()
+
+    (path,) = (tmp_path / "pos").glob(name)
+    assert given == [len(PCM)] and _rows(tmp_path)[0]["file"] == f"pos/{path.name}"
+    assert path.stat().st_size == (len(small) or 44 + int(sk.RATE * sk.CLIP_S) * 2) == kws.used("pos")
+
+
+def test_request_the_cloud_has_not_heard_is_kept(tmp_path):
+    """Просьба в дороге без связи: текста нет, но именно на таких и учится своё ухо."""
+    kws = sk.KwsCollector(tmp_path, print)
+    kws.unheard(PCM, 0.91, "какой расход")
+    row = _rows(tmp_path)[0]
+    assert (row["kind"], row["text"], row["why"], row["own"]) == ("pos", "", "no_cloud", "какой расход")
+
+
 def test_counts_existing_files(tmp_path, monkeypatch):
     (tmp_path / "pos").mkdir()
     (tmp_path / "pos" / "real__1.wav").write_bytes(b"x" * 2000)

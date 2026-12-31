@@ -14,18 +14,19 @@
 Чистые функции (разбор пакетов Improv, проверка настроек, форма) — без D-Bus, их гоняет ``tests/test_station_setup.py``.
 """
 import asyncio  # без ``from __future__ import annotations``: dbus-next читает сигнатуры D-Bus из аннотаций
+import contextlib
 import html
 import ipaddress
 import json
 import os
 import re
 import threading
-import time
 import urllib.parse
 from pathlib import Path
 from typing import Callable, Dict, List, Mapping, Optional, Tuple
 
 import station_midnight
+from station_clock import steady
 from station_keep import keep
 
 IMPROV_SERVICE = "00467768-6228-2272-4663-277478268000"
@@ -179,11 +180,11 @@ async def connect_wifi(ssid: str, password: str, log: Callable[[str], None]) -> 
             await wpa("remove_network", nid)
             raise ValueError(f"wpa_cli не принял {name}")
     log(f"📶 подключаюсь к «{ssid}» (сеть {nid})")
-    ip, near, deadline = "", False, time.time() + WIFI_WAIT_S
+    ip, near, deadline = "", False, steady() + WIFI_WAIT_S
     WIFI_BUSY.set()
     await wpa("select_network", nid)  # прочие пока молчат: иначе колонка могла остаться в прежней, и новую не искать
     try:
-        while not ip and time.time() < deadline:
+        while not ip and steady() < deadline:
             await asyncio.sleep(2)
             near = near or ssid in scan_ssids(await wpa("scan_results"))
             ip = await _address_in(ssid)
@@ -258,12 +259,12 @@ class Auth:
         self.listeners: List[Callable[[], None]] = []
 
     def grant(self) -> None:
-        self.pressed = time.time()
+        self.pressed = steady()
         for fn in self.listeners:
             fn()
 
     def ok(self, within: float = AUTH_S) -> bool:
-        return time.time() < self.pressed + within
+        return steady() < self.pressed + within
 
 
 # ---------------------------------------------------------------- Настройки
@@ -859,15 +860,15 @@ class SettingsServer:
             if 0 < size <= self.BODY_MAX:
                 body = await asyncio.wait_for(reader.readexactly(size), 20)
             status, page, *kind = await self._handle(method, target, body, headers)
-        except (asyncio.TimeoutError, asyncio.IncompleteReadError, ValueError, asyncio.LimitOverrunError):
+        except (asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, ConnectionError,
+                ValueError):
             status, page, kind = "400 Bad Request", "bad request", []
         data = page if isinstance(page, bytes) else page.encode("utf-8")
         writer.write(f"HTTP/1.0 {status}\r\nContent-Type: {kind[0] if kind else HTML}\r\n"
                      f"Content-Length: {len(data)}\r\nConnection: close\r\n\r\n".encode() + data)
-        try:
+        with contextlib.suppress(ConnectionError):  # не дождались и закрыли страницу: в машине связь рвётся
             await writer.drain()
-        finally:
-            writer.close()
+        writer.close()
 
     async def _wifi_info(self) -> Dict[str, object]:
         status = wpa_status(await wpa("status"))
@@ -988,7 +989,7 @@ class SettingsServer:
         Без неё любой в сети заводил issue в публичном репозитории токеном колонки сколько угодно раз подряд."""
         import station_report  # noqa: PLC0415
 
-        left = station_report.GAP_S - (time.time() - self._bug_at)
+        left = station_report.GAP_S - (steady() - self._bug_at)
         return f"Только что завёл баг, подожди {int(left) + 1} с." if left > 0 else ""
 
     async def _bug(self, method: str, target: str, raw: bytes) -> Tuple[str, str]:
@@ -1011,7 +1012,7 @@ class SettingsServer:
             return "429 Too Many Requests", render_bug(title, body, everything, f"Не заведено: {pause}")
         note, url = await asyncio.to_thread(file_bug, self.token(), title, body)
         if note.startswith("Завёл"):
-            self._bug_at = time.time()
+            self._bug_at = steady()
         self.log(f"📮 {note}" + (f" {url}" if url else ""))
         return "200 OK", render_bug(title, body, everything, note, url)
 
@@ -1025,7 +1026,7 @@ class SettingsServer:
             return "429 Too Many Requests", f"Не заведено: {pause}"
         note, url = await asyncio.to_thread(file_bug_from_hold, self.log_path, self.base, self.token())
         if note.startswith("Завёл"):
-            self._bug_at = time.time()
+            self._bug_at = steady()
         self.log(f"📮 удержание: {note}" + (f" {url}" if url else ""))
         text = note + (f" {url}" if url else "")
         return ("200 OK" if note.startswith("Завёл") else "502 Bad Gateway"), text

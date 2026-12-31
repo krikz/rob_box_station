@@ -37,8 +37,9 @@ REQUIRED_TOOLS = {"get_current_time", "search_web", "memory_save", "set_volume",
                   "get_battery_level"}
 #: Тулы хоста: будильник, лампа, жалоба и звонок — всегда, пылесос и телевизор — если подключены, пение — если комплект
 #: цел (на Windows подмена программы не запускается).
-HOST_TOOLS = ["alarm", "chimera_perform", "forget_record", "home_list", "lamp", "mood", "phone_call", "play",
-              "report_issue", "routine", "tv", "vacuum"]
+HOST_TOOLS = ["alarm", "car", "chimera_perform", "forget_record", "home_city", "home_list", "lamp", "letter_to_crew",
+              "mood",
+              "phone_call", "play", "report_issue", "routine", "tv", "vacuum"]
 if os.name != "nt":
     HOST_TOOLS = sorted([*HOST_TOOLS, "chimera_say", "sing"])
 #: Движение, лицо, камера, музыка — владельцев у колонки нет (ADR-0160 §8 К3): модель этих тулов видеть не должна.
@@ -52,6 +53,7 @@ PROBE = r'''
 import argparse
 import asyncio
 import contextlib
+import io
 import json
 import os
 import re
@@ -86,7 +88,7 @@ async def on_complete(msgs, tools, settings):
     shown[:] = [str(message.content) for message in msgs]
     about_face.extend(re.findall(".{0,80}expression.{0,40}", str([msgs, tools])))
     if not script:
-        raise AssertionError("модель позвали больше раз, чем в сценарии")
+        raise AssertionError(f"модель позвали больше раз, чем в сценарии: {shown[-2:]}")
     return LLMResponse(content="", tool_calls=(script.pop(0),), finish_reason="tool_calls")
 
 
@@ -150,6 +152,7 @@ sh.install_phone_tool(stand, phone, live)
 stand.rbx_light.answer = lambda order: f"{order.do}: {order.what}"  # лампа-заглушка: что её попросили сделать
 stand.rbx_player.answer = lambda order: f"{order.do} {order.kind}: {order.what}"  # и проигрыватель
 stand.rbx_vacuum.do = lambda order: f"{order.do}?"  # и пылесос
+stand.rbx_car.do = lambda order: ["Девять литров на сто."] if order.do == "burn" else []  # и машина
 stand.rbx_tv.do = lambda order: f"{order.do}: {order.what}"  # и телевизор
 
 
@@ -227,6 +230,20 @@ forecast = {"ahead": list(went), "told": sh.web_search({"query": "какая п�
 forecast["asked_again"], os.environ["RBX_TZ"] = went[len(forecast["ahead"]):], "MSK-3"
 sh.web_search = slow_search
 searched["pages"] = [page["title"] for page in sh.station_pages("голос кореи")]
+
+
+# Куда приехали, ищем на той же карте, что и погоду.
+def atlas(url, **limits):
+    name = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("name", [""])[0]
+    town = {"name": "Красная Поляна", "country": "Россия", "admin1": "Краснодарский край", "latitude": 43.5,
+            "longitude": 40}
+    told = {"results": [town] * (name.lower() == "красная поляна")} if name else {
+        **json.loads(internet("GET", url, {}, None, 0)[1]), "utc_offset_seconds": 10800}
+    return contextlib.nullcontext(io.BytesIO(json.dumps(told).encode()))
+
+
+sh.station_media.fetch = atlas
+searched["spot"] = [sh.on_the_map(said) for said in ("красную поляну", "альпийск")]
 run, mixer = sh.subprocess.run, []
 sh.subprocess.run = lambda command, *rest, **given: (
     mixer.append(command[-1]) if command[0] == "amixer" else run(command, *rest, **given))
@@ -236,6 +253,10 @@ def heard_as():
     # Чьим голосом и как прозвучит ответ.
     how = object.__new__(sh.Voice).manner(stand.voice_now())
     return [how, how.pop("voice")]
+
+
+async def failure(key):
+    """Вместо фразы о сбое."""
 
 
 async def turns():
@@ -248,6 +269,10 @@ async def turns():
     sh.remember_answer(stand, "который час", "Сейчас полдень.")  # ответил код
     out["after_code"] = await turn("Игорёк, а в Лондоне?", [ToolCall("c1", "command", {"speech": "Девять утра."})])
     out["after_code"]["shown"] = shown[-3:]
+    stand.engine.log.begin("lost", stand.session.snapshot.epoch, "включи радио заново")  # модель не ответила
+    await sh.turn_failed(stand, SimpleNamespace(offline=SimpleNamespace(text=lambda key: key), trouble=failure), "")
+    out["after_failure"] = await turn("Игорёк, а в Лондоне?", [ToolCall("c1", "command", {"speech": "Девять утра."})])
+    out["after_failure"]["shown"] = shown[-3:]
     sh.remember_deed(stand, "нарисуй ёжика", "lamp", {"do": "draw", "what": "ёжика"}, "Рисую.")  # нарисовал код
     out["after_deed"] = await turn("Игорёк, а теперь надень на него шляпу и очки", [
         ToolCall("c1", "lamp", {"do": "draw", "what": "ёжик в шляпе и очках"})])
@@ -284,6 +309,8 @@ async def turns():
     out["no_such_deed"] = await turn("Игорёк, пусть лампа споёт", [
         ToolCall("c1", "lamp", {"do": "sing"}),
         ToolCall("c2", "command", {"speech": "Петь лампа не умеет."})])
+    out["car"] = await turn("Игорёк, почему машина так много ест?", [
+        ToolCall("c1", "car", {"what": "burn"}), ToolCall("c2", "command", {"speech": "Девять литров: долго стоим."})])
     out["vacuum"] = await turn("Игорёк, на полу крошки, сделай что-нибудь", [
         ToolCall("c1", "vacuum", {"do": "start"})])
     out["routine"] = await turn("Игорёк, запомни: когда я скажу я ушёл, погаси свет", [
@@ -385,6 +412,9 @@ async def turns():
         out[name] = await turn("Игорёк, скажи по-китайски «как дела»", [
             ToolCall("c1", "command", {"speech": "你好吗?"})], who="Папа", aloud=aloud)
     out["voice_after_chat"] = await turn("Игорёк, как у тебя дела?", [ToolCall("c1", "command", {"speech": "Хорошо."})])
+    usual, stand.doing = stand.doing, lambda: {"lamp": "every 5 min you yourself draw"}  # что она делает сама
+    out["doing"] = await turn("Игорёк, ты сам рисуешь на лампе?", [ToolCall("c1", "command", {"speech": "Сам."})])
+    stand.doing = usual
     out["music_volume"] = await turn("Игорёк, сделай музыку потише", [])
     ticks = asyncio.ensure_future(count_ticks())
     out["search"] = await turn("Игорёк, найди, кто открыл пенициллин", [
@@ -403,6 +433,25 @@ async def turns():
     out["aside_at_last"] = await turn("Который час в Риме", [], later + 400)
     stand.backlog.note_addressed(later + 403)  # после имени говорят дальше — host.name_alone
     out["name_before_request"] = await turn("Игорёк", [], later + 403)
+    mumbled = []
+    stand.mumbled = lambda: mumbled.append(1)
+    label = "[ответ действием: perform tale — сделано]"
+    tale = {"kind": "tale", "segments": ["Жила-была Маша.", "Хочу паспорт!"], "role_per_segment": ["", "Маша"],
+            "cast": [{"name": "Маша", "gender": "female"}]}
+    out["tale_at_last"] = await turn("Игорёк, расскажи сказку про Машу", [
+        ToolCall("c1", "command", {"speech": label}), ToolCall("c2", "command", {"perform": tale})], later + 700)
+    out["after_tale"] = await turn("Игорёк, а что было дальше?", [
+        ToolCall("c1", "command", {"speech": "Дальше — про волшебную печать, извольте."})], later + 720)
+    out["after_tale"]["shown"] = list(shown)
+    out["promised"] = await turn("Игорёк, давай", [ToolCall("c1", "command", {"speech": "Слушай."})], later + 740)
+    out["promised"]["shown"] = list(shown)
+    out["mumbled"] = await turn("Игорёк, ну как?", [ToolCall("c1", "command", {"speech": label})] * 2, later + 760)
+    out["mumbled"]["told"] = len(mumbled)
+    out["came"] = await turn("Игорёк, ну всё, доехали наконец, Красная Поляна, ура", [
+        ToolCall("c1", "home_city", {"do": "came", "town": "Красная Поляна"})], later + 900)
+    out["where"] = await turn("Игорёк, а где мы?", [ToolCall("c1", "command", {"speech": "В горах."})], later + 960)
+    out["letter"] = await turn("Игорёк, надо бы твоей бригаде научить тебя свистеть", [
+        ToolCall("c1", "letter_to_crew", {"text": "научить тебя свистеть"})], later + 1100)
     return out
 
 
@@ -424,7 +473,8 @@ offered = sorted(sh.offered_tools(owners))
 host_tools = (sh.REPORT_TOOL, sh.PHONE_TOOL, sh.station_alarm.ALARM_TOOL, sh.station_light.LAMP_TOOL,
               sh.station_memory.FORGET_TOOL, sh.station_player.PLAY_TOOL, sh.station_chimera.CRY_TOOL,
               sh.station_tv.TV_TOOL, sh.station_vacuum.VACUUM_TOOL, sh.station_routine.ROUTINE_TOOL,
-              sh.station_mood.MOOD_TOOL, sh.station_list.LIST_TOOL, *sh.station_song.TOOLS)
+              sh.station_mood.MOOD_TOOL, sh.station_list.LIST_TOOL, sh.station_place.PLACE_TOOL,
+              sh.station_car.CAR_TOOL, sh.station_mail.LETTER_TOOL, *sh.station_song.TOOLS)
 source = dict(line.split(" ", 1) for line in (base / "core" / "SOURCE").read_text(encoding="utf-8").splitlines())
 words = yaml.safe_load(
     (base / "core/src/rob_box_dialog/rob_box_dialog/phrases/ru.yaml").read_text(encoding="utf-8"))
@@ -457,6 +507,10 @@ report = {
         <= set(sh.station_light.station_deepseek._THOUGHTFUL),
         "«дай подумать» озвучено заранее": sh.station_offline.PHRASES["thinking"] == words["understand.progress"],
         "«сейчас поищу» — тоже": set(words["search.progress"]) <= set(sh.station_offline.PHRASES["searching"]),
+        "«не ответил — повтори» колонка узнаёт и повторяет сама": {
+            name for name, lines in words.items() if any(
+                sh.GAVE_UP.fullmatch(line.replace("{provider}", "deepseek")) for line in lines)} == {
+            "understand.timeout", "understand.ceiling", "understand.provider_failed"},
         "соединения распознавания и голоса": [url for _client, url in sh.Voice().lines()] == [
             "https://api.minimax.io", MiniMaxTTSProvider.DEFAULT_BASE_URL + "/v1/t2a_v2"],
     },
@@ -553,7 +607,7 @@ def test_what_could_sound_instead_of_an_answer_is_opened_by_words(contract):
     """27.12: на «чем отличается крокодил от аллигатора?» — рёв вместо ответа, на вопрос о калориях — жалоба в GitHub,
     о которой никто не просил. Такие тулы модель видит, когда о них сказали слово."""
     opened = {"complaint": "report_issue", "dial_contact": "phone_call", "dial_said_number": "phone_call",
-              "cry_louder": "chimera_perform", "routine": "routine"}
+              "cry_louder": "chimera_perform", "routine": "routine", "came": "home_city", "letter": "letter_to_crew"}
     if "chimera_say" in contract["offered"]:
         opened.update(chimera_words="chimera_say")
     for name, tool in opened.items():
@@ -618,7 +672,23 @@ def test_weather_is_asked_for_the_home_place(contract):
     """Город — со страницы или по часовому поясу: поиск ядра берёт его из ``HOME_PLACE``."""
     assert contract["searched"] == {
         "query": "погода завтра", "place": "Самара", "answer": [True, {"results": [], "note": "пусто"}],
-        "pages": ["голос кореи"]}  # и страницы станций ищет он же
+        "pages": ["голос кореи"],  # и страницы станций ищет он же
+        "spot": [["Красная Поляна", "Краснодарский край", 180, "минус пять, пасмурно", False], None]}
+
+
+def test_model_moves_the_speaker_too(contract):
+    """«Ну всё, доехали наконец, Красная Поляна» код не разберёт, а тул у модели есть. Где мы теперь, она видит в каждом
+    вопросе."""
+    came, where = _turn(contract, "came"), _turn(contract, "where")
+    assert "Красная Поляна, Краснодарский край." in came["said"][0] and came["model_calls"] == 1
+    assert "home_city" not in where["offered"]
+    assert '<position>{"city":"Красная Поляна","home":"Москва","trip":"they took you along"}</position>' in where["asked"]
+
+
+def test_model_writes_to_the_crew(contract):
+    """До 27.12 просьбы разработчикам она складывала в память дома: другого тула у неё не было."""
+    letter = _turn(contract, "letter")
+    assert letter["said"] == ["Передал бригаде: научить тебя свистеть"] and letter["model_calls"] == 1
 
 
 def test_forecast_of_the_home_place_is_always_at_hand(contract):
@@ -634,6 +704,13 @@ def test_code_reads_the_forecast_before_the_model(contract):
     turn = _turn(contract, "weather")
     assert turn["executed"] == ["search_web"] and turn["model_calls"] == 1 and turn["said"][-1] == "Снег."
     assert "какая завтра погода" in turn["asked"] and "query_results" in turn["asked"]
+
+
+def test_request_the_model_did_not_answer_is_closed(contract):
+    """30.12: на вопрос о термодинамике колонка включила радио — просьба о нём висела без ответа с прошлого хода."""
+    question, answer, now = _turn(contract, "after_failure")["shown"]
+    assert question.endswith("включи радио заново") and answer in ("llm_fail", "no_internet", "no_net")
+    assert now.endswith("а в Лондоне?")
 
 
 def test_model_knows_what_the_code_has_answered(contract):
@@ -722,6 +799,14 @@ def test_model_can_ask_the_vacuum_to_clean(contract):
     assert turn["model_calls"] == 1 and turn["said"] == ["start?"]
 
 
+def test_model_reads_the_car_and_answers_itself(contract):
+    """Показания — данные: отвечает по ним модель, вторым кругом. А без слов о машине этого тула у неё нет."""
+    turn = _turn(contract, "car")
+    assert "car" in turn["offered"] and turn["model_calls"] == 2 and turn["executed"] == ["car"]
+    assert turn["said"] == ["Девять литров: долго стоим."]
+    assert "car" not in _turn(contract, "lamp")["offered"]
+
+
 def test_model_can_set_a_routine(contract):
     """«Запомни: когда я скажу…» — сценарий, и в память дома ядро его не пишет: ответ был бы двойным."""
     turn = _turn(contract, "routine")
@@ -751,6 +836,20 @@ def test_host_sees_that_the_model_has_asked(contract):
         True, True, False, False]
     assert _turn(contract, "asked")["said"] == ["На какое время?"]
     assert _turn(contract, "no_such_time")["asks"]  # переспросил код
+
+
+def test_label_instead_of_a_tale_is_asked_again(contract):
+    """30.12 на просьбу о сказке модель трижды ответила меткой прошлого хода — «[ответ действием: perform tale —
+    сделано]», — и колонка сказала «не расслышал». Теперь спрашивает ещё раз, а рассказанное видит сказкой, не меткой."""
+    tale, after = _turn(contract, "tale_at_last"), _turn(contract, "after_tale")
+    assert tale["model_calls"] == 2 and tale["said"] == ["Жила-была Маша.", "Хочу паспорт!"]
+    assert "Жила-была Маша. Хочу паспорт!" in after["shown"] and "ответ действием" not in str(after["shown"])
+    assert _turn(contract, "mumbled")["model_calls"] == 2 and _turn(contract, "mumbled")["told"] == 1
+
+
+def test_go_ahead_after_a_promise_is_an_answer(contract):
+    """30.12: «Сказку про демонов — извольте» — и «Игорёк, давай» дважды в тишину."""
+    assert _turn(contract, "promised")["said"] == ["Слушай."] and "давай" in _turn(contract, "promised")["shown"][-1]
 
 
 def test_yes_after_a_question_is_an_answer(contract):
@@ -919,6 +1018,12 @@ def test_who_writes_from_the_chat_and_what_languages_it_speaks(contract):
     assert '"languages":"any"' in asked and _turn(contract, "from_chat")["said"] == ["你好吗?"]
     after = _turn(contract, "voice_after_chat")["asked"]
     assert '"writes"' not in after and '"name":null' in after and '"languages":"any"' in after
+
+
+def test_model_knows_what_the_speaker_does_by_itself(contract):
+    """30.12 лампа рисовала под радио, хозяин объяснял это гостю, а модель его поправила: «сам не перерисовываю»."""
+    assert '<robot_tasks>{"lamp":"every 5 min you yourself draw"}</robot_tasks>' in _turn(contract, "doing")["asked"]
+    assert "robot_tasks" not in _turn(contract, "voice_after_chat")["asked"]
 
 
 def test_music_is_turned_down_with_the_same_knob(contract):

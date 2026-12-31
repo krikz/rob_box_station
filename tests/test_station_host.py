@@ -56,6 +56,18 @@ def test_whispered_request_goes_on_without_that_word():
         assert (live.hush(said), live._voice.hushed) == (asked, hushed)
 
 
+def test_the_whole_answer_in_a_borrowed_voice():
+    """«Поздравь нас голосом Деда Мороза»: им звучит весь ответ, а заготовленное «сейчас, соображаю» — своим."""
+    live = object.__new__(sh.LiveOut)
+    live._queue, live._letter = asyncio.Queue(), None
+    assert live.dress("Игорёк, поздравь нас голосом Деда Мороза") == "Игорёк, поздравь нас"
+    live._put("Сейчас, соображаю.", "свой", "thinking")
+    live._put("С Новым годом!", "свой", "")
+    assert live.dress("Игорёк, который час") == "Игорёк, который час"
+    live._put("Полдень.", "свой", "")
+    assert [live._queue.get_nowait()[1] for _ in range(3)] == ["свой", "Дед Мороз", "свой"]
+
+
 @pytest.mark.parametrize("words, kept", [("говори шёпотом", True), ("говори вслух", False)])
 def test_whisper_is_kept_in_the_settings(monkeypatch, tmp_path, words, kept):
     """Перезапуск ночью не должен никого разбудить: шёпот переживает его до утра."""
@@ -82,6 +94,7 @@ def test_how_to_meet_the_new_year_is_kept_in_the_settings(monkeypatch, tmp_path,
     monkeypatch.setattr(sh, "SETTINGS", tmp_path / "settings.json")
     monkeypatch.setenv(sh.station_midnight.SETTING, "")
     live = _Live()
+    live.will = sh.station_midnight.Will()
     live.alarms = types.SimpleNamespace(asked=lambda _rest: pytest.fail("просьба ушла будильнику"))
     live.light = types.SimpleNamespace(known=lambda: False, asked=lambda _rest: pytest.fail("просьба ушла лампе"))
     assert asyncio.run(sh.code_command(f"Игорёк, {words}", live, None, None, None, None))
@@ -189,15 +202,14 @@ def test_device_facts_do_not_promise_tools_the_model_lacks(monkeypatch):
     assert sh.device_facts() == facts  # без сведений о срезе — как будто тулов нет
 
 
-@pytest.mark.parametrize("place, city, gate, ear", [
-    ("Тверь", "Home city: Тверь. ", "1", True), ("", "Home city: Самара (a guess by the time zone)", "0", False)])
-def test_device_facts_know_the_city_and_the_ear(monkeypatch, place, city, gate, ear):
-    """29.12: «будет ли снег на Новый год?» — «а в каком городе?»; «ты подслушиваешь?» — отвечала наугад."""
+@pytest.mark.parametrize("gate, ear", [("1", True), ("0", False)])
+def test_device_facts_know_the_city_and_the_ear(monkeypatch, gate, ear):
+    """29.12: «будет ли снег на Новый год?» — «а в каком городе?»; «ты подслушиваешь?» — отвечала наугад. Сам город — в
+    каждом ходе: в поездке он другой."""
     monkeypatch.setattr(sh, "wifi_now", lambda: {"ssid": "home", "ip": "10.0.0.2"})
-    for name, value in (("RBX_PLACE", place), ("RBX_TZ", "SAMT-4"), ("RBX_EAR_GATE", gate)):
-        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("RBX_EAR_GATE", gate)
     facts = sh.device_facts()
-    assert city in facts and (sh.EARS_FACT in facts) is ear and "Игорёк, перезагрузись" in facts
+    assert sh.PLACE_FACT in facts and (sh.EARS_FACT in facts) is ear and "Игорёк, перезагрузись" in facts
 
 
 def test_device_facts_point_to_the_state_tool(monkeypatch):
@@ -215,11 +227,12 @@ def test_volume_is_told_on_the_scale_it_is_set_in(monkeypatch):
     monkeypatch.setattr(sh, "wifi_now", lambda: {"ssid": "net", "ip": "10.1.1.13"})
     monkeypatch.setattr(sh.subprocess, "run", lambda *args, **kwargs: None)
     monkeypatch.setitem(sh.STATION_STATE, "volume", 230)
+    monkeypatch.setattr(sh, "internet_now", lambda: "есть")
     stand = types.SimpleNamespace(tools=types.SimpleNamespace())
     sh.install_station_tools(stand)
 
     done, change = stand.tools._t_set_volume({"action": "set", "level": 50})
-    known, state = stand.tools._t_get_robot_status({})
+    known, state = asyncio.run(stand.tools._t_get_robot_status({}))
 
     assert done and known and state["volume"] == f"{change['new_volume']} %" == "50 %"
     assert (change["old_volume"], sh.volume_percent(sh.VOL_MIN), sh.volume_percent(sh.VOL_MAX)) == (87, 0, 100)
@@ -277,6 +290,12 @@ def test_without_a_vacuum_the_model_is_told_not_to_promise_cleaning(monkeypatch)
     assert "control of home devices other than the lamp." in facts
 
 
+def test_invited_along_it_is_glad_to_go(monkeypatch):
+    """30.12 семья звала с собой на праздники, а она: «меня не перевезти, останусь здесь»."""
+    monkeypatch.setattr(sh, "wifi_now", lambda: {"ssid": "net", "ip": "10.1.1.13"})
+    assert "be glad to go" in sh.device_facts()
+
+
 @pytest.mark.parametrize("now, offered, known, lamp", [
     ("2026-12-28", {"lamp"}, True, True), ("2027-01-01", set(), True, False), ("2027-06-01", {"lamp"}, False, False)])
 def test_device_facts_know_new_years_eve_when_it_is_near(monkeypatch, now, offered, known, lamp):
@@ -285,6 +304,27 @@ def test_device_facts_know_new_years_eve_when_it_is_near(monkeypatch, now, offer
     monkeypatch.setattr(sh.time, "time", lambda: noon)
     facts = sh.device_facts(offered)
     assert ("на Новый год поздравь нас громко" in facts) is known and ("a salute on the lamp" in facts) is lamp
+
+
+@pytest.mark.parametrize("about, lamp, doing", [
+    ({}, "", {}), ({"playing": False, "show": "Радио", "title": "Маяк"}, "", {}),
+    ({"playing": True, "show": "Радио «Маяк»", "title": "Любэ - Конь"}, "every 5 min you yourself draw",
+     {"plays": "Радио «Маяк»: Любэ - Конь", "lamp": "every 5 min you yourself draw"})])
+def test_model_is_told_what_goes_on_by_itself(monkeypatch, about, lamp, doing):
+    monkeypatch.delenv(sh.station_midnight.SETTING, raising=False)
+    player = types.SimpleNamespace(about=lambda: about)
+    light = types.SimpleNamespace(doing=lambda: lamp, known=lambda: True)
+    assert sh.doing_now(player, light) == doing and sh.doing_now(None, None) == {}
+
+
+def test_model_is_told_that_midnight_is_arranged(monkeypatch):
+    """30.12 дома крик в полночь был включён, а на «ты нас поздравишь?» модель просила сказать, чтобы включили."""
+    eve = time.mktime(time.strptime("2026-12-30 12", "%Y-%m-%d %H"))
+    monkeypatch.setattr(sh.time, "time", lambda: eve)
+    monkeypatch.setenv(sh.station_midnight.SETTING, sh.station_midnight.LOUD)
+    light = types.SimpleNamespace(doing=lambda: "", known=lambda: True)
+    assert "light a salute on the lamp and cheer" in sh.doing_now(None, light)["new_year"]
+    assert "salute" not in sh.doing_now(None, None)["new_year"]
 
 
 def test_device_facts_know_the_alarm_only_with_its_tool(monkeypatch):
@@ -543,12 +583,12 @@ def test_play_click_remembers_when_it_sounded(monkeypatch, tmp_path):
     monkeypatch.setattr(sh.subprocess, "Popen", lambda cmd, stdin=None: spawned.append(cmd))
     monkeypatch.setattr(sh, "_CLICK", [0.0, 0.0])
 
-    before = sh.time.time()
+    before = sh.steady()
     sh.click()  # отклик кнопки — тот же щелчок, что «услышал»
 
     begin, end = sh._CLICK
     assert spawned and spawned[0][0] == "aplay"
-    assert before <= begin <= sh.time.time() and abs((end - begin) - 0.232) < 0.001
+    assert before <= begin <= sh.steady() and abs((end - begin) - 0.232) < 0.001
     assert sh.own_click(begin - 0.05, 1.11) is True and sh.own_click(begin + 5, 1.11) is False
 
 
@@ -776,6 +816,9 @@ class _Live:
     def speak(self, text, key=""):
         self.said.append(text)
 
+    def say_offline(self, key):
+        self.said.append(f"[{key}]")
+
     async def drain(self):
         pass
 
@@ -798,6 +841,22 @@ def _update(text, updater, monkeypatch):
     return live.said
 
 
+def test_offers_are_told_one_by_one_and_more_is_not_for_the_lamp():
+    """Варианты — отдельными фразами: первый звучит, пока озвучиваются остальные. «Ещё» после них — о них, а не о лампе и
+    не о громкости."""
+    told = {"найди подкаст про китай": "Первый — «А».\nВторой — «Б».\nКакой включить?", "ещё": "Больше ничего нет."}
+    live = _Live()
+    live.player = types.SimpleNamespace(choice=types.SimpleNamespace(
+        asked=lambda rest: sh.station_choice.Wish("offer", "podcast", rest) if rest in told else None,
+        do=lambda wish: told[wish.what]))
+    live.light = live.loud = live.alarms = types.SimpleNamespace(
+        ringing=(), asked=lambda *_args, **_given: pytest.fail("просьба ушла другому"))
+    for phrase in told:
+        assert asyncio.run(sh.code_command(f"{sh.WAKE_WORDS[0]}, {phrase}", live, None, None, None, None))
+    assert live.said == ["Первый — «А».", "Второй — «Б».", "Какой включить?", "Больше ничего нет."]
+    assert live.done[0][2] == {"do": "suggest", "kind": "podcast", "what": "найди подкаст про китай"}
+
+
 def test_update_news_read_once_per_version(monkeypatch):
     """Шифу 09.11: «проверь» зачитал, «обновись» — то же самое ещё раз. Сводка по версии — один раз."""
     updater = _Updater()
@@ -811,6 +870,14 @@ def test_update_without_check_tells_news_first(monkeypatch):
     updater = _Updater()
     said = _update("обновись", updater, monkeypatch)
     assert "Что нового" in said[0] and updater.installed == ["v9.9.9"]
+
+
+@pytest.mark.parametrize("started, says", [(True, "[update_cut]"), (False, "Не смог скачать обновление, попробуй позже.")])
+def test_an_update_cut_by_the_road_says_it_will_go_on(monkeypatch, started, says):
+    """Связь оборвалась посреди выпуска: часть уже здесь, и повторить просьбу есть смысл. Озвучена фраза заранее."""
+    updater = _Updater()
+    updater.started = started
+    assert _update("обновись", updater, monkeypatch)[-1] == says
 
 
 def test_update_same_version_does_not_install(monkeypatch):
@@ -1074,7 +1141,7 @@ def _with_routine(monkeypatch, tmp_path, deeds: tuple) -> tuple:
 
         proc, hushed, cut, slow = None, False, False, None
 
-        async def say(self, line, mic, on_sound, voice):
+        async def say(self, line, mic, on_sound, voice, **_more):
             on_sound()
             await self.slow.wait()
             went.append(line)
@@ -1116,6 +1183,72 @@ def test_routine_does_everything_at_once_and_tells_after(monkeypatch, tmp_path):
 
     assert asyncio.run(leave()) and went[3:] == ["Лампа погасла.", "Поехал убирать."]
     assert not stand.rbx_routines.running
+
+
+@pytest.mark.parametrize("offline, ready, starts", [(True, True, True), (True, False, False), (False, True, False)],
+                         ids=["облака нет", "праздновать нечем", "облако есть"])
+def test_happy_new_year_without_the_cloud_starts_the_party(monkeypatch, tmp_path, offline, ready, starts):
+    """«Игорёк, с Новым годом!» — а интернета нет: праздновать, а не отвечать, что его нет. Есть — ответит модель."""
+    stand, voice, _went = _with_routine(monkeypatch, tmp_path, ())
+    asked: list = []
+
+    async def not_for_me(_text: str) -> None:
+        return None
+
+    async def midnight() -> bool:
+        live, bt = sh.LiveOut(stand, voice, None), types.SimpleNamespace(handle=not_for_me)
+        live.party = types.SimpleNamespace(at_once=lambda: asked.append(True) or ready)
+        live.only_ready = offline
+        done = await sh.code_command("Игорёк, с Новым годом!", live, None, None, bt, None)
+        live.close()
+        return done
+
+    assert asyncio.run(midnight()) is starts and asked == [True] * offline
+
+
+def test_question_about_the_car_is_answered_by_the_code(monkeypatch, tmp_path):
+    """«Какой расход» — без модели и по фразам: каждая озвучена заранее. Чего в пути не озвучили, пробуем ещё раз."""
+    stand, voice, went = _with_routine(monkeypatch, tmp_path, ())
+    net, deeds = [], []
+    car = types.SimpleNamespace(asked=lambda text: "расход" if "расход" in text else None, known=lambda: True,
+                                trace=types.SimpleNamespace(deliver=None),
+                                do=lambda order: ["Средний расход за поездку.", "Семь литров на сто."])
+    stand.rbx_car = car
+    monkeypatch.setattr(sh.station_car, "answer", _car_answer(sh.station_car.answer))
+    monkeypatch.setattr(sh, "remember_deed", lambda _stand, *deed: deeds.append(deed[:3]))
+    monkeypatch.setattr(sh, "OFFLINE_DIR", tmp_path / "offline")
+    monkeypatch.setattr(sh, "AGAIN_S", 0.02)
+
+    async def synth(line, _voice):
+        net.append(line)
+        if len(net) == 2:
+            raise OSError("тоннель")
+        return b"\0" * 4800
+
+    async def ride() -> tuple:
+        voice.slow, voice.synth_pcm = asyncio.Event(), synth
+        voice.slow.set()
+        live = sh.LiveOut(stand, voice, None)
+        live.offline.phrases.clear()
+        real = live.refresh_offline
+        monkeypatch.setattr(live, "refresh_offline", lambda delay=0.0: real())  # восьми секунд после старта не ждём
+        car.learn({"car-1": "Средний расход за поездку.", "car-2": "Семь литров на сто."})
+        done = await sh.code_command("Игорёк, какой расход", live, None, None, None, None)
+        for _ in range(100):
+            await asyncio.sleep(0.01)
+            if car.ready("Семь литров на сто."):
+                break
+        live.close()
+        return done, car.ready("Средний расход за поездку."), car.ready("Семь литров на сто.")
+
+    assert asyncio.run(ride()) == (True, True, True)
+    assert [line for line in went if line != "щелчок"] == ["Средний расход за поездку.", "Семь литров на сто."]
+    assert deeds == [("какой расход", "car", {"what": "burn"})] and len(net) == 3
+
+
+def _car_answer(answer):
+    """Настоящий ответ, а вопрос уже понят: здесь важно, как его озвучат."""
+    return lambda live, rest, _order: answer(live, rest, sh.station_car.Order("burn"))
 
 
 def test_routine_may_ask_the_model_too(monkeypatch, tmp_path):
@@ -1208,6 +1341,82 @@ def test_a_letter_from_the_crew_waits_for_a_free_moment(tmp_path, monkeypatch, s
         return held
 
     assert asyncio.run(run()) == [] and live.said == ["Кульман передаёт: Приставка готова."]
+
+
+@pytest.mark.parametrize("state, told", [
+    ({}, ["net_back"]), ({"waiting": False}, []), ({"busy": lambda: True}, []), ({"hour": 3}, []),
+    ({"hour": 3, "_called": 3e9}, ["net_back"]),  # ночь, но с ней только что говорили
+    ({"alarms": types.SimpleNamespace(ringing=("подъём",))}, []),
+    ({"player": types.SimpleNamespace(tells_of_net=lambda: True)}, []),
+    ({"player": types.SimpleNamespace(tells_of_net=lambda: False)}, ["net_back"]),
+    ({"pending": types.SimpleNamespace(wish="просьба")}, [])])
+def test_station_tells_that_the_net_is_back_when_nobody_talks(monkeypatch, state, told):
+    """Говорит, думает, звонит или ночь — молчит. Передача, что ждала интернета, скажет о нём сама, и ответ на просьбу,
+    которая его не застала, — тоже. А недостающие фразы озвучиваются сразу, и один раз: 30.12 в машине сеть появилась
+    позже колонки, и без звука остались все."""
+    said, naps, voiced = [], [], []
+    live = types.SimpleNamespace(**{"waiting": True, "busy": lambda: False, "alarms": None, "player": None, "_called": 0.0,
+                                    "say_offline": said.append, "hour": 12, "pending": sh.station_pending.Pending(),
+                                    **state},
+                                 refresh_offline=lambda delay: voiced.append(sum(naps)))
+    monkeypatch.setattr(sh.time, "localtime", lambda *_at: types.SimpleNamespace(tm_hour=live.hour))
+    monkeypatch.setattr(sh, "steady", lambda: 3e9)
+    guard = types.SimpleNamespace(lost=True)
+
+    async def pause(seconds: float) -> None:
+        naps.append(seconds)
+        guard.lost = sum(naps) < 400
+        if sum(naps) > 900:
+            raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(sh.net_crier(live, guard, pause=pause, clock=lambda: sum(naps)))
+    assert said == told and voiced == [400]
+
+
+def test_phrases_are_voiced_ahead_only_while_nobody_talks(monkeypatch):
+    """В дороге сеть узкая: озвучить впрок можно и потом, а человек ждёт ответа сейчас."""
+    monkeypatch.setattr(sh, "ASIDE_S", 0.01)
+    live, voiced, talks = object.__new__(sh.LiveOut), [], [True]
+
+    async def synth(text, voice) -> bytes:
+        voiced.append((text, voice))
+        return b"pcm"
+
+    async def ride() -> list:
+        live._voice, live.busy, live.phrase = types.SimpleNamespace(synth_pcm=synth), lambda: talks[0], b"question"
+        live.pending = sh.station_pending.Pending()
+        ahead = asyncio.ensure_future(live._voice_ahead("Бак полон.", ""))
+        early = []
+        for live.phrase, talks[0] in ((b"question", False), (b"", True)):  # её слушают; она отвечает
+            await asyncio.sleep(0.03)
+            early += voiced
+        live.phrase, talks[0] = b"", False
+        assert await ahead == b"pcm"
+        return early
+
+    assert asyncio.run(ride()) == [] and voiced == [("Бак полон.", None)]
+
+
+def test_voicing_is_put_off_once_however_often_the_net_comes_back(monkeypatch, tmp_path):
+    """Сеть вернулась и снова пропала: следующая попытка — одна, а не по одной за каждое её возвращение."""
+    stand, voice, _ = _with_routine(monkeypatch, tmp_path, ())
+    monkeypatch.setattr(sh, "OFFLINE_DIR", tmp_path / "offline")
+
+    async def synth(_line, _voice) -> bytes:
+        raise OSError("тоннель")
+
+    async def ride() -> list:
+        voice.synth_pcm = synth
+        live, planned = sh.LiveOut(stand, voice, None), []
+        for _ in range(3):
+            live.refresh_offline()
+            await live._refreshing
+            planned.append(live._again)
+        live.close()
+        return [timer.cancelled() for timer in planned]
+
+    assert asyncio.run(ride()) == [True, True, False]
 
 
 def test_a_voice_from_the_chat_is_played_and_not_retold(tmp_path, monkeypatch):
@@ -1354,15 +1563,33 @@ def test_words_of_a_person_do_not_leave_with_a_complaint(tmp_path):
         "⏰ reminder: «…»", "🎬 save: «…»", "ход 1.20 с: «…»", "ход 1.30 с: «…»", "ход 1.10 с: ['Полдень.']"]
 
 
-@pytest.mark.parametrize("key", [sh.KEY_ACTION, sh.KEY_VOL_UP, sh.KEY_VOL_DOWN, sh.KEY_MUTE])
+@pytest.mark.parametrize("key", [sh.KEY_ACTION, sh.KEY_VOL_UP, sh.KEY_VOL_DOWN])
 def test_any_button_stops_the_bell_and_does_nothing_else(monkeypatch, key):
-    """Спросонья попадают в любую: громкость и микрофон остаются как были."""
+    """Спросонья попадают в любую: громкость остаётся как была."""
     monkeypatch.setitem(sh.STATION_STATE, "volume", 200)
-    mic, stopped = types.SimpleNamespace(user_muted=False), []
+    mic, stopped = _mic_key(), []
     live = types.SimpleNamespace(alarms=_Alarms(ringing=("будильник",)), stop=lambda: stopped.append(True))
     sh.Buttons(mic, _Ring(), live).on_key(key)
     assert stopped == [True] and live.alarms.ringing == ()
-    assert sh.STATION_STATE["volume"] == 200 and not mic.user_muted
+    assert sh.STATION_STATE["volume"] == 200 and not mic.cut
+
+
+def test_bell_stopped_by_the_microphone_button_leaves_a_deaf_speaker_and_it_says_so(monkeypatch):
+    """Кнопка уже отрезала микрофон, хотя хотели лишь тишины: промолчать — и колонка до вечера глухая."""
+    monkeypatch.setitem(sh.STATION_STATE, "mic_muted", False)
+    mic, said = _mic_key(), []
+    live = types.SimpleNamespace(alarms=_Alarms(ringing=("будильник",)), stop=lambda: None, busy=lambda: False,
+                                 say_offline=said.append)
+
+    async def press() -> None:
+        sh.Buttons(mic, types.SimpleNamespace(idle=lambda: None), live).on_key(sh.KEY_MUTE)
+
+    asyncio.run(press())
+    assert live.alarms.ringing == () and mic.cut and sh.STATION_STATE["mic_muted"] and said == ["mic_off"]
+
+
+def _mic_key(cut: bool = False) -> types.SimpleNamespace:
+    return types.SimpleNamespace(cut=cut, hushed=False, flush=lambda: None)
 
 
 def test_bell_is_not_quieter_than_a_sleeper_needs(monkeypatch):
@@ -1503,7 +1730,7 @@ def test_heroes_of_a_tale_have_voices_of_their_own(monkeypatch):
     spoken = []
 
     class _Voice:
-        async def say(self, line, mic=None, on_sound=None, voice=None):
+        async def say(self, line, mic=None, on_sound=None, voice=None, **_more):
             on_sound()
             spoken.append((line, voice))
             return 0.1
@@ -1533,7 +1760,7 @@ def test_ded_moroz_answers_the_phone(monkeypatch):
     class _Voice:
         hushed, proc = False, None
 
-        async def say(self, line, mic=None, on_sound=None, voice=None):
+        async def say(self, line, mic=None, on_sound=None, voice=None, **_more):
             on_sound()
             spoken.append((voice, line))
             return 0.1
@@ -1608,7 +1835,8 @@ def test_a_guest_has_a_voice_of_his_own(monkeypatch, whispers):
 
 
 def test_a_label_instead_of_an_answer_is_not_read_aloud(monkeypatch):
-    """Модель повторила метку ядра («[ответ действием: …]»): вслух её не читаем, а просим повторить."""
+    """Модель повторила метку ядра («[ответ действием: …]»): вслух её не читаем. Ход спросит её ещё раз, а не вышло и
+    тогда — просим повторить."""
     put = []
     monkeypatch.setattr(sh, "log", lambda line: None)
     monkeypatch.setattr(sh.LiveOut, "_put", lambda _self, line, voice, key: put.append((line, key)))
@@ -1621,10 +1849,11 @@ def test_a_label_instead_of_an_answer_is_not_read_aloud(monkeypatch):
         live = sh.LiveOut(stand, None, None)
         for line in ("[ответ действием: осёл не в списке — говорю сам]", "И-а! [ответ действием: сделано]", " "):
             stand.speech.say("t", 0, line, None)
+        stand.mumbled()
         live.close()
 
     asyncio.run(answers())
-    assert put == [("", "not_heard"), ("И-а!", "")]
+    assert put == [("И-а!", ""), ("", "not_heard")]
 
 
 def test_what_the_lamp_says_later_is_said_in_the_event_loop(monkeypatch):
@@ -1647,15 +1876,17 @@ def test_what_the_lamp_says_later_is_said_in_the_event_loop(monkeypatch):
 
 
 def test_what_the_code_asked_is_asked_once():
-    """Спросил будильник, пылесос, память, почта, проигрыватель, игра или список — ответ без имени; второй раз его не
-    ждём, даже если спросили разом."""
-    asks = [True] * 8
+    """Спросил будильник, пылесос, память, почта, проигрыватель, игра, список или машина — ответ без имени; второй раз
+    его не ждём, даже если спросили разом."""
+    asks = [True] * 11
     device = types.SimpleNamespace(asking=lambda: asks.pop() if asks else False)
     live = types.SimpleNamespace(alarms=device, vacuum=device, memory=device, mail=device, offer=device, games=device,
-                                 lists=device, call=device)
+                                 lists=device, call=device, place=device, car=device,
+                                 player=types.SimpleNamespace(choice=device))
     assert sh.LiveOut.asking(live) and not sh.LiveOut.asking(live)
     assert not sh.LiveOut.asking(types.SimpleNamespace(
-        alarms=None, vacuum=None, memory=None, mail=None, offer=None, games=None, lists=None, call=None))
+        alarms=None, vacuum=None, memory=None, mail=None, offer=None, games=None, lists=None, call=None, place=None,
+        car=None))
 
 
 class _Proc:
@@ -1700,7 +1931,7 @@ def test_its_own_name_in_its_own_words_is_not_a_call(monkeypatch, line, deaf):
     class _Voice:
         proc, hushed, cut = None, False, False
 
-        async def say(self, said, mic, on_sound, voice):
+        async def say(self, said, mic, on_sound, voice, **_more):
             heard.append(mic.over.deaf)
             return 0.5
 
@@ -1732,7 +1963,7 @@ def test_tale_goes_on_from_where_it_was_cut(monkeypatch, mistaken):
     class _Voice:
         proc, hushed, cut, ends = None, True, False, None
 
-        async def say(self, line, mic, on_sound, voice):
+        async def say(self, line, mic, on_sound, voice, **_more):
             on_sound()
             self.cut, self.ends = False, asyncio.Event()
             told.append((line, voice, mic.over.deaf, self.hushed))
@@ -1746,7 +1977,7 @@ def test_tale_goes_on_from_where_it_was_cut(monkeypatch, mistaken):
 
     monkeypatch.setattr(sh, "log", lambda line: None)
     monkeypatch.setattr(station_unsaid, "MISTAKEN", 60)
-    monkeypatch.setattr(sh.time, "time", lambda: now[0])
+    monkeypatch.setattr(sh, "steady", lambda: now[0])
     stand = types.SimpleNamespace(ports=types.SimpleNamespace(stage=lambda *_: None),
                                   speech=types.SimpleNamespace(say=lambda *_: None))
     mic = types.SimpleNamespace(over=types.SimpleNamespace(deaf=False))
@@ -1789,6 +2020,378 @@ def test_go_on_is_about_what_was_cut_last(said, playing, paused, lamp, goes):
     assert sh.goes_on(live, said, lamp) is goes
 
 
+@pytest.mark.parametrize("rest, known, told, left, order", [
+    ("продолжи эту сказку", True, 1000.0, 500.0, False),  # только что рассказала сама — модели
+    ("продолжи эту сказку", True, 500.0, 1000.0, True),  # играла передача — ей
+    ("продолжай", True, 1000.0, 500.0, True), ("продолжай", False, 1000.0, 500.0, False),  # нечего — тоже модели
+    ("продолжи сказку", True, 0.0, 500.0, True)])
+def test_own_tale_is_continued_by_the_one_who_told_it(monkeypatch, rest, known, told, left, order):
+    """30.12 на пробе: «продолжи эту сказку» — «Продолжать пока нечего. Скажи, что включить»."""
+    monkeypatch.setattr(sh.time, "monotonic", lambda: 1100.0)
+    resume = types.SimpleNamespace(do="resume")
+    player = types.SimpleNamespace(playing=False, left_at=left, asked=lambda _text: resume,
+                                   can_resume=lambda _order: known)
+    live = types.SimpleNamespace(player=player, _stand=types.SimpleNamespace(told_at=told))
+    assert (asyncio.run(sh.listening_order(live, rest, False, None)) is resume) is order
+
+
+class _Teller:
+    """Голос рассказчика: что озвучено заранее и что прозвучало. ``fails`` — сколько раз подряд на этой фразе нет сети,
+    ``tears`` — сколько раз она обрывается на полуслове; ``holds`` — фраза звучит, пока не отпустят."""
+
+    proc, hushed, cut, torn = None, False, False, False
+
+    def __init__(self, fails=None, holds: str = "", tears=None) -> None:
+        self.made, self.told, self.fails, self.holds = [], [], dict(fails or {}), holds
+        self.free, self.tears = asyncio.Event(), dict(tears or {})
+
+    def ahead(self, line, voice=None):
+        async def speech():
+            self.made.append(line)
+            yield types.SimpleNamespace(finish_reason="")
+
+        return sh.station_tts.Ahead(speech())
+
+    async def say(self, line, mic, on_sound, voice, ahead=None, fetched=None):
+        self.cut = self.torn = False
+        if self.fails.get(line):
+            self.fails[line] -= 1
+            raise OSError("туннель")
+        on_sound()
+        if self.tears.get(line):
+            self.tears[line] -= 1
+            self.torn = True
+            return 0.0
+        self.told.append((line, ahead is not None and not ahead.failed))
+        if fetched:
+            fetched()
+        if line == self.holds:
+            await self.free.wait()
+        return 0.0
+
+    def stop(self) -> None:
+        self.cut = True
+        self.free.set()
+
+
+def _teller_live(monkeypatch, voice, lines) -> "sh.LiveOut":
+    """Динамик с рассказом в очереди."""
+    monkeypatch.setattr(sh, "log", lambda line: None)
+    stand = types.SimpleNamespace(ports=types.SimpleNamespace(stage=lambda *_: None),
+                                  speech=types.SimpleNamespace(say=lambda *_: None))
+    live = sh.LiveOut(stand, voice, None)
+    monkeypatch.setattr(live.offline, "key_for", lambda _line: "")
+    monkeypatch.setattr(live.offline, "pcm", lambda key: None)
+    for line in lines:
+        live._queue.put_nowait((line, "дед", ""))
+    return live
+
+
+def test_next_phrases_are_ready_while_this_one_sounds(monkeypatch):
+    """30.12, сказки в машине: перед каждой фразой — секунда тишины. Теперь следующие уже здесь — но не больше, чем
+    нужно: прервут — пропадут."""
+    monkeypatch.setattr(sh, "AHEAD", 2)
+    tale = ["Жил-был дед.", "И была у него репка.", "Большая-пребольшая.", "Тянет-потянет.", "Вытянул!"]
+
+    async def tell() -> _Teller:
+        voice = _Teller(holds=tale[0])
+        live = _teller_live(monkeypatch, voice, tale)
+        await asyncio.sleep(0.05)
+        assert voice.told == [(tale[0], False)] and voice.made == tale[1:3]
+        voice.free.set()
+        await live.drain()
+        assert not live._ahead
+        live.close()
+        return voice
+
+    voice = asyncio.run(tell())
+    assert voice.told == [(tale[0], False), *((line, True) for line in tale[1:])] and voice.made == tale[1:]
+
+
+def test_what_was_made_ahead_is_dropped_when_it_is_told_to_stop(monkeypatch):
+    async def tell() -> None:
+        voice = _Teller(holds="Раз.")
+        live = _teller_live(monkeypatch, voice, ["Раз.", "Два.", "Три."])
+        await asyncio.sleep(0.05)
+        assert len(live._ahead) == 2
+        live.stop()
+        assert not live._ahead
+        await live.drain()
+        assert [line for line, _ in voice.told] == ["Раз."]
+        live.close()
+
+    asyncio.run(tell())
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_tale_waits_for_the_net_to_come_back(monkeypatch, stopped):
+    """В туннеле терялось по фразе, и о каждой звучало «не получается говорить». Теперь ждёт и говорит ту же; сказали
+    «хватит» — не ждёт."""
+    online, sounds, real_sleep = [False, False, True], [], asyncio.sleep
+    monkeypatch.setattr(sh.station_net, "online", lambda: online.pop(0) if online else True)
+
+    async def tell() -> _Teller:
+        voice = _Teller(fails={"Два.": 1})
+        live = _teller_live(monkeypatch, voice, ["Раз.", "Два.", "Три."])
+
+        async def sound(key: str) -> None:
+            sounds.append(key)
+
+        async def nap(_seconds: float) -> None:
+            if stopped:
+                live.stop()
+            await real_sleep(0)
+
+        monkeypatch.setattr(live, "_fallback_sound", sound)
+        monkeypatch.setattr(sh.asyncio, "sleep", nap)
+        await live.drain()
+        live.close()
+        return voice
+
+    told = [line for line, _ in asyncio.run(tell()).told]
+    assert told == (["Раз."] if stopped else ["Раз.", "Два.", "Три."])
+    assert sounds[:1] == ["net_lost"] and sounds.count("net_lost") == 1
+
+
+def test_voice_that_stumbled_is_not_a_lost_net(monkeypatch):
+    """Голос запнулся, а интернет на месте: фраза звучит со второго раза, и «связь пропала» никто не говорит."""
+    monkeypatch.setattr(sh.station_net, "online", lambda: True)
+    sounds = []
+
+    async def tell() -> _Teller:
+        voice = _Teller(fails={"Два.": 1})
+        live = _teller_live(monkeypatch, voice, ["Раз.", "Два.", "Три."])
+
+        async def sound(key: str) -> None:
+            sounds.append(key)
+
+        monkeypatch.setattr(live, "_fallback_sound", sound)
+        await live.drain()
+        live.close()
+        return voice
+
+    assert [line for line, _ in asyncio.run(tell()).told] == ["Раз.", "Два.", "Три."] and not sounds
+
+
+@pytest.mark.parametrize("trouble", ["fails", "tears"], ids=["ни звука", "на полуслове"])
+def test_answer_that_lost_its_voice_waits_for_the_net(monkeypatch, trouble):
+    """31.12, проба: загадка готова, а связь пропала, пока её озвучивали, — и человек услышал обрывок и тишину. Ответ в
+    одну фразу колонка скажет, когда связь вернётся, а сама тем временем слушает."""
+    sounds: list = []
+    monkeypatch.setattr(sh.station_net, "online", lambda: False)
+
+    async def tell() -> tuple:
+        voice = _Teller(**{trouble: {"Зимой и летом одним цветом?": 1}})
+        live = _teller_live(monkeypatch, voice, ["Зимой и летом одним цветом?"])
+
+        async def sound(key: str) -> None:
+            sounds.append(key)
+
+        monkeypatch.setattr(live, "_fallback_sound", sound)
+        await asyncio.wait_for(live.drain(), 2)  # связи нет, а динамик свободен
+        waits = live.pending.wish
+        live.speak_as(waits.line, waits.voice)  # вернулась
+        await live.drain()
+        live.close()
+        return voice.told, waits, live.pending.wish
+
+    told, waits, left = asyncio.run(tell())
+    assert [line for line, _ in told] == ["Зимой и летом одним цветом?"] and sounds == ["net_lost"]
+    assert (waits.line, waits.voice) == ("Зимой и летом одним цветом?", "дед") and left is None
+
+
+def test_party_without_a_voice_is_silent(monkeypatch):
+    """Крик не озвучен, а интернета нет: «не получается говорить» посреди праздника, да на всю громкость, — ни к чему."""
+    sounds: list = []
+    monkeypatch.setattr(sh.station_net, "online", lambda: False)
+
+    async def party() -> list:
+        voice = _Teller(fails={"Ура!": 1})
+        live = _teller_live(monkeypatch, voice, [])
+
+        async def sound(key: str) -> None:
+            sounds.append(key)
+
+        monkeypatch.setattr(live, "_fallback_sound", sound)
+        monkeypatch.setattr(live, "voice", lambda: "дед")
+        await asyncio.wait_for(live.play_party(lambda: False, ("Ура!", None), ("С Новым годом!", None)), 2)
+        live.close()
+        assert live.pending.wish is None
+        return [line for line, _ in voice.told]
+
+    assert asyncio.run(party()) == ["С Новым годом!"] and not sounds
+
+
+@pytest.mark.parametrize("trouble", ["fails", "tears"], ids=["ни звука", "на полуслове"])
+def test_answer_is_tried_again_when_only_the_voice_stumbled(monkeypatch, trouble):
+    """Сеть на месте: второй раз — сразу, а не вышло и он — сказать об этом."""
+    sounds: list = []
+    monkeypatch.setattr(sh.station_net, "online", lambda: True)
+
+    async def tell(times: int) -> list:
+        voice = _Teller(**{trouble: {"Снег.": times}})
+        live = _teller_live(monkeypatch, voice, ["Снег."])
+
+        async def sound(key: str) -> None:
+            sounds.append(key)
+
+        monkeypatch.setattr(live, "_fallback_sound", sound)
+        await live.drain()
+        live.close()
+        assert live.pending.wish is None
+        return [line for line, _ in voice.told]
+
+    assert asyncio.run(tell(1)) == ["Снег."] and not sounds
+    assert asyncio.run(tell(9)) == [] and sounds == ["tts_fail"] * (trouble == "fails")
+
+
+def test_phrase_of_a_tale_torn_in_the_middle_is_told_again(monkeypatch):
+    """Туннель посреди фразы сказки: раньше её конец пропадал, а сказка шла дальше."""
+    online = [False, True]
+    monkeypatch.setattr(sh.station_net, "online", lambda: online.pop(0) if online else True)
+
+    async def tell() -> list:
+        voice = _Teller(tears={"Два.": 1})
+        live = _teller_live(monkeypatch, voice, ["Раз.", "Два.", "Три."])
+        await live.drain()
+        live.close()
+        return [line for line, _ in voice.told]
+
+    assert asyncio.run(tell()) == ["Раз.", "Два.", "Три."]
+
+
+def test_after_the_tunnel_phrases_are_ready_again(monkeypatch):
+    """В туннеле заранее не вышло ни одной; выехали — озвучена и следующая, а не каждая в свой черёд."""
+    monkeypatch.setattr(sh, "AHEAD", 2)
+    dark = [True]
+
+    class _Tunnel(_Teller):
+        def ahead(self, line, voice=None):
+            async def speech():
+                self.made.append((line, dark[0]))
+                yield types.SimpleNamespace(finish_reason="error" if dark[0] else "")
+
+            return sh.station_tts.Ahead(speech())
+
+    async def tell() -> _Teller:
+        voice = _Tunnel(holds="Раз.")
+        live = _teller_live(monkeypatch, voice, ["Раз.", "Два.", "Три.", "Четыре."])
+        await asyncio.sleep(0.05)
+        dark[0] = False
+        voice.free.set()
+        await live.drain()
+        live.close()
+        return voice
+
+    voice = asyncio.run(tell())
+    assert voice.made[:2] == [("Два.", True), ("Три.", True)] and ("Три.", False) in voice.made
+    assert voice.told == [("Раз.", False), ("Два.", False), ("Три.", True), ("Четыре.", True)]
+
+
+def test_last_phrase_does_not_wait_for_the_net(monkeypatch):
+    """Дальше сказать нечего: о сбое — сразу."""
+    sounds = []
+
+    async def tell() -> None:
+        live = _teller_live(monkeypatch, _Teller(fails={"Да.": 9}), ["Да."])
+
+        async def sound(key: str) -> None:
+            sounds.append(key)
+
+        monkeypatch.setattr(live, "_fallback_sound", sound)
+        await live.drain()
+        live.close()
+
+    asyncio.run(tell())
+    assert sounds == ["tts_fail"]
+
+
+@pytest.mark.parametrize("network, internet, told", [
+    ("Дача", "есть", "Интернет есть. Вайфай — «Дача»."), ("", "есть, но медленный", "Интернет есть, но медленный."),
+    ("Дача", "нет", "Вайфай есть, а интернета в нём нет."), ("", "нет", "Сети нет: ни вайфая, ни интернета.")])
+def test_net_is_looked_at_and_not_remembered(monkeypatch, network, internet, told):
+    """30.12 в машине на «проверь интернет» — «ни сети, ни адреса»: так было при запуске, а не сейчас."""
+    monkeypatch.setattr(sh, "wifi_now", lambda: {"ssid": network, "ip": "10.0.0.2"})
+    monkeypatch.setattr(sh, "internet_now", lambda: internet)
+    assert sh.net_told() == told
+    facts = sh.device_facts({sh.STATUS_TOOL})
+    assert "10.0.0.2" not in facts and "whether the internet works" in facts
+    stand = types.SimpleNamespace(tools=types.SimpleNamespace())
+    sh.install_station_tools(stand)
+    done, state = asyncio.run(stand.tools._t_get_robot_status({}))
+    assert done and state["network"]["internet"] == internet
+
+
+@pytest.mark.parametrize("text, asks", [
+    ("проверь интернет", True), ("Проверь, пожалуйста, соединение", True), ("ты подключён к сети?", True),
+    ("есть ли у тебя интернет", True), ("как работает интернет", False), ("включи интернет-радио", False),
+    ("что такое интернет", False), ("проверь обновление", False)])
+def test_what_is_asked_about_the_net(text, asks):
+    assert sh.asks_for_net(text) is asks
+
+
+@pytest.mark.parametrize("online, took, pulse, told", [
+    (True, 0.2, 0.03, "есть"), (True, 1.5, 0.03, "есть, но медленный"), (True, 0.5, 0.46, "есть, но медленный"),
+    (False, 2, 0.03, "нет")])
+def test_slow_internet_is_told_apart(monkeypatch, online, took, pulse, told):
+    now, pace = [0.0], sh.station_net.Pace()
+    pace.note(pulse)
+
+    def looks() -> bool:
+        now[0] += took
+        return online
+
+    monkeypatch.setattr(sh.station_net, "PACE", pace)
+    monkeypatch.setattr(sh.station_net, "online", looks)
+    monkeypatch.setattr(sh.time, "monotonic", lambda: now[0])
+    assert sh.internet_now() == told
+
+
+@pytest.mark.parametrize("trouble_now, text, told_now, waits", [
+    ("", "Игорёк, какая погода", "thinking", sh.station_pending.Wish(text="Игорёк, какая погода", lost=False)),
+    ("", "", "llm_fail", None),
+    ("no_internet", "Игорёк, какая погода", "will_answer", sh.station_pending.Wish(text="Игорёк, какая погода")),
+    ("no_internet", "", "no_internet", None),  # писали на странице
+])
+def test_failed_turn_is_closed_in_the_memory_of_the_talk(monkeypatch, trouble_now, text, told_now, waits):
+    """30.12: модель молчала сорок пять секунд, просьба осталась без ответа, и следующий ход исполнил и её. Дело в связи —
+    просьба дождётся её."""
+    said, told, key = [], [], trouble_now or "llm_fail"
+    past = types.SimpleNamespace(_turns={"t1": 1, "t2": 2}, said=lambda *line, **given: said.append((line, given)))
+    live = types.SimpleNamespace(offline=types.SimpleNamespace(text=lambda key: f"фраза {key}"), ready=lambda _key: True,
+                                 pending=sh.station_pending.Pending(), say_offline=told.append)
+
+    async def trouble(key: str) -> None:
+        told.append(key)
+
+    live.trouble = trouble
+    monkeypatch.setattr(sh, "net_trouble", lambda: trouble_now)
+    asyncio.run(sh.turn_failed(types.SimpleNamespace(engine=types.SimpleNamespace(log=past)), live, text))
+    assert told == [told_now] and said == [(("t2", "t2-failed", f"фраза {key}"), {"delivered": True})]
+    assert live.pending.wish == waits
+
+
+@pytest.mark.parametrize("pulse, asked", [(0.03, 2), (0.46, 1)])
+def test_question_is_not_doubled_on_the_road(monkeypatch, pulse, asked):
+    """Модель думает дольше хеджа. Дома спросим ещё раз, а в машине второй такой же вопрос, 85 КБ, задержит первый."""
+    calls, pace = [], sh.station_net.Pace()
+    pace.note(pulse)
+
+    class _Brain:
+        async def complete(self):
+            calls.append(1)
+            await asyncio.sleep(0.2)
+            return "ответ"
+
+    for name in ("rob_box_llm", "rob_box_llm.providers", "rob_box_llm.providers.deepseek"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    sys.modules["rob_box_llm.providers.deepseek"].DeepSeekProvider = _Brain
+    monkeypatch.setattr(sh.station_net, "PACE", pace)
+    monkeypatch.setattr(sh, "log", lambda line: None)
+    sh.install_llm_hedge(0.1)
+    assert asyncio.run(_Brain().complete()) == "ответ" and len(calls) == asked
+
+
 def test_stop_cuts_the_ready_sound(monkeypatch):
     """Крик, звонок, готовая фраза: штатная остановка чистит очередь и глушит их проигрыватель."""
     spawned = []
@@ -1812,6 +2415,7 @@ def test_stop_cuts_the_ready_sound(monkeypatch):
     queue.put_nowait(("ещё", None, ""))
     live_out = object.__new__(sh.LiveOut)
     live_out._queue, live_out._voice, live_out.unsaid = queue, voice, station_unsaid.Unsaid()
+    live_out._ahead = {}
     live_out.stop()
     assert queue.empty() and spawned[0].signals == ["TERM"] and not spawned[0].alive
 
@@ -2202,6 +2806,52 @@ def test_no_wifi_and_wifi_without_the_internet_are_told_apart(monkeypatch, ip, o
     assert not trouble or len(sh.station_offline.PHRASES[trouble]) > 1
 
 
+@pytest.mark.parametrize("known, hints", [(True, [1, 0, 1, 0]), (False, [0, 0, 0, 0])])
+def test_without_the_internet_only_ready_words_are_spoken(monkeypatch, known, hints):
+    """Просьбу разобрало своё ухо, а голос — тоже из облака: звучит озвученное заранее, прочее молча пропускается. А
+    какие слова понятны и так — раз в час и если машина знакома."""
+    told, clock, phrases = [], [0.0], sh.station_offline.PHRASES
+
+    class _Voice:
+        proc, hushed, cut = None, False, False
+
+        def softly(self, pcm):
+            return pcm
+
+        async def play_pcm(self, pcm, mic, on_sound):
+            on_sound()
+            told.append(live._now[0])
+
+    monkeypatch.setattr(sh, "log", lambda line: None)
+    monkeypatch.setattr(sh, "steady", lambda: clock[0])
+    stand = types.SimpleNamespace(ports=types.SimpleNamespace(stage=lambda *_: None),
+                                  session=types.SimpleNamespace(snapshot=types.SimpleNamespace(
+                                      voice=types.SimpleNamespace(applied=""))),
+                                  speech=types.SimpleNamespace(say=lambda *_: None))
+    live = None
+
+    async def drive() -> list:
+        nonlocal live
+        live = sh.LiveOut(stand, _Voice(), None)
+        monkeypatch.setattr(live.offline, "pcm", lambda key: b"\0\0" if key else None)
+        monkeypatch.setattr(live.offline, "ready", lambda line: line in phrases["lamp_on"])
+        live.only_ready = True
+        live.speak("«Часть вторая».")
+        live.speak(phrases["lamp_on"][0])
+        await live.drain()
+        live.only_ready, live.car = False, types.SimpleNamespace(known=lambda: known)
+        given, hour = [], sh.HINT_S
+        for now, key in ((0, "no_internet"), (600, "no_net"), (hour + 1, "no_net"), (3 * hour, "llm_fail")):
+            clock[0], before = now, len(told)
+            await live.trouble(key)
+            assert told[before] in phrases[key]
+            given.append(sum(line in phrases["own_words"] for line in told[before + 1:]))
+        live.close()
+        return given
+
+    assert asyncio.run(drive()) == hints and told[0] == phrases["lamp_on"][0]
+
+
 @pytest.mark.parametrize("aloud", [False, True])
 def test_letter_is_answered_with_letters(monkeypatch, aloud):
     """На письмо со страницы ответ — текстом, а вслух — только если просили. Песню не прочитать: она звучит всегда."""
@@ -2213,7 +2863,7 @@ def test_letter_is_answered_with_letters(monkeypatch, aloud):
         def whispers(self):
             return self.hushed
 
-        async def say(self, line, mic, on_sound, voice):
+        async def say(self, line, mic, on_sound, voice, **_more):
             on_sound()
             told.append(line)
             return 0.5
@@ -2282,6 +2932,57 @@ def test_late_news_goes_where_it_was_asked_from(monkeypatch):
                     ("страница", "Готово: кит.")]
 
 
+@pytest.mark.parametrize("took, online, reason, asked", [
+    (0.1, [False, False, True], "search_unavailable", 2),  # сеть вернулась через секунду
+    (0.1, [False] * 99, "search_unavailable", 1),  # не вернулась: дальше ждать незачем, не ждёт и модель
+    (7.0, [True], "search_unavailable", 1),  # искали долго: второй раз — уже слишком
+    (0.1, [True], "empty_query", 1),
+])
+def test_search_that_missed_the_net_is_tried_once_more(monkeypatch, took, online, reason, asked):
+    """31.12, проба: «какая погода в Самаре» попала на пять секунд без сети, и колонка сдалась: «поиск не отвечает»."""
+    now, queries, seen = [0.0], [], list(online)
+
+    def find(query: str, most: int):
+        queries.append((query, most))
+        now[0] += took
+        done = len(queries) > 1
+        return types.SimpleNamespace(success=done, note="", data={"results": ["снег"]} if done else {"reason": reason})
+
+    def nap(seconds: float) -> None:
+        now[0] += seconds
+
+    monkeypatch.setattr(sh, "_tell_the_home", lambda: None)
+    monkeypatch.setattr(sh, "_searcher", lambda: types.SimpleNamespace(find=find))
+    monkeypatch.setattr(sh, "steady", lambda: now[0])
+    monkeypatch.setattr(sh.time, "sleep", nap)
+    monkeypatch.setattr(sh.station_net, "online", lambda: seen.pop(0) if seen else False)
+    done, found = sh.web_search({"query": "погода в самаре", "max_results": 3})
+    assert queries == [("погода в самаре", 3)] * asked and done == (asked == 2)
+    assert found == ({"results": ["снег"]} if done else {"reason": reason})
+
+
+def test_core_that_gave_up_does_not_ask_to_repeat(monkeypatch):
+    """«deepseek не ответил — повтори, пожалуйста»: слов этих никто не услышит, а что делать дальше, решит хост."""
+    monkeypatch.setattr(sh, "log", lambda line: None)
+
+    async def turn() -> tuple:
+        stand = types.SimpleNamespace(ports=types.SimpleNamespace(stage=lambda *_: None),
+                                      speech=types.SimpleNamespace(say=lambda *_: "номер"),
+                                      session=types.SimpleNamespace(snapshot=types.SimpleNamespace(
+                                          voice=types.SimpleNamespace(applied=None))))
+        voice = _Teller()
+        live = sh.LiveOut(stand, voice, None)
+        monkeypatch.setattr(live.offline, "key_for", lambda _line: "")
+        monkeypatch.setattr(live.offline, "pcm", lambda key: None)
+        refs = [stand.speech.say("7", 1, line, "") for line in (
+            "Секунду, думаю.", "deepseek не ответил — повтори, пожалуйста.")]
+        await live.drain()
+        live.close()
+        return refs, [line for line, _ in voice.told], live.gave_up
+
+    assert asyncio.run(turn()) == (["номер", "номер"], ["Секунду, думаю."], True)
+
+
 def test_a_letter_from_the_chat_is_told_apart(monkeypatch):
     """Модель знает, кто пишет и что он не дома: 28.12 «Кек» она приняла за продолжение разговора с детьми."""
     heard, lines = [], []
@@ -2298,7 +2999,7 @@ def test_a_letter_from_the_chat_is_told_apart(monkeypatch):
         pass
 
     live = types.SimpleNamespace(begin=lambda at: None, letter=lambda aloud, who="": contextlib.nullcontext(["Привет!"]),
-                                 drain=drained, alarms=None)
+                                 drain=drained, alarms=None, dress=lambda text: text, gave_up=False)
     monkeypatch.setattr(sh, "log", lines.append)
     monkeypatch.setattr(sh, "safe_code_command", no_code)
     monkeypatch.setattr(sh, "said_in_log", lambda stand, said: "«…»")
@@ -2319,7 +3020,7 @@ def test_late_news_wakes_nobody(monkeypatch, hour, called, aloud):
     """Пылесос закончил в четыре утра — это прочтут на странице, а вслух услышит тот, кто ещё не лёг."""
     said, notes = [], []
     live = types.SimpleNamespace(page=types.SimpleNamespace(note=notes.append), speak=said.append, _paged=0.0,
-                                 _called=sh.time.time() - called)
+                                 _called=sh.steady() - called)
     monkeypatch.setattr(sh.time, "localtime", lambda *_at: types.SimpleNamespace(tm_hour=hour))
     sh.LiveOut.later(live, "Пылесос закончил.")
     assert (said, notes) == ((["Пылесос закончил."], []) if aloud else ([], ["Пылесос закончил."]))
@@ -2359,13 +3060,126 @@ def test_volume_is_turned_and_not_promised(monkeypatch):
 
 
 def test_microphone_is_put_out_silently_from_the_page():
-    said, mic = [], types.SimpleNamespace(user_muted=False, flush=lambda: None)
+    said, mic = [], _mic_key()
     live = types.SimpleNamespace(busy=lambda: False, say_offline=said.append)
     buttons = sh.Buttons(mic, types.SimpleNamespace(idle=lambda: None), live)
-    buttons.mute(True)
-    assert mic.user_muted and sh.STATION_STATE["mic_muted"] and not said
+    assert not buttons.mute(True) and mic.hushed and sh.STATION_STATE["mic_muted"]
+    assert buttons.mute(False) and not mic.hushed and not sh.STATION_STATE["mic_muted"] and not said
+
+
+def test_microphone_put_out_by_the_button_is_not_brought_back_from_the_page():
+    """30.12: «говорит, что слушает, а горит красным и не слышит». Питание микрофонам рвёт сама кнопка, и вернуть его
+    программе нечем: обещать «снова слушаю» — обман."""
+    said = []
+    buttons = sh.Buttons(_mic_key(cut=True), types.SimpleNamespace(idle=lambda: None),
+                         types.SimpleNamespace(busy=lambda: False, say_offline=said.append))
+    assert not buttons.mute(False) and buttons.deaf() and sh.STATION_STATE["mic_muted"]
     buttons.on_key(sh.KEY_MUTE)
-    assert not mic.user_muted and not sh.STATION_STATE["mic_muted"] and said == ["mic_on"]
+    assert not buttons.deaf() and not sh.STATION_STATE["mic_muted"] and said == ["mic_on"]
+
+
+@pytest.mark.parametrize("riding, back_on, told", [
+    (True, False, ["stop", "mic_off", "mic_off"]), (False, False, ["stop", "mic_off"]),
+    (True, True, ["stop", "mic_off", "mic_on"])], ids=["в машине", "дома", "уже включил"])
+def test_microphone_put_out_by_the_button_is_told_of_at_once(monkeypatch, riding, back_on, told):
+    """30.12 за рулём: нажал посреди письма, письмо читали ещё полминуты, а потом «горит красный светодиод, и он ни на
+    что не реагирует». Теперь письмо обрывается, а через минуту в машине колонка напомнит; дома — нет, там нарочно."""
+    said, talks = [], [True]
+    mic = _mic_key()
+    live = types.SimpleNamespace(busy=lambda: talks[0], say_offline=said.append, car=types.SimpleNamespace(here=riding),
+                                 stop=lambda asked: said.append("stop") or talks.__setitem__(0, asked))
+    monkeypatch.setattr(sh, "REMIND_S", 0.02)
+    monkeypatch.setattr(sh, "JUST_TOLD_S", 0.0)
+
+    async def press() -> None:
+        buttons = sh.Buttons(mic, types.SimpleNamespace(idle=lambda: None), live)
+        buttons.on_key(sh.KEY_MUTE)
+        if back_on:
+            buttons.on_key(sh.KEY_MUTE)
+        await asyncio.sleep(0.1)
+
+    asyncio.run(press())
+    assert said == told
+
+
+@pytest.mark.parametrize("cut, heard, told", [(True, False, ["mic_off"] * 2), (False, True, ["listen"] * 2)],
+                         ids=["кнопкой", "со страницы"])
+def test_listen_button_tells_why_the_speaker_is_deaf(monkeypatch, cut, heard, told):
+    """Прежде «слушай» при выключенном микрофоне молчала, и он снял питание. Выключен со страницы — включит сама, кнопкой —
+    скажет, какой, и столько раз, сколько спросят."""
+    monkeypatch.setattr(sh, "click", lambda: None)
+
+    async def press() -> tuple:
+        did, mic = [], _mic_key(cut)
+        mic.hushed = not cut
+        ring = types.SimpleNamespace(set=did.append, idle=lambda: None, state="muted")
+        buttons = sh.Buttons(mic, ring, types.SimpleNamespace(busy=lambda: False, say_offline=did.append))
+        for _ in range(2):
+            buttons.on_key(sh.KEY_ACTION)
+        return buttons.armed(), did
+
+    assert asyncio.run(press()) == (heard, told)
+
+
+def test_microphone_button_is_never_taken_for_a_double_touch(monkeypatch):
+    """Палец накрыл две кнопки: вторую не считаем, но микрофон кнопка выключает сама — не заметить нельзя."""
+    clock, presses = _Clock(), []
+    monkeypatch.setattr(sh.time, "monotonic", clock.monotonic)
+    keys = _keys(clock, presses.append, lambda code: None, 20.0)
+    for code in (sh.KEY_ACTION, sh.KEY_VOL_DOWN, sh.KEY_MUTE):
+        keys._press(code)
+    assert presses == [sh.KEY_ACTION, sh.KEY_MUTE]
+
+
+def test_restart_does_not_forget_that_the_microphone_is_off(monkeypatch, tmp_path):
+    """Обновилась и сказала «Слушаю», а микрофон отрезан ещё до обновления."""
+    said = []
+    monkeypatch.setattr(sh, "MIC_CUT", tmp_path / "cut")
+    monkeypatch.setattr(sh, "BASE", tmp_path)
+    monkeypatch.setattr(sh, "log", lambda line: None)
+    monkeypatch.setattr(sh, "nobody_waits", lambda: False)
+    mic = object.__new__(sh.Mic)
+    mic.cut = True
+    assert sh.MIC_CUT.exists() and mic.user_muted
+    live = types.SimpleNamespace(begin=lambda t1: None, speak=said.append, say_offline=said.append)
+    for version in ("v1", "v2"):
+        sh.announce_start(live, version, deaf=True)
+    assert said == ["mic_off", "Обновился до версии v2.", "mic_off"]
+    mic.cut = False
+    assert not sh.MIC_CUT.exists() and not mic.user_muted
+
+
+@pytest.mark.parametrize("night, told", [(False, ["mic_off"]), (True, [])])
+def test_microphone_without_power_is_noticed_by_its_silence(monkeypatch, tmp_path, night, told):
+    """Нажали, пока хост поднимался: событие пропущено, а с микрофона — ни шороха. Живой шумит и в пустой комнате."""
+    monkeypatch.setattr(sh, "MIC_CUT", tmp_path / "cut")
+    monkeypatch.setattr(sh, "nobody_waits", lambda: night)
+    mic, said = object.__new__(sh.Mic), []
+    mic.fronts, mic.tap, mic.q, mic._muted, mic._released = [], None, sh.queue.Queue(), False, False
+    live = types.SimpleNamespace(busy=lambda: False, say_offline=said.append, stop=lambda: None)
+    hum, dead = b"\x05\x00\xfb\xff" * (sh.FRAME_IN // 4), bytes(sh.FRAME_IN)
+
+    async def run() -> list:
+        buttons, seen = sh.Buttons(mic, types.SimpleNamespace(idle=lambda: None), live), []
+        watch = asyncio.ensure_future(sh.deaf_watchdog(mic, live, every=0.01, buttons=buttons))
+        for sound in (hum, dead):
+            for _ in range(int(sh.FLAT_S / sh.FRAME_S) + 1):
+                mic._take(sound, 0.0)
+            await asyncio.sleep(0.05)
+            seen.append(mic.cut)
+        watch.cancel()
+        return seen
+
+    assert asyncio.run(run()) == [False, True] and said == told
+
+
+def test_question_to_a_deaf_speaker_is_not_waited_for_in_silence():
+    said, armed = [], []
+    mic = _mic_key(cut=True)
+    buttons = sh.Buttons(mic, types.SimpleNamespace(set=armed.append), types.SimpleNamespace(say_offline=said.append))
+    for _ in range(2):  # сказано только что — не повторять
+        sh.expect_answer(buttons, None)
+    assert said == ["mic_off"] and not armed and not buttons.armed()
 
 
 @pytest.mark.parametrize("how, done", [("целиком", "spoken"), ("оборвали", "failed"), ("не дождались", "busy"),
@@ -2378,7 +3192,7 @@ def test_a_private_summary_tells_how_it_ended(monkeypatch, how, done):
         def __init__(self) -> None:
             self.said, self.gate = [], asyncio.Event()
 
-        async def say(self, line, mic=None, on_sound=None, voice=None):
+        async def say(self, line, mic=None, on_sound=None, voice=None, **_more):
             on_sound()
             self.said.append(line)
             if how == "оборвали":

@@ -28,11 +28,19 @@ class Opus:
 
     def sound(self, message: bytes) -> bytes:
         """Сообщение → звук, 24 кГц. Пусто — не открылось."""
-        return even(self._do("open", message))
+        return even(self.open(message))
+
+    def open(self, message: bytes) -> bytes:
+        """То же, а громкость — какая есть: своя речь колонки уже ровная."""
+        return self._do("open", message)
 
     def message(self, sound: bytes) -> bytes:
         """Фраза с микрофона, 16 кГц → сообщение. Пусто — не вышло."""
         return self._do("pack", even(sound))
+
+    def pack(self, sound: bytes) -> bytes:
+        """Фраза, 16 кГц → Ogg Opus: ввосьмеро короче — распознаванию по медленной связи. Пусто — не вышло."""
+        return self._do("pack", sound)
 
     def _do(self, what: str, data: bytes) -> bytes:
         if not data:
