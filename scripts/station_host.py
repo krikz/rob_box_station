@@ -719,6 +719,8 @@ async def wait_player(proc: "subprocess.Popen", pcm: bytes | None, deadline: flo
     """Отдать ``pcm`` в ``aplay`` и дождаться конца, но не дольше ``deadline`` секунд."""
     try:
         await asyncio.wait_for(asyncio.to_thread(proc.communicate, pcm), deadline)
+    except ValueError:  # трубу закрыл stop_player: замолчать попросили раньше, чем звук начался
+        pass
     except asyncio.TimeoutError:
         log(f"⚠ {what}: звук не доиграл за {deadline:.0f} с — aplay завис, обрываю")
         await asyncio.to_thread(stop_player, proc, what)

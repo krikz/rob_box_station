@@ -20,6 +20,8 @@ def test_a_frozen_loop_is_left(tmp_path):
     async def run(journal) -> None:
         station_pulse.keep(asyncio.get_running_loop(), frozen=0.2, every=0.01, journal=journal,
                            leave=lambda code: (codes.append(code), left.set()))
+        for _ in range(100):  # десяткам чужих потоков рядом — тоже место в журнале, но сперва тому, кто стоит
+            threading.Thread(target=left.wait, args=(10,), daemon=True).start()
         await asyncio.sleep(0.1)
         assert not codes  # пока жив — не мешает
         _waits_for_a_lock_nobody_gives(left)
@@ -37,7 +39,7 @@ def test_a_busy_loop_is_not_touched(tmp_path):
     codes: list = []
 
     async def run(journal) -> threading.Thread:
-        keeper = station_pulse.keep(asyncio.get_running_loop(), frozen=5.0, every=0.01, journal=journal,
+        keeper = station_pulse.keep(asyncio.get_running_loop(), frozen=1.0, every=0.01, journal=journal,
                                     leave=codes.append)
         for _ in range(3):
             time.sleep(0.1)
@@ -45,5 +47,6 @@ def test_a_busy_loop_is_not_touched(tmp_path):
         return keeper
 
     with open(tmp_path / "station.log", "w", encoding="utf-8") as journal:
-        asyncio.run(run(journal)).join(5)
-    assert codes == [] and not [one for one in threading.enumerate() if one.name.endswith("(_watch)")]
+        keeper = asyncio.run(run(journal))
+        keeper.join(5)
+    assert codes == [] and not keeper.is_alive()
