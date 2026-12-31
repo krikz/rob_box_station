@@ -141,7 +141,7 @@ def test_name_in_the_case_it_is_called_by(name, to, him):
 
 def test_every_name_of_the_phone_can_be_called():
     """Строка списка — и телефон находит по ней того самого человека."""
-    calls, numbers = sp._calls(name for _number, name in BOOK), {}
+    calls, numbers = sp._calls(tuple(name for _number, name in BOOK)), {}
     for _whom, phrase in calls:
         action, who = station_hfp.call_command(phrase)
         found = station_hfp.find_contacts(who, BOOK)
@@ -149,7 +149,17 @@ def test_every_name_of_the_phone_can_be_called():
         numbers.setdefault(found[0][0], []).append(phrase)
     assert set(numbers) == {number for number, _name in BOOK} - {"+79160000003"}  # латиницу буквами не услышать
     assert "позвони киру петрову" in numbers["+79160000001"] and "набери дядю андрея" in numbers["+79160000005"]
-    assert "позвони юлии соколовой" in numbers["+79160000004"] and sp._calls(["99 +7", "❤️"]) == []
+    assert "позвони юлии соколовой" in numbers["+79160000004"] and sp._calls(("99 +7", "❤️")) == []
+
+
+def test_book_is_laid_out_once_and_ahead(monkeypatch):
+    """Тысяча имён — секунда-другая: их раскладывают, когда телефон отдал книгу, а не когда просят позвонить."""
+    names = tuple(name for _number, name in BOOK)
+    monkeypatch.setattr(sp, "people", lambda: list(names))
+    sp._calls.cache_clear()
+    sp.learn_book()
+    assert sp._calls.cache_info().misses == 2 and ("zvonok мама", "маме") in sp._calls(names, True)
+    assert sp._calls(names, False) and sp._calls.cache_info().misses == 2
 
 
 #: Подставная программа отвечает теми из этих строк, какие есть в списке; сомневается сеть всегда.
