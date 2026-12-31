@@ -117,6 +117,7 @@ import station_pending  # noqa: E402  (просьба, которую не за�
 import station_phrases  # noqa: E402  (просьбы без облака: какие они бывают)
 import station_place  # noqa: E402  («мы приехали в Казань»: город и часы)
 import station_player  # noqa: E402  (подкасты, радио, книги и сказки)
+import station_pulse  # noqa: E402  (замерло всё — запустить заново)
 import station_routine  # noqa: E402  (сценарии: «спокойной ночи» — и всё погасло)
 import station_song  # noqa: E402  (пение CHIMERA — тоже без сети)
 import station_spent  # noqa: E402  (сколько ушло на Яндекс)
@@ -682,15 +683,27 @@ def stop_player(proc: "subprocess.Popen | None", why: str = "") -> None:
     подготовленном, но не запущенном устройстве (``tdm prepare`` без ``playback enable`` в ``dmesg``); хост ждал
     его, микрофон оставался заглушён «на время речи» — 35 мин глухоты. Повторено руками: SIGKILL → следующий
     ``aplay`` висит; SIGTERM — 3 из 3 без зависания. SIGKILL — только если ``aplay`` не вышел за секунду.
+
+    31.12 он не вышел: сеть медленная, фраза ещё не вся здесь, и ``aplay`` ждал звука из трубы — а из этого ожидания
+    SIGTERM его не выводит (проверено: жив и через две секунды). Выводит конец трубы — поэтому её закрываем. В своём
+    потоке: запись, которая ещё висит, держит замок трубы, пока ``aplay`` не выйдет.
     """
     if proc is None or proc.poll() is not None:
         return
     proc.terminate()
+    if proc.stdin:
+        threading.Thread(target=close_pipe, args=(proc,), daemon=True).start()
     try:
         proc.wait(timeout=1.0)
     except subprocess.TimeoutExpired:
         log(f"⚠ aplay не вышел по SIGTERM за 1 с{' (' + why + ')' if why else ''} — SIGKILL, звук может сломаться")
         proc.kill()
+
+
+def close_pipe(proc: "subprocess.Popen") -> None:
+    """Конец звука для ``aplay``. Ждёт, пока допишут начатый кусок: звать только из потока."""
+    with contextlib.suppress(OSError, ValueError):  # aplay уже вышел — или трубу закрыли до нас
+        proc.stdin.close()
 
 
 #: Проигрывание дольше длины звука на столько секунд — зависло (сломанный микшер, драйвер): обрываем и слушаем.
@@ -703,9 +716,21 @@ async def wait_player(proc: "subprocess.Popen", pcm: bytes | None, deadline: flo
     """Отдать ``pcm`` в ``aplay`` и дождаться конца, но не дольше ``deadline`` секунд."""
     try:
         await asyncio.wait_for(asyncio.to_thread(proc.communicate, pcm), deadline)
+    except ValueError:  # трубу закрыл stop_player: замолчать попросили раньше, чем звук начался
+        pass
     except asyncio.TimeoutError:
         log(f"⚠ {what}: звук не доиграл за {deadline:.0f} с — aplay завис, обрываю")
         await asyncio.to_thread(stop_player, proc, what)
+
+
+async def feed(proc: "subprocess.Popen", data: bytes, rate: int) -> None:
+    """Кусок звука — в трубу ``aplay``. Не берёт дольше, чем кусок звучит, — завис: снять, фразу начнут снова."""
+    try:
+        await asyncio.wait_for(asyncio.to_thread(proc.stdin.write, data), len(data) / (2 * rate) + PLAY_SLACK_S)
+    except asyncio.TimeoutError:
+        log("⚠ aplay не берёт звук — завис, обрываю")
+        await asyncio.to_thread(stop_player, proc, "не берёт звук")
+        raise
 
 
 class _NoAudioYet(Exception):
@@ -801,12 +826,12 @@ class Voice:
             if on_sound:
                 on_sound()
             while data and not self.cut:
-                await asyncio.wait_for(asyncio.to_thread(self.proc.stdin.write, data), PLAY_SLACK_S * 2)
+                await feed(self.proc, data, station_song.RATE)
                 if mic:
                     mic.muted_since = steady()  # песня длиннее терпения сторожа глухоты, но она идёт
                 data = await asyncio.wait_for(asyncio.to_thread(render.read), PLAY_SLACK_S * 2)
-        except BrokenPipeError:
-            if not self.cut:  # кнопка снимает aplay прямо посреди записи
+        except (BrokenPipeError, ValueError):
+            if not self.cut:  # кнопка снимает aplay и закрывает трубу прямо посреди записи
                 raise
         finally:
             await asyncio.to_thread(render.stop)
@@ -819,13 +844,15 @@ class Voice:
                 mic.muted = False
 
     async def _play_out(self, proc: subprocess.Popen, what: str) -> None:
-        """Звук кончился — закрыть вход ``aplay`` и дать доиграть: осталось не больше запаса, секунды. Дольше — завис."""
+        """Звук кончился — закрыть вход ``aplay`` и дать доиграть: осталось не больше запаса, секунды. Дольше — завис.
+        Закрывает поток, а не цикл событий: 31.12 запись, повисшая рядом, держала замок трубы, цикл ждал его
+        одиннадцать минут, и с ним стояло всё — слух, кнопки, страница и сторож глухоты."""
+        def finish() -> None:
+            close_pipe(proc)
+            proc.wait()
+
         try:
-            proc.stdin.close()
-        except (BrokenPipeError, OSError):
-            pass  # aplay остановлен кнопкой
-        try:
-            await asyncio.wait_for(asyncio.to_thread(proc.wait), PLAY_SLACK_S * 3)
+            await asyncio.wait_for(asyncio.to_thread(finish), PLAY_SLACK_S * 3)
         except asyncio.TimeoutError:
             log(f"⚠ {what}: aplay не доиграл хвост — завис, обрываю")
             await asyncio.to_thread(stop_player, proc, f"хвост: {what}")
@@ -927,13 +954,13 @@ class Voice:
                     proc, data, pending = start(rate), pending, b""
                 else:
                     data = chunk.samples
-                await asyncio.wait_for(asyncio.to_thread(proc.stdin.write, data), PLAY_SLACK_S * 2)
+                await feed(proc, data, rate)
                 if steady() - t0 > STREAM_MAX_S:
                     log(f"⚠ поток TTS дольше {STREAM_MAX_S:.0f} с — обрываю фразу")
                     break
             if proc is None and pending and not (self.cut or self.torn):  # фраза короче запаса
                 proc = start(rate)
-                await asyncio.wait_for(asyncio.to_thread(proc.stdin.write, pending), PLAY_SLACK_S * 2)
+                await feed(proc, pending, rate)
         except Exception as exc:  # noqa: BLE001
             if proc is None:
                 raise _NoAudioYet() from exc
@@ -3160,6 +3187,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             live.deliver(line, until, asked, lambda: bool(hfp and hfp.in_call)), loop).result(),
             chat.card if chat else lambda _chat, _words: False)
     asyncio.ensure_future(deaf_watchdog(mic, live, lambda: bool(hfp and hfp.in_call), buttons=buttons))
+    station_pulse.keep(loop)  # а за самим циклом событий следит поток: сторожа из цикла встают вместе с ним
     asyncio.ensure_future(log_keeper(setup.LOG_PATH))  # лог в /tmp (ОЗУ) не растёт без предела
     asyncio.ensure_future(mail_carrier(live, lambda: bool(hfp and hfp.in_call),
                                        expect=lambda: mic.flush() or expect_answer(buttons, ring)))
