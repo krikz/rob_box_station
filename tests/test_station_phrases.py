@@ -269,13 +269,15 @@ def test_doubt_of_the_net_is_a_price_too():
 
 @pytest.mark.parametrize("letters, heard", [
     ("игорек какой расход", True), ("и горек какой расход", True), ("игарек расход", True), ("какой расход игорек", True),
-    ("какой расход", False), ("игорь иди сюда", False), ("егор какой расход", False), ("поехали с игорем", False)])
-def test_name_drowned_by_the_road_must_be_spelled(base, letters, heard):
-    """Другое ухо слышит имя на 0,4: им бывает и чужая речь. В 3400 чужих фразах буквами «игорек» послышался один раз."""
-    (base / sp.PROGRAM).write_text(SPEAKS.format(answers=_answer(("какой расход", 0.0), ("машина", -4.0), letters=letters)),
-                                   encoding="utf-8")
-    assert sp.asked(base, SECOND, print, drowned=True) == ("какой расход",) * heard
-    assert sp.asked(base, SECOND, print) == ("какой расход",)
+    ("какой расход", False), ("игорь иди сюда", False), ("егор какой расход", False), ("", False),
+    ("поехали с игорем", False), ("набери игоре александровича", False)])
+def test_second_opinion_about_the_name(base, letters, heard):
+    """Первое ухо слышит имя на 0,4 и в чужой речи, а буквами в 3400 чужих фразах «игорек» послышался один раз. Не звали —
+    о чём говорили, в журнал не попадает: разговор чужой."""
+    (base / sp.PROGRAM).write_text(SPEAKS.format(answers=f"-1.0 0\n= -0.2 {letters}"), encoding="utf-8")
+    lines: list = []
+    assert sp.called(base, SECOND, lines.append) == heard == bool(lines)
+    assert (base / f"{sp.PROGRAM}.given").read_bytes().partition(b"\n")[2] == sp.listed([("", "игорек")]) + b"\0" + SECOND
 
 
 @pytest.mark.parametrize("letters, enough", [
@@ -306,10 +308,11 @@ def test_broken_program_is_one_line_in_the_log(base, monkeypatch, program):
     (base / sp.PROGRAM).write_text(program, encoding="utf-8")
     lines: list = []
     assert sp.asked(base, SECOND, lines.append) == () and len(lines) == 1
+    assert not sp.called(base, SECOND, lines.append) and len(lines) == 2
 
 
 def test_without_the_model_nothing_is_heard(tmp_path):
-    assert sp.asked(tmp_path, SECOND, print) == ()
+    assert sp.asked(tmp_path, SECOND, print) == () and not sp.called(tmp_path, SECOND, print)
 
 
 @pytest.fixture
@@ -326,12 +329,13 @@ def real(base) -> Path:
 @pytest.mark.parametrize("clip", CLIPS, ids=lambda path: path.stem)
 def test_real_model_hears_the_request(real, clip):
     """«Игорёк, какой расход?» голосами, которых в обучении не было: синтез MiniMax."""
-    assert sp.FIRST[clip.stem.split("_")[1]] in sp.asked(real, _wav(clip), print)
+    assert sp.FIRST[clip.stem.split("_")[1]] in sp.asked(real, _wav(clip), print) and sp.called(real, _wav(clip), print)
 
 
 def test_real_model_hears_no_request_in_other_sounds(real):
     clips = [*(ROOT / "tests" / "data").glob("other*.wav"), *(ROOT / "assets" / "chimera").glob("*.wav")]
-    heard = {path.stem: wish for path in clips if (wish := sp.asked(real, _wav(path), print))}
+    heard = {path.stem: wish for path in clips
+             if (wish := sp.asked(real, _wav(path), print) or sp.called(real, _wav(path), print))}
     assert len(clips) >= 5 and not heard, heard
 
 

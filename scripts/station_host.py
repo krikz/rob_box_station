@@ -155,6 +155,9 @@ START_FRAMES, END_SILENCE_S, MIN_S, MAX_S = 5, 0.8, 0.7, 12.0
 LEAD_FRAMES = round(1.2 / FRAME_S)
 #: Имя — в последней секунде: столько слушает своё ухо.
 NAME_FRAMES = round(1.0 / FRAME_S)
+#: В гуле фразу начинает и такое имя: порог громкости там не берёт и голос, а звали ли, решат буквы целой фразы. Просьбы
+#: MiniMax в ровном гуле громкостью с голос: понято двадцать из тридцати, а было девять (#311).
+HUM_NAME = 0.35
 #: Столько после фразы ухо ещё слышит её конец. Фраза могла кончиться именем — второй раз на него не откликаемся.
 TAIL_FRAMES = round(0.36 / FRAME_S)
 #: Говорят дольше этого, а имени не было — это не просьба, а разговор или телевизор: прозвучало имя — фраза с него и
@@ -542,7 +545,10 @@ class Vad:
     вполголоса и с другого конца комнаты порога не достать. Кончают 0,8 с тишины.
 
     Порог громкого голоса — шум × 4, голоса вообще — шум × 2: он и начинает фразу, если колонка её ждёт. Не ниже порогов
-    того, кто слушает (``station_hearing.Levels``)."""
+    того, кто слушает (``station_hearing.Levels``).
+
+    Гул — машины, вытяжки, стиральной машины — вчетверо не перекричать. Но он весь внизу, а голос выше: в разности соседних
+    отсчётов салон машины тише на 29 дБ, голос — на 13. Поэтому в гуле слушаем и её, с теми же порогами от её шума."""
 
     def __init__(self, ear=None, name=lambda heard: 0.0, on_name=lambda: None, expects=lambda: False,
                  on_pause=lambda pcm, seconds: None) -> None:
@@ -550,6 +556,7 @@ class Vad:
         прозвучало, человек ещё договаривает, ``expects`` — колонку уже позвали, или она спросила сама, или звонит,
         ``on_pause`` — говорили колонке и замолчали: что он вернёт, придёт с фразой, если больше ничего не сказали."""
         self.noise, self.levels = 300.0, station_hearing.RAW
+        self.hiss, self.last = 300.0, bytes(2)  # шум без низов; последний отсчёт прошлого кадра
         #: Жду, пока заговорят. Нет — человек говорит или его фразу ещё разбирают.
         self.idle = False
         self.ear, self.name, self.on_name, self.expects, self.on_pause = ear, name, on_name, expects, on_pause
@@ -568,11 +575,17 @@ class Vad:
         """Громче чего — громкий голос и громче чего — голос вообще."""
         return max(self.levels.loud, self.noise * 4), max(self.levels.low, self.noise * 2)
 
-    def _hush(self, spoken: list) -> float:
+    @staticmethod
+    def _hush(spoken: list, noise: float) -> float:
         """Тише чего во фразе молчат. ``spoken`` — громкость её кадров. Порог вчетверо громче комнаты, но от четверти до
         половины громкости самой фразы: слабый голос её не обрывает, разговор за стеной — не продолжает."""
         voice = sorted(spoken)[len(spoken) * 4 // 5]
-        return max(self.noise * 2, min(voice / 2, max(voice / 4, self.noise * 4)))
+        return max(noise * 2, min(voice / 2, max(voice / 4, noise * 4)))
+
+    def _without_lows(self, frame: bytes) -> int:
+        """Громкость кадра без низов."""
+        before, self.last = self.last + frame[:-2], frame[-2:]
+        return audioop.rms(audioop.add(frame, audioop.mul(before, 2, -0.97), 2), 2)
 
     def talking(self, frames: list) -> bool:
         """Есть ли в этих кадрах речь, хоть вполголоса."""
@@ -583,27 +596,37 @@ class Vad:
         frames: list = []  # запас до фразы, а с её начала — и она сама
         told: list = []  # ответы своего уха: (сколько тогда было кадров, слова)
         levels: list = []  # громкость этих кадров
+        highs: list = []  # и без низов
         start, loud, named = 0, False, False  # start — кадр, с которого фраза звучит; 0 — пока молчат
         silent = still = 0.0  # сколько уже молчат; сколько не слышно и шёпота
         ahead = None  # что начато в этой паузе
         self.levels, self.idle = mic.levels, True
         for passed in itertools.count():
             fr = mic.frame()
-            rms = audioop.rms(fr, 2)
+            rms, high = audioop.rms(fr, 2), self._without_lows(fr)
             thr, low = self._bounds()
+            hum = self.noise * 4 > self.levels.loud  # тише этого шума голос и не слышен
             self._debug(rms, thr, bool(start))
             if not start and rms < thr:
                 self.noise = 0.98 * self.noise + 0.02 * rms
+            if not start and high < self.hiss * 4:
+                self.hiss = 0.98 * self.hiss + 0.02 * high
             frames.append(fr)
             levels.append(rms)
-            loud = loud or sum(level > thr for level in levels[-10:]) >= START_FRAMES  # речь рваная: 5 кадров из 10
-            awaited = not start and self.expects() and sum(level > low for level in levels[-10:]) >= START_FRAMES
+            highs.append(high if hum and rms > self.levels.low else 0)
+            # речь рваная: 5 кадров из 10
+            loud = loud or START_FRAMES <= max(sum(level > thr for level in levels[-10:]),
+                                               sum(level > self.hiss * 4 for level in highs[-10:]))
+            awaited = not start and self.expects() and START_FRAMES <= max(
+                sum(level > low for level in levels[-10:]), sum(level > self.hiss * 2 for level in highs[-10:]))
             words = self.ear.hear(fr) if self.ear else {}
             if passed < TAIL_FRAMES:
                 words = {}
             if words:
                 told.append((len(frames), words))
             begin = min(10, len(frames)) if awaited or (loud and not start) else 0
+            if hum and not start and self.name(words) >= HUM_NAME:  # не упустить, а звали ли — решат по целой фразе
+                begin = NAME_FRAMES
             if not named and self.name(words) >= station_name.HEARD:
                 named = True
                 self.on_name()
@@ -611,18 +634,20 @@ class Vad:
                     begin = NAME_FRAMES
                 if not start:  # пока говорили вполголоса, это считалось шумом
                     self.noise = min(self.noise, float(sorted(levels)[len(levels) // 5]))
+                    self.hiss = min(self.hiss, float(sorted(highs)[len(highs) // 5]) or self.hiss)
             if begin or not start:
                 cut = max(0, len(frames) - LEAD_FRAMES)
-                frames, levels = frames[cut:], levels[cut:]
+                frames, levels, highs = frames[cut:], levels[cut:], highs[cut:]
                 told = [(at - cut, heard) for at, heard in told if at > cut]
             if begin:
                 start, silent, still, ahead, self.idle = max(1, len(frames) - begin), 0.0, 0.0, None, False
                 continue
             if not start:
                 continue
-            hush = self._hush(levels[start:])
-            silent = silent + FRAME_S if rms <= hush else 0.0
-            still = still + FRAME_S if rms <= min(low, hush) else 0.0  # последнее слово бывает и вполголоса
+            hush = self._hush(levels[start:], self.noise)
+            heard = hum and highs[-1] > self._hush(highs[start:], self.hiss)  # в гуле голос слышен только без низов
+            silent = silent + FRAME_S if rms <= hush and not heard else 0.0
+            still = still + FRAME_S if rms <= min(low, hush) and not heard else 0.0  # последнее слово бывает и вполголоса
             seconds = (len(frames) - start) * FRAME_S
             if not still:
                 ahead = None
@@ -1078,6 +1103,9 @@ BEFORE_NAME_S = 20.0
 #: Имя слышно — кольцо «думаю» сразу после фразы, а не через 1–3 с облака: человек видит, что его услышали. И запасной
 #: STT — наперегонки с первым: зовут, а не шумят.
 NAME_EARLY = 0.6
+#: Слышно слабее, но слышно — второе мнение, буквы: в гуле на 6 дБ тише голоса уверенно слышны 64 обращения из ста, а с ними
+#: 92. В 3400 чужих фразах буквы имени не услышали ни разу. Слабее этого имени точно нет.
+NAME_MUTTERED = 0.05
 #: Имя без слов облака — это «Игорёк» и всё, 1–2 с; фраза длиннее — шум или телевизор.
 NAME_ALONE_S = 3.0
 #: Имя послышалось поверх своего голоса, а за ним столько секунд никто не говорит — никто и не звал.
@@ -3285,6 +3313,10 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             name, loud = station_name.in_sound(own, WAKE_WORDS), station_name.loud(pcm, mic.levels.peak)
             early, ringing = named or name >= NAME_EARLY, bool(alarms and alarms.ringing)
             ours = ahead or early or ringing or buttons.armed() or buttons.doubted
+            spelled = not ours and loud and name >= NAME_MUTTERED and await asyncio.to_thread(
+                station_phrases.called, BASE, pcm[: int(station_name.HEAD_S * RATE) * 2], log)
+            early, ours = early or spelled, ours or spelled
+            sounds = station_name.SURE if spelled else name
             if not ours and apart.keeps(own, WAKE_WORDS, station_apart.Said(t1, seconds, pcm)):
                 aside = t1
                 continue
@@ -3366,7 +3398,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 # Только на короткую фразу и не внутри уже открытого окна: 09.11 шум 12 с дал «igorek 0.97» →
                 # «Слушаю», а эхо этого «Слушаю» в открытом окне — снова «Слушаю», и так по кругу
                 short = seconds <= NAME_ALONE_S
-                if not armed and short and loud and name >= station_name.SURE:
+                if not armed and short and loud and sounds >= station_name.SURE:
                     live.earcon()
                     live.say_offline("heard")
                     await live.drain()
@@ -3374,7 +3406,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 elif ring.state == "think":
                     ring.idle()
                 continue  # очередь не чистим: после своего «Слушаю» её очистила озвучка, после шума в ней — человек
-            text = station_name.called(text, WAKE_WORDS, name, log, awaited=armed)
+            text = station_name.called(text, WAKE_WORDS, sounds, log, awaited=armed)
             live.called = station_name.in_text(text, WAKE_WORDS) == "start"  # назвал человек, а не код — ниже
             if live.called or armed:
                 live.pending.drop()  # попросили снова — или уже о другом
