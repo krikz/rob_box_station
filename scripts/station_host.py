@@ -2520,7 +2520,10 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         installed = ""
         if station_update.newer_than(tag or "", updater.current()) and command == "install":
             installed = await asyncio.to_thread(updater.install, tag)
-            live.speak(station_update.install_phrase(installed))
+            if not installed and getattr(updater, "started", False):
+                live.say_offline("update_cut")  # озвучена заранее: связи сейчас нет
+            else:
+                live.speak(station_update.install_phrase(installed))
         await live.drain()
         if station_update.should_restart(installed):
             updater.arm_watchdog()  # окно сторожа начинается здесь: озвучка уже позади (08.11: откат)
