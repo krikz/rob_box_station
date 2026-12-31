@@ -3,17 +3,21 @@
 Речь в слова переводит облако, а в дороге его нет по полчаса. Имя колонка слышит сама — и на любую просьбу отвечала «нет
 интернета», хотя ответ был при ней: показания машины, скачанный подкаст. Шифу 30.12: базовые вопросы — без облака.
 
-Теперь фразу, в которой её позвали, слушает ещё одна своя модель: шестнадцать слов для той же программы, что слышит имя
-(:mod:`station_ear`; обучение — ``training/kws/words.py``). Слово становится просьбой, какой её записало бы облако, и
-дальше идёт обычным путём — ``station_host.code_command``. Спрашивают модель, только когда колонку назвали, а облака
-нет или оно долго молчит: в чужом разговоре она слов не ищет."""
+Теперь фразу, в которой её позвали, слушают ещё две свои модели. Одна узнаёт просьбу целиком, из полутора тысяч
+(:mod:`station_phrases`), вторая — шестнадцать слов где угодно в ней, для той же программы, что слышит имя
+(:mod:`station_ear`; обучение — ``training/kws/words.py``): в гуле дороги отдельное слово ещё слышно, когда вся фраза уже
+нет. Услышанное становится просьбой, какой её записало бы облако, и дальше идёт обычным путём —
+``station_host.code_command``. Спрашивают модели, только когда колонку назвали, а облака нет или оно долго молчит: в чужом
+разговоре они просьб не ищут."""
 from __future__ import annotations
 
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
 
 import station_ear
+import station_phrases
 
 MODEL = "assets/kws/words.bin"
 #: Слово модели → просьба: возьмётся код за первую из них — вторая не нужна. Порядок слов — от важного к общему: «расход
@@ -50,15 +54,22 @@ SURE, HASTY, SURER = 0.6, 0.7, {"prodolzhai": 0.85, "obnovis": 0.85}
 LONG_S = 8.0
 #: Судить через раз: так вдвое быстрее. Столько ждём ответа, с; колонке на него хватает секунды.
 EVERY, ANSWER_S = 2, 5.0
+#: Обе модели слушают разом: ядер у колонки четыре.
+_BESIDE = ThreadPoolExecutor(2, "own-words")
 
 
 def asked(base: Path, pcm: bytes, own: dict, log: Callable[[str], None], skip: frozenset = frozenset(),
-          hasty: bool = False) -> tuple:
+          hasty: bool = False, drowned: bool = False) -> tuple:
     """О чём просят во фразе — словами для ``code_command``; не разобрать — пусто. ``own`` — что в ней услышала модель
-    имени, ``skip`` — слова, которым сейчас не верим, ``hasty`` — облако ещё может ответить."""
+    имени, ``skip`` — слова, которым сейчас не верим, ``hasty`` — облако ещё может ответить, ``drowned`` — имя слышно
+    еле-еле."""
     if len(pcm) > LONG_S * 2 * station_ear.WINDOW:
         return ()
-    heard = _listen(base, pcm, log)
+    words = _BESIDE.submit(_listen, base, pcm, log)
+    whole = station_phrases.asked(base, pcm, log, bool(skip), hasty, drowned)
+    if whole:
+        return whole
+    heard = words.result()
     if heard:
         two = sorted(heard, key=heard.get, reverse=True)[:2]
         log("👂 своё ухо: " + ", ".join(f"{word} {heard[word]:.2f}" for word in two))
