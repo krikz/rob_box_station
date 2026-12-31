@@ -11,8 +11,10 @@ from typing import Optional
 DIESEL = 4
 #: Воздуха на грамм бензина, г; литр бензина, г; воздух: Дж/(г·К) — газовая постоянная сухого.
 AIR_PER_FUEL, LITRE_G, AIR_R = 14.7, 745.0, 0.28705
-#: Какую часть цилиндра двигатель и вправду наполняет. У моторов без датчика расхода воздуха это — главная неточность.
-FILLED = 0.82
+#: Нет датчика расхода воздуха — считаем по давлению во впуске: столько его держит выхлоп, что остался в цилиндре, кПа,
+#: и настолько стенки греют свежий воздух, °C. Числа — по живой поездке 30.12, 213 км: сошлось с нагрузкой, которую
+#: считает сама машина. Доля цилиндра, одна на все случаи, завышала расход на четверть: на малом газу его наполняет меньше.
+EXHAUST_KPA, WARMED_C = 15.0, 12.0
 #: Двигатель работает, если оборотов больше этого; едет, если больше стольких км/ч; холодный — ниже стольких градусов.
 RUNS_RPM, GOES_KMH, COLD_C = 300.0, 2.0, 60.0
 #: Раньше этого средний расход ничего не значит, км.
@@ -30,7 +32,8 @@ def burning(seen: dict, volume: float = 0.0) -> Optional[float]:
         return None
     air = seen.get("air")
     if air is None and volume and None not in (seen.get(name) for name in ("rpm", "pressure", "intake")):
-        air = seen["rpm"] / 120 * volume * FILLED * seen["pressure"] / (AIR_R * (seen["intake"] + 273.15))
+        fresh = max(seen["pressure"] - EXHAUST_KPA, 0.0)
+        air = seen["rpm"] / 120 * volume * fresh / (AIR_R * (seen["intake"] + WARMED_C + 273.15))
     return None if air is None else air * 3600 / (AIR_PER_FUEL * LITRE_G)
 
 
@@ -39,6 +42,9 @@ class Trip:
 
     #: Быстро — это сколько км/ч; высокие обороты; рывок — на столько км/ч за две секунды, вперёд и назад.
     FAST_KMH, REVS_RPM, JERK_KMH, BRAKE_KMH = 115.0, 3000.0, 15.0, -18.0
+    #: Оборотов на каждый км/ч больше — есть передача повыше. На высшей их около тридцати: 30.12 на пятой, 105 км/ч, было
+    #: 3230, а «переключайся раньше» было некуда.
+    TOP_GEAR = 36.0
     #: «Сейчас» — это последние столько секунд, и за них проехали хоть столько, км: на светофоре литров на сто нет.
     LATELY_S, LATELY_KM = 60.0, 0.3
 
@@ -68,7 +74,7 @@ class Trip:
             self.idle_s += passed
         else:
             self.moving_s += passed
-            self.revs_s += passed if rpm > self.REVS_RPM else 0.0
+            self.revs_s += passed if rpm > max(self.REVS_RPM, self.TOP_GEAR * speed) else 0.0
             self.fast_km += road if speed > self.FAST_KMH else 0.0
         while self._burnt and self.seconds - self._burnt[0][0] > self.LATELY_S:
             self._burnt.popleft()
