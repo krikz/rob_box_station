@@ -2372,6 +2372,9 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         live.answer(rest, station_midnight.agreed(midnight, bool(light and light.known())))
         await live.drain()
         return True
+    party = getattr(live, "party", None)
+    if party and getattr(live, "only_ready", False) and station_midnight.cheered(rest) and party.at_once():
+        return True  # «с Новым годом!», а облака нет: гости уже досчитали
     place = None if getattr(alarms, "ringing", ()) else getattr(live, "place", None)
     asks = "?" * text.rstrip().endswith("?")  # «мы уже в Казани?» — вопрос, а не новость
     where = place.asked(rest + asks, getattr(live, "called", True), writer) if place else None
@@ -3209,14 +3212,15 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         await live.aside()
         return await voice.tts.synthesize_bytes(line, name or None, format=TTS_FORMAT, **station_midnight.SHOUT)
 
-    asyncio.ensure_future(station_midnight.Party(
+    live.party = station_midnight.Party(
         live, log, mode=lambda: os.environ.get(station_midnight.SETTING, ""),
         shelf=station_offline.OfflinePhrases(BASE / "new_year", log, {}, opus=station_opus.Opus(BASE, log)),
         ahead=cry_ahead, voice=lambda: live.voice() or "",
         shout=lambda line: voice.tts.synthesize_bytes(line, live.voice(), format=TTS_FORMAT, **station_midnight.SHOUT),
         loud=lambda on: ring_volume(on, VOL_MAX), quiet=lambda: voice.whispers(),
         talking=lambda: not live.waiting or buttons.armed(), calling=lambda: bool(hfp and hfp.in_call),
-        right=lambda: station_clock.right() or os.environ.get("RBX_NET_GUARD", "1") == "0", blind=ask_for_time).run())
+        right=lambda: station_clock.right() or os.environ.get("RBX_NET_GUARD", "1") == "0", blind=ask_for_time)
+    asyncio.ensure_future(live.party.run())
     aside, apart = float("-inf"), station_apart.Apart(log)  # когда рядом последний раз говорили не колонке — и что
     voice_heard: "asyncio.Future | None" = None  # фраза, которую ждём от микрофона
     try:

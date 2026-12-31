@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import audioop
+import contextlib
 import math
 import random
 import re
@@ -34,6 +35,8 @@ AHEAD_S, RETRY_S, CHECK_S = 3.0 * DAY, 300.0, 3600.0
 #: Пока часы не сверены (:func:`station_clock.right`), глядим на них чаще: сверятся — прыгнут. Праздник ближе этого, а
 #: который час, неизвестно уже столько секунд — попросить интернет.
 SOON_S, NEAR_S, BLIND_S = 5.0, 36.0 * HOUR, 180.0
+#: Начали праздник словом — столько сама его не начинает.
+CHEERED_S = 1800.0
 #: С какой цифры считаем и сколько проходит от «звучи» до звука.
 COUNT, LAG_S = 10, 0.15
 #: Озвучить фразу — не дольше стольких секунд и со стольких раз; отдых между заходами: у провайдера предел в минуту.
@@ -208,6 +211,16 @@ class Countdown:
         return said[0].upper() + said[1:]
 
 
+#: «Игорёк, с Новым годом!» — и облака нет (:mod:`station_own_words`): праздновать, а не отвечать.
+_NOW = frozenset(("с новым годом", "поздравь нас", "поздравь нас с новым годом", "поздравь всех с новым годом", "кричи ура",
+                  "запускай праздник", "начинай отсчет", "давай салют"))
+
+
+def cheered(text: str) -> bool:
+    """Празднуют прямо сейчас."""
+    return " ".join(words_of(text)) in _NOW
+
+
 def agreed(mode: str, lamp: bool) -> str:
     """Ответ на :func:`asked`. ``lamp`` — есть ли в доме лампа."""
     return random.choice(_AGREED if mode == LOUD else _QUIETER[lamp])
@@ -254,20 +267,23 @@ class Party:
     ``calling`` — идёт разговор по телефону. ``shelf`` — где крики лежат впрок (:class:`station_offline.OfflinePhrases`),
     ``ahead(крик, голос)`` — озвучить для неё, не мешая разговору, ``voice`` — чьим голосом. ``right`` — сверены ли часы:
     без розетки колонка время забывает, и по таким часам она закричала бы под утро. ``blind`` — сказать, что который час,
-    неизвестно; не вышло — ``False``."""
+    неизвестно; не вышло — ``False``. ``steady`` — секунды, которые перевод часов не сдвинет."""
 
     def __init__(self, live, log: Callable[[str], None], *, mode: Callable[[], str],
                  shout: Callable[[str], Awaitable[bytes]], loud: Callable[[bool], None] = lambda on: None,
                  quiet: Callable[[], bool] = lambda: False, talking: Callable[[], bool] = lambda: False,
                  calling: Callable[[], bool] = lambda: False, clock: Callable[[], float] = time.time,
                  pause=asyncio.sleep, shelf=None, ahead=None, voice: Callable[[], str] = lambda: "",
-                 right: Callable[[], bool] = lambda: True, blind: Callable[[], bool] = lambda: True) -> None:
+                 right: Callable[[], bool] = lambda: True, blind: Callable[[], bool] = lambda: True,
+                 steady: Callable[[], float] = time.monotonic) -> None:
         self._live, self._log, self._mode, self._shout, self._loud = live, log, mode, shout, loud
         self._quiet, self._talking, self._calling, self._clock, self._pause = quiet, talking, calling, clock, pause
         self._shelf, self._ahead, self._voice, self._stock_from = shelf, ahead, voice, 0.0
         self._right, self._blind, self._dark = right, blind, 0.0  # сколько секунд время неизвестно; сказано — ``None``
         self._done = 0.0  # эту полночь уже встретили
+        self._steady, self._cheered = steady, float("-inf")  # когда праздник начали словом (:meth:`at_once`)
         self._voiced: dict = {}
+        self._users = 0  # кому крики нужны сейчас: последний отдаёт память
         self._hushes = 0
 
     async def run(self) -> None:
@@ -295,7 +311,7 @@ class Party:
 
     def _own_up(self, left: float) -> None:
         """Праздник близко, а время неизвестно: один раз сказать об этом, пока интернет ещё можно найти."""
-        if self._dark is None:
+        if self._dark is None or self._lately():
             return
         self._dark = 0.0 if self._right() else self._dark + SOON_S
         if self._dark >= BLIND_S and 0 < left < NEAR_S and self._mode() == LOUD and self._blind():
@@ -323,9 +339,22 @@ class Party:
         if self._shelf and self._shelf.folder.is_dir():
             shutil.rmtree(self._shelf.folder, ignore_errors=True)
 
+    @contextlib.contextmanager
+    def _cries_at_hand(self):
+        self._users += 1
+        try:
+            yield
+        finally:
+            self._users -= 1
+            if not self._users:
+                self._voiced = {}
+
     async def night(self, midnight: float, year: int) -> None:
+        with self._cries_at_hand():
+            await self._meet(midnight, year)
+
+    async def _meet(self, midnight: float, year: int) -> None:
         """Эта полночь: голос, отсчёт на лампе и — если не просили тише — отсчёт вслух и радость."""
-        self._voiced = {}
         if self._shelf:
             self._learn(year)
         joy = [_FIRST.format(year=year_words(year)), *random.sample(_JOY, len(_JOY))]
@@ -340,18 +369,53 @@ class Party:
         await self._prepare(lines, midnight - COUNT - 2)  # подняли за минуту до полуночи — сколько успеем
         await self._until(midnight - COUNT - 1)
         if not self._now_it_is(midnight):
-            self._log("🎆 полночь прошла, пока часы не были сверены" if self._right()
-                      else "🎆 часы не сверены: когда полночь, не знаю — молчу")
+            self._log("🎆 уже отпраздновал, когда попросили" if self._lately() else
+                      "🎆 полночь прошла, пока часы не были сверены" if self._right() else
+                      "🎆 часы не сверены: когда полночь, не знаю — молчу")
         elif self._mode() == LOUD and not self._quiet() and not self._calling():
             await self._celebrate(midnight, [joy[0], *([_SALUTE] if lamp else []), *joy[1:]])
         else:
             self._log("🎆 праздную молча")
-        self._voiced = {}
         await self._until(midnight + 1)
 
     def _now_it_is(self, midnight: float) -> bool:
-        """Полночь — и правда она: часы сверены и не прыгнули через весь праздник."""
-        return self._right() and self._clock() < midnight + JOY_S
+        """Полночь — и правда она: часы сверены, не прыгнули через весь праздник, и его ещё не начали словом."""
+        return self._right() and self._clock() < midnight + JOY_S and not self._lately()
+
+    def _lately(self) -> bool:
+        return self._steady() - self._cheered < CHEERED_S
+
+    def at_once(self) -> bool:
+        """«Игорёк, с Новым годом!», а облака нет. Который час, колонка может и не знать, зато гости уже досчитали: верим
+        им и празднуем все пять минут. Часы верны или кричать не просили — поздравит коротко. Нечем — ``False``."""
+        now = self._clock()
+        if self._live.partying:
+            return True
+        if not self._shelf or not station_fields.seasonal(now):
+            return False
+        year = station_fields.new_year(now)[1]
+        self._learn(year)
+        if not self._shelf.ready(_CHEER):
+            return False
+        whole = self._mode() == LOUD and not self._right() and not self._quiet() and not self._calling()
+        if whole:
+            self._cheered, self._dark = self._steady(), None
+        self._cheering = asyncio.ensure_future(self._cheer(year, whole))
+        return True
+
+    async def _cheer(self, year: int, whole: bool) -> None:
+        joy = [_FIRST.format(year=year_words(year)), *random.sample(_JOY, len(_JOY))]
+        self._log("🎆 праздную: попросили" if whole else "🎆 поздравляю: попросили")
+        hushes = self._live.hushes
+        with self._cries_at_hand():
+            try:
+                await asyncio.to_thread(self._take, [_CHEER, *joy, _LAST] if whole else [_CHEER])
+                if whole:
+                    await self._celebrate(self._clock(), joy)
+                elif _CHEER in self._voiced:
+                    await self._live.play_party(lambda: self._live.hushes != hushes, (_CHEER, self._voiced[_CHEER]))
+            except Exception as exc:  # noqa: BLE001 — сорвался праздник, а не колонка
+                self._log(f"🎆 праздник сорвался: {type(exc).__name__}: {exc}")
 
     async def _prepare(self, lines: list, deadline: float) -> None:
         """Озвучить крики заранее. Не вышло и с третьего захода — останутся словами: их скажет обычный голос."""
