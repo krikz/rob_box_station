@@ -549,10 +549,13 @@ def test_it_listens_and_carries_by_itself(home):
 class _Door:
     """Туннель, у которого спрашивают только дверь; ``address`` — где она, пусто — закрыта."""
 
-    address = "127.0.0.1:41233"
+    address, passed = "127.0.0.1:41233", 0
 
     def door(self) -> str:
         return self.address
+
+    def pass_by(self) -> None:
+        self.passed += 1
 
     def __str__(self) -> str:
         return "туннель"
@@ -655,18 +658,25 @@ def test_every_way_is_shut(roads):
     assert str(lost.value) == "ConnectTimeout" and roads.tried == [HOUSE, SPARE, STRAIGHT]
 
 
-def test_a_tunnel_finds_another_server_by_itself(roads):
-    """Оборвалось на полуслове — он остаётся первым; а закрылась его дверь — идём следующей дорогой."""
+def test_a_tunnel_tries_another_server_before_it_is_left(roads):
+    """Оборвалось на полуслове — тем же туннелем, но другим сервером; оборвалось и там — мимо туннеля. А закрыта его
+    дверь — сразу следующей дорогой."""
     tunnel = _Door()
     call = st.line(TOKEN, [tunnel, STRAIGHT])
+    for passed in (1, 2):
+        roads.shut[tunnel.address] = ReadTimeout
+        with pytest.raises(TelegramError):
+            call("sendMessage", chat_id=1, text="поел")
+        assert call.way() == "туннель" and tunnel.passed == passed
+        del roads.shut[tunnel.address]
+        assert call("sendMessage", chat_id=1, text="еду") == tunnel.address  # и счёт сбоям — снова с начала
     roads.shut[tunnel.address] = ReadTimeout
-    with pytest.raises(TelegramError):
-        call("sendMessage", chat_id=1, text="поел")
-    assert call.way() == "туннель"
-    del roads.shut[tunnel.address]
-    assert call("sendMessage", chat_id=1, text="еду") == tunnel.address
-    tunnel.address = ""
-    assert call("getMe") == STRAIGHT and call.way() == "" and "" not in roads.tried
+    for _ in range(2):
+        with pytest.raises(TelegramError):
+            call("getUpdates")
+    assert call.way() == "" and tunnel.passed == 3 and call("getMe") == STRAIGHT
+    call, tunnel.address = st.line(TOKEN, [tunnel, STRAIGHT]), ""
+    assert call("getMe") == STRAIGHT and call.way() == "" and tunnel.passed == 3 and "" not in roads.tried
 
 
 # ------------------------------------------------------------------ туннель и подписка
@@ -735,9 +745,10 @@ def test_a_way_that_does_not_lead_changes_nothing(home):
     assert home.chat.way == "напрямую" and home.chat.via == ""
 
 
-def test_a_page_in_the_chat_is_only_a_page(home):
+@pytest.mark.parametrize("words", ["https://example.com/news", "глянь подписку https://example.com/@channel"])
+def test_a_page_in_the_chat_is_only_a_page(home, words):
     home.invite("Папа", 7)
-    assert home.writes(7, "https://example.com/news") == ["ответ на «https://example.com/news»"]
+    assert home.writes(7, words) == [f"ответ на «{words}»"] and not hasattr(home.telegram, "erased")
 
 
 # ------------------------------------------------------------------ страница

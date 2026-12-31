@@ -8,8 +8,9 @@
 //! ```
 //!
 //! The links come on stdin, one a line, with an empty line after the last one; another list may follow instead of the
-//! first. They are not arguments because there they would be seen by everybody who looks at the list of programs. While
-//! stdin is open the program works.
+//! first. A line with `-` asks to pass by the server that led last: it lets in, and then the talk stands still. The links
+//! are not arguments because there they would be seen by everybody who looks at the list of programs. While stdin is open
+//! the program works.
 //!
 //! It says on stdout, a JSON line each: `{"door": 41233}` — the port; `{"ways": 37, "of": 39}` — how many of the links it
 //! understands; `{"open": 340, "way": 5}` — which of them has brought an answer and in how many milliseconds; and
@@ -65,6 +66,7 @@ fn main() -> ExitCode {
         while let Ok(Some(line)) = lines.next_line().await {
             match line.trim() {
                 "" => road.choose_from(&std::mem::take(&mut links)),
+                "-" => road.pass_by(),
                 link => links.push(link.to_string()),
             }
         }

@@ -122,26 +122,33 @@ def line(token: str, ways: Iterable = (HOST,)) -> Callable[..., object]:
     ``ways`` — дороги по порядку: туннель (:class:`station_tunnel.Tunnel`), адреса проходов, а напрямую — сам
     :data:`HOST`. Закрыта одна — идём следующей и дальше держимся той, что открылась. Просьбу повторяем, только пока
     соединения не было: оборвалось позже — письмо могло и уйти. Но и тогда следующий разговор пойдёт другой дорогой: так
-    и бывает, когда проход умер. Туннель и оборвавшись остаётся первым: другой сервер он найдёт сам."""
+    и бывает, когда проход умер. В туннеле дорог много: сначала — другим сервером, а оборвалось и там — мимо него."""
     import httpx  # noqa: PLC0415  (на ПК, где идут тесты, его нет)
 
     logging.getLogger("httpx").setLevel(logging.WARNING)  # сама она пишет адреса целиком
     client = station_net.steady("Client", httpx.Timeout(HOLD_S + 15.0, connect=CONNECT_S))
-    ways, lock = list(ways), threading.Lock()
+    ways, lock, torn = list(ways), threading.Lock(), False
 
     def call(method: str, **fields) -> object:
         """Метод Telegram; ``file`` — забрать файл по пути ``path``."""
+        nonlocal torn
         for left in reversed(range(len(ways))):
             way = ways[0]
             try:
-                return ask(way, method, fields)
+                said = ask(way, method, fields)
+                torn = False
+                return said
             except TelegramError as exc:
                 if exc.code:  # дошло, а Telegram отказал
+                    torn = False
                     raise
                 shut = str(exc) in SHUT
+                torn = not (shut or torn or isinstance(way, str))
+                if torn:  # в туннеле, и в первый раз
+                    way.pass_by()
+                    raise
                 with lock:
-                    # Слушают и пишут два потока: дорогу меняет первый, кто споткнулся.
-                    if ways[0] == way and (shut or isinstance(way, str)):
+                    if ways[0] == way:  # слушают и пишут два потока: дорогу меняет первый, кто споткнулся
                         ways.append(ways.pop(0))
                 if not left or not shut:
                     raise

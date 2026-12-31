@@ -10,6 +10,7 @@ import re
 import socket
 import ssl
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -49,11 +50,15 @@ class Door:
         self._program.stdin.flush()
         self.ways = self.said()
 
-    def ask(self, path: str = "/", body: bytes = b"", newest=ssl.TLSVersion.TLSv1_3) -> bytes:
+    def pass_by(self) -> None:
+        self._program.stdin.write("-\n")
+        self._program.stdin.flush()
+
+    def ask(self, path: str = "/", body: bytes = b"", newest=ssl.TLSVersion.TLSv1_3, within: float = 30) -> bytes:
         """Страница сайта: через дверь, а шифрует и проверяет его — эта сторона, как и колонка."""
         context = ssl.create_default_context(cafile=AUTHORITY)
         context.maximum_version = newest
-        plain = socket.create_connection(("127.0.0.1", self.port), timeout=30)
+        plain = socket.create_connection(("127.0.0.1", self.port), timeout=within)
         with contextlib.closing(http.client.HTTPConnection(SITE)) as talk:
             talk.sock = context.wrap_socket(plain, server_hostname=SITE)
             talk.request("POST", path, body)
@@ -123,6 +128,72 @@ def test_dead_servers_are_passed_by(name="REALITY, Vision"):
         assert door.ask() == b"site is here" and time.monotonic() - begun < 1
         door.choose("ss://чужая", LINKS["Hysteria2"])  # пришла новая подписка: дверь та же, серверы новые
         assert door.ways == {"ways": 1, "of": 2} and door.ask() == b"site is here" and door.said()["way"] == 1
+
+
+class _Between:
+    """Кто-то на дороге к серверу: пропускает столько байт, а дальше соединение стоит. ``came`` — сколько к нему
+    приходило."""
+
+    def __init__(self, server: str, lets: int) -> None:
+        self._server, self._lets, self.came = server.split(":"), lets, 0
+        self._ear = socket.create_server(("127.0.0.1", 0))
+        self.place = "127.0.0.1:{}".format(self._ear.getsockname()[1])
+        threading.Thread(target=self._meet, daemon=True).start()
+
+    def _meet(self) -> None:
+        while True:
+            here = self._ear.accept()[0]
+            self.came += 1
+            there = socket.create_connection(self._server)
+            for one, other in ((here, there), (there, here)):
+                threading.Thread(target=self._carry, args=(one, other), daemon=True).start()
+
+    def _carry(self, one: socket.socket, other: socket.socket) -> None:
+        left = self._lets
+        while left > 0 and (piece := one.recv(min(left, 4096))):
+            other.sendall(piece)
+            left -= len(piece)
+        time.sleep(60)  # не закрывает: просто молчит
+
+
+def _through(name: str, place: str) -> str:
+    return re.sub(r"@[\w-]+:\d+", f"@{place}", LINKS[name])
+
+
+def test_a_server_that_freezes_is_passed_by():
+    """Впускает, и рукопожатие проходит, а на пятнадцатом килобайте всё стоит. Так и соревнования он выигрывает."""
+    between = _Between("xray:8007", 15_000)
+    with Door(_through("REALITY", between.place), LINKS["Naive"]) as door:
+        assert door.ask() == b"site is here" and door.said()["way"] == 0
+        for _ in range(2):
+            with pytest.raises(TimeoutError):
+                door.ask("/echo", LOAD, within=2)
+        door.pass_by()
+        assert door.ask("/echo", LOAD) == LOAD and door.said()["way"] == 1 and between.came == 3
+
+
+def test_nobody_waits_and_the_race_is_over():
+    """Спросивший ушёл — серверы больше не будим: без интернета он приходит каждые четверть минуты."""
+    silent = _Between("xray:8001", 0)
+    links = [_through("vless", silent.place).replace("b831381d", f"b831{number:04x}") for number in range(20)]
+    with Door(*links) as door:
+        with pytest.raises(TimeoutError):
+            door.ask(within=2)
+        came = silent.came
+        time.sleep(4)
+        assert came == 2 == silent.came
+
+
+def test_what_set_off_by_the_old_list_says_nothing_about_the_new():
+    silent = _Between("xray:8001", 0)
+    with Door(_through("vless", silent.place), LINKS["REALITY"]) as door:
+        asked = threading.Thread(target=door.ask)
+        asked.start()
+        time.sleep(0.5)
+        door.choose(LINKS["Naive"])
+        asked.join()
+        assert door.ways == {"ways": 1, "of": 1} and door.ask() == b"site is here"
+        assert door.said()["way"] == 0 and door.leave() == 0
 
 
 def test_every_server_is_dead():

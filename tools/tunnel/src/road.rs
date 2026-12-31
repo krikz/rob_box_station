@@ -69,18 +69,21 @@ impl Way {
     }
 }
 
+/// The best way first. Each has its place in the list we were given.
+type Ways = Vec<(usize, Arc<Way>)>;
+
 pub struct Road {
     to: (String, u16),
     authorities: String,
-    /// The best first. Each has its place in the list we were given.
-    ways: Mutex<Vec<(usize, Arc<Way>)>>,
+    /// The ways, and which list by count they are from: whoever set off by an old one has nothing to say about the new.
+    list: Mutex<(u32, Ways)>,
     /// The last thing said: the same is not repeated for every connection.
     said: Mutex<String>,
 }
 
 impl Road {
     pub fn new(to: (String, u16), authorities: String) -> Self {
-        Self { to, authorities, ways: Mutex::default(), said: Mutex::default() }
+        Self { to, authorities, list: Mutex::default(), said: Mutex::default() }
     }
 
     /// Takes a new list of links instead of the old one.
@@ -101,27 +104,45 @@ impl Road {
         if ways.is_empty() {
             self.trouble(&last);
         }
-        *self.ways.lock().expect("nobody panics here") = ways;
+        let mut list = self.list.lock().expect("nobody panics here");
+        *list = (list.0 + 1, ways);
+    }
+
+    /// The first one lets in, and then the talk stands still: let it be the last.
+    pub fn pass_by(&self) {
+        let ways = &mut self.list.lock().expect("nobody panics here").1;
+        if !ways.is_empty() {
+            ways.rotate_left(1);
+        }
     }
 
     pub async fn serve(&self, mut here: TcpStream) {
         let _ = here.set_nodelay(true);
         let Ok(words) = first_words(&mut here).await else { return };
         let begun = Instant::now();
-        match self.race(words.into()).await {
+        let (count, ways) = self.list.lock().expect("nobody panics here").clone();
+        let won = tokio::select! {
+            won = self.race(count, ways, words.into()) => won,
+            // Nobody waits any more. Those who kept silent are at the tail already: the next race begins with others.
+            () = leaves(&here) => return,
+        };
+        match won {
             Ok((place, (mut there, answer))) => {
                 let took = begun.elapsed().as_millis();
-                self.changed(&format!("way {place}"), || format!(r#"{{"open": {took}, "way": {place}}}"#));
+                if self.moved(count, place, true) {
+                    self.changed(&format!("way {place}"), || format!(r#"{{"open": {took}, "way": {place}}}"#));
+                }
                 if here.write_all(&answer).await.is_ok() {
                     let _ = tokio::io::copy_bidirectional_with_sizes(&mut here, &mut there, HELD, HELD).await;
                 }
             }
-            Err(trouble) => self.trouble(&trouble),
+            Err(trouble) if self.list.lock().expect("nobody panics here").0 == count => self.trouble(&trouble),
+            Err(_) => {}
         }
     }
 
-    async fn race(&self, words: Arc<[u8]>) -> Result<(usize, Won), Trouble> {
-        let mut waiting: VecDeque<_> = self.ways.lock().expect("nobody panics here").clone().into();
+    async fn race(&self, count: u32, ways: Ways, words: Arc<[u8]>) -> Result<(usize, Won), Trouble> {
+        let mut waiting = VecDeque::from(ways);
         let mut running = JoinSet::new();
         let mut last = Trouble::new("link", "no links");
         loop {
@@ -133,12 +154,9 @@ impl Road {
             }
             tokio::select! {
                 done = running.join_next() => match done {
-                    Some(Ok((place, Ok(won)))) => {
-                        self.moved(place, true);
-                        return Ok((place, won));
-                    }
+                    Some(Ok((place, Ok(won)))) => return Ok((place, won)),
                     Some(Ok((place, Err(trouble)))) => {
-                        self.moved(place, false);
+                        self.moved(count, place, false);
                         last = trouble;
                     }
                     Some(Err(_)) => {}
@@ -149,18 +167,21 @@ impl Road {
         }
     }
 
-    /// A way that worked goes to the head of the queue, one that did not — to its tail.
-    fn moved(&self, place: usize, won: bool) {
-        let mut ways = self.ways.lock().expect("nobody panics here");
-        if let Some(at) = ways.iter().position(|(known, _)| *known == place) {
+    /// A way that worked goes to the head of the queue, one that did not — to its tail. Whether the list is still that one.
+    fn moved(&self, count: u32, place: usize, won: bool) -> bool {
+        let (now, ways) = &mut *self.list.lock().expect("nobody panics here");
+        let at = ways.iter().position(|(known, _)| *now == count && *known == place);
+        if let Some(at) = at {
             let way = ways.remove(at);
-            let at = if won { 0 } else { ways.len() };
-            ways.insert(at, way);
+            ways.insert(if won { 0 } else { ways.len() }, way);
         }
+        at.is_some()
     }
 
     fn trouble(&self, trouble: &Trouble) {
-        let detail = trouble.detail.replace(['"', '\\', '\n', '\r'], " ");
+        // Some of it is said by strangers.
+        let plain = |letter: char| if letter.is_control() || matches!(letter, '"' | '\\') { ' ' } else { letter };
+        let detail: String = trouble.detail.chars().map(plain).collect();
         self.changed(trouble.word, || format!(r#"{{"trouble": "{}", "detail": "{detail}"}}"#, trouble.word));
     }
 
@@ -177,6 +198,13 @@ impl Road {
 pub fn say(line: &str) {
     println!("{line}");
     let _ = io::stdout().flush();
+}
+
+/// Waits until the other end leaves. What it says in the meantime stays where it is.
+async fn leaves(here: &TcpStream) {
+    if here.peek(&mut [0]).await.is_ok_and(|size| size > 0) {
+        std::future::pending::<()>().await;
+    }
 }
 
 /// What the talk begins with. In TLS it is one message, and only the whole of it gets an answer.

@@ -31,8 +31,8 @@ from station_words import plural, quoted
 PROGRAM = "assets/tunnel/tunnel"
 #: Подписку перечитываем раз в сутки: серверы в ней меняются. Не отвечает ни один — раз в десять минут.
 FRESH_S, AGAIN_S = 86400.0, 600.0
-#: Столько ждём подписку и столько байт в ней бывает.
-READ_S, BODY_MOST = 20.0, 1 << 20
+#: Столько ждём подписку и столько байт в ней бывает; столько — пока программа откроет дверь.
+READ_S, BODY_MOST, OPEN_S = 20.0, 1 << 20, 5.0
 #: Больше проходов и подписок не нужно, а больше серверов — тесно в памяти колонки.
 DOORS_MOST, LISTS_MOST, LINKS_MOST = 4, 4, 100
 #: Чем кончилась дорога, по-человечески. Слова — программы.
@@ -51,8 +51,9 @@ _LINK = re.compile(rf"{_SCHEME}[^\s#]+(?:#.*)?", re.IGNORECASE)
 #: Адрес страницы — с путём, а «https://10.1.1.9:8443/» — просто проход.
 _LIST = re.compile(r"https?://[^\s/?#]+(?:/[^\s?#]+|/?\?)[^\s#]*", re.IGNORECASE)
 _DOOR = re.compile(r"[\w-]+(?:\.[\w-]+)*(?::\d{1,5})?", re.ASCII)
-#: В чат шлют и обычные страницы. О подписке — сказано словом или видно по адресу: «…/sub/…».
-_SUBSCRIPTION = re.compile(r"подписк|https?://\S*\bsub(?:scri\w+)?\b", re.IGNORECASE)
+#: В чат шлют и обычные страницы, а подписку бот стирает: это пароль. Она видна по адресу, «…/sub/…», или так и названа.
+_SUBSCRIPTION = re.compile(r"https?://\S*\bsub(?:scri\w+)?\b|^\W*(?:(?:вот|это|моя|наша|новая) )*подписка\W+http",
+                           re.IGNORECASE)
 
 
 class Ways(NamedTuple):
@@ -155,7 +156,8 @@ class Tunnel:
         self.learned: Callable[[], None] = lambda: None  # в подписках — новое
         self._lock, self._read_at = threading.RLock(), float("-inf")
         self._work: Optional[subprocess.Popen] = None
-        self._door, self._sent = "", collections.deque()  # списки, о которых программа ещё не отозвалась
+        self._door = ""
+        self._sent: collections.deque = collections.deque()  # списки, о которых программа ещё не отозвалась
         self.server = ""  # каким сервером идём; пусто — пока никаким
         self.trouble = ""  # почему никаким, словами
 
@@ -224,44 +226,63 @@ class Tunnel:
     def _open(self) -> None:
         import certifi  # noqa: PLC0415  (на ПК, где идут тесты, его нет)
 
-        program, self._door = self._base / PROGRAM, ""
-        nice = ["nice", "-n", "10"] if shutil.which("nice") else []
+        program, self._door, self._sent = self._base / PROGRAM, "", collections.deque()
+        nice, opened = ["nice", "-n", "10"] if shutil.which("nice") else [], threading.Event()
         try:
             if not os.access(program, os.X_OK):
                 program.chmod(0o755)  # обновление кладёт файлы без права запуска
             self._work = self._start([*nice, str(program), self._to, certifi.where()], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            self._door = f"127.0.0.1:{json.loads(self._work.stdout.readline())['door']}"
-        except (OSError, ValueError, KeyError) as exc:
+        except OSError as exc:
             return self._failed("программа туннеля не запускается", f"{type(exc).__name__}: {exc}")
-        self._sent = collections.deque()
+        threading.Thread(target=self._listen, args=(self._work, self._sent, opened), daemon=True).start()
         self._give()
-        threading.Thread(target=self._listen, args=(self._work, self._sent), daemon=True).start()
+        if not opened.wait(OPEN_S) or not self._door:
+            self.close()
+            self._failed("программа туннеля не запускается", "двери нет")
 
     def _give(self) -> None:
         """Сказать программе, какими серверами ходить: ссылки по строке, пустая — конец. Не в доводах: их видит всякий,
         кто смотрит список программ."""
-        links, work = self.links, self._work
-        if work is None:
-            return
-        with contextlib.suppress(OSError, ValueError):  # упала — новой дадим сразу
-            self._sent.append(links)
-            work.stdin.write("".join(f"{link}\n" for link in (*links, "")).encode())
-            work.stdin.flush()
+        links = self.links
+        self._sent.append(links)
+        self._tell(*links, "")
 
-    def _listen(self, work: subprocess.Popen, sent: collections.deque) -> None:
-        """Что говорит программа: каким сервером пошла и почему не вышло."""
+    def pass_by(self) -> None:
+        """Сервер впустил, а разговор замер. Он выиграл бы и снова: пусть программа ставит его последним."""
+        self._log("✈ туннель: разговор замер — беру другой сервер")
+        with self._lock:
+            self._tell("-")
+
+    def _tell(self, *lines: str) -> None:
+        work = self._work
+        if work:
+            with contextlib.suppress(OSError, ValueError):  # упала — новой дадим всё сразу
+                work.stdin.write("".join(f"{line}\n" for line in lines).encode())
+                work.stdin.flush()
+
+    def _listen(self, work: subprocess.Popen, sent: collections.deque, opened: threading.Event) -> None:
+        """Что говорит программа: где дверь, каким сервером пошла и почему не вышло. Слушать надо, пока она жива: не
+        станет слушателя — и она рано или поздно встанет."""
         links: list = []
         with work.stdout:
             for line in work.stdout:
-                said = json.loads(line)
-                if "ways" in said:
-                    links = sent.popleft()
-                elif "open" in said:
-                    self.server, self.trouble = _name(links[said["way"]]), ""
-                    self._log(f"✈ туннель: сервер {said['way'] + 1} из {len(links)}, за {said['open'] / 1000:.1f} с")
-                elif "trouble" in said:
-                    self._failed(TROUBLES.get(said["trouble"], said["trouble"]), said["detail"])
+                try:
+                    said = json.loads(line)
+                    if "door" in said:
+                        self._door = f"127.0.0.1:{said['door']}"
+                        opened.set()
+                    elif "ways" in said:
+                        links = sent.popleft()
+                    elif "open" in said:
+                        way, took = said["way"], said["open"] / 1000
+                        self.server, self.trouble = _name(links[way]), ""
+                        self._log(f"✈ туннель: сервер {way + 1} из {len(links)}, за {took:.1f} с")
+                    elif "trouble" in said:
+                        self._failed(TROUBLES.get(said["trouble"], said["trouble"]), said["detail"])
+                except (ValueError, KeyError, IndexError, TypeError) as exc:
+                    self._log(f"✈ туннель: не понял программу: {type(exc).__name__}")
+        opened.set()  # не открыла и ушла
 
     def _failed(self, trouble: str, detail: str) -> None:
         """Дороги нет. В журнал — раз на беду, а не раз в четверть минуты; имена серверов — в кавычках."""

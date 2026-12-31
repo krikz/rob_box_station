@@ -52,11 +52,13 @@ def test_what_is_shown_has_no_keys_and_is_known_again():
 
 
 @pytest.mark.parametrize("words, found", [
-    (LIST, Ways(lists=(LIST,))), (f"вот моя подписка: {LIST}", Ways(lists=(LIST,))),
+    (LIST, Ways(lists=(LIST,))), (f"вот тебе: {LIST}", Ways(lists=(LIST,))),
+    ("Вот моя подписка: https://host.example/key", Ways(lists=("https://host.example/key",))),
     ("подписка https://host.example/key", Ways(lists=("https://host.example/key",))),
     ("https://sub.host.example/key", Ways(lists=("https://sub.host.example/key",))),
     (f"держи {NAIVE} и {VLESS}", Ways(links=(NAIVE, VLESS))),
     ("https://example.com/news", None), ("включи https://example.com/substack", None), ("погаси лампу", None),
+    ("глянь подписку https://example.com/@channel", None), ("есть подписка, https://example.com/a", None),
     ("подписка на журнал", None), ("", None)])
 def test_what_is_thrown_to_the_bot(words, found):
     assert tn.thrown(words) == found
@@ -100,17 +102,21 @@ class _Said:
 
 
 class _Program:
-    """Программа ``tunnel`` на столе. ``given`` — списки ссылок, которые ей дали."""
+    """Программа ``tunnel`` на столе. ``given`` — списки ссылок, которые ей дали, ``passed`` — сколько раз просили
+    другой сервер."""
 
     ports = itertools.count(41001)
 
     def __init__(self, command: list, **_pipes) -> None:
-        self.command, self.given, self.over, self.port = command, [], None, next(self.ports)
+        self.command, self.given, self.over, self.port, self.passed = command, [], None, next(self.ports), 0
         self.stdin = types.SimpleNamespace(write=self._take, flush=lambda: None, close=self.die)
         self.stdout = _Said()
         self.say(door=self.port)
 
     def _take(self, raw: bytes) -> None:
+        if raw == b"-\n":
+            self.passed += 1
+            return
         *links, last = raw.decode().removesuffix("\n").split("\n")
         assert last == ""  # список кончается пустой строкой
         self.given.append(links)
@@ -204,6 +210,36 @@ def test_it_says_which_server_leads_and_why_none(box):
     assert str(tunnel) == "сервер «two.example»" and tunnel.trouble == ""
     assert box.lines[1:] == ["✈ туннель: сервер впускает, но до Telegram не доводит «HTTP 503»",
                              "✈ туннель: сервер 1 из 2, за 0.1 с"]
+
+
+def test_what_the_program_says_is_heard_to_the_end(box):
+    """Непонятная строка — не повод оглохнуть: программу, которую никто не слушает, рано или поздно заклинит."""
+    tunnel = box.tunnel(NAIVE)
+    tunnel.door()
+    (program,) = box.programs
+    program.stdout.put(b'{"trouble": "web", "detail": "\x01"}\n')
+    program.say(open=90, way=7)
+    program.say(trouble="web")
+    program.say(open=90, way=0)
+    _till(lambda: tunnel.server == "two.example")
+    assert [line for line in box.lines if "не понял" in line] == [
+        f"✈ туннель: не понял программу: {kind}" for kind in ("JSONDecodeError", "IndexError", "KeyError")]
+
+
+def test_another_server_is_asked_for(box):
+    tunnel = box.tunnel(VLESS, NAIVE)
+    tunnel.pass_by()  # ещё не открывался — и просить некого
+    tunnel.door()
+    tunnel.pass_by()
+    assert box.programs[0].passed == 1
+
+
+def test_a_program_that_opens_no_door_is_not_waited_for(box, monkeypatch):
+    monkeypatch.setattr(tn, "OPEN_S", 0.05)
+    monkeypatch.setattr(_Program, "say", lambda self, **_what: None)  # запустилась и молчит
+    tunnel = box.tunnel(VLESS)
+    assert tunnel.door() == "" and tunnel.trouble == "программа туннеля не запускается"
+    assert box.programs[0].over == 0  # и не осталась висеть
 
 
 def test_a_program_that_died_is_started_again(box):
