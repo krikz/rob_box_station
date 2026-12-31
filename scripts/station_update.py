@@ -8,13 +8,17 @@
 Перед установкой — проверка места: новые файлы, прежние в ``prev/`` и запас. Мало — уходит прошлая версия и прежнее
 ядро (с нынешними колонка уже прожила), и только потом отказ словами. Прежнее ядро уходит и само, когда новая версия
 прожила десять минут.
+Качаются только изменившиеся файлы (:meth:`Updater._new_only`): в дороге связь рвётся раз в минуту, а выпуск одним
+куском — пять мегабайт сначала. Не вышло — архив целиком, как раньше.
 Порядок: старые файлы → ``prev/``, новые — на место, ``VERSION`` = тег, перезапуск хоста. Сторож (отдельный процесс,
 ``setsid``) взводится хостом **в момент перезапуска** (``arm_watchdog``) и через ``WATCH_S`` проверяет метку
 ``/tmp/rbx_update_ok`` (хост ставит её, когда слушает и прожил 30 с); нет метки — возвращает ``prev/`` и
 перезапускает хост. Ядро по пину тега скачивается вместе с выпуском, до того как тронут хоть один файл, и ждёт
 перезапуска в ``core.next``; колонку обновили не так — ядро скачает сам старт.
 """
+import gzip
 import hashlib
+import http.client
 import io
 import json
 import math
@@ -27,6 +31,7 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 from time import monotonic, sleep
 from typing import Callable, Iterator, Optional, Tuple
@@ -46,6 +51,9 @@ CORE_STAGE_S = 30  # оставляем время на старт и 30 с пр
 #: пробуем, столько секунд между попытками, и дольше стольких секунд не начинаем новую.
 TRIES, AGAIN_S, PATIENCE_S = 5, 3.0, 45.0
 UPDATED = ("scripts/", "assets/")  # что берётся из релиза (scripts/*.py кладутся в корень установки)
+#: Файлы выпуска по одному — мимо API: у того шестьдесят запросов в час на адрес, а адрес у мобильной связи один на
+#: многих. Столько качаем разом.
+RAW, AT_ONCE = "https://raw.githubusercontent.com", 4
 #: Сколько оставить свободным после установки: колонке ещё писать журнал, память и фразы. Сколько нужно ядру с этим
 #: запасом и какая доля от его файлов ложится на диск: он сжимает сам, 8,1 МБ занимают 5,0 (замер 28.12).
 SPARE, CORE_ROOM, PACKED = 1 * 2**20, 7 * 2**20, 0.65
@@ -55,7 +63,7 @@ SETTLED_S = 600.0
 
 def _get(url: str, token: str, accept: str = "application/vnd.github+json") -> bytes:
     """Прочитать URL с GitHub. Негодный токен не валит чтение: публичный репозиторий отдаётся и без него."""
-    headers = {"Accept": accept, "User-Agent": "rbx-station"}
+    headers = {"Accept": accept, "User-Agent": "rbx-station", "Accept-Encoding": "gzip"}
     if token:  # закрытый репо — токен на чтение; открытый — без токена (лимит GitHub 60 запросов в час)
         headers["Authorization"] = f"Bearer {token}"
     try:
@@ -65,7 +73,7 @@ def _get(url: str, token: str, accept: str = "application/vnd.github+json") -> b
         # Публичный репозиторий читается анонимно, поэтому повторяем без заголовка; закрытый отдаст 404.
         if not token or exc.code not in (401, 403):
             raise
-        return _read(url, {"Accept": accept, "User-Agent": "rbx-station"})
+        return _read(url, {name: value for name, value in headers.items() if name != "Authorization"})
 
 
 def _read(url: str, headers: dict) -> bytes:
@@ -76,7 +84,7 @@ def _read(url: str, headers: dict) -> bytes:
             return _fetch(url, headers)
         except urllib.error.HTTPError:
             raise
-        except OSError:
+        except (OSError, http.client.HTTPException):  # и ответ, оборванный на середине
             if not left or monotonic() - began > PATIENCE_S:
                 raise
             sleep(AGAIN_S)
@@ -92,7 +100,13 @@ def _fetch(url: str, headers: dict) -> bytes:
     if "Authorization" in headers:
         req.add_unredirected_header("Authorization", headers["Authorization"])
     with urllib.request.urlopen(req, timeout=30, context=ssl.create_default_context(cafile=certifi.where())) as r:
-        return r.read()
+        data = r.read()
+        return gzip.decompress(data) if r.headers.get("Content-Encoding") == "gzip" else data
+
+
+def _blob_sha(data: bytes) -> str:
+    """Имя содержимого у гита: тот ли это файл, видно, и не скачивая его."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()  # noqa: S324 — так его считает гит
 
 
 class NoRoom(OSError):
@@ -145,6 +159,7 @@ def _put(dest: Path, data: bytes) -> None:
 class Updater:
     def __init__(self, base: Path, token: Callable[[], str], log: Callable[[str], None]) -> None:
         self.base, self.token, self.log = base, token, log
+        self._pieces: dict = {}  # отпечаток → файл выпуска, который уже скачался
 
     def current(self) -> str:
         try:
@@ -301,7 +316,8 @@ class Updater:
         тронуть, возвращается (:meth:`_undo`), ``VERSION`` прежняя, фраза — отказ: до 07.12 исключение уходило
         наружу, хост падал со смесью версий на диске, а сторож отката не взводился вовсе."""
         try:
-            raw = _get(f"https://api.github.com/repos/{REPO}/tarball/{tag}", self.token(), "application/vnd.github.tar")
+            raw = self._new_only(tag) or _get(
+                f"https://api.github.com/repos/{REPO}/tarball/{tag}", self.token(), "application/vnd.github.tar")
         except Exception as exc:  # noqa: BLE001 — сеть не роняет хост (07.11: тайм-аут codeload уронил хост)
             self.log(f"⬆ {tag} не скачана: {type(exc).__name__}: {exc}")
             return ""
@@ -339,6 +355,57 @@ class Updater:
         OK_MARK.unlink(missing_ok=True)
         self.log(f"⬆ поставлена {tag}: {count} файлов, старое — в prev/")
         return f"Обновляюсь до {tag}, через минуту вернусь."
+
+    def _new_only(self, tag: str) -> Optional[bytes]:
+        """Архив из одних изменившихся файлов выпуска: какие они, видно по списку с отпечатками. Скачанное до обрыва не
+        пропадает — следующая попытка продолжит. Не дали списка или самих файлов — ``None``: возьмём архив целиком."""
+        try:
+            listing = json.loads(_get(
+                f"https://api.github.com/repos/{REPO}/git/trees/{urllib.parse.quote(tag)}?recursive=1", self.token()))
+            rows = [row for row in listing["tree"] if row["type"] == "blob" and row["path"].startswith(UPDATED)]
+            if listing.get("truncated") or not rows:
+                return None
+            new = [row for row in rows if self._own_sha(row["path"]) != row["sha"]]
+            with ThreadPoolExecutor(AT_ONCE) as crowd:
+                try:
+                    pieces = list(crowd.map(lambda row: self._piece(tag, row["path"], row["sha"]), new))
+                except BaseException:
+                    crowd.shutdown(wait=False, cancel_futures=True)  # остальных не ждать: связи нет и для них
+                    raise
+        except (urllib.error.HTTPError, ValueError, KeyError, TypeError) as exc:  # лимит, чужой тег, не список — не связь
+            self.log(f"⬆ по одному файлу не вышло: {type(exc).__name__} — беру архив целиком")
+            return None
+        except (OSError, http.client.HTTPException) as exc:
+            if self._pieces:  # связь оборвалась, а часть уже здесь: пять мегабайт сначала не помогут
+                self.log(f"⬆ {tag}: связь оборвалась, скачано файлов {len(self._pieces)} — продолжу с них")
+                raise
+            self.log(f"⬆ по одному файлу не вышло: {type(exc).__name__} — беру архив целиком")
+            return None
+        self._pieces.clear()
+        self.log(f"⬆ {tag}: новых файлов {len(new)} из {len(rows)}, {sum(map(len, pieces)) / 1024:.0f} КБ")
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w") as tar:
+            for row, data in zip(new, pieces):
+                info = tarfile.TarInfo(f"{tag}/{row['path']}")
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        return out.getvalue()
+
+    def _own_sha(self, path: str) -> str:
+        """Отпечаток того файла, что стоит; нет его — пусто."""
+        try:
+            return _blob_sha((self.base / path.removeprefix("scripts/")).read_bytes())
+        except OSError:
+            return ""
+
+    def _piece(self, tag: str, path: str, sha: str) -> bytes:
+        """Один файл выпуска — с проверкой, что он тот самый."""
+        if sha not in self._pieces:
+            data = _get(f"{RAW}/{REPO}/{urllib.parse.quote(tag)}/{urllib.parse.quote(path)}", self.token(), "*/*")
+            if _blob_sha(data) != sha:
+                raise OSError(f"{path} скачался не тем")
+            self._pieces[sha] = data
+        return self._pieces[sha]
 
     def _files(self, raw: bytes) -> Iterator[tuple]:
         """Что ставится из архива: куда и что."""

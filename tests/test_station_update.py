@@ -1,4 +1,6 @@
 """Обновление колонки: установка из архива тега, prev/ для отката, проверка места (без сети и без сторожа)."""
+import contextlib
+import gzip
 import hashlib
 import io
 import json
@@ -312,7 +314,7 @@ def test_no_core_no_update(tmp_path, monkeypatch):
 
 def test_core_that_is_here_is_not_downloaded_again(tmp_path, monkeypatch):
     up, requests = _release_with_core(tmp_path, monkeypatch, pin="v0.7.2")
-    assert up.install("v0.2.4").startswith("Обновляюсь") and requests == []
+    assert up.install("v0.2.4").startswith("Обновляюсь") and requests == ["v0.2.4?recursive=1"]  # только список файлов
 
 
 @pytest.mark.parametrize("failures, answer", [(2, b"[]"), (su.TRIES, None)])
@@ -333,6 +335,13 @@ def test_network_that_blinks_is_tried_again(monkeypatch, failures, answer):
         with pytest.raises(urllib.error.URLError):
             su._read("https://api.github.com/x", {})
         assert len(naps) == su.TRIES - 1
+
+
+def test_answer_cut_in_the_middle_is_tried_again(monkeypatch):
+    left = [su.http.client.IncompleteRead(b"ab", 4)]
+    monkeypatch.setattr(su, "_fetch", lambda _url, _headers: b"abcdef" if not left else (_ for _ in ()).throw(left.pop()))
+    monkeypatch.setattr(su, "sleep", lambda _seconds: None)
+    assert su._read("https://api.github.com/x", {}) == b"abcdef"
 
 
 def test_refusal_is_not_tried_again(monkeypatch):
@@ -551,7 +560,7 @@ def test_same_file_is_left_alone(tmp_path, monkeypatch):
     up.install("v0.3.4")
 
     assert not (tmp_path / "prev" / "station_words.py").exists() and (tmp_path / "prev" / "station_host.py").exists()
-    assert logs == ["⬆ поставлена v0.3.4: 1 файлов, старое — в prev/"]
+    assert logs[-1] == "⬆ поставлена v0.3.4: 1 файлов, старое — в prev/"
 
 
 def test_install_refuses_corrupt_archive_without_touching_files(tmp_path, monkeypatch):
@@ -562,3 +571,100 @@ def test_install_refuses_corrupt_archive_without_touching_files(tmp_path, monkey
 
     assert up.install("v0.2.5").startswith("Не смог поставить обновление")
     assert (tmp_path / "station_host.py").read_text(encoding="utf-8") == "old host" and up.current() == "v0.2.4"
+
+
+class _Github:
+    """GitHub для колонки: список файлов выпуска, сами файлы и архив целиком. ``cut`` — на каком файле рвётся связь."""
+
+    def __init__(self, files: dict) -> None:
+        self.files, self.asked, self.cut, self.refuse, self.spoil = files, [], None, None, False
+
+    def get(self, url: str, _token: str, accept: str = "") -> bytes:
+        kind = "список" if "/git/trees/" in url else "архив" if "/tarball/" in url else url.rpartition("/v0.2.0/")[2]
+        self.asked.append(kind)
+        if kind == self.refuse:
+            raise su.urllib.error.HTTPError(url, 403, "limit", {}, None)
+        if kind == self.cut:
+            raise TimeoutError("связь пропала")
+        if kind == "список":
+            rows = [{"path": path, "type": "blob", "sha": su._blob_sha(data)} for path, data in self.files.items()]
+            return json.dumps({"tree": [{"path": "scripts", "type": "tree", "sha": "0"}, *rows], "truncated": False}).encode()
+        return _tarball(self.files) if kind == "архив" else self.files[kind] + b"?" * self.spoil
+
+
+OLD = {"scripts/a.py": b"a1", "scripts/b.py": b"b1", "assets/c.bin": bytes(range(9)), "README.md": b"r1"}
+NEW = {**OLD, "scripts/a.py": b"a2", "assets/d.bin": b"d1", "README.md": b"r2"}
+
+
+def _on_old(tmp_path, monkeypatch) -> tuple:
+    """Колонка с прежним выпуском — и GitHub с новым."""
+    log: list = []
+    monkeypatch.setattr(su, "OK_MARK", tmp_path / "ok")
+    monkeypatch.setattr(su, "AT_ONCE", 1)  # по порядку: видно, что уже скачано
+    updater = su.Updater(tmp_path / "rbx", lambda: "", log.append)
+    for path, data in OLD.items():
+        if path.startswith(su.UPDATED):
+            target = updater.base / path.removeprefix("scripts/")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+    github = _Github(NEW)
+    monkeypatch.setattr(su, "_get", github.get)
+    return updater, github, log
+
+
+def _stands(updater: su.Updater) -> dict:
+    return {path: (updater.base / path.removeprefix("scripts/")).read_bytes() for path in NEW if path.startswith(su.UPDATED)}
+
+
+def test_only_what_has_changed_is_downloaded(tmp_path, monkeypatch):
+    """30.12 в машине связь рвалась раз в минуту, а выпуск одним куском — пять мегабайт сначала."""
+    updater, github, log = _on_old(tmp_path, monkeypatch)
+    assert updater.install("v0.2.0").startswith("Обновляюсь до v0.2.0")
+    assert github.asked == ["список", "scripts/a.py", "assets/d.bin"]
+    assert _stands(updater) == {path: data for path, data in NEW.items() if path.startswith(su.UPDATED)}
+    assert updater.current() == "v0.2.0" and (updater.base / "prev" / "a.py").read_bytes() == b"a1"
+    assert "⬆ v0.2.0: новых файлов 2 из 4, 0 КБ" in log
+
+
+def test_what_came_before_the_break_is_not_downloaded_again(tmp_path, monkeypatch):
+    updater, github, _log = _on_old(tmp_path, monkeypatch)
+    github.cut = "assets/d.bin"
+    assert updater.install("v0.2.0") == "" and updater.current() == "без версии"
+    assert (updater.base / "a.py").read_bytes() == b"a1"  # пока не скачано всё, ничего не тронуто
+    github.cut, github.asked = None, []
+    assert updater.install("v0.2.0") and github.asked == ["список", "assets/d.bin"]
+
+
+@pytest.mark.parametrize("trouble, at", [("refuse", "список"), ("refuse", "scripts/a.py"), ("cut", "список"),
+                                         ("cut", "scripts/a.py")])
+def test_no_single_files_no_harm(tmp_path, monkeypatch, trouble, at):
+    """Лимит запросов, закрытый адрес у провайдера: берём архив целиком, как раньше."""
+    updater, github, _log = _on_old(tmp_path, monkeypatch)
+    setattr(github, trouble, at)
+    assert updater.install("v0.2.0").startswith("Обновляюсь") and github.asked[-1] == "архив"
+    assert _stands(updater)["scripts/a.py"] == b"a2"
+
+
+def test_a_file_that_came_wrong_is_not_installed(tmp_path, monkeypatch):
+    updater, github, _log = _on_old(tmp_path, monkeypatch)
+    github.spoil = True  # страница провайдера вместо файла
+    assert updater.install("v0.2.0") and github.asked[-1] == "архив" and _stands(updater)["scripts/a.py"] == b"a2"
+
+
+def test_nothing_new_is_still_the_new_version(tmp_path, monkeypatch):
+    updater, github, _log = _on_old(tmp_path, monkeypatch)
+    github.files = OLD
+    assert updater.install("v0.2.0") and github.asked == ["список"] and updater.current() == "v0.2.0"
+
+
+def test_file_is_known_by_its_git_name():
+    assert su._blob_sha(b"hello\n") == "ce013625030ba8dba906f756967f9e9ca394464a"  # git hash-object
+
+
+@pytest.mark.parametrize("packed", [True, False])
+def test_packed_answer_is_unpacked(monkeypatch, packed):
+    answer = types.SimpleNamespace(read=lambda: gzip.compress(b"text") if packed else b"text",
+                                   headers={"Content-Encoding": "gzip"} if packed else {})
+    monkeypatch.setitem(sys.modules, "certifi", types.SimpleNamespace(where=lambda: None))
+    monkeypatch.setattr(su.urllib.request, "urlopen", lambda *_args, **_more: contextlib.nullcontext(answer))
+    assert su._fetch("https://x/y", {"Accept-Encoding": "gzip"}) == b"text"
