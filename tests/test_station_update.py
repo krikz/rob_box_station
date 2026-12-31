@@ -100,6 +100,21 @@ def test_no_room_for_the_core(tmp_path, monkeypatch):
     assert (tmp_path / "prev/station_host.py").exists()  # на первом старте его ждёт сторож отката
 
 
+@pytest.mark.parametrize("free, left", [(4 * 2**20, 0), (8 * 2**20, 2)])
+def test_what_python_can_compile_again_makes_room_for_the_core(tmp_path, monkeypatch, free, left):
+    """31.12: ядру нужно было 4,1 МБ, свободно 3,4 — и больше ни одно новое ядро на колонку бы не встало."""
+    up, _ = _release_with_core(tmp_path, monkeypatch)
+    compiled = [tmp_path / place / "__pycache__/x.cpython-312.pyc" for place in ("core/src", "site/openai")]
+    for path in compiled:
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"x" * 2**20)
+    (tmp_path / "site/openai/x.py").write_text("x = 1\n", encoding="utf-8")
+    _disk(monkeypatch, tmp_path, free + 2 * 2**20 + 1000)
+    monkeypatch.setattr(su, "PACKED", 4 * 2**20 / 20)  # ядро в этом тесте — две строки, а нужно ему пять мегабайт
+    assert up.install("v0.2.4").startswith("Обновляюсь")
+    assert sum(path.exists() for path in compiled) == left and (tmp_path / "site/openai/x.py").exists()
+
+
 def test_core_is_smaller_on_the_disk_than_in_its_files(tmp_path, monkeypatch):
     """Диск сжимает сам: 28.12 каталог ядра в 8,1 МБ занял на нём 5,0."""
     files = {"core/SOURCE": b"ref v0.7.8\n", f"core/{su.CORE_HEART.as_posix()}": b"# turn\n" * 2**20}
