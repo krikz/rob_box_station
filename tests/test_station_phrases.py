@@ -40,6 +40,14 @@ def test_every_line_can_be_spelled_and_is_one_of_a_kind():
     assert sp.CAR | sp.IDLE <= set(sp.WISHES)
 
 
+def test_words_around_a_request_do_not_make_it_another_one():
+    """«Давай» вокруг просьбы ничего не значит, значит «давай дальше» — это «дальше»: иначе у двух дел одна цена, и ни одно
+    не выбрать."""
+    whose = {phrase: do for do, phrase in sp.ROWS}
+    bare = {phrase: " ".join(word for word in phrase.split() if word not in sp.AROUND) for phrase in whose}
+    assert not {phrase for phrase, rest in bare.items() if whose.get(rest, whose[phrase]) != whose[phrase]}
+
+
 CAR = {"rashod": "burn", "oshibki": "errors", "sbros": "erase", "temperatura": "engine", "za_bortom": "outside",
        "maslo": "oil", "probeg": "mileage", "akkumulyator": "battery", "benzin": "fuel", "mashina": "check", "skorost": "speed",
        "oboroty": "rpm", "diagnostika": "doctor", "podklyuchis": "join", "zapis": "record", "hvatit_zapis": "enough",
