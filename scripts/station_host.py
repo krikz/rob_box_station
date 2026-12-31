@@ -114,6 +114,7 @@ import station_over  # noqa: E402  (имя поверх своего голос�
 import station_own_words  # noqa: E402  (просьбы, понятные без облака)
 import station_page  # noqa: E402  (страница колонки: пульт и письма)
 import station_pending  # noqa: E402  (просьба, которую не застала связь)
+import station_phrases  # noqa: E402  (просьбы без облака: какие они бывают)
 import station_place  # noqa: E402  («мы приехали в Казань»: город и часы)
 import station_player  # noqa: E402  (подкасты, радио, книги и сказки)
 import station_routine  # noqa: E402  (сценарии: «спокойной ночи» — и всё погасло)
@@ -1100,7 +1101,7 @@ REMIND_S, JUST_TOLD_S = 60.0, 20.0
 INSIST_S = 20.0
 #: Облако молчит дольше — спросить своё ухо, не разобрало ли оно просьбу само: 30.12 в машине «расход покажи» шёл до
 #: облака пятнадцать секунд. На хорошей связи слова приходят за 0,3–1,4 с, а на медленной своё ухо спрашивают сразу.
-OWN_S = 2.5
+OWN_S = 1.5
 
 
 async def insisted(voice: "Voice", live: "LiveOut", pcm: bytes, heard: "station_stt.Heard",
@@ -2617,11 +2618,24 @@ async def safe_code_command(text: str, live: "LiveOut", updater, reporter, bt, m
 
 async def own_deed(wishes: tuple, mute: bool, live: "LiveOut", buttons: "Buttons", updater, reporter, bt, mic: Mic,
                    hfp=None) -> bool:
-    """Исполнить просьбу, которую разобрало своё ухо (:func:`station_own_words.asked`). ``mute`` — интернета нет и у
-    голоса: сказать можно только озвученное заранее."""
+    """Исполнить просьбу, которую разобрало своё ухо (:func:`station_own_words.asked`): как её сказали, а не вышло — как
+    код поймёт наверняка. ``mute`` — интернета нет и у голоса: сказать можно только озвученное заранее."""
     armed, buttons.armed_until = buttons.armed_until, 0.0
-    if wishes[0] in (station_hearing.LOUDER, station_hearing.QUIETER):
-        buttons.louder(VOL_STEP if wishes[0] == station_hearing.LOUDER else -VOL_STEP)
+    if wishes[-1] in (station_hearing.LOUDER, station_hearing.QUIETER):
+        buttons.louder(VOL_STEP if wishes[-1] == station_hearing.LOUDER else -VOL_STEP)
+        return True
+    if wishes[-1] == station_phrases.FIRST["spasibo"]:  # «не надо», «молодец»: дела в этом нет
+        live.earcon()
+        return True
+    if wishes[-1] == station_phrases.FIRST["zdes"]:  # «ты здесь?» — и ждать, что скажут
+        live.say_offline("heard")
+        await live.drain()
+        buttons.arm(live._ring)  # noqa: SLF001
+        return True
+    beast = station_phrases.CRIES.get(wishes[-1])
+    if beast:  # «изобрази волка»: крик лежит на колонке, а просьбу о нём узнаёт ядро — до него без облака не дойдёт
+        live._stand.tools._t_chimera_perform({"creature": beast, "text": wishes[0]})  # noqa: SLF001
+        await live.drain()
         return True
     live.called, live.only_ready = True, mute
     try:
@@ -3255,6 +3269,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             to_us = (early and loud or buttons.armed()) and not ringing
             # гул дороги глушит и имя: слышно оно еле-еле — просьбе верим, если ясно слышно и слово
             faint = loud and name >= station_apart.FAINT_SLOW and not to_us and not ringing
+            own_words = functools.partial(own_words, drowned=True) if faint else own_words
             if guard.lost:  # облака не дождаться: 27.12 его ждал каждый шум, 15–20 с, и колонка «висла»
                 trouble = await asyncio.to_thread(net_trouble) if early or buttons.armed() else "no_internet"
             if trouble:

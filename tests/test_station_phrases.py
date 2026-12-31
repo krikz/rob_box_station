@@ -1,0 +1,208 @@
+"""Просьбы целиком без облака: своя модель слышит буквы, программа выбирает строку списка, а код её понимает."""
+import json
+import os
+import shutil
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import station_alarm_ask  # noqa: E402
+import station_car_ask  # noqa: E402
+import station_hearing  # noqa: E402
+import station_hfp  # noqa: E402
+import station_lamp_ask  # noqa: E402
+import station_loud  # noqa: E402
+import station_media_ask  # noqa: E402
+import station_over  # noqa: E402
+import station_phrases as sp  # noqa: E402
+import station_song  # noqa: E402
+import station_tune  # noqa: E402
+from test_station_own_words import CLIPS, SECOND, _wav  # noqa: E402
+
+#: Подставная программа: дослушивает и отвечает заготовленным, а что ей дали — в файл рядом.
+SPEAKS = """#!/usr/bin/env python3
+import pathlib, sys
+given = sys.stdin.buffer.read()
+pathlib.Path(sys.argv[0] + ".given").write_bytes(" ".join(sys.argv[2:]).encode() + b"\\n" + given)
+print({answers!r})
+"""
+
+
+def test_every_line_can_be_spelled_and_is_one_of_a_kind():
+    phrases = [phrase for _do, phrase in sp.ROWS]
+    assert len(set(phrases)) == len(phrases) and len(max(phrases, key=len)) <= 80
+    assert set("".join((*phrases, *sp.AROUND))) <= set("абвгдежзийклмнопрстуфхцчшщъыьэюя ")
+    assert sp.CAR | sp.IDLE <= set(sp.WISHES)
+
+
+CAR = {"rashod": "burn", "oshibki": "errors", "sbros": "erase", "temperatura": "engine", "za_bortom": "outside",
+       "maslo": "oil", "probeg": "mileage", "akkumulyator": "battery", "benzin": "fuel", "mashina": "check", "skorost": "speed",
+       "oboroty": "rpm", "diagnostika": "doctor", "podklyuchis": "join", "zapis": "record", "hvatit_zapis": "enough",
+       "grafiki": "charts", "poezdka": "trip"}
+MEDIA = {"prodolzhai": "resume", "sleduyushchii": "next", "predydushchii": "previous", "nazad": "back", "vpered": "ahead",
+         "snachala": "again", "pauza": "pause", "podkast": "start", "shum_dozhdya": "start", "shum_morya": "start",
+         "shum_lesa": "start", "shum_kostra": "start", "shum_belyi": "start"}
+LAMP = {"svet": "on", "temno": "off", "yarche": "brighter", "temnee": "dimmer"}
+PHONE = {"trubka": "answer", "otboi": "hangup", "perezvoni": "redial"}
+
+
+@pytest.mark.parametrize("do", sorted(CAR))
+def test_code_understands_requests_about_the_car(do):
+    """Код берётся за то, как просьбу сказали, или за первую строку дела — и ни в одной не видит другого."""
+    assert set(CAR) == sp.CAR
+    assert station_car_ask.asked(sp.FIRST[do]).do == CAR[do]
+    told = {phrase: station_car_ask.asked(phrase) for whose, phrase in sp.ROWS if whose == do}
+    assert {order.do for order in told.values() if order} == {CAR[do]}, told
+
+
+@pytest.mark.parametrize("do", sorted(MEDIA))
+def test_code_understands_requests_about_what_is_playing(do):
+    assert station_media_ask.asked(sp.FIRST[do], True).do == MEDIA[do]
+
+
+def test_code_understands_numbers():
+    loud, noon = station_loud.Loud(lambda: 50, lambda *_given: None, lambda _line: None), datetime(2026, 12, 31, 12)
+    for do, phrase in sp.ROWS:
+        kind, _, rest = do.partition(" ")
+        if kind == "gromkost":
+            assert loud.asked(phrase, aside=False).percent == int(rest), phrase
+        if kind == "taimer":
+            assert station_alarm_ask.asked(phrase, noon) == station_alarm_ask.asked(f"поставь таймер на {rest}", noon), phrase
+        if kind == "cherez":
+            assert station_media_ask.asked(phrase, True).do == "sleep", phrase
+
+
+def test_code_understands_everything_else():
+    """Лампа, трубка, таймер и «замолчи» — тоже без сети: лампа в той же квартире, телефон на поводке Bluetooth."""
+    assert {do: station_lamp_ask.asked(sp.FIRST[do]).do for do in LAMP} == LAMP
+    assert {do: station_hfp.call_command(sp.FIRST[do])[0] for do in PHONE} == PHONE
+    assert station_alarm_ask.asked(sp.FIRST["bez_taimera"], datetime(2026, 12, 31, 12)).do == "cancel"
+    assert station_over.told_to_hush(sp.FIRST["stop"])
+    assert (sp.FIRST["gromche"], sp.FIRST["tishe"]) == (station_hearing.LOUDER, station_hearing.QUIETER)
+    beasts = {cry["creature"] for cry in json.loads((ROOT / "assets/chimera/profile.json").read_text(encoding="utf-8"))["calls"]}
+    assert set(sp.CRIES.values()) == beasts
+    numbered = {do for do in sp.WISHES if " " in do}
+    known = {*CAR, *MEDIA, *LAMP, *PHONE, "bez_taimera", "stop", "gromche", "tishe", "pesnya", *sp.IDLE, *numbered, ""}
+    assert known == set(sp.WISHES)
+
+
+def test_every_song_of_the_book_can_be_asked_for():
+    singer, sung = station_song.Singer(Path("петь не будем"), station_tune.load_songs(ROOT)), set()
+    for do, phrase in sp.ROWS:
+        kind, _, song = do.partition(" ")
+        if kind == "pesnya":
+            asked = singer.asked(phrase)
+            assert asked and asked[3] == ("хором" in phrase), phrase
+            sung.add(song and asked[0])
+    assert sung == {*singer.songs, ""} - {"lullaby"}  # «колыбельную» — какую-нибудь, а не одну и ту же
+
+
+def test_ways_of_a_rule():
+    assert sp._ways("(/какой) расход (/топлива)|пробег|расход") == [
+        "расход", "расход топлива", "какой расход", "какой расход топлива", "пробег"]
+
+
+@pytest.fixture
+def base(tmp_path) -> Path:
+    if os.name == "nt":
+        pytest.skip("программа — под Linux")
+    (tmp_path / "assets" / "phrases").mkdir(parents=True)
+    (tmp_path / sp.MODEL).write_bytes(b"")
+    return tmp_path
+
+
+def _answer(*answers: tuple, certain: float = 0.0, letters: str = "игорек") -> str:
+    """Что отвечает программа: фразы с ценами и последней строкой — буквы."""
+    number = {phrase: place for place, (_do, phrase) in enumerate(sp.ROWS)}
+    return "\n".join([*(f"{price:.3f} {number[phrase]}" for phrase, price in answers), f"= {certain:.3f} {letters}"])
+
+
+@pytest.mark.parametrize("answers, given, wish", [
+    ([("какой средний расход", 0.0), ("средний расход", -0.5), ("машина", -4.0)], {}, ("какой средний расход", "какой расход")),
+    ([("какой расход", -0.1), ("машина", -4.0)], {}, ("какой расход",)),
+    ([("сколько в баке", sp.SURE - 0.01), ("машина", -5.0)], {}, ()),  # сказали что-то другое
+    ([("громкость тридцать", -0.40), ("громкость двадцать", -0.45)], {}, ()),  # то ли тридцать, то ли двадцать
+    ([("громкость тридцать", -0.4), ("громкость на тридцать", -0.45), ("громкость двадцать", -1.4)], {}, ("громкость тридцать",)),
+    ([("какая погода", 0.0), ("машина", -4.0)], {}, ()),  # без облака не сделать
+    ([("какая температура", 0.0), ("машина", -4.0)], {"at_home": True}, ()),  # дома это и о погоде
+    ([("следующий", 0.0), ("машина", -4.0)], {"at_home": True}, ("следующий",)),
+    ([("продолжи", 0.0), ("машина", -4.0)], {}, ("продолжи", "продолжай", "продолжай слушать")),
+    ([("следующий", (sp.SURE + sp.HASTY) / 2), ("машина", -4.0)], {}, ("следующий",)),
+    ([("следующий", (sp.SURE + sp.HASTY) / 2), ("машина", -4.0)], {"hasty": True}, ()),  # облако расслышит лучше
+    ([("ты тут", 0.0), ("машина", -4.0)], {}, ("ты тут", "ты здесь")),
+    ([("ты тут", 0.0), ("машина", -4.0)], {"hasty": True}, ()),  # пусть ответит модель
+])
+def test_the_closest_line_decides(base, answers, given, wish):
+    (base / sp.PROGRAM).write_text(SPEAKS.format(answers=_answer(*answers)), encoding="utf-8")
+    assert sp.asked(base, SECOND, print, **given) == wish
+    told, _, rest = (base / f"{sp.PROGRAM}.given").read_bytes().partition(b"\n")
+    assert rest == sp.LISTED + b"\0" + SECOND and told == f"40 {sp.WASTE}".encode()
+
+
+def test_doubt_of_the_net_is_a_price_too():
+    """Крик тюленя «похож» на «не надо», потому что похож на всё сразу: сеть в нём ни в чём не уверена."""
+    clear, seal = (sp.understood(_answer(("не надо", -0.5), ("машина", -4.0), certain=certain)) for certain in (-0.2, -1.4))
+    assert clear[:2] == seal[:2] == ("spasibo", "не надо") and clear.lead == 3.5 and clear.letters == "игорек"
+    assert sp.sure(clear, sp.SURE) and not sp.sure(seal, sp.SURE)
+
+
+@pytest.mark.parametrize("letters, heard", [
+    ("игорек какой расход", True), ("и горек какой расход", True), ("игарек расход", True), ("какой расход игорек", True),
+    ("какой расход", False), ("игорь иди сюда", False), ("егор какой расход", False), ("", False)])
+def test_name_drowned_by_the_road_must_be_spelled(base, letters, heard):
+    """Другое ухо слышит имя на 0,4: им бывает и чужая речь. В 3400 чужих фразах буквами «игорек» не послышался ни разу."""
+    (base / sp.PROGRAM).write_text(SPEAKS.format(answers=_answer(("какой расход", 0.0), ("машина", -4.0), letters=letters)),
+                                   encoding="utf-8")
+    assert sp.asked(base, SECOND, print, drowned=True) == ("какой расход",) * heard
+    assert sp.asked(base, SECOND, print) == ("какой расход",)
+
+
+def test_silence_is_not_a_request():
+    assert not sp.sure(sp.understood(_answer(("ответь", -3.9), ("стоп", -4.2), certain=-99, letters="")), sp.SURE)
+
+
+@pytest.mark.parametrize("program", ["#!/bin/sh\nexit 1\n", "#!/bin/sh\ncat >/dev/null; echo не то\n", "#!/bin/sh\nsleep 60\n",
+                                     "#!/bin/sh\ncat >/dev/null; echo =\n", "не программа"])
+def test_broken_program_is_one_line_in_the_log(base, monkeypatch, program):
+    monkeypatch.setattr(sp, "ANSWER_S", 0.3)
+    (base / sp.PROGRAM).write_text(program, encoding="utf-8")
+    lines: list = []
+    assert sp.asked(base, SECOND, lines.append) == () and len(lines) == 1
+
+
+def test_without_the_model_nothing_is_heard(tmp_path):
+    assert sp.asked(tmp_path, SECOND, print) == ()
+
+
+@pytest.fixture
+def real(base) -> Path:
+    """Настоящие программа и веса: программу собирает ``training/phrases/build.sh`` (CI — ``kws.yml``)."""
+    program = os.environ.get("PHRASES_RUN", "")
+    if not program:
+        pytest.skip("нет PHRASES_RUN")
+    shutil.copyfile(program, base / sp.PROGRAM)
+    shutil.copyfile(ROOT / sp.MODEL, base / sp.MODEL)
+    return base
+
+
+@pytest.mark.parametrize("clip", CLIPS, ids=lambda path: path.stem)
+def test_real_model_hears_the_request(real, clip):
+    """«Игорёк, какой расход?» голосами, которых в обучении не было: синтез MiniMax."""
+    assert sp.FIRST[clip.stem.split("_")[1]] in sp.asked(real, _wav(clip), print)
+
+
+def test_real_model_hears_no_request_in_other_sounds(real):
+    clips = [*(ROOT / "tests" / "data").glob("other*.wav"), *(ROOT / "assets" / "chimera").glob("*.wav")]
+    heard = {path.stem: wish for path in clips if (wish := sp.asked(real, _wav(path), print))}
+    assert len(clips) >= 5 and not heard, heard
+
+
+def test_weights_cut_short_are_not_read(real):
+    """Обновление оборвалось на полпути — программа говорит об этом, а не падает."""
+    (real / sp.MODEL).write_bytes((ROOT / sp.MODEL).read_bytes()[:-1])
+    lines: list = []
+    assert sp.asked(real, SECOND, lines.append) == () and lines[0].endswith("non-zero exit status 1.")

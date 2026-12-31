@@ -12,6 +12,11 @@ tools/tailscale/out/
 tools/voice/out/
 training/kws/data/
 training/kws/venv/
+training/phrases/out/
+training/phrases/tar/
+training/phrases/probes/
+training/phrases/run*/
+training/phrases/texts.jsonl
 dl_runtime/
 target/
 tools/chimera_live/engine/

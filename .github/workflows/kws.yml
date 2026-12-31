@@ -12,25 +12,31 @@ on:
       - "assets/echo/**"
       - "assets/hearing/**"
       - "assets/kws/**"
+      - "assets/phrases/**"
       - "scripts/station_ear.py"
       - "scripts/station_name.py"
       - "scripts/station_own_words.py"
+      - "scripts/station_phrases.py"
       - "tests/data/**"
       - "tests/test_echo_program.py"
       - "tests/test_station_ear.py"
       - "tests/test_station_own_words.py"
+      - "tests/test_station_phrases.py"
       - "tools/echo/**"
       - "tools/hearing/**"
       - "training/kws/**"
+      - "training/phrases/**"
   push:
     branches: [main]
     paths:
       - "assets/echo/**"
       - "assets/hearing/**"
       - "assets/kws/**"
+      - "assets/phrases/**"
       - "tools/echo/**"
       - "tools/hearing/**"
       - "training/kws/**"
+      - "training/phrases/**"
   workflow_dispatch:
 
 permissions:
@@ -54,21 +60,25 @@ jobs:
       - name: Сборка для колонки и для этой машины
         run: |
           bash training/kws/build_kws.sh
+          bash training/phrases/build.sh
           bash tools/echo/build.sh
           bash tools/hearing/build.sh
 
       - name: В комплекте — эти же программы
         run: |
           sha256sum training/kws/out/kws_run.aarch64 assets/kws/kws_run tools/echo/out/echo.aarch64 assets/echo/echo \
-            tools/hearing/out/hearing assets/hearing/hearing
+            training/phrases/out/phrases_run.aarch64 assets/phrases/phrases_run tools/hearing/out/hearing assets/hearing/hearing
           cmp training/kws/out/kws_run.aarch64 assets/kws/kws_run
+          cmp training/phrases/out/phrases_run.aarch64 assets/phrases/phrases_run
           cmp tools/echo/out/echo.aarch64 assets/echo/echo
           cmp tools/hearing/out/hearing assets/hearing/hearing
 
       - name: Имя, просьбы, шум и своё эхо настоящими программами
         env:
           KWS_RUN: ${{ github.workspace }}/training/kws/out/kws_run.x86_64
+          PHRASES_RUN: ${{ github.workspace }}/training/phrases/out/phrases_run.x86_64
           ECHO_RUN: ${{ github.workspace }}/tools/echo/out/echo.x86_64
         run: |
           python -m pip install --quiet "pytest>=8,<10"
-          python -m pytest tests/test_station_ear.py tests/test_station_own_words.py tests/test_echo_program.py -q -rs
+          python -m pytest tests/test_station_ear.py tests/test_station_own_words.py tests/test_station_phrases.py \
+            tests/test_echo_program.py -q -rs

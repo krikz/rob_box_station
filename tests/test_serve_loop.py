@@ -1024,7 +1024,8 @@ def test_name_drowned_by_the_road_is_believed_when_the_word_is_clear(room, monke
 
     room.hears, room.guard.lost = {"igorek": name}, lost
     monkeypatch.setattr(sh, "OWN_S", 0.0)
-    monkeypatch.setattr(sh.station_own_words, "asked", lambda base, pcm, own, log, *skip, hasty=True: hasty and wish)
+    monkeypatch.setattr(sh.station_own_words, "asked",
+                        lambda base, pcm, own, log, *skip, hasty=True, drowned: hasty and drowned and wish)
     monkeypatch.setattr(sh, "own_deed", deed)
     room.recognise = [("да нет, не надо", lambda: time.sleep(0.2))]
     room.turn = [(NOT_TO_US, _nothing)]
@@ -1088,6 +1089,39 @@ def test_volume_is_turned_without_the_cloud(room, monkeypatch, word, step):
     room.mic.phrase(1.2)
     _serve(room)
     assert turned == [step] and room.live.said == []
+
+
+@pytest.mark.parametrize("wish, turned, said, waits", [
+    (("сделай погромче", "громче"), [sh.VOL_STEP], [], 0), (("слишком громко", "тише"), [-sh.VOL_STEP], [], 0),
+    (("ты тут", "ты здесь"), [], ["heard"], 1),  # «слушаю» — и ждать, что скажут
+    (("молодец", "спасибо"), [], [], 0),  # дела в этом нет, но и «нет интернета» тут ни к чему
+])
+def test_words_for_which_there_is_no_deed_are_answered_too(room, monkeypatch, wish, turned, said, waits):
+    steps, armed = [], []
+    arm = sh.Buttons.arm
+    monkeypatch.setattr(sh.Buttons, "louder", lambda buttons, by: steps.append(by))
+    monkeypatch.setattr(sh.Buttons, "arm", lambda buttons, ring: armed.append(ring) or arm(buttons, ring))
+    monkeypatch.setattr(sh, "net_trouble", lambda: "no_internet")
+    monkeypatch.setattr(sh.station_own_words, "asked", lambda base, pcm, own, log: wish)
+    room.hears, room.guard.lost = {"igorek": 0.97}, True
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.2)
+    _serve(room)
+    assert steps == turned and room.live.said == said and len(armed) == waits
+
+
+def test_beast_cries_without_the_cloud(room, monkeypatch):
+    """Крики лежат на колонке, а просьбу о них узнаёт ядро, до которого без интернета дело не доходит."""
+    cried: list = []
+    tools = types.SimpleNamespace(_t_chimera_perform=cried.append)
+    monkeypatch.setattr(_Live, "_stand", types.SimpleNamespace(tools=tools), raising=False)
+    monkeypatch.setattr(sh, "net_trouble", lambda: "no_internet")
+    monkeypatch.setattr(sh.station_own_words, "asked", lambda base, pcm, own, log: ("как воет волк", "изобрази волка"))
+    room.hears, room.guard.lost = {"igorek": 0.97}, True
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.2)
+    _serve(room)
+    assert cried == [{"creature": "волк", "text": "как воет волк"}] and not room.live.said
 
 
 @pytest.mark.parametrize("name, turns", [(0.95, 1), (0.3, 0)])
