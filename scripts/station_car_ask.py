@@ -85,6 +85,11 @@ _SENSE = re.compile("|".join(f"(?P<{sense}>{words})" for sense, words in {
     "chart": r"график(?:и|ов|ами)?|таблиц(?:а|у|ы)|отчет(?:ы|ом)?|диаграмм\w+|csv|цсв",
     "there": r"телег(?:а|у|е)|телеграм\w*|тг",
     "where": "где|когда|будут|будет|придут|обещал(?:а|и)?",
+    "hint": r"подсказывай(?:те)?|подсказывать|подскажи(?:те)?|подсказк\w+|напоминай(?:те)?|предупреждай(?:те)?",
+    "say": "говори(?:те)?|говорить",
+    "gear": r"передач\w*|коробк\w+",
+    "shift": r"переключ\w+",
+    "enough": "перестань(?:те)?|хорош",
 }.items()))
 _FILLERS = set("а и ну ка же да ли то на в во по у к ко с со от из до о об про мне нам меня тебя мой моя моей мою "
                "моего моему моем нас наш наша нашей нашу нашего нашему себя там тут он она его ее ей ему ты сейчас "
@@ -136,6 +141,10 @@ _RULES = [(set(needed.split()), set(f"{needed} {beside}".split()), do) for neede
     ("chart tell", _BESIDE, "charts"), ("chart car", _BESIDE, "charts"), ("chart trip", _BESIDE, "charts"),
     ("chart where", f"{_BESIDE} how is", "charts"), ("chart how", _BESIDE, "charts"),  # «ну че где графики» (31.12)
     ("record data", _BESIDE, "record"), ("record car", _BESIDE, "record"), ("record trip", _BESIDE, "record"),
+    # «подсказывай передачи», «говори, когда переключаться» — и «хватит подсказывать»
+    *((f"{enough} hint", "gear shift where car", "hush") for enough in ("not", "stop", "left", "enough")),
+    *((f"{hint} {what}", "gear shift where car", "coach")
+      for hint, what in (("hint", "gear"), ("hint", "shift"), ("say", "shift where"), ("tell", "shift where"))),
 )]
 #: То же одним словом — сразу после разговора о машине: «а бензин?», «а сколько градусов?».
 _NEAR = [(set(needed.split()), set(f"{needed} {beside}".split()), do) for needed, beside, do in (

@@ -81,6 +81,8 @@ SIGNS = {
                    "Ехать можно, но расход выше, а печка слабее."),
     "idle_high": ("Холостые обороты выше обычного.", "Пусть в сервисе проверят дроссельную заслонку."),
     "idle_rough": ("На холостых обороты плавают.", "Пусть в сервисе проверят свечи и дроссельную заслонку."),
+    "slips": ("Под полным газом обороты убегают от скорости: похоже, пробуксовывает сцепление.",
+              "Пусть в сервисе проверят сцепление."),
 }
 #: Что двигатель проверяет в себе сам (:class:`station_elm.Proof`): номера с какого по какой — и что это. Пропуски
 #: зажигания — отдельно: у них не порог, а счёт.
@@ -96,6 +98,15 @@ FEW = 100
 NO_MISS, FEW_MISS = "Пропусков зажигания машина не насчитала.", "Пропуски зажигания единичные, это не страшно."
 SENSORS_FINE, REST_FINE = "По датчикам всё в порядке: смесь, прогрев, холостой ход.", "По датчикам остальное в порядке."
 SENSORS_LATER = "Чтобы судить по датчикам, мне нужно минут пять дороги с прогретым двигателем."
+#: Подсказывает передачи по просьбе (:class:`station_gears.Coach`): о чём скажет — и что ответит на просьбу, смотря
+#: какая коробка (:attr:`station_gears.Gears.kind`).
+HINTS = {"up": "Пора повыше.", "down": "Пониже, двигателю тяжело.",
+         "cold": "Двигатель ещё холодный, крути потише.",
+         "roll": "На спуске оставь передачу: на нейтрали греются тормоза."}
+COACH = {"hand": "Хорошо, подсказываю. Надоест — скажи «хватит подсказывать».",
+         "": "Хорошо. Присмотрюсь к коробке пару минут и начну подсказывать.",
+         "self": "Похоже, эта коробка переключает передачи сама: подсказывать тут нечего."}
+HUSH = "Больше не подсказываю."
 #: О чём скажет сама (:class:`station_trip.Guard`).
 ALARMS = {"over": _ENGINE[0][1], "hot": _ENGINE[1][1], "weak": _CHARGING[-1][1], "strong": _CHARGING[0][1],
           "empty": _TANK[-1][1], "low": _TANK[-2][1],
@@ -446,7 +457,7 @@ def phrases(faults: Faults, codes: list = ()) -> dict:
     said = [HELLO, KNOWN, FREE, FORGOT, CLEAN, OLD_ERROR, NEW_ERROR, _MANY, MAYBE, READ_ONLY, DIPSTICK, EARLY, NOTED,
             ONLINE_ONLY, MEAN, LATELY, USUALLY, STANDING, ENGINE_OFF, *_SPEEDS.values(), *_TURNS.values(), *SAYS,
             CAT_FINE, CAT_BAD, CAT_WAITS, NO_MISS, FEW_MISS, OIL_LAMP]
-    for table in (_ADVICE, HABITS, _USUAL, ALARMS, TROUBLE, _COUNTS):
+    for table in (_ADVICE, HABITS, _USUAL, ALARMS, TROUBLE, _COUNTS, HINTS):
         said += table.values()
     said += [words for rungs in (_ENGINE, _TANK, _CHARGING, _RESTING, _AREAS) for _, words in rungs]
     said += [NOT_TOLD[name] for name in ("engine", "fuel", "battery", "burn", "diesel")]
