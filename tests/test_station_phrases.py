@@ -196,6 +196,15 @@ def test_a_scrap_of_a_request_is_not_a_request(letters, enough):
     assert sp.sure(sp.understood(_answer(("повой", -1.3), ("машина", -4.0), letters=letters)), sp.SURE) == enough
 
 
+@pytest.mark.parametrize("letters, alone", [
+    ("игорек", True), ("и горек", True), ("игорек о", True), ("игорек вой", False), ("какой расход", False), ("", False)])
+def test_bare_name_is_not_a_request_yet(base, letters, alone):
+    """«Игорёк!» — и человек переводит дух: просьба прозвучит следом."""
+    (base / sp.PROGRAM).write_text(SPEAKS.format(answers=_answer(("повой", -1.3), ("машина", -4.0), letters=letters)),
+                                   encoding="utf-8")
+    assert (sp.asked(base, SECOND, print) == sp.ALONE) == alone
+
+
 def test_silence_is_not_a_request():
     assert not sp.sure(sp.understood(_answer(("ответь", -3.9), ("стоп", -4.2), certain=-99, letters="")), sp.SURE)
 

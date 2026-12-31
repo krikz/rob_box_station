@@ -179,6 +179,8 @@ DOUBT = 1.5
 SURE, HASTY, LEAD = -2.1, -1.2, 0.15
 #: Какую долю букв строки надо услышать: гул глотает просьбу, от неё остаётся «о» — и дешевле всех обходится «повой».
 ENOUGH = 0.5
+#: Букв после имени меньше — просьбы ещё не было: «Игорёк!» — и человек переводит дух. Тогда вместо просьбы — ``ALONE``.
+SAID, ALONE = 3, (AROUND[0],)
 #: Столько ждём ответа, с: колонке на него хватает половины секунды.
 ANSWER_S = 5.0
 
@@ -196,6 +198,7 @@ class Heard(NamedTuple):
 def asked(base: Path, pcm: bytes, log: Callable[[str], None], at_home: bool = False, hasty: bool = False,
           drowned: bool = False) -> tuple:
     """Просьба словами для ``code_command``: как сказали, а за ней — как код поймёт наверняка. Не разобрать — пусто.
+    Назвали по имени и замолчали — ``ALONE``.
     ``at_home`` — о машине сейчас не верим, ``hasty`` — облако ещё может ответить, ``drowned`` — имя другому уху слышно
     еле-еле: верить, только если оно есть и в буквах."""
     program, model = base / PROGRAM, base / MODEL
@@ -210,6 +213,8 @@ def asked(base: Path, pcm: bytes, log: Callable[[str], None], at_home: bool = Fa
         log(f"⚠ своё ухо, фразы: {type(exc).__name__}: {str(exc)[-120:]}")
         return ()
     log(f"👂 фраза «{heard.phrase}» {heard.worth:.2f}, отрыв {heard.lead:.2f}, буквами «{heard.letters}»")
+    if named(heard.letters) and len(_after_name(heard.letters)) < SAID:
+        return ALONE
     if heard.do in (CAR if at_home else ()) or heard.do in (IDLE if hasty else ()) or drowned and not named(heard.letters):
         return ()
     if not sure(heard, HASTY if hasty else SURE):

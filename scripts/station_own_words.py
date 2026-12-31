@@ -67,15 +67,15 @@ def asked(base: Path, pcm: bytes, own: dict, log: Callable[[str], None], skip: f
         return ()
     words = _BESIDE.submit(_listen, base, pcm, log)
     whole = station_phrases.asked(base, pcm, log, bool(skip), hasty, drowned)
-    if whole:
+    if whole and whole != station_phrases.ALONE:
         return whole
-    heard = words.result()
+    heard = words.result()  # буквами слышно одно имя — может, слово разберёт эта модель: в гуле ей проще
     if heard:
         two = sorted(heard, key=heard.get, reverse=True)[:2]
         log("👂 своё ухо: " + ", ".join(f"{word} {heard[word]:.2f}" for word in two))
     sure = HASTY if hasty else SURE
     return next((wish for wishes, told in ((MEANT, heard), (ALSO, own)) for word, wish in wishes.items()
-                 if word not in skip and told.get(word, 0.0) >= SURER.get(word, sure)), ())
+                 if word not in skip and told.get(word, 0.0) >= SURER.get(word, sure)), whole)
 
 
 def _listen(base: Path, pcm: bytes, log: Callable[[str], None]) -> dict:

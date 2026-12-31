@@ -842,6 +842,32 @@ def test_what_own_ear_has_understood_is_not_sent_again(room, monkeypatch):
     assert done == [(("какой расход",), False)] and not room.live.said and len(room.phrases) == 1
 
 
+@pytest.mark.parametrize("lost", [True, False], ids=["интернета нет", "связь медленная"])
+def test_request_after_a_pause_is_heard_without_the_cloud(room, monkeypatch, lost):
+    """«Игорёк!» — вдох — «какой расход?». С сетью колонка ждала просьбу, а без сети говорила «интернета нет» поверх неё."""
+    done, clicks, wishes = [], [], [sh.station_phrases.ALONE, ("какой расход",)]
+
+    async def deed(wish, mute, *others) -> bool:
+        if wish == sh.station_phrases.ALONE:
+            return await real_deed(wish, mute, *others)
+        done.append(wish)
+        return True
+
+    real_deed = sh.own_deed
+    monkeypatch.setattr(sh, "own_deed", deed)
+    monkeypatch.setattr(sh, "net_trouble", lambda: "no_internet")
+    monkeypatch.setattr(sh.station_net.Pace, "slow", True)
+    monkeypatch.setattr(sh.station_own_words, "asked", lambda *given, **more: wishes.pop(0))
+    monkeypatch.setattr(_Live, "earcon", lambda self: clicks.append(len(done)))
+    room.hears, room.guard.lost = {"igorek": 0.97}, lost
+    room.recognise = [("", lambda: time.sleep(0.2)), ("", lambda: time.sleep(0.2))]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(0.6)
+    room.mic.phrase(1.5)
+    _serve(room)
+    assert done == [("какой расход",)] and clicks == [0] and not wishes and room.live.said == []
+
+
 @pytest.mark.parametrize("slow_net", [False, True], ids=["облако молчит", "связь медленная"])
 @pytest.mark.parametrize("wish, able, asked, said", [
     (("какой расход",), True, [("какой расход",)], []),  # облако ещё думает, а ответ уже прозвучал
