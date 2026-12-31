@@ -36,8 +36,6 @@ STRANGERS = {"speech": 0.34, "near": 0.26, "other": 0.14}
 SURE = (0.5, 0.6, 0.7, 0.8)
 #: Сколько живых записей слова хватает на его полную долю: меньше — и доля меньше, иначе сеть заучит их наизусть.
 ENOUGH = 60
-#: Последняя минута записи салона — только в проверку, с.
-CABIN_TEST_S = 60
 
 
 def config() -> dict:
@@ -94,71 +92,6 @@ def synth() -> None:
           f"за {time.time() - started:.0f} с")
 
 
-# ------------------------------------------------------------------ звук вокруг слова
-
-class Clips(base.Clips):
-    """Те же записи, но на видеокарте вдвое короче: восемь бит на отсчёт (μ-law), иначе в 4 ГБ всё не помещается. Шум
-    от этого — на 38 дБ тише звука, а под речью и так гул."""
-
-    def __init__(self, waves: list) -> None:
-        waves = [wave for wave in waves if len(wave) > base.RATE // 20]
-        self.length = torch.tensor([len(wave) for wave in waves], device=base.DEVICE)
-        self.start = torch.cumsum(self.length, 0) - self.length
-        level = np.abs(np.arange(-32768, 32768, dtype=np.float32)) / 32768
-        code = np.sign(np.arange(-32768, 32768)) * np.log1p(255 * level) / np.log(256)
-        table = np.round(code * 127 + 128).astype(np.uint8)  # отсчёт → байт: таблицей, а не логарифмом на каждый
-        self.sound = torch.from_numpy(np.concatenate([table[wave.astype(np.int32) + 32768] for wave in waves])).to(base.DEVICE)
-        back = (np.arange(256, dtype=np.float32) - 128) / 127
-        self.back = torch.from_numpy(np.sign(back) * (256 ** np.abs(back) - 1) / 255).float().to(base.DEVICE)
-
-    def cut(self, index: torch.Tensor, begin: torch.Tensor, speed: torch.Tensor) -> torch.Tensor:
-        place = begin[:, None] + torch.arange(base.WINDOW, device=base.DEVICE)[None] * speed[:, None]
-        left = torch.floor(place).long()
-        length = self.length[index][:, None]
-        address = self.start[index][:, None] + left.clamp(min=0).minimum(length - 2)
-        first, second = self.back[self.sound[address].int()], self.back[self.sound[address + 1].int()]
-        return (first + (second - first) * (place - left)) * ((left >= 0) & (left + 1 < length))
-
-
-def rumble(count: int) -> torch.Tensor:
-    """Гул дороги: чем выше, тем тише, а поверх — ноты двигателя. Салонов в записи один, а машин много."""
-    spectrum = torch.fft.rfft(torch.randn(count, base.WINDOW, device=base.DEVICE))
-    hertz = torch.arange(spectrum.shape[1], device=base.DEVICE).clamp(min=1)[None].float()
-    corner, slope = base.uniform(count, 25, 160)[:, None], base.uniform(count, 0.8, 1.9)[:, None]
-    noise = torch.fft.irfft(spectrum / (1 + (hertz / corner) ** slope), base.WINDOW)
-    time_s = torch.arange(base.WINDOW, device=base.DEVICE)[None] / base.RATE
-    engine = torch.zeros_like(noise)
-    first = base.uniform(count, 25, 115)[:, None]
-    for number in range(1, 7):
-        phase = base.uniform(count, 0, 6.28)[:, None]
-        engine += torch.sin(6.2832 * first * number * time_s + phase) * base.uniform(count, 0, 1)[:, None] / number
-    return noise / base.level(noise) + engine / base.level(engine) * base.uniform(count, 0, 0.9)[:, None]
-
-
-class Tone:
-    """Микрофон и корпус колонки: одни частоты громче, другие тише, низ срезан — у каждого примера по-своему."""
-
-    POINTS = (60, 150, 300, 600, 1200, 2400, 4800, 8000)
-
-    def __init__(self) -> None:
-        hertz = np.arange(base.WINDOW // 2 + 1)
-        place = np.interp(np.log(np.maximum(hertz, 1)), np.log(self.POINTS), np.arange(len(self.POINTS)))
-        low = np.minimum(place.astype(int), len(self.POINTS) - 2)
-        bank = np.zeros((len(hertz), len(self.POINTS)), dtype=np.float32)
-        bank[np.arange(len(hertz)), low] = 1 - (place - low)
-        bank[np.arange(len(hertz)), low + 1] += place - low
-        self.bank = torch.from_numpy(bank).to(base.DEVICE)
-        self.hertz = torch.from_numpy(hertz.astype(np.float32)).to(base.DEVICE)[None]
-
-    def __call__(self, x: torch.Tensor) -> torch.Tensor:
-        size = len(x)
-        curve = torch.randn(size, len(self.POINTS), device=base.DEVICE) * base.uniform(size, 0, 5)[:, None]
-        gain = 10 ** (curve @ self.bank.T / 20)
-        cut = base.uniform(size, 0, 260)[:, None] * (torch.rand(size, 1, device=base.DEVICE) < 0.6)
-        gain = gain * self.hertz / (self.hertz + cut + 1e-3)
-        return torch.fft.irfft(torch.fft.rfft(x) * gain, base.WINDOW)
-
-
 def spoken(words) -> dict:
     """Живые фразы: слово → [(звук, отсчёт начала слова, длина слова)]."""
     found, index = {word: [] for word in words}, HERE / "data" / "spoken.jsonl"
@@ -177,10 +110,13 @@ def spoken(words) -> dict:
 # ------------------------------------------------------------------ обучение
 
 class Mixer(base.Mixer):
-    """Пачки примеров: слово целиком в окне, вокруг — остаток фразы, чужая речь и шум."""
+    """Пачки примеров: слово целиком в окне, вокруг — остаток фразы, чужая речь и шум. Машины здесь больше, чем у имени:
+    из неё и просят, а микрофон у озвученных слов один на всех — студийный."""
+
+    SOUNDS, ROOM_DB, CABIN_DB, TONED = (0.2, 0.15, 0.45), (2, 34), (-9, 25), 1.0
 
     def __init__(self, labels: list, cfg: dict) -> None:  # noqa: super — записей имени здесь нет
-        self.labels, self.tone = labels, Tone()
+        self.labels, self.tone, self.cabin = labels, base.Tone(), base.Cabin()
         table = np.load(VOICED)
         sound, bounds, kinds = table["sound"], table["bounds"], table["kinds"]
         places, owners = table["places"], table["owners"]
@@ -190,7 +126,7 @@ class Mixer(base.Mixer):
 
         def clips(kind: str, place: str) -> base.Clips:
             rows = np.flatnonzero(train & (kinds == kind) & (places == place))
-            return Clips([sound[bounds[i]:bounds[i + 1]] for i in rows])
+            return base.Clips([sound[bounds[i]:bounds[i + 1]] for i in rows])
 
         self.words = {word: {place: clips(word, place) for place in ("say", "last", "first")} for word in cfg["words"]}
         self.voiced = {kind: clips(kind, "say") for kind in ("near", "other")}
@@ -203,13 +139,9 @@ class Mixer(base.Mixer):
             if rows:
                 place = torch.tensor([row[1:] for row in rows], device=base.DEVICE)
                 share = cfg["spoken"] * min(1.0, len(rows) / ENOUGH)
-                self.live[word] = (Clips([row[0] for row in rows]), place[:, 0], place[:, 1], share)
-        parts = [part for part in ("far_0", "far_1", "far_2", "far_3", "crowd_0", "sounds")
-                 if (base.DATA / f"corpus_{part}.npz").exists()]
-        self.speech = Clips([wave for part in parts for wave in strange(part, cfg["stems"])] + base.music())
-        self.room = Clips([wave for wave in strange("sounds", ())])
-        cabin, test = strange("cabin", ()), CABIN_TEST_S * base.RATE
-        self.cabin, self.held_cabin = Clips([wave[:-test] for wave in cabin]), [wave[-test:] for wave in cabin]
+                self.live[word] = (base.Clips([row[0] for row in rows]), place[:, 0], place[:, 1], share)
+        self.speech = base.Clips([wave for part in base.parts() for wave in strange(part, cfg["stems"])] + base.music())
+        self.room = base.Clips(strange("sounds", ()))
         self.hard = None
         said = sum(len(clips) for ways in self.words.values() for clips in ways.values())
         hours = int(self.speech.length.sum()) / base.RATE / 3600
@@ -252,24 +184,6 @@ class Mixer(base.Mixer):
         begin = self.hard[1][row] + base.uniform(rest, -1600, 1600)
         return torch.cat([*x, self.speech.cut(self.hard[0][row], begin, base.uniform(rest, 0.92, 1.08))])
 
-    def in_the_room(self, x: torch.Tensor, silence: torch.Tensor) -> torch.Tensor:
-        """Салон машины, шум комнаты, чужой разговор или шипение — под речью и вместо неё; потом — микрофон."""
-        size, which = len(x), torch.rand(len(x), 1, device=base.DEVICE)
-        silence = silence[:, None]
-        recorded = torch.rand(size, 1, device=base.DEVICE) < 0.5
-        cabin = self.cabin.anywhere(size)
-        cabin = torch.where(recorded, cabin / base.level(cabin), rumble(size))
-        sounds = (self.room.anywhere(size), self.speech.anywhere(size), base.hiss(size), cabin)
-        room, talk, noise, cabin = (sound / base.level(sound) for sound in sounds)
-        driving = which >= 0.55
-        noise = torch.where(which < 0.2, room, torch.where((which < 0.35) & ~silence, talk, torch.where(driving, cabin, noise)))
-        # гул машины почти весь ниже голоса: он и громче голоса ещё не прячет слов
-        above = torch.where(driving[:, 0], base.uniform(size, -9, 25), base.uniform(size, 2, 34))
-        x = x + noise * torch.where(silence, 1.0, base.level(x) * 10 ** (-above[:, None] / 20))
-        x = self.tone(x)
-        x = x / (x.abs().amax(-1, keepdim=True) + 1e-6) * 10 ** base.uniform(size, -2.0, -0.05)[:, None]
-        return torch.round(x * 32768).clamp(-32768, 32767) / 32768
-
     def batch(self, size: int) -> tuple:
         words = self.labels[2:]
         each, silent = int(size * WORDS / len(words)), int(size * SILENT)
@@ -310,24 +224,10 @@ def mine(model: nn.Module, feats: nn.Module, mixer: Mixer) -> None:
 
 def best_of(model: nn.Module, feats: nn.Module, waves: list) -> torch.Tensor:
     """Для каждой записи — насколько слышно каждое слово в лучшем её месте; вокруг записи — по полсекунды тишины."""
-    padded = Clips([np.pad(wave, base.RATE // 2) for wave in waves])
+    padded = base.Clips([np.pad(wave, base.RATE // 2) for wave in waves])
     index, _, scores = windows(model, feats, padded, base.RATE // 10)
     best = torch.zeros(len(waves), scores.shape[1], device=base.DEVICE)
     return best.scatter_reduce(0, index[:, None].expand_as(scores), scores, "amax")
-
-
-def driven(waves: list, cabin: list, above: float) -> list:
-    """Те же записи в салоне: гул слабее голоса на ``above`` дБ; место в записи салона у каждой своё."""
-    rnd, out = random.Random(0), []
-    for wave in waves:
-        noise = rnd.choice(cabin)
-        begin = rnd.randrange(len(noise) - len(wave)) if len(noise) > len(wave) else 0
-        noise, voice = noise[begin:begin + len(wave)].astype(np.float32), wave.astype(np.float32)
-        gain = np.sqrt((voice ** 2).mean() / ((noise ** 2).mean() + 1)) * 10 ** (-above / 20)
-        mixed = voice.copy()
-        mixed[:len(noise)] += noise * gain
-        out.append((mixed / np.abs(mixed).max() * 20000).astype(np.int16))
-    return out
 
 
 def report(model: nn.Module, feats: nn.Module, mixer: Mixer, tests: dict) -> str:
@@ -338,7 +238,7 @@ def report(model: nn.Module, feats: nn.Module, mixer: Mixer, tests: dict) -> str
         if not rows:
             continue
         waves, wanted = [wave for _, wave in rows], torch.tensor([words.index(kind) for kind, _ in rows], device=base.DEVICE)
-        for title, sounds in (("тихо", waves), ("гул 0 дБ", driven(waves, mixer.held_cabin, 0.0))):
+        for title, sounds in (("тихо", waves), ("гул 0 дБ", base.driven(waves, mixer.cabin.held, 0.0))):
             best = best_of(model, feats, sounds)
             right = best.gather(1, wanted[:, None])[:, 0]
             lines.append(f"{name}, {title}: " + "/".join(f"{(right >= sure).float().mean():.0%}" for sure in SURE))
@@ -365,10 +265,11 @@ def teach() -> None:
     smooth.load_state_dict(model.state_dict())
     opt = torch.optim.AdamW(model.parameters(), lr=plan["lr"], weight_decay=2e-3)
     rate = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=plan["lr"], total_steps=plan["steps"], pct_start=0.15)
-    scaler, started = torch.amp.GradScaler("cuda"), time.time()
+    full = "--full" in sys.argv  # как у train.py: на Quadro T2000 половинная точность всемеро медленнее
+    scaler, started = torch.amp.GradScaler("cuda", enabled=not full), time.time()
     for step in range(1, plan["steps"] + 1):
         x, y = mixer.batch(plan["batch"])
-        with torch.autocast("cuda", dtype=torch.float16):
+        with torch.autocast("cuda", dtype=torch.float16, enabled=not full):
             mel = base.masked(feats(x, throat=base.uniform(len(x), 0.84, 1.18)))
             loss = F.cross_entropy(model(mel).float(), y, label_smoothing=0.03)
         opt.zero_grad()
