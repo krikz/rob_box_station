@@ -39,6 +39,13 @@ def test_what_the_sensors_mean(seen, signs):
     assert _drove(30, **seen).signs() == signs
 
 
+def test_gas_at_the_start_is_not_a_rough_idle():
+    """30.12, живая машина: держала ровно 750, а трогаясь, водитель поддаёт газу — и колонка сказала «плавают»."""
+    away = {0: 1780.0, 1: 2170.0}
+    doctor = _drove(20, every_s=1.0, **{**IDLE, "rpm": lambda second: away.get(second % 60, 750.0 + second % 9 - 4)})
+    assert doctor.signs() == []
+
+
 def test_air_leak_is_seen_at_idle_only():
     doctor = _drove(5, **ROAD, short_trim=0.0, long_trim=3.0)
     _drove(5, doctor=doctor, **IDLE, short_trim=6.0, long_trim=13.0)

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import station_car_told as told
+import station_vin
 from station_car_ask import Order, again, asked
 from station_car_link import Air, Link, is_adapter
 from station_doctor import Doctor
@@ -37,6 +38,8 @@ PATIENCE_S = 12.0
 #: Включили в розетку — столько ищем машину сами и так часто; дальше только по просьбе: дома искать некого. Приехали —
 #: ждём, что поедем дальше, столько.
 SEEK_S, AGAIN_S, WAIT_S = 15 * 60.0, 45.0, 4 * 3600.0
+#: Не нашли машину раньше, чем столько секунд назад, и ищем сейчас — на вопрос отвечаем сразу, а ищем дальше молча.
+MISSED_S = 180.0
 #: Ниже этого напряжения двигатель, скорее всего, заглушён. Тогда, приехав, саму машину без просьбы не трогаем: вопрос
 #: будит её блоки, и за ночь стоянки они посадят аккумулятор.
 RUNS_V = 13.0
@@ -49,17 +52,6 @@ GAP_S = 600.0
 #: кислорода — рядом, с ними и нагрузка: их сравнивают между собой.
 ALSO, AT_ONCE = ("before_cat", "after_cat", "load", "short_trim", "long_trim", "throttle", "timing", "lambda", "intake",
                  "pressure", "short_trim_2", "long_trim_2", "oil", "outside", "mileage"), 4
-#: Кто сделал машину — первые три знака номера кузова.
-_MAKERS = {mark: name for name, marks in {
-    "Lada": "XTA", "УАЗ": "XTT", "ГАЗ": "X96 XTH", "Renault": "X7L VF1", "Hyundai": "Z94 X7M KMH TMA NLH",
-    "Kia": "XWE KNA KNB KNC KND KNE U5Y", "Volkswagen": "WVW WV1 WV2 XW8", "Skoda": "TMB", "Audi": "WAU TRU WUA",
-    "BMW": "WBA WBS WBY X4X", "Mercedes-Benz": "WDB WDD WDC W1K W1N", "Opel": "W0L XUF", "Ford": "WF0 X9F Z6F 1FA 1FM",
-    "Porsche": "WP0 WP1", "Peugeot": "VF3", "Citroen": "VF7", "Fiat": "ZFA", "Volvo": "YV1", "Land Rover": "SAL",
-    "Toyota": "JTD JTE JTM JTN JTM SB1 NMT XW7 VNK", "Lexus": "JTH JTJ", "Honda": "JHM SHH SHS",
-    "Nissan": "JN1 JN8 SJN Z8N", "Mazda": "JMZ JM1", "Mitsubishi": "JMB JA4 Z8T", "Subaru": "JF1 JF2",
-    "Suzuki": "JSA TSM", "Chevrolet": "KL1 XUU X9L 1G1 KLA", "Chery": "LVV LVT", "Haval": "LGW XZG", "Geely": "L6T LB3",
-    "Changan": "LS4 LS5", "BYD": "LGX LC0",
-}.items() for mark in marks.split()}
 
 
 class Car:
@@ -92,7 +84,7 @@ class Car:
         #: О чём спросили в прошлый раз: «попробуй ещё раз» — об этом.
         self._last: Optional[Order] = None
         self._free = self._greeted = self._parked = False
-        self._seek_until = clock() + SEEK_S
+        self._seek_until, self._missed = clock() + SEEK_S, float("-inf")
         #: Показания: последние, какие были, — и какие из них спросили в этот взгляд.
         self._seen: dict = {}
         self._fresh: set = set()
@@ -137,7 +129,7 @@ class Car:
             lines = job.result(MOST_S)
         except CarError as exc:
             self.log(f"🚗 {order.do}: {exc.kind}: {exc}")
-            lines = [(told.TROUBLE[exc.kind],)]
+            lines = [(told.TROUBLE[exc.kind],)] + (self._used_to() if order.do == "burn" else [])
         except TimeoutError:
             job.cancel()
             self.log(f"🚗 {order.do}: не дождался")
@@ -179,13 +171,20 @@ class Car:
             return [(told.READ_ONLY,)]
         if order.do in ("enough", "charts"):  # записанное уже здесь, машина для этого не нужна
             return [(self.trace.stop() if order.do == "enough" else self.trace.send(),)]
+        if order.do == "volume":  # назвали дома — тоже запомнить: до 31.12 «машину не слышу», и объём пропадал
+            self._wonders = 0.0
+            await self._engine(order.litres)
+            return [(told.NOTED,)] + self._used_to()
+        if order.do not in ("join", "leave", "forget") and self._elm is None and self._lock.locked() and (
+                self._clock() - self._missed < MISSED_S):
+            raise CarError("absent", "только что искали — и сейчас ищем")
         async with self._lock:
             if order.do in ("leave", "forget"):
                 self._free = True
                 await self._part()
                 if order.do == "leave":
                     return [(told.FREE,)]
-                self._keep(address=None, language=None, maker=None, told=None, channel=None, volume=None, averages=None,
+                self._keep(address=None, language=None, make=None, told=None, channel=None, volume=None, averages=None,
                            signs=None)  # другой адаптер — скорее всего, и другая машина
                 return [(told.FORGOT,)]
             met, self._free = not self.known(), False
@@ -197,6 +196,7 @@ class Car:
                 if met:  # адаптера ещё не видели, но он будет: ответы озвучить, пока есть сеть
                     self._keep(wanted=True)
                     self._voice()
+                self._seek_until = max(self._seek_until, self._clock() + SEEK_S)  # спросили — видно, собираются ехать
                 if exc.kind != "asleep" or order.do not in ("check", "join", "battery"):
                     raise
                 self._seen = {"volts": await self._elm.volts(), "rpm": 0.0}
@@ -209,10 +209,6 @@ class Car:
     async def _about(self, order: Order) -> list:
         """Спросить у машины, что нужно для ответа, и сложить его."""
         do = "check" if order.do == "join" else order.do
-        if do == "volume":
-            self._keep(volume=order.litres)
-            self._wonders = 0.0
-            return [(told.NOTED,)]
         if do == "record":
             await self._read("speed", "rpm", "coolant", "volts")
             self._write_down()
@@ -242,6 +238,28 @@ class Car:
         usual = compared(average, before) if average else ""
         return told.burn(average, self._trip.habits(), usual, why, self._trip.lately if now else None, usually(before))
 
+    def _used_to(self) -> list:
+        """Каким расход был в прошлых поездках: это она скажет и без машины."""
+        usual = usually(self._book.get("averages") or [])
+        return [(told.USUALLY,), (told.litres(usual),)] if usual else []
+
+    async def _engine(self, litres: float) -> None:
+        """Объём двигателя узнали — посчитать и прошлые поездки: показания записаны."""
+        self._keep(volume=litres)
+        past = [] if self._book.get("diesel") else await asyncio.to_thread(self._past, litres)
+        self._keep(averages=past[-REMEMBERED:] or self._book.get("averages"))
+
+    def _past(self, litres: float) -> list:
+        """Расход записанных поездок, старые — первыми. Нынешняя ещё идёт: её считает :class:`Trip`."""
+        averages = []
+        for looks in self.trace.past():
+            trip, before = Trip(), None
+            for when, seen in looks:
+                trip.feed(min(when - (before or when), 5.0), seen, litres)
+                before = when
+            averages += [round(trip.average, 2)] if trip.average and trip.km >= LONG_KM else []
+        return averages
+
     # ---------------------------------------------------------------- связь
 
     async def _reach(self, asked: bool = True) -> None:
@@ -250,9 +268,13 @@ class Car:
         for attempt in (1, 2):
             fresh = self._elm is None
             if fresh:
-                elm = await self._link.open(self._book.get("address") or "", bool(self._book.get("low_energy")),
-                                            self._book.get("channel") or 1)
-                self._elm = elm
+                try:
+                    elm = await self._link.open(self._book.get("address") or "", bool(self._book.get("low_energy")),
+                                                self._book.get("channel") or 1)
+                except CarError as exc:
+                    self._missed = self._clock() if exc.kind == "absent" else self._missed
+                    raise
+                self._elm, self._missed = elm, float("-inf")
                 self._keep(address=self._link.address, low_energy=self._link.low_energy, channel=self._link.channel)
                 await elm.open(self._book.get("language") or "")
             try:
@@ -269,11 +291,16 @@ class Car:
                 raise
         language = self._elm.protocol
         self._keep(language=language if LANGUAGE.fullmatch(language) else None)
-        if "maker" not in self._book:
-            self._keep(maker=_MAKERS.get(await self._elm.maker(), ""))
+        if "make" not in self._book:
+            make, litres = station_vin.known(await self._elm.number())
+            self._keep(maker=None, make=make, signs=None)  # и подозрения прежней версии: «плавают» было ложным
+            if litres and not self._book.get("volume"):
+                self.log(f"🚗 двигатель по номеру кузова: {litres} л")
+                await self._engine(litres)
         if fresh:
             self._resume()
             await self._read("fuel_kind")
+            self._keep(diesel=self._seen["fuel_kind"] == DIESEL or None)
             self._voice()
 
     async def _rejoin(self) -> bool:
@@ -357,7 +384,7 @@ class Car:
                  "speed": "speed_kmh", "oil": "oil_temperature_c", "outside": "outside_temperature_c",
                  "mileage": "mileage_km"}
         average = self._trip.average
-        return {"make": self._book.get("maker") or "unknown", "engine_running": (seen.get("rpm") or 0) > 0,
+        return {"make": self._book.get("make") or "unknown", "engine_running": (seen.get("rpm") or 0) > 0,
                 "errors": [{"code": one.code, "what": one.what, "how_urgent": one.urgent, "advice": one.hint}
                            for one in found],
                 **{names[name]: value for name, value in rounded.items() if name in names},

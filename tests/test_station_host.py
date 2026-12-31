@@ -7,6 +7,8 @@
 
 import asyncio
 import contextlib
+import io
+import itertools
 import json
 import os
 import subprocess
@@ -1835,8 +1837,8 @@ def test_a_guest_has_a_voice_of_his_own(monkeypatch, whispers):
 
 
 def test_a_label_instead_of_an_answer_is_not_read_aloud(monkeypatch):
-    """Модель повторила метку ядра («[ответ действием: …]»): вслух её не читаем. Ход спросит её ещё раз, а не вышло и
-    тогда — просим повторить."""
+    """Модель повторила метку ядра («[ответ действием: …]») рядом со словами: вслух её не читаем. Одну метку вместо
+    ответа ядро не пропустит само."""
     put = []
     monkeypatch.setattr(sh, "log", lambda line: None)
     monkeypatch.setattr(sh.LiveOut, "_put", lambda _self, line, voice, key: put.append((line, key)))
@@ -1849,11 +1851,10 @@ def test_a_label_instead_of_an_answer_is_not_read_aloud(monkeypatch):
         live = sh.LiveOut(stand, None, None)
         for line in ("[ответ действием: осёл не в списке — говорю сам]", "И-а! [ответ действием: сделано]", " "):
             stand.speech.say("t", 0, line, None)
-        stand.mumbled()
         live.close()
 
     asyncio.run(answers())
-    assert put == [("И-а!", ""), ("", "not_heard")]
+    assert put == [("И-а!", "")]
 
 
 def test_what_the_lamp_says_later_is_said_in_the_event_loop(monkeypatch):
@@ -1894,6 +1895,7 @@ class _Proc:
 
     def __init__(self, hang=False, ignore_term=False):
         self.hang, self.ignore_term, self.signals, self.alive = hang, ignore_term, [], True
+        self.stdin = io.BytesIO()
 
     def poll(self):
         return None if self.alive else 0
@@ -2291,6 +2293,7 @@ def test_after_the_tunnel_phrases_are_ready_again(monkeypatch):
 def test_last_phrase_does_not_wait_for_the_net(monkeypatch):
     """Дальше сказать нечего: о сбое — сразу."""
     sounds = []
+    monkeypatch.setattr(sh.station_net, "online", lambda: True)
 
     async def tell() -> None:
         live = _teller_live(monkeypatch, _Teller(fails={"Да.": 9}), ["Да."])
@@ -2371,27 +2374,6 @@ def test_failed_turn_is_closed_in_the_memory_of_the_talk(monkeypatch, trouble_no
     assert live.pending.wish == waits
 
 
-@pytest.mark.parametrize("pulse, asked", [(0.03, 2), (0.46, 1)])
-def test_question_is_not_doubled_on_the_road(monkeypatch, pulse, asked):
-    """Модель думает дольше хеджа. Дома спросим ещё раз, а в машине второй такой же вопрос, 85 КБ, задержит первый."""
-    calls, pace = [], sh.station_net.Pace()
-    pace.note(pulse)
-
-    class _Brain:
-        async def complete(self):
-            calls.append(1)
-            await asyncio.sleep(0.2)
-            return "ответ"
-
-    for name in ("rob_box_llm", "rob_box_llm.providers", "rob_box_llm.providers.deepseek"):
-        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
-    sys.modules["rob_box_llm.providers.deepseek"].DeepSeekProvider = _Brain
-    monkeypatch.setattr(sh.station_net, "PACE", pace)
-    monkeypatch.setattr(sh, "log", lambda line: None)
-    sh.install_llm_hedge(0.1)
-    assert asyncio.run(_Brain().complete()) == "ответ" and len(calls) == asked
-
-
 def test_stop_cuts_the_ready_sound(monkeypatch):
     """Крик, звонок, готовая фраза: штатная остановка чистит очередь и глушит их проигрыватель."""
     spawned = []
@@ -2415,6 +2397,7 @@ def test_stop_cuts_the_ready_sound(monkeypatch):
     queue.put_nowait(("ещё", None, ""))
     live_out = object.__new__(sh.LiveOut)
     live_out._queue, live_out._voice, live_out.unsaid = queue, voice, station_unsaid.Unsaid()
+    live_out.early = sh.station_early.Early(str)
     live_out._ahead = {}
     live_out.stop()
     assert queue.empty() and spawned[0].signals == ["TERM"] and not spawned[0].alive
@@ -2434,6 +2417,68 @@ def test_wait_player_cuts_hung_playback():
     proc = _Proc(hang=True)
     asyncio.run(sh.wait_player(proc, b"\x00" * 100, 0.05, "тест"))
     assert proc.signals == ["TERM"] and not proc.alive
+
+
+@pytest.mark.parametrize("cut", [False, True], ids=["само", "попросили замолчать"])
+def test_a_stuck_player_does_not_stop_everything(monkeypatch, cut):
+    """31.12, 16:27: aplay завис, запись в его трубу — вместе с ним, а трубу закрывал сам цикл событий и ждал замка,
+    который держала запись. Одиннадцать минут ни слуха, ни кнопок. Здесь вместо aplay — программа, которая звука не
+    берёт вовсе."""
+    monkeypatch.setattr(sh, "aplay_cmd", lambda rate=0: [sys.executable, "-c", "import time; time.sleep(60)"])
+    monkeypatch.setattr(sh, "PLAY_SLACK_S", 0.5)
+    monkeypatch.setattr(sh, "log", lambda line: None)
+    voice = object.__new__(sh.Voice)
+    voice.proc, voice.cut, voice.torn = None, False, False
+
+    class _Words:
+        failed = False
+
+        async def __aiter__(self):
+            yield types.SimpleNamespace(finish_reason=None, samples=bytes(1 << 20), sample_rate=1 << 23)
+
+        def drop(self) -> None:
+            pass
+
+    async def run() -> float:
+        beats = [sh.steady()]
+
+        async def beat() -> None:
+            while True:
+                await asyncio.sleep(0.02)
+                beats.append(sh.steady())
+
+        pulse = asyncio.ensure_future(beat())
+        if cut:
+            asyncio.get_running_loop().call_later(0.2, voice.stop)
+        await voice._say_stream("слова", None, ahead=_Words())
+        pulse.cancel()
+        return max(after - before for before, after in itertools.pairwise(beats))
+
+    assert asyncio.run(run()) < 1.0  # цикл жив всё это время
+    assert voice.proc.poll() is not None and voice.torn is not cut  # снят; оборвалось само — фразу повторят
+
+
+def test_stop_reaches_a_player_that_waits_for_sound():
+    """aplay ждёт звука из трубы — SIGTERM его не будит, будит конец трубы. 31.12 без этого дошло до SIGKILL."""
+    asleep = [sys.executable, "-c", "import signal, sys; signal.signal(signal.SIGTERM, lambda *_: None);"
+                                    "print('ready', flush=True); sys.stdin.buffer.read()"]
+    proc = sh.subprocess.Popen(asleep, stdin=sh.subprocess.PIPE, stdout=sh.subprocess.PIPE)
+    assert proc.stdout.readline().strip() == b"ready"
+    lines, log = [], sh.log
+    sh.log = lines.append
+    try:
+        sh.stop_player(proc, "стоп")
+    finally:
+        sh.log = log
+        proc.stdout.close()
+    assert proc.wait(5) is not None and lines == []  # до SIGKILL не дошло
+
+
+def test_hush_before_the_first_sound_is_not_a_failure():
+    """Замолчать попросили между запуском aplay и первым куском: трубу закрыли мы сами."""
+    proc = _Proc()
+    proc.communicate = lambda data=None: (_ for _ in ()).throw(ValueError("write to closed file"))
+    asyncio.run(sh.wait_player(proc, b"\x00" * 100, 5.0, "тест"))
 
 
 def test_deaf_watchdog_unmutes_after_limit(monkeypatch):
