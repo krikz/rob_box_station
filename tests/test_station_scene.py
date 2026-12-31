@@ -10,6 +10,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+import station_film  # noqa: E402
 import station_lux as lux  # noqa: E402
 import station_scene as scene  # noqa: E402
 import station_stage as stage  # noqa: E402
@@ -605,6 +606,93 @@ def test_nickname_in_the_book_is_not_the_hero_himself():
     assert own != scene.compose({"name": "Бэтмен", **sheet}, BOOK), "а не нарисовал — сойдёт и супергерой"
 
 
+# ------------------------------------------------------------------ вместо героя — мультик хореографа
+
+#: Шаг: ноги накрест, лист как от хореографа.
+STEPS = {"poses": [{"leg1": [5, 5.4], "leg2": [6.8, 7]}, {"leg1": [6.8, 7], "leg2": [5, 5.4]}], "moves": "forward"}
+ACT = {"who": "кошка Мурка", "does": "танцует гангнам-стайл", "find": "gangnam style dance"}
+MURKA = {"name": "Мурка танцует", "who": "кошка", "second": "рыба", "does": "dance", "act": {**ACT, **STEPS}}
+
+
+def _filmed(steps: dict = STEPS, **sheet) -> str:
+    sheet = {**MURKA, **sheet}
+    film = station_film.shoot(station_film.read(steps), **scene.screen_of(sheet, BOOK))
+    return _checked(scene.compose(sheet, BOOK, film=film))
+
+
+@pytest.mark.parametrize("place", ["", *stage.PLACES])
+def test_film_takes_the_place_of_both_heroes_everywhere(place):
+    program = _filmed(place=place, weather="snow", sky="moon")
+    assert "sprite puppet " in program and "sprite hero" not in program and "sprite second" not in program
+    [layer] = _layers_of(program, "puppet")
+    assert re.fullmatch(r"k \+ fmod\(\d+ \* floor\(t \* [\d.]+\), 32\)", layer["x"]), "идёт по кругу, и с обеих сторон"
+
+
+@pytest.mark.parametrize("gives", scene.GIVES)
+def test_film_gives_off_everything_a_hero_does(gives):
+    assert _filmed(gives=gives).count("layer") > _filmed().count("layer")
+
+
+def test_film_stands_on_the_ground_and_over_the_words():
+    assert scene.screen_of(MURKA, BOOK) == {"tall": 16, "rim": False, "shade": False}
+    ground = scene.screen_of({**MURKA, "place": "field"}, BOOK)
+    assert ground["rim"] and ground["shade"] and ground["tall"] < 16
+    [shadow] = _layers_of(_filmed(place="field"), "shade")
+    assert shadow["y"] == str(ground["tall"]) and "sprite shade" not in _filmed()
+    over_words = {"tall": scene._WORDS_TOP - 1, "rim": True, "shade": False}
+    assert scene.screen_of({**MURKA, "text": "ура", "place": "field"}, BOOK) == over_words
+    assert scene.screen_of({**MURKA, "text": "♥"}, BOOK)["tall"] == 16, "надписи не выйдет"
+    assert scene.screen_of({**MURKA, "weather": "stars"}, BOOK)["rim"]
+
+
+@pytest.mark.parametrize("show", stage.SHOWS)
+def test_light_is_the_background_of_a_film_too(show):
+    """«Майкл танцует на фоне взрыва»: танец ставит хореограф, а взрыв — у куклы за плечом."""
+    program, screen = _filmed(show=show), scene.screen_of({**MURKA, "show": show}, BOOK)
+    assert "sprite puppet " in program and screen["rim"] and program.count("layer ") > 1, "свет и кукла вместе"
+    if show == "explosion":
+        assert "abs((x + 9.5) % 16 - 7.5)" in program and screen["tall"] == 15
+        suit = {**STEPS, "look": {"top": "black", "pants": "black"}}
+        assert scene._BACKLIGHT not in _filmed(suit, show=show), "взрыв светит сам, а подсветка закрыла бы его"
+
+
+def test_black_suit_is_seen_against_the_light():
+    """29.12: носильщики в чёрных костюмах на тёмной лампе — головы и ящик в воздухе."""
+    suit = {**STEPS, "look": {"top": "black", "pants": "black"}}
+    assert scene._BACKLIGHT in _filmed(suit) and scene._BACKLIGHT not in _filmed()
+    assert scene._BACKLIGHT not in _filmed(suit, light="sunset", place="sea"), "там и так светло"
+
+
+def test_film_goes_faster_when_asked():
+    [usual], [fast] = (_layers_of(_filmed(speed=speed), "puppet") for speed in ("", "fast"))
+    assert fast["frame"] == usual["frame"].replace("fract(t ", "fract((t * 1.8) ") != usual["frame"]
+
+
+def test_poses_are_not_sent_back_but_stay():
+    before = {"asked": "как мурка танцует", "sheet": MURKA}
+    for order in (scene.order_for("добавь луну", before), scene.again_for(before)):
+        assert json.dumps(ACT, ensure_ascii=False) in order and '"poses"' not in order and "хореограф" in order
+    moon = {"who": "кошка", "does": "dance", "sky": "moon"}
+    assert scene.kept(moon, before) == {**moon, "act": MURKA["act"]}, "модель о движении забыла"
+    for other in ({**moon, "act": ACT}, {**moon, "does": "sleep"}, {**moon, "who": "собака"}, {"place": "sea"}):
+        assert scene.kept(other, before) == other
+    assert scene.fresh({**MURKA, "act": ACT}, before)["act"] == ACT, "лист тот же, а танец поставят заново"
+
+
+@pytest.mark.parametrize("act", [None, "гангнам", [], {}, {"who": 5}])
+def test_act_the_model_wrote_wrong_is_no_act(act):
+    assert set(scene.ordered({**MURKA, "act": act})) <= {"who"}
+
+
+@pytest.mark.parametrize("who, told", [
+    ("кошка Мурка", "кошка Мурка, их двое"), ("кошка Мурка, их двое", "кошка Мурка, их двое"), ("два кота", "два кота"),
+    ("", "их двое")])
+def test_choreographer_is_told_there_are_two(who, told):
+    """«Пусть их будет двое» режиссёр пишет в ``count`` — и танцевала по-прежнему одна."""
+    assert scene.ordered({"count": 2, "act": {**ACT, "who": who}})["who"] == told
+    assert scene.ordered({"count": 1, "act": ACT}) == scene.ordered({"act": ACT}) == ACT
+
+
 # ------------------------------------------------------------------ поправка к прошлой картинке
 
 
@@ -701,6 +789,9 @@ def test_examples_can_be_played():
         looks.update(lost)
         _checked(scene.compose(sheet, BOOK, dict.fromkeys(lost, IRON)))
     assert len(looks) >= 3 and all(re.fullmatch(r"[ -~]{20,160}", look) for look in looks.values()), looks
+    acts = [sheet["act"] for sheet in examples if "act" in sheet]
+    assert acts and all(set(act) == {"who", "does", "find"} for act in acts), acts
+    assert all(re.fullmatch(r"[a-z -]{8,80}", act["find"]) for act in acts), "поиск — по-английски"
 
 
 def test_model_draws_with_letters_when_there_is_no_artist():
