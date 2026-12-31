@@ -1,7 +1,8 @@
 """Рисунок → фигурка лампы: точки в четырёх размерах, как у готовых (``tools/lamp_pixels.py``).
 
-Клетка берёт не средний цвет — выходит грязь, — а тот, которого в ней больше всего. Редким краскам — фора: глаз и клюв
-меньше клетки, а без них рисунка не узнать. Сетку двигаем, пока края рисунка не лягут на её линии.
+Клетка берёт цвет, которого в ней больше всего. Редким краскам — фора: глаз и клюв меньше клетки, а без них рисунка не
+узнать. Сетку двигаем, пока края рисунка не лягут на её линии. В крупных рисунках у каждой точки своя краска — средняя
+по клетке, без фона: так видно свет и тень, и предмет из пятна становится круглым (31.12: статую мальчика не узнать).
 
 На рисунок у колонки уходит две секунды, поэтому :mod:`station_artist` запускает модуль отдельной программой: на входе
 рисунки JPEG в base64, списком JSON, на выходе — их строки в наборе фигурок. Настенной рамке фигурка мелка: ей — вся
@@ -24,8 +25,8 @@ from station_jpeg import JpegError, Raster, quarter
 #: Во сколько точек рисунок, в высоту и в ширину: крошка в сценку, двое рядом, один на своём месте, один во всю лампу.
 SIZES = ((6, 7), (9, 10), (11, 12), (14, 14))
 #: Фон: чёрный не ярче первого, у бесцветного насыщенность меньше второго, у цветного оттенок отличается не больше чем
-#: на столько градусов.
-_BLACK, _PLAIN, _HUE = 40, 25, 15
+#: на столько градусов, а в тени — на столько.
+_BLACK, _PLAIN, _HUE, _SHADOW = 40, 25, 15, 30
 #: Кусок меньше этой доли самого большого — блик или пылинка, а не часть рисунка.
 _CRUMB = 0.04
 #: Красок в рисунке не больше, насколько они должны различаться на глаз (квадрат расстояния в Lab) и какую долю его
@@ -33,14 +34,18 @@ _CRUMB = 0.04
 _PAINTS, _APART, _SCARCE = 10, 150, 0.0008
 #: Какая доля клетки занята рисунком, чтобы она загорелась, и насколько сильнее голосуют редкие краски.
 _FULL, _RARE = 0.45, 0.3
+#: Рисунок от стольких рядов — со светом и тенью; красок в нём не больше. Самые светлые его точки, вот эта доля,
+#: горят в полную силу: поднимаем яркость, но не больше чем во столько раз.
+_SHADED, _TINTS, _LIGHTEST, _LIFT = 11, 24, 0.04, 3.0
 #: Во сколько раз клетку можно растянуть, чтобы сетка легла ровнее.
 _STRETCH = (1.0, 1.03, 1.06, 1.09)
 #: Темнее — чёрное: контур или глаз. У диодов нет гаммы, цвет на них бледнее, а белее ``_BRIGHT`` — только жарче.
 _DARK, _GAMMA, _VIVID, _STEP, _BRIGHT = 70, 1.8, 1.25, 15, 480
 #: Чёрное по краю держит силуэт, чёрный почти целиком рисунок светится, а темнее ``_FAINT`` диод не виден.
 _NAVY, _INK, _MOSTLY, _FAINT = (16, 24, 66), (75, 105, 195), 0.6, (30, 24, 30)
-#: В скольких точках глаз, не больше, и в какой доле рисунка сверху глаза бывают.
-_EYE, _FACE = 4, 0.62
+#: В скольких точках глаз, не больше, и в какой доле рисунка сверху глаза бывают. На рисунке с тенями глаз темнее того,
+#: что вокруг: его яркость — не больше такой доли от их.
+_EYE, _FACE, _DIMMER = 4, 0.62, 0.8
 #: Краска экрана → светодиода и обратно, каждая из трёх.
 _LIT = bytes(round(255 * (part / 255) ** _GAMMA) for part in range(256))
 _SCREEN = bytes(round(255 * (part / 255) ** (1 / _GAMMA)) for part in range(256))
@@ -51,10 +56,13 @@ FAR = 255
 
 
 class Painted(NamedTuple):
-    """Рисунок без фона: краска каждой точки по рядам (``FAR`` — фон) и сами краски."""
+    """Рисунок без фона: краска каждой точки по рядам (``FAR`` — фон), сами краски, а для светотени — где точки не
+    смешаны с фоном, по рядам, и они же красками светодиода: красное, зелёное и синее отдельно."""
 
     rows: list
     paints: list
+    inner: list
+    lit: tuple
 
 
 # ------------------------------------------------------------------ краски
@@ -86,7 +94,8 @@ def _alike(tone: tuple, back: tuple) -> bool:
         return light < _BLACK
     if colourful < _PLAIN:
         return abs(light - bright) < _BLACK and rich < _PLAIN
-    return min((hue - ground) % 360, (ground - hue) % 360) <= _HUE and 2 * rich > colourful and 3 * light > bright
+    near = _HUE if 5 * light > 4 * bright else _SHADOW  # тень героя на полу уходит в сторону дальше складки
+    return min((hue - ground) % 360, (ground - hue) % 360) <= near and 2 * rich > colourful and 3 * light > bright
 
 
 def _lab(colour: tuple) -> tuple:
@@ -157,7 +166,7 @@ def _inner(mask: bytearray, row: int) -> bytes:
 
 
 def painted(picture: Raster) -> Optional[Painted]:
-    """Рисунок без фона и в нескольких красках: тени и блики на лампе — только шум. Рисунка нет — ``None``."""
+    """Рисунок без фона и в нескольких красках. Рисунка нет — ``None``."""
     wide, high, dots = picture
     row = wide + 2
     keys = [red >> 4 << 8 | green >> 4 << 4 | blue >> 4 for red, green, blue in zip(dots[::3], dots[1::3], dots[2::3])]
@@ -183,8 +192,10 @@ def painted(picture: Raster) -> Optional[Painted]:
         own = {key: count for key, count in seen.items() if nearest[key] == number}
         paints.append(tuple(sum(colours[key][part] * count for key, count in own.items()) / sum(own.values())
                             for part in range(3)))
+    light = dots.translate(_LIT)
     return Painted([bytes(nearest[key] if here else FAR for key, here in zip(keys[wide * top:], mask[line]))
-                    for top, line in enumerate(lines)], paints)
+                    for top, line in enumerate(lines)], paints, [inner[line] for line in lines],
+                   tuple(light[part::3] for part in range(3)))
 
 
 # ------------------------------------------------------------------ сетка
@@ -221,8 +232,8 @@ class _Side(NamedTuple):
                     start, count) for start in starts)
 
 
-def _cells(rows: list, down: _Side, across: _Side, size: tuple) -> list:
-    """Доли красок в клетках сетки не больше ``size`` (рядов, столбцов): ряды, в них — словари «краска → доля»."""
+def _grid(down: _Side, across: _Side, size: tuple) -> tuple:
+    """Сетка не больше ``size`` (рядов, столбцов): какие точки рисунка в каждом её ряду и в каждом столбце."""
     grids = []
     for stretch in _STRETCH:
         cell = max(down.size / size[0], across.size / size[1]) * stretch
@@ -230,13 +241,16 @@ def _cells(rows: list, down: _Side, across: _Side, size: tuple) -> list:
         grids.append((one[0] + other[0], cell, one[1:], other[1:]))
     _, cell, (top, high), (left, wide) = max(grids)
 
-    def span(start: float, place: int) -> slice:
-        return slice(max(0, round(start + cell * place)), max(0, round(start + cell * (place + 1))))
+    return tuple([slice(max(0, round(start + cell * place)), max(0, round(start + cell * (place + 1))))
+                  for place in range(count)] for start, count in ((top, high), (left, wide)))
 
+
+def _cells(rows: list, grid: tuple) -> list:
+    """Доли красок в клетках сетки: ряды, в них — словари «краска → доля»."""
     found = []
-    for row in range(high):
-        lines = rows[span(top, row)]
-        pieces = [b"".join(line[span(left, column)] for line in lines) for column in range(wide)]
+    for down in grid[0]:
+        lines = rows[down]
+        pieces = [b"".join(line[across] for line in lines) for across in grid[1]]
         found.append([{paint: piece.count(paint) / len(piece) for paint in set(piece) - {FAR}} for piece in pieces])
     return found
 
@@ -257,6 +271,36 @@ def _voted(cells: list, paints: list, area: list) -> dict:
                          for paint in shares if shares[paint] > 0.05}
                 found[row, column] = max(votes, key=votes.get, default=max(shares, key=shares.get))
     return found
+
+
+def _shades(drawn: Painted, grid: tuple, dots: dict) -> dict:
+    """Клетка → средняя краска рисунка в ней, без фона, как её зажечь: самое светлое — в полную силу."""
+    wide, found = len(drawn.rows[0]), {}
+    for row, column in dots:
+        across, lines = grid[1][column], range(*grid[0][row].indices(len(drawn.rows)))
+        clean = [drawn.inner[line][across] for line in lines]
+        count = sum(map(sum, clean))
+        if count:  # тоньше точки всё смешано с фоном: останется краска, за которую голосовали
+            found[row, column] = [
+                sum(sum(compress(plane[wide * line + across.start:wide * line + across.stop], here))
+                    for line, here in zip(lines, clean)) / count for plane in drawn.lit]
+    light = sorted(map(max, found.values()))
+    lift = min(_LIFT, 255 / max(1, light[-1 - int(_LIGHTEST * len(light))])) if light else 1
+    return {place: tuple(_SCREEN[min(255, round(part * lift))] for part in paint) for place, paint in found.items()}
+
+
+def _fewer(shades: dict) -> dict:
+    """Красок в рисунке — не больше ``_TINTS``: берём самые непохожие, а остальные — как ближайшая из них."""
+    looks = {paint: _lab(paint) for paint in set(shades.values())}
+    if len(looks) <= _TINTS:
+        return shades
+    chosen = [max(looks, key=lambda paint: looks[paint][0])]
+    gaps = {paint: _apart(look, looks[chosen[0]]) for paint, look in looks.items()}
+    while len(chosen) < _TINTS:
+        chosen.append(max(gaps, key=gaps.get))
+        gaps = {paint: min(gap, _apart(looks[paint], looks[chosen[-1]])) for paint, gap in gaps.items()}
+    nearest = {paint: min(chosen, key=lambda one: _apart(look, looks[one])) for paint, look in looks.items()}
+    return {place: nearest[paint] for place, paint in shades.items()}
 
 
 def _near(place: tuple) -> list:
@@ -285,20 +329,37 @@ def _signs(holes: set, top: int, high: int) -> dict:
     return found
 
 
-def _drawing(dots: dict, paints: list) -> str:
-    """Клетки с красками → «краски букв A, B, …|ряды точек». Чёрное на лампе не горит: по краю оно тёмно-синее."""
-    black = {number for number, paint in enumerate(paints) if max(paint) < _DARK}
-    lit = {number: _INK if number in black else _leds(paint) for number, paint in enumerate(paints)}
-    dark = {place for place, paint in dots.items() if paint in black}
+def _eyes(holes: set, lit: dict, top: int, high: int) -> dict:
+    """Глаза на рисунке с тенями: средняя краска их клетки уже не чёрная, но темнее всего вокруг."""
+    found, left = {}, set(holes)
+    while left:
+        spot = _spot([min(left)], left)
+        left -= spot
+        around = [sum(lit[near]) for place in spot for near in _near(place) if near in lit and near not in spot]
+        inside = len(around) == sum(near not in spot for place in spot for near in _near(place))
+        if len(spot) <= _EYE and inside and sum(row - top for row, _ in spot) / len(spot) < _FACE * high and all(
+                sum(lit[place]) < _DIMMER * sum(around) / len(around) for place in spot):
+            found.update(dict.fromkeys(spot, "o"))
+    return found
+
+
+def _drawing(dots: dict, paints: list, shades: dict) -> str:
+    """Клетки с красками → «краски букв A, B, …|ряды точек». Чёрное на лампе не горит: по краю оно тёмно-синее. У клеток
+    из ``shades`` краска своя."""
+    black = {place for place, paint in dots.items() if max(paints[paint]) < _DARK}
+    lit = {place: shades.get(place, paints[paint]) for place, paint in dots.items()}
+    dark = {place for place in black if max(lit[place]) < _DARK}
     if len(dark) > _MOSTLY * len(dots):
         dark = set()
     contour = _spot([place for place in dark if any(near not in dots for near in _near(place))], dark)
     top, left = (min(place[axis] for place in dots) for axis in (0, 1))
     bottom, right = (max(place[axis] for place in dots) for axis in (0, 1))
     signs, colours = _signs(dark - contour, top, bottom + 1 - top), []
-    for place, paint in dots.items():
+    signs.update(_eyes(black - dark, lit, top, bottom + 1 - top))
+    for place in dots:
         if place not in signs:
-            colour = _NAVY if place in contour else lit[paint]
+            shade = lit[place]
+            colour = _NAVY if place in contour else _INK if max(shade) < _DARK else _leds(shade)
             if colour not in colours:
                 colours.append(colour)
             signs[place] = chr(65 + colours.index(colour))
@@ -317,8 +378,13 @@ def figure(picture: Raster) -> str:
     down, across = _Side(_borders(drawn.rows), *_ends(drawn.rows)), _Side(_borders(turned), *_ends(turned))
     whole = b"".join(drawn.rows)
     area = [whole.count(number) / (len(whole) - whole.count(FAR)) for number in range(len(drawn.paints))]
-    sizes = (_voted(_cells(drawn.rows, down, across, size), drawn.paints, area) for size in SIZES)
-    return "|".join(_drawing(dots, drawn.paints) for dots in sizes if dots)
+    found = []
+    for size in SIZES:
+        grid = _grid(down, across, size)
+        dots = _voted(_cells(drawn.rows, grid), drawn.paints, area)
+        shades = _fewer(_shades(drawn, grid, dots)) if size[0] >= _SHADED else {}
+        found += [_drawing(dots, drawn.paints, shades)] if dots else []
+    return "|".join(found)
 
 
 # ------------------------------------------------------------------ картина для рамки

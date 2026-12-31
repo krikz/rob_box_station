@@ -22,13 +22,14 @@ from station_words import alike, words_of
 #: Что герой делает, что от него исходит и где второй — слова листа, которые понимает код.
 DOES = ("stand walk run ride swim fly jump flip dance circle sleep shake spin swing pulse fall rise eat throw grow"
         ).split()
-GIVES = ("fire shot sound water fountain lava smoke steam exhaust sparks magic hearts notes tears zzz bubbles light"
-         ).split()
+GIVES = ("fire shot sound water stream fountain lava smoke steam exhaust sparks magic hearts notes tears zzz bubbles "
+         "light").split()
 WHERE = ("ahead behind above below on").split()
 #: Во сколько раз быстрее обычного всё движется.
 SPEEDS = {"slow": 0.5, "fast": 1.8}
-#: Летит вперёд — герой отступает к краю; поднимается — ему нужно место сверху.
-_FORWARD = ("fire", "shot", "sound", "water", "magic")
+#: Летит вперёд — герой отступает к краю; поднимается — ему нужно место сверху. Герой не шире ``_SLIM`` вместе с каймой
+#: оставляет место и во весь рост.
+_FORWARD, _SLIM = ("fire", "shot", "sound", "water", "stream", "magic"), 9
 _UPWARD = ("fountain", "lava", "smoke", "steam", "notes", "hearts", "zzz")
 #: Танцуют несколько — и вместе идут по кругу. А хоровод водят вокруг кого-то: столько их и столько точек в секунду.
 _RING_DANCE, _RING, _RING_PACE = 1.5, 4, 2.2
@@ -201,6 +202,14 @@ def strangers(sheet: dict, book: Path) -> dict:
     return {name: said[name] for name in lost}
 
 
+def articles(sheet: dict) -> dict:
+    """Кто из нарисованных художником есть на самом деле: имя героя листа → статья Википедии о нём."""
+    said = sheet["photo"] if isinstance(sheet.get("photo"), dict) else {}
+    names = [str(sheet.get(key) or "").strip() for key in ("who", "second")] + _turns_into(sheet)
+    return {name: str(article).strip() for name in names for key, article in said.items()
+            if name and article and alike(words_of(str(key)), words_of(name))}
+
+
 def _cast(name: str, book: Path, drawn: Optional[dict], otherwise: str) -> lux.Figure:
     """Герой листа: из тех, кого нарисовал художник, или из набора. Нет нигде — ``otherwise``: что делать модели."""
     figure = (drawn or {}).get(name) or _found(book, name)
@@ -360,6 +369,8 @@ def _heroes(stage: Stage, sheet: dict, hero: Union[lux.Figure, lux.Drawing], oth
         drawing, mate = _together(hero, other, where, floor - roof, 12 if gives in _FORWARD else 14)
     elif isinstance(hero, lux.Figure):
         drawing = lux.fitting(hero, WIDE, min(_room(does, gives, bool(place), words or bool(roof)), floor - 1) + 1)
+        if gives in _FORWARD and gives != "shot" and not (place or words or roof):
+            drawing = max(drawing, lux.fitting(hero, _SLIM, floor - 1), key=lambda one: len(one.rows))
     flag = isinstance(hero, lux.Figure) and hero.slug.startswith("flag_")
     actor = Actor("flag" if flag else "hero", drawing or hero, paint, right)
     left, top = (WIDE - actor.width) / 2, floor - actor.height
@@ -654,6 +665,15 @@ def _gives(stage: Stage, what: str, actor: Actor, y: str) -> None:
     elif what == "water":  # с крыши, дугой — и сверху на того, кто впереди
         stage.motes(14, f"{ahead} 9 * {{p}} - {1 if actor.right else -1}", f"{y} + 1 - 15 * {{p}} + 21 * {{p}} * {{p}}",
                     "color rgb(80, 170, 255)", "alpha = 1.4 - {p}", "z = 6", speed=1.3)
+    elif what == "stream":  # тонкая струйка из середины героя, дугой до земли: светлые капли бегут среди тёмных
+        fall = actor.height * 0.45
+        stage.motes(18, f"{ahead} 7.4 * {{p}} - {1 if actor.right else -1}",
+                    f"{y} + {actor.height - fall:.1f} - 7 * {{p}} + {6 + fall:.1f} * {{p}} * {{p}}",
+                    "color hsv(208, 0.75 - 0.5 * step(1.5, {n} % 3), 1)", "z = 6", speed=0.7)
+        if LAYERS - stage.count >= 10:  # брызги — если для них осталось место
+            stage.motes(5, f"{ahead} 7 + 2.5 * sin({{n}} * 2.4) * {{p}}",
+                        f"{y} + {actor.height - 1:g} - 8 * {{p}} * (1 - {{p}})",
+                        "color rgb(120, 200, 255)", "alpha = 1 - {p}", "z = 6", speed=1.4)
     elif what == "magic":
         stage.motes(12, f"{ahead} 9 * {{p}}", f"{mouth} + 2.5 * sin({{p}} * 9 + {{n}})",
                     "color hsv({n} * 47 + t * 80, 0.9, 1)", "alpha = 1.2 - {p}", "smooth = 1", "z = 6", speed=1.2)

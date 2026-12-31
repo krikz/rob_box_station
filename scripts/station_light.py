@@ -1171,7 +1171,7 @@ class Light:
     def _spare(self, what: str) -> Optional[dict]:
         """Что показать без модели: готовая картинка, фигурка с таким именем или герой, которого уже рисовали."""
         figure = None if (ready := self._ready(what)) else lux.figure_called(self._figures, what) or (
-            self._artist and self._artist.known(what))
+            self._artist and self._artist.known(what, flat=True))
         return _named(figure.names[0].capitalize(), source=lux.figure_show(figure)) if figure else ready
 
     def _stale(self, job: _Job) -> bool:
@@ -1241,16 +1241,19 @@ class Light:
         anew = {name for name, look in looks.items() if name in before and (job.again or before[name] != look)}
         cast = {name: self._artist.known(name) for name in looks if name not in anew}
         wanted = {name: look for name, look in looks.items() if not cast.get(name)}
+        flat = {name: self._artist.known(name, flat=True) for name in wanted}
         if not wanted or artist is None:
-            return cast
+            return {**cast, **flat}
         if untold := [name for name, look in wanted.items() if not look]:
             raise scene.SheetError(f"Фигурки «{untold[0]}» нет. Опиши её в draw.")
         if job.quiet:
             self._ordered.extend([self._clock()] * len(wanted))
         else:
             self._sketch(job, random.choice(_ANEW if anew else _NEW))
+        articles = scene.articles(sheet)
         with ThreadPoolExecutor(len(wanted)) as hands:
-            return {**cast, **dict(zip(wanted, hands.map(artist.draw, wanted, wanted.values())))}
+            drawn = hands.map(lambda name: artist.draw(name, wanted[name], articles.get(name, "")) or flat[name], wanted)
+            return {**cast, **dict(zip(wanted, drawn))}
 
     def _sketch(self, job: _Job, line: str) -> None:
         """Пока художник рисует: сказать, сколько ждать, и зажечь карандаш."""
