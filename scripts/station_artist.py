@@ -94,7 +94,7 @@ class Refused(RuntimeError):
     """Облако ответило отказом: код и его слова."""
 
 
-def _asked(path: str, body: dict, within: float) -> dict:
+def asked(path: str, body: dict, within: float) -> dict:
     """Вопрос MiniMax → ответ."""
     import certifi  # noqa: PLC0415
 
@@ -137,7 +137,7 @@ class Artist:
     """Рисует и помнит нарисованных. Ждёт облако, поэтому звать — из своего потока."""
 
     def __init__(self, base: Path, log: Callable[[str], None], tell: Optional[Callable[[str], str]] = None, *,
-                 ask: Callable = _asked, run=subprocess.run) -> None:
+                 ask: Callable = asked, run=subprocess.run) -> None:
         """``tell`` — модель, которая перескажет художнику просьбу человека (:data:`TELL`)."""
         self._book, self._log, self._tell, self._ask, self._run = base / "lamp_heroes.txt", log, tell, ask, run
         self._lock = threading.Lock()
