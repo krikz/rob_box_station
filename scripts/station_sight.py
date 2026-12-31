@@ -1,22 +1,72 @@
-"""Как это выглядит на самом деле: снимок из статьи Википедии — художнику (:mod:`station_artist`).
+"""Снимки, на которые смотрит зрячая модель: чужой — чтобы узнать, как это выглядит, и свой — нарисовать по нему.
 
-31.12 хозяин попросил нарисовать известный памятник, вышло неузнаваемо, и он сказал: «не знаешь, что это такое, — зайди
-посмотри, как он выглядит». Статью берём только с тем самым именем: похожая — это уже о другом. Снимок никуда не идёт:
-зрячая модель пересказывает его словами, а рисует художник своё."""
+Чужой — из статьи Википедии, для художника (:mod:`station_artist`). 31.12 хозяин попросил нарисовать известный памятник,
+вышло неузнаваемо, и он сказал: «не знаешь, что это такое, — зайди посмотри, как он выглядит». Статью берём только с тем
+самым именем: похожая — это уже о другом. Снимок никуда не идёт: зрячая модель пересказывает его словами, а рисует художник
+своё.
+
+Свой присылают в чат (:mod:`station_telegram`). В тот же день хозяин кинул туда картинку, а бот ответил, что понимает только
+слова: «он должен был по ней нарисовать на лампе». Зрячая модель говорит, что на ней, или отвечает, если о ней спросили."""
 
 from __future__ import annotations
 
+import base64
 import json
+import re
 import ssl
 import urllib.request
-from typing import Callable
+from typing import Callable, NamedTuple, Optional
 from urllib.parse import urlencode
 
 _API, _AGENT = "https://ru.wikipedia.org/w/api.php?", "igorek-speaker/1.0 (https://github.com/krikz/rob_box_station)"
 #: Сколько ждём каждый ответ, с, какой ширины просим снимок и сколько байтов в нём, не больше.
 _WITHIN_S, _WIDE, _MOST = 8, 400, 1_500_000
 #: Начало файла → чем он назовётся зрячей модели. Чертежи и значки в статьях бывают и другими — их не берём.
-_KINDS = {b"\xff\xd8\xff": "image/jpeg", b"\x89PNG": "image/png"}
+_KINDS = {b"\xff\xd8\xff": "image/jpeg", b"\x89PNG": "image/png", b"RIFF": "image/webp"}
+#: Сколько ждём её слов о присланном, с, и сколько раз спрашиваем: один вопрос из десяти в плохой час зависает.
+_LOOK_S, _LOOKS = 15, 3
+#: Что нарисовать по присланной картинке: человеку, художнику и близко ли снято. Вопрос и описание — по-английски:
+#: по-русски она забывала то волосы, то бороду. И без примера ответа: с ним она трижды из четырнадцати пересказала не
+#: картинку, а его (замеры 31.12).
+_DRAW = """An artist will draw a tiny picture, 14x14 pixels, after this one, but cannot see it: tell the artist what to draw. Pick
+the ONE main subject — the biggest or the one the picture is about. Answer with three lines and nothing else.
+Line 1, in Russian, at most 10 words: who or what it is and what it is doing. Give no name you are not sure of.
+Line 2, in English, at most 35 words: the same for the artist — what it is doing and with what, its colors and the features it
+is recognized by; for a person or a character — the hair, the beard or glasses, the eyes if they are unusual, and the clothes.
+Leave out small details, lettering, everything behind the subject and where in the frame it is.
+Line 3, one word: face — the subject is one person or a human-like character shown from the waist up or closer; whole —
+anything else."""
+#: Подпись помогает выбрать, о чём рассказать: «только ёлку». А исполнит её режиссёр лампы: «пусть танцует» зрячей не даётся.
+_CHOSEN = ("\nThe person who sent it wrote: «{words}». If these words name somebody or something in the picture, that is the "
+           "subject.")
+_ANSWER = ("A person sent this picture and asks: «{words}». Answer in Russian, warmly and briefly: one or two sentences. If the "
+           "picture does not tell, say so honestly.")
+#: Спрашивают о самой картинке: «что это?», «какая порода». А «нарисуешь?» и «можно такое на лампу?» — просьба.
+_ASKS = re.compile(r".*\?\W*|\W*(?:(?:а|и|ну)\W+)*(?:что|кто|какой|какая|какое|какие|чей|чья|чьё|чьи|сколько|где|откуда"
+                   r"|почему|зачем)\b(?!-).*", re.I | re.S)
+_TO_DRAW = re.compile(r"рису(?:й|е|ю)|рисовать|изобраз|ламп", re.I)
+_ON_LAMP = re.compile(r"\bна\s+(?:\w+\s+)?ламп\w+", re.I)
+
+
+class Sitter(NamedTuple):
+    """С кого рисовать: присланная картинка (:func:`address`) и портрет ли это."""
+
+    picture: str
+    face: bool
+
+
+class Seen(NamedTuple):
+    """Что на присланной картинке: словами для человека, по-английски для художника и сама она — ему же."""
+
+    line: str
+    look: str = ""
+    sitter: Optional[Sitter] = None
+
+
+def address(picture: bytes) -> str:
+    """Картинка — адресом, каким её берёт облако. Не картинка — пусто."""
+    kind = next((kind for start, kind in _KINDS.items() if picture.startswith(start)), "")
+    return f"data:{kind};base64,{base64.b64encode(picture).decode()}" if kind else ""
 
 
 def fetched(url: str) -> bytes:
@@ -40,3 +90,36 @@ def photo_of(article: str, fetch: Callable[[str], bytes] = fetched) -> tuple:
         return "", b""
     picture = fetch(source)
     return next(((kind, picture) for start, kind in _KINDS.items() if picture.startswith(start)), ("", b""))
+
+
+def asks(words: str) -> bool:
+    """О присланной картинке спрашивают, а рисовать не просят."""
+    return bool(_ASKS.fullmatch(words)) and not _TO_DRAW.search(words)
+
+
+def seen(picture: bytes, words: str, ask: Callable[[str, dict, float], dict], log: Callable[[str], None]) -> Seen:
+    """Присланная картинка и слова при ней → что на ней нарисовать, а спросили (:func:`asks`) — ответ в ``line``. ``ask`` —
+    облако (:func:`station_artist.asked`). Не разглядеть — пусто."""
+    shown, named = address(picture), " ".join(_ON_LAMP.sub(" ", words).split())
+    chosen = _CHOSEN.format(words=named) if re.search(r"\w", named) else ""
+    question = _ANSWER.format(words=words) if asks(words) else _DRAW + chosen
+    for _ in range(_LOOKS * bool(shown)):
+        try:
+            said = str(ask("coding_plan/vlm", {"prompt": question, "image_url": shown}, _LOOK_S)["content"])
+            return Seen(_plain(said)) if asks(words) else _drawn(said, shown)
+        except (OSError, ValueError, LookupError, TypeError, RuntimeError) as exc:
+            log(f"🔎 картинку не разглядел: {type(exc).__name__}: {exc}")
+    return Seen("")
+
+
+def _plain(said: str) -> str:
+    """Слова без разметки. Посреди русских у модели проскакивают иероглифы: их человеку не надо."""
+    return " ".join(re.sub(r"[\u2e80-\uffef]+", " ", re.sub(r"[*`#]+", "", said)).split())
+
+
+def _drawn(said: str, shown: str) -> Seen:
+    """Строки её ответа по порядку. Пришла одна — она и художнику."""
+    lines = [re.sub(r"(?i)^\W*(?:line|строка)\s*\d\W*", "", line).strip(" .") for line in map(_plain, said.splitlines())]
+    line, *more = filter(None, lines)
+    look = " ".join(one for one in more if len(one.split()) > 1)
+    return Seen(line[:1].lower() + line[1:], look or line, Sitter(shown, "face" in map(str.lower, more)))

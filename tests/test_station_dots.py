@@ -13,7 +13,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import station_lux as lux  # noqa: E402
-from station_dots import SIZES, WALL, figure, sheet, wall, walls  # noqa: E402
+from station_dots import SIZES, WALL, figure, flat, sheet, wall, walls  # noqa: E402
 from station_jpeg import Raster, quarter  # noqa: E402
 
 HERO = (ROOT / "tests" / "data" / "hero.jpg").read_bytes()
@@ -77,6 +77,18 @@ def test_eye_is_seen_among_the_shades():
     picture = _canvas(MAGENTA, (8, 8, 56, 56, (200, 160, 90)), (18, 18, 23, 23, BLACK), (39, 18, 44, 23, BLACK))
     drawing = _big(picture)
     assert len(lux._spots(drawing.rows)) == 2 and drawing.alive
+
+
+def test_nose_of_a_flat_drawing_is_not_mixed_with_the_face():
+    """31.12: у снеговика с картинки нос-морковка в одну точку, и средняя краска клетки её съедала."""
+    snowman = _canvas(MAGENTA, (12, 4, 52, 60, WHITE), (29, 18, 32, 21, (250, 120, 10)))
+
+    def carrots(line: str) -> list:
+        return [colour for colour in lux.figure_of(f"hero|снеговик|{line}").big.colours if colour[0] > 4 * colour[2]]
+
+    assert carrots(flat(snowman)) and not carrots(figure(snowman))
+    ball = lux.figure_of(f"hero|шар|{flat(_ball())}").big
+    assert len(ball.colours) <= 10, "а света и тени нет"
 
 
 def test_shadow_on_the_ground_is_the_back():

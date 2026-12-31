@@ -155,6 +155,12 @@ def kept(sheet: dict, before: Optional[dict]) -> dict:
     return {**sheet, **({"art": was["art"]} if drawn else {}), **({"act": was["act"]} if moves else {})}
 
 
+def alone(sheet: dict) -> dict:
+    """Герой с картинки — один и во всю лампу: чем он крупнее, тем больше похож. Без героя — лист как есть."""
+    return {key: said for key, said in sheet.items() if key in ("name", "who", "look", "does", "draw", "photo")
+            } if sheet.get("who") else sheet
+
+
 def _word(sheet: dict, key: str, known) -> str:
     """Слово листа, если код его понимает. Выдумала модель другое — его просто нет."""
     said = str(sheet.get(key) or "").strip().lower()
@@ -185,10 +191,11 @@ def _by_letters(sheet: dict) -> bool:
     return isinstance(sheet.get("art"), dict) and bool(sheet["art"].get("rows"))
 
 
-def strangers(sheet: dict, book: Path) -> dict:
+def strangers(sheet: dict, book: Path, exact: bool = False) -> dict:
     """Кого из героев листа нет в наборе: имя → описание для художника. Модель его не дала — пусто.
 
-    «Бэтмен» в наборе — прозвище супергероя в синем: описали его художнику — значит, нужен свой."""
+    «Бэтмен» в наборе — прозвище супергероя в синем: описали его художнику — значит, нужен свой. ``exact`` — рисуют
+    по картинке: описанная кошка — та самая, и готовая вместо неё не годится."""
     looks = sheet["draw"] if isinstance(sheet.get("draw"), dict) else {}
     names = [str(sheet.get(key) or "").strip() for key in ("who", "second")] + _turns_into(sheet)
     names = [name for name in names[_by_letters(sheet):] if name]
@@ -196,7 +203,7 @@ def strangers(sheet: dict, book: Path) -> dict:
             for name in names}
     found = {name: _found(book, name) for name in names}
     lost = [name for name in names if not found[name]
-            or said[name] and not alike(words_of(found[name].names[0]), words_of(name))]
+            or said[name] and (exact or not alike(words_of(found[name].names[0]), words_of(name)))]
     if len(lost) == len(looks) == 1:  # «Соник» в who и «ёжик Соник» в draw — один и тот же
         return dict(zip(lost, map(str, looks.values())))
     return {name: said[name] for name in lost}

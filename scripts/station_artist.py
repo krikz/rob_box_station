@@ -44,12 +44,14 @@ _REFUSED = "1026"
 
 class _Commission(NamedTuple):
     """Заказ: слова, чем рисовать и сколько таких рисунков, во что их перевести и как положить рядом для зрячей модели.
-    Запросов два: зависнет один — останется другой. Больше десяти в минуту облако не берёт."""
+    ``model`` — картинка, с которой рисуют. Запросов два: зависнет один — останется другой. Больше десяти в минуту облако
+    не берёт."""
 
     words: str
     styles: tuple
     into: str
     beside: Callable[[list], bytes]
+    model: str = ""
 
 
 #: Герой: в четырнадцати точках видны крупные куски, а круглым его делают свет слева сверху и тень справа. До 31.12
@@ -62,6 +64,21 @@ _HERO = _Commission(
     "ground, no shadow on the background",
     (("Pixel art sprite, 16x16 pixels", "shapes", 2), ("Pixel art icon, 16x16 pixels", "rounded blocks", 1)),
     "figure", station_dots.sheet)
+#: Герой с присланной картинки: облаку её дают образцом, и кошка выходит та же самая и в той же позе. Точечных рисунков и
+#: объёмных фигурок оно с образца не упрощает, и в точках от них шум. Поэтому — плоские (31.12).
+_ALIKE = _Commission(
+    "{craft} of {look}. The same subject in the same pose as in the reference picture. A few very large simple {stuff}, thick "
+    "limbs, no thin parts, no small details, strong contrast between neighboring parts. Vivid saturated colors, the subject "
+    "alone fills the whole frame, isolated on a plain solid {back} background, no text, no ground, no border, no shadow on "
+    "the background",
+    (("Flat vector cartoon, few flat bright colors, no gradients", "bold flat shapes", 2),) * 2, "flat", station_dots.sheet)
+#: А с портрета — одна голова, крупно: у человека по пояс лицо выходит в шесть точек, и глаз на нём не видно.
+_FACE = _Commission(
+    "{craft}, only the head, very large, of {look}. The same face as in the reference picture. Huge round white eyes with "
+    "small black pupils, a few very large simple {stuff}, no small details, strong contrast between neighboring parts. Vivid "
+    "saturated colors, the head alone fills the whole frame, isolated on a plain solid {back} background, no text, no body, "
+    "no border, no shadow",
+    (("Simple flat emoji face", "shapes", 2),) * 2, "flat", station_dots.sheet)
 #: Картина: чёрное на диодах не горит, и рисунок висит прямо на стене.
 _WALL = _Commission(
     "{craft} of {look}. Large simple {stuff}, vivid saturated colors, strong contrast, no small details, no text, the "
@@ -167,16 +184,25 @@ class Artist:
         return next((lux.figure_of(line) for line in self._lines()
                      if _of(line, name) and (flat or line.startswith(f"{_SLUG}|"))), None)
 
-    def draw(self, name: str, look: str, article: str = "") -> Optional[lux.Figure]:
-        """Нарисовать героя: ``look`` — кто это и по чему его узнают, по-английски, ``article`` — статья Википедии о нём.
-        Не вышло — ``None``."""
-        drawn, faces = self._best(name, self._sighted(look, article) if article else look, _HERO)
+    def draw(self, name: str, look: str, article: str = "", sitter: Optional[station_sight.Sitter] = None
+             ) -> Optional[lux.Figure]:
+        """Нарисовать героя: ``look`` — кто это и по чему его узнают, по-английски, ``article`` — статья Википедии о нём,
+        ``sitter`` — картинка, с которой его рисуют; не вышло с неё — по словам. Не вышло совсем — ``None``."""
+        drawn = faces = ""
+        if sitter:
+            drawn, faces = self._best(name, look, (_FACE if sitter.face else _ALIKE)._replace(model=sitter.picture))
+        if not drawn:
+            drawn, faces = self._best(name, self._sighted(look, article) if article else look, _HERO)
         if not drawn:
             return None
         drawn = _turned(drawn) if faces == "right" else _faceless(drawn) if faces == "none" else drawn
         line = f"{_SLUG}|{' '.join(re.split(r'[|,\s]+', name)).strip()}|{drawn}"
         self._keep(line)
         return lux.figure_of(line)
+
+    def see(self, picture: bytes, words: str) -> station_sight.Seen:
+        """Что на картинке, которую прислали, или ответ, если о ней спросили (:func:`station_sight.seen`)."""
+        return station_sight.seen(picture, words, self._ask, self._log)
 
     def paint(self, what: str) -> Optional[Painting]:
         """Написать картину по словам человека. Не вышло — ``None``."""
@@ -227,7 +253,8 @@ class Artist:
             self._log(f"🎨 не разглядел: {type(exc).__name__}: {exc}")
             best, faces, seen = 0, "", []
         best = best if 0 <= best < len(drafts) else 0
-        self._log(f"🎨 {quoted(name)}: {best + 1} из {len(drafts)}{f' — {seen[best]}' if best < len(seen) else ''}")
+        look = f" — {quoted(seen[best])}" if best < len(seen) else ""  # это может быть и чья-то фотография
+        self._log(f"🎨 {quoted(name)}: {best + 1} из {len(drafts)}{look}")
         return drafts[best], faces
 
     def _drafts(self, look: str, order: _Commission) -> list:
@@ -247,9 +274,11 @@ class Artist:
 
     def _drawn(self, look: str, order: _Commission, craft: str, stuff: str, count: int) -> list:
         """Рисунки одним запросом — и сразу в точки, отдельной программой: колонке и без того есть что считать."""
+        after = {"subject_reference": [{"type": "character", "image_file": order.model}]} if order.model else {}
         answer = self._ask("image_generation", {
             "model": "image-01", "prompt": order.words.format(craft=craft, stuff=stuff, look=look, back=_back(look)),
-            "width": 512, "height": 512, "n": count, "response_format": "base64", "prompt_optimizer": False}, _DRAW_S)
+            "width": 512, "height": 512, "n": count, "response_format": "base64", "prompt_optimizer": False, **after},
+            _DRAW_S)
         done = self._run(["nice", "-n", "10", sys.executable, "-X", "utf8", station_dots.__file__, order.into],
                          input=json.dumps(answer["data"]["image_base64"]).encode(), capture_output=True,
                          timeout=_DOTS_S)

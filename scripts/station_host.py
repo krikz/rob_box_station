@@ -99,6 +99,7 @@ import station_hours  # noqa: E402  (который час и какое чис�
 import station_jokes  # noqa: E402  (анекдоты из книжки)
 import station_keep  # noqa: E402  (запись, которая переживает обрыв питания)
 import station_kws  # noqa: E402  (записи обращений — учить свою модель)
+import station_lamp_ask  # noqa: E402  (просьбы к ней словами)
 import station_light  # noqa: E402  (лампа mylamp в домашней сети)
 import station_list  # noqa: E402  (списки покупок и дел)
 import station_loud  # noqa: E402  (громкость: «давай до 80»)
@@ -2276,6 +2277,13 @@ async def play_move(live: "LiveOut", asked: str, move: "station_games.Reply") ->
 SEARCH_S = 1.5
 
 
+async def ask_lamp(live: "LiveOut", asked: str, wish: "station_lamp_ask.Order") -> bool:
+    """Просьба к лампе ``wish``, которую код понял в словах ``asked``."""
+    said = await reply_of(live, live.light.do, wish)
+    live.did(asked, station_light.LAMP_TOOL, {"do": wish.do, "what": wish.what}, said)
+    return True
+
+
 async def reply_of(live: "LiveOut", work, *args, busy: str = "") -> str:
     """Дело, которое ждёт сети: кольцо «думаю», ``work`` в своём потоке, его ответ — в динамик. ``busy`` — офлайн-фраза,
     если дело затянулось."""
@@ -2380,6 +2388,9 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
     rest = without_wake(text)
     if rest is None:
         return False
+    light = getattr(live, "light", None)
+    if light and station_lamp_ask.pictured(rest):  # картинка из чата: дальше — что на ней, и других просьб здесь нет
+        return await ask_lamp(live, rest, light.asked(rest))
     if station_whisper.asked(rest) in ("on", "off"):
         live.earcon()
         live.whisper(station_whisper.asked(rest) == "on")
@@ -2428,7 +2439,6 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         live.answer(rest, mail.do(letter, writer, getattr(live, "phrase", b"")))
         await live.drain()
         return True
-    light = getattr(live, "light", None)
     will = getattr(live, "will", None)
     midnight = will.asked(rest, os.environ.get(station_midnight.SETTING, "")) if will else ""
     if midnight:  # «на Новый год поздравь нас громко»: раньше будильника — «в полночь» у него сегодня
@@ -2536,9 +2546,7 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         await reply_of(live, live.player.do, order, busy="searching" if order.do in ("start", "other") else "")
         return True
     if wish:  # «включи лампу», «нарисуй на лампе кота», следом «а ярче» — модель не нужна
-        said = await reply_of(live, light.do, wish)
-        live.did(rest, station_light.LAMP_TOOL, {"do": wish.do, "what": wish.what}, said)
-        return True
+        return await ask_lamp(live, rest, wish)
     countdown, speaker = getattr(live, "countdown", None), getattr(live, "speaker", None)
     known = countdown.asked(rest) or live.world.asked(rest, countdown.near) if countdown else ""
     known = known or (speaker.asked(rest) if speaker and not writer else "")  # «меня зовут Маша» — «как меня зовут?»
@@ -3279,7 +3287,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 live.page.say(text, aloud, who), loop).result(station_page.LETTER_S + 5),
             bare=without_wake, frame=live.page.shot, sound=opus.sound, message=opus.message,
             words=lambda sound: voice.hear(audioop.ratecv(sound, 2, 1, station_opus.OPEN_RATE, RATE, None)[0]).text,
-            secret=lambda who, talk, words: stand.rbx_duck.private(who, talk, words)))
+            secret=lambda who, talk, words: stand.rbx_duck.private(who, talk, words),
+            **({"see": live.light.see} if getattr(live, "light", None) else {})))
     duck = getattr(stand, "rbx_duck", None)
     if duck:
         duck.start(lambda line, until, asked: asyncio.run_coroutine_threadsafe(

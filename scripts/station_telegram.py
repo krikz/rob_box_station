@@ -6,7 +6,8 @@
 Пишут ему, как сказали бы вслух: «что играет?», «погаси лампу», — ответ придёт текстом, а о лампе — и снимком с неё.
 Чтобы прозвучало дома: «передай маме, что буду в семь», «скажи всем: еду домой» — или ответить на то, что пришло из
 дома; «произнеси по-китайски „как дела“» колонка скажет сама. А голосовое прозвучит само — тем голосом, каким записано;
-письма из дома тоже приходят с записью.
+письма из дома тоже приходят с записью. По картинке колонка нарисует на лампе, а спросят о ней — ответит
+(:mod:`station_sight`).
 
 Telegram бывает не виден — из дома, а с телефона и подавно. Тогда нужна другая дорога: сервер по ссылке, подписка с
 целым их списком (:mod:`station_tunnel`) или проход — своя машина, с которой он виден. Впишут их на странице или бросят
@@ -32,7 +33,9 @@ import station_net
 import station_smiles
 import station_tunnel
 from station_keep import keep_json
+from station_lamp_ask import after_picture
 from station_mail import CREW_TO, DAY, LETTERS_MOST, Mail, asked, whom_of
+from station_sight import Seen
 from station_tunnel import Tunnel, Ways
 from station_words import quoted
 
@@ -53,6 +56,8 @@ LATE_S = 600.0
 LIT_S = 1.0
 #: Голосовое длиннее дома не дослушают.
 VOICE_MOST_S = 60
+#: Картинку берём такой ширины, не больше: точек на лампе 32×16, а связь бывает плохой.
+PICTURE_MOST = 400
 PEOPLE_MOST, NAME_MOST = 12, 24
 #: Так начинается письмо из дома: ответили на него — значит, вслух. А так — от бригады, и ответ ей.
 HOME, CREW = "🏠 ", "✉ "
@@ -61,7 +66,8 @@ HELLO = ("Я {name}, домашняя колонка. Пиши мне, как с
          "домой». Прозвучит — отмечу 👌. А когда дома скажут «{name}, передай {whom}…», я напишу сюда, и ответ на "
          "такое письмо тоже прочту вслух, даже если это смайлик.\n\nЗапишешь голосовое — дома прозвучит твой голос. "
          "А начнёшь его с имени, «{name}, погаси лампу», — сделаю сам.\n\nМоим голосом: «произнеси по-китайски „как "
-         "дела“», «расскажи вслух сказку». Про лампу — ещё и снимок: «что горит на лампе?».")
+         "дела“», «расскажи вслух сказку». Про лампу — ещё и снимок: «что горит на лампе?». Пришлёшь картинку или "
+         "стикер — нарисую по ним на лампе: подпиши, если надо иначе, «пусть танцует». А спросишь, что на картинке, — отвечу.")
 STRANGER = "Я домашняя колонка и говорю только со своими. Ссылка на чат — на моей странице, «Телеграм»."
 #: «Передай Маше, что ужин в духовке», «передай сообщение для Кирилла: …», «скажи всем: еду домой», «передай на колонку:
 #: …». «Скажи громче» и «скажи мне, что…» — самой колонке.
@@ -99,6 +105,7 @@ class Station(NamedTuple):
     sound: Callable[[bytes], bytes] = lambda message: b""  # голосовое → звук
     message: Callable[[bytes], bytes] = lambda sound: b""  # звук → голосовое
     words: Callable[[bytes], str] = lambda sound: ""  # что в звуке сказано
+    see: Callable[[bytes, str], Seen] = lambda picture, words: Seen("")  # картинка и подпись к ней → что на ней
     #: Кто, его чат и слова → ответ на то, чего не должны видеть ни журнал, ни модель (код DuckSidian); не то — None.
     secret: Callable[[str, int, str], Optional[str]] = lambda who, chat, words: None
 
@@ -202,6 +209,7 @@ class Chat:
         self._spoken: dict = {}  # письмо домой → чат и сообщение, из которых оно вышло
         self._late: collections.deque = collections.deque()  # что выяснилось позже ответа: кому, что и о лампе ли
         self._parcels: collections.deque = collections.deque()  # кому, что сказать под первым файлом и сами файлы
+        self._album = ""  # альбом приходит по картинке, а рисуем по первой: какой из них был последним
         #: ``people`` — {name, code, chat, sent}: код приглашения, чат (0 — ещё не открыт) и последнее письмо в нём.
         #: ``voices`` — отдавать ли с письмом из дома и запись голоса. ``via`` — дороги, которые вписали; ``lists`` —
         #: что лежало в подписках в прошлый раз.
@@ -386,24 +394,29 @@ class Chat:
         return True
 
     def _take(self, message: dict) -> None:
-        chat, words = message["chat"]["id"], " ".join(str(message.get("text") or "").split())
+        chat = message["chat"]["id"]
+        words = " ".join(str(message.get("text") or message.get("caption") or "").split())
         who = next((one for one in self._book["people"] if one["chat"] == chat), None)
         if who is None:
             return self._meet(chat, words)
-        sound = b""
+        sound, picture = b"", picture_in(message)
         if message.get("voice"):
             sound, words = self._listened(message["voice"])
             if not sound:
                 return self._say(chat, words)
-        elif not words or words.startswith("/"):
-            return self._say(chat, self._hello(who) if words else "Я понимаю только слова и голосовые.")
+        elif words.startswith("/"):
+            return self._say(chat, self._hello(who))
+        elif not words and not picture:
+            self._log(f"✈ {quoted(who['name'])}: ни слов, ни голоса, ни картинки")
+            return self._say(chat, "Я понимаю слова, голосовые и картинки.")
         private = None if sound else self._thrown(words) or self.station.secret(who["name"], chat, words)
         if private is not None:
             with contextlib.suppress(TelegramError):
                 self._talk("deleteMessage", chat_id=chat, message_id=message["message_id"])
             self._log(f"✈ {quoted(who['name'])}: личная команда")
             return self._say(chat, private)
-        self._log(f"✈ {quoted(who['name'])}{' голосом' * bool(sound)}: {quoted(words)}")
+        how = " голосом" * bool(sound) + " с картинкой" * bool(picture)
+        self._log(f"✈ {quoted(who['name'])}{how}: {quoted(words)}")
         replied = message.get("reply_to_message") or {}
         replied = str(replied.get("text") or replied.get("caption") or "")
         author = replied.removeprefix(CREW).partition(":")[0] if replied.startswith(CREW) else ""
@@ -418,6 +431,8 @@ class Chat:
         mine = self.station.bare(words)
         if mine:  # «Игорёк, погаси лампу» — и голосом это просьба к нему, а не домашним
             words, sound = mine, b""
+        if picture and not spoken(words):
+            return self._draw(who["name"], message, picture, words)
         if _ITSELF.match(words):
             sound = b""
         aloud = words or "голосовое сообщение" if sound or replied.startswith(HOME) else spoken(words)
@@ -445,6 +460,26 @@ class Chat:
             self._log(f"✈ голосовое не скачать: {exc.code} {exc}")
             sound = b""
         return sound, " ".join(self.station.words(sound).split()) if sound else "Запись не открылась. Пришли ещё раз."
+
+    def _draw(self, who: str, message: dict, picture: dict, words: str) -> None:
+        """Прислали картинку: нарисовать по ней на лампе, а спросили о ней — ответить."""
+        chat, album = message["chat"]["id"], message.get("media_group_id", "")
+        if album and album == self._album:
+            return
+        self._album = album
+        self._nod(chat, message["message_id"], "👀")  # разглядывать её до четверти минуты
+        try:
+            path = self._call("getFile", file_id=picture["file_id"])["file_path"]
+            seen = self.station.see(self._call("file", path=path), words)
+        except TelegramError as exc:
+            self._log(f"✈ картинку не скачать: {exc.code} {exc}")
+            return self._say(chat, "Картинка не открылась. Пришли ещё раз.")
+        if not seen.line:
+            return self._say(chat, "Не разглядел. Пришли ещё раз или напиши словами, что нарисовать.")
+        if not seen.look:  # о ней спросили — это ответ
+            return self._say(chat, seen.line)
+        said = self._asked(after_picture(seen.line, seen.look, words), False, who)
+        self._say(chat, f"На картинке {seen.line}. {said}", lamp=True)
 
     def _asked(self, words: str, aloud: bool, who: str) -> str:
         try:
@@ -568,11 +603,10 @@ class Chat:
             self._log(f"✈ голос не взяли: {exc}")
         self._send(chat, words)
 
-    def _nod(self, chat: int, message: int) -> None:
+    def _nod(self, chat: int, message: int, sign: str = "👌") -> None:
         """Отметить сообщение: дошло. Не отметилось — не беда."""
         with contextlib.suppress(TelegramError):
-            self._talk("setMessageReaction", chat_id=chat, message_id=message,
-                       reaction=[{"type": "emoji", "emoji": "👌"}])
+            self._talk("setMessageReaction", chat_id=chat, message_id=message, reaction=[{"type": "emoji", "emoji": sign}])
 
     def _send(self, chat: int, words: str) -> None:
         self._talk("sendMessage", chat_id=chat, text=words[:4000], disable_web_page_preview=True)
@@ -631,6 +665,20 @@ def picture(frame: bytes, wide: int = 32, dot: int = 16, gap: int = 2) -> bytes:
         rows += (b"\0" + b"".join(lit)) * (dot - gap) + dark
     size = struct.pack("!2I5B", wide * dot, len(frame) // (wide * 3) * dot, 8, 2, 0, 0, 0)
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", size) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+def picture_in(message: dict) -> dict:
+    """Картинка в сообщении, поменьше (:data:`PICTURE_MOST`): снимок, стикер, а от гифки и ролика — их первый кадр. Нет её —
+    та, на которую ответили; снимок лампы, который прислал сам бот, — не в счёт."""
+    if sizes := message.get("photo"):
+        return next((size for size in reversed(sizes) if size["width"] <= PICTURE_MOST), sizes[0])
+    for kind in ("sticker", "animation", "video", "video_note", "document"):
+        thing = message.get(kind) or {}
+        if thing and (kind != "document" or str(thing.get("mime_type")).startswith("image/")):
+            still = kind == "sticker" and not (thing.get("is_animated") or thing.get("is_video"))
+            return thing if still else thing.get("thumbnail") or {}
+    replied = message.get("reply_to_message") or {}
+    return {} if (replied.get("from") or {}).get("is_bot") else picture_in(replied) if replied else {}
 
 
 def spoken(words: str) -> str:

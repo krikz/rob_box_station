@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import station_artist  # noqa: E402
 from station_artist import Artist, Refused, artist_here, nameless  # noqa: E402
 from station_dots import sheet  # noqa: E402
+from station_sight import Sitter  # noqa: E402
 
 HERO = base64.b64encode((ROOT / "tests" / "data" / "hero.jpg").read_bytes()).decode()
 SONIC = "Sonic the Hedgehog, blue spiky hedgehog, side view, red shoes"
@@ -27,7 +28,7 @@ class _Cloud:
     """Рисует и смотрит. ``refuses`` — слово, на котором отказывает, ``stuck`` — чем рисовать не отвечает."""
 
     def __init__(self) -> None:
-        self.orders, self.looks = [], []
+        self.orders, self.looks, self.after_picture = [], [], False
         self.best, self.faces, self.refuses, self.stuck, self.blind = 2, "left", "", "", False
 
     def __call__(self, path: str, body: dict, within: float) -> dict:
@@ -41,6 +42,7 @@ class _Cloud:
             seen = ["красное пятно", "зелёная черепаха", "синее пятно"]
             return {"content": f"```json\n{json.dumps({'seen': seen, 'best': self.best, 'faces': self.faces})}\n```"}
         assert path == "image_generation"
+        self.after_picture = "subject_reference" in body
         self.orders.append(body)
         if self.stuck and self.stuck in body["prompt"]:
             raise TimeoutError("The write operation timed out")
@@ -62,7 +64,7 @@ def studio(tmp_path, cloud):
         if argv[-1] == "wall":
             counted.append("wall")
             return subprocess.CompletedProcess(argv, 0, json.dumps([WALLS[counted.count("wall") - 1]]).encode(), b"")
-        assert argv[-1] == "figure"
+        assert argv[-1] == ("flat" if cloud.after_picture else "figure"), "плоский рисунок — без теней"
         counted.append(len(pictures))
         drafts = DRAFTS[:2] if len(pictures) == 2 else DRAFTS[2:]
         return subprocess.CompletedProcess(argv, 0, json.dumps(drafts).encode(), b"")
@@ -82,7 +84,7 @@ def test_the_best_of_three_is_kept_and_found_in_any_form(studio, cloud):
     assert "front view, green skin, blue mask" in cloud.looks[0]["prompt"]
     seen = cloud.looks[0]["image_url"].removeprefix("data:image/png;base64,")
     assert base64.b64decode(seen) == sheet(DRAFTS), "смотрит на точки, а не на красивый рисунок"
-    assert "2 из 3 — зелёная черепаха" in studio.said[0]
+    assert "2 из 3 — «зелёная черепаха»" in studio.said[0]
     assert studio.known("черепашку-ниндзя") == studio.known("Черепашки ниндзя") == figure
     assert studio.known("черепаха") is None and studio.known("") is None
     assert studio.names() == ["Черепашка-ниндзя"]
@@ -142,6 +144,36 @@ def test_no_photo_is_not_a_dead_end(studio, cloud, sight, why):
     studio._sight, studio._ask = sight, blind
     assert studio.draw("маяк", "old lighthouse", "Маяк") and why in studio.said[0]
     assert all("of old lighthouse. A few" in body["prompt"] for body in cloud.orders)
+
+
+@pytest.mark.parametrize("face, words, not_words", [
+    (False, "The same subject in the same pose as in the reference picture", "only the head"),
+    (True, "only the head, very large", "in the same pose")])
+def test_artist_draws_after_the_picture(studio, cloud, face, words, not_words):
+    """31.12: по словам вышел кот вообще, а с картинки, данной облаку образцом, — тот самый и в той же позе. У портрета
+    в шести точках не видно глаз, поэтому он — одна голова."""
+    assert studio.draw("кошка", "gray cat", sitter=Sitter("data:image/jpeg;base64,Y2F0", face))
+    assert len(cloud.orders) == 2 and studio.counted == [2, 2] and studio.names() == ["кошка"]
+    for body in cloud.orders:
+        assert body["subject_reference"] == [{"type": "character", "image_file": "data:image/jpeg;base64,Y2F0"}]
+        assert words in body["prompt"] and not_words not in body["prompt"] and "of gray cat" in body["prompt"]
+
+
+def test_picture_was_refused_and_words_were_not(studio, cloud):
+    """С такой картинки облако рисовать не станет — нарисует по словам."""
+    def picky(path, body, within):
+        if "subject_reference" in body:
+            raise Refused("1026 input new_sensitive")
+        return cloud(path, body, within)
+
+    studio._ask = picky
+    assert studio.draw("кошка", "gray cat", sitter=Sitter("data:image/jpeg;base64,Y2F0", False))
+    assert "1026" in studio.said[0] and sum(body["n"] for body in cloud.orders) == 3
+
+
+def test_artist_looks_at_what_was_sent(studio):
+    studio._ask = lambda path, body, within: {"content": "Кот.\nA gray cat.\nwhole"}
+    assert studio.see(b"\xff\xd8\xffcat", "").look == "A gray cat"
 
 
 def test_new_drawing_takes_the_place_of_the_old_one(studio, cloud):

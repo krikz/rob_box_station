@@ -368,9 +368,9 @@ def _drawing(dots: dict, paints: list, shades: dict) -> str:
     return " ".join(bytes(colour).hex() for colour in colours) + "|" + "/".join(rows)
 
 
-def figure(picture: Raster) -> str:
-    """Рисунки всех размеров, как в строке набора фигурок после имён: ``0a8c1e ffd200|..AA../.AoBA.|0a8c1e|…``. На
-    картинке пусто — пусто и тут."""
+def figure(picture: Raster, shaded: bool = True) -> str:
+    """Рисунки всех размеров, как в строке набора фигурок после имён: ``0a8c1e ffd200|..AA../.AoBA.|0a8c1e|…``. ``shaded``
+    — крупные со светом и тенью. На картинке пусто — пусто и тут."""
     drawn = painted(picture)
     if drawn is None:
         return ""
@@ -382,9 +382,14 @@ def figure(picture: Raster) -> str:
     for size in SIZES:
         grid = _grid(down, across, size)
         dots = _voted(_cells(drawn.rows, grid), drawn.paints, area)
-        shades = _fewer(_shades(drawn, grid, dots)) if size[0] >= _SHADED else {}
+        shades = _fewer(_shades(drawn, grid, dots)) if shaded and size[0] >= _SHADED else {}
         found += [_drawing(dots, drawn.paints, shades)] if dots else []
     return "|".join(found)
+
+
+def flat(picture: Raster) -> str:
+    """То же с плоского рисунка: теней на нём нет, а глаз, усы и нос-морковка — в одну точку, и средняя краска их съела бы."""
+    return figure(picture, shaded=False)
 
 
 # ------------------------------------------------------------------ картина для рамки
@@ -485,8 +490,8 @@ def walls(pictures: list) -> bytes:
 
 
 def main() -> None:
-    """Во что перевести — первым словом: ``figure`` или ``wall``."""
-    into, found = {"figure": figure, "wall": wall}[sys.argv[1]], []
+    """Во что перевести — первым словом: ``figure``, ``flat`` или ``wall``."""
+    into, found = {"figure": figure, "flat": flat, "wall": wall}[sys.argv[1]], []
     for coded in json.load(sys.stdin):
         try:
             found.append(into(quarter(base64.b64decode(coded))))
