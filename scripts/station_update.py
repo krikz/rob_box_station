@@ -211,7 +211,7 @@ class Updater:
         if asset is None:
             raise ValueError(f"в релизе {tag} нет {CORE_ASSET}")
         self._room(CORE_ROOM, "core.prev")  # не prev/: на первом старте им откатывает сторож
-        self._forget_compiled()
+        self._forget_compiled(CORE_ROOM)
         raw = _get(f"{root}/assets/{int(asset['id'])}", token, "application/octet-stream")
         if asset.get("digest") != "sha256:" + hashlib.sha256(raw).hexdigest():
             raise ValueError("SHA-256 архива ядра не совпадает с релизом")
@@ -341,6 +341,8 @@ class Updater:
         try:
             need = self._changes(raw) + SPARE
             free = self._room(need, "prev", "core.prev")
+            if free < need:
+                free = self._forget_compiled(need)
             if free < need:  # Шифу 07.11: «надо проверять, что места хватает»
                 self.log(f"⬆ {tag} не поставлена: свободно {free / 2**20:.1f} МБ, нужно {need / 2**20:.1f} МБ")
                 return (f"Не хватает места для обновления: нужно {math.ceil(need / 2**20)} мегабайт, "
@@ -446,17 +448,18 @@ class Updater:
                 shutil.rmtree(self.base / past, ignore_errors=True)
         return shutil.disk_usage(self.base).free
 
-    def _forget_compiled(self) -> None:
-        """Ядру тесно — убрать кеши Питона у нынешнего ядра и библиотек: новому ядру прежние не подойдут, а что ещё
-        пригодится, Питон соберёт на старте сам. 31.12 на колонке было свободно 3,4 МБ, ядро просило 4,1, а кешей на ней
-        лежало двенадцать — на флешке это семь."""
-        if shutil.disk_usage(self.base).free >= CORE_ROOM:
-            return
+    def _forget_compiled(self, need: int) -> int:
+        """Тесно — убрать кеши Питона у нынешнего ядра и библиотек: новому ядру прежние не подойдут, а что ещё
+        пригодится, Питон соберёт на старте сам. Отдаёт, сколько стало свободно. 31.12 на колонке было свободно 3,4 МБ,
+        ядро просило 4,1, а кешей на ней лежало двенадцать — на флешке это семь."""
+        if (free := shutil.disk_usage(self.base).free) >= need:
+            return free
         caches = [cache for part in ("core", "site") for cache in (self.base / part).rglob("__pycache__")]
         for cache in caches:
             shutil.rmtree(cache, ignore_errors=True)
         if caches:
             self.log(f"⬆ места мало — убраны кеши Питона, каталогов: {len(caches)}")
+        return shutil.disk_usage(self.base).free
 
     def _replace(self, prev: Path, dest: Path, data: bytes, touched: list) -> None:
         """Записать файл установки: прежний — в ``prev/`` (его же берёт сторож отката), запись — в ``touched``

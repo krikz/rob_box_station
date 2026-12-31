@@ -115,6 +115,18 @@ def test_what_python_can_compile_again_makes_room_for_the_core(tmp_path, monkeyp
     assert sum(path.exists() for path in compiled) == left and (tmp_path / "site/openai/x.py").exists()
 
 
+@pytest.mark.parametrize("free, left", [(su.SPARE - 2**20 // 2, 0), (su.SPARE + 2**20, 1)])
+def test_what_python_can_compile_again_makes_room_for_the_files(tmp_path, monkeypatch, free, left):
+    """31.12 на стенде: файлам большого выпуска не хватило двух десятых мегабайта, а рядом лежало пять мегабайт кешей."""
+    cache = tmp_path / "site/openai/__pycache__/x.cpython-312.pyc"
+    cache.parent.mkdir(parents=True)
+    cache.write_bytes(b"x" * 2**20)
+    up = _updater(tmp_path, monkeypatch, _tarball({"scripts/station_host.py": b"new"}))
+    _disk(monkeypatch, tmp_path, free + 2**20 + 1000)
+    assert up.install("v0.2.0").startswith("Обновляюсь")
+    assert cache.exists() == left
+
+
 def test_core_is_smaller_on_the_disk_than_in_its_files(tmp_path, monkeypatch):
     """Диск сжимает сам: 28.12 каталог ядра в 8,1 МБ занял на нём 5,0."""
     files = {"core/SOURCE": b"ref v0.7.8\n", f"core/{su.CORE_HEART.as_posix()}": b"# turn\n" * 2**20}
