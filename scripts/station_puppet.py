@@ -166,7 +166,7 @@ _USUAL = {"skin": "skin", "hair": "brown", "top": "white", "pants": "blue", "sho
 #: Шапки: ряды над лбом, нижний ложится на верхний ряд головы. B — цвет шапки, C — её ленты, A — волос, W — белый.
 HATS = {
     "fedora": (".CCC.", "BBBBBBB"), "bowler": (".BBB.", "BBBBB"), "tophat": (".BBB.", ".CCC.", "BBBBB"),
-    "cap": (".BBB.", ".BBBBB"), "crown": ("B.B.B", "BBBBB"), "santa": ("W....", ".BBB.", "WWWWW"),
+    "cap": (".BBB.", ".BBBBB"), "crown": ("B.B.B", "BBBBB"), "santa": ("WB...", ".BBB.", "WWWWW"),
     "helmet": (".BBB.", "BBBBB"), "headband": ("CCCCC",), "chef": ("BBBBB", "BBBBB", ".BBB."),
     "turban": (".BBB.", "BBBBB"), "ushanka": (".BBB.", "BBBBB"), "witch": ("..B..", ".BBB.", "BBBBBBB"),
     "sombrero": (".BBB.", "BBBBBBB"), "halo": (".BBB.", ".....", ".AAA."), "bun": ("..A..", ".AAA."),
@@ -382,14 +382,16 @@ class Page:
 
 class Puppet:
     """Кукла в одной позе: пол — ноль, таз по ширине — ноль. ``wag`` — насколько отведён хвост, ``roof`` — сколько рядов
-    до верха экрана: что в руке выше него, рисуем короче."""
+    до верха экрана: что в руке выше него, рисуем короче; ``page`` — на каком листе (:class:`Page`)."""
 
-    def __init__(self, pose: Pose, look: Look, size: float, zoom: int = 1, wag: float = 0.0, roof: int = 0) -> None:
+    def __init__(self, pose: Pose, look: Look, size: float, zoom: int = 1, wag: float = 0.0, roof: int = 0,
+                 page: type = Page) -> None:
         self.pose, self.look, self.size, self.wag, self.roof = pose, look, size, wag, roof
+        self.small = size < _SMALL and zoom == 1  # крупно видно и лицо мелкой куклы
         body = body_of(pose, size)
         drop = -max(spot[1] for spot in body.touching()) - pose.up
         self.body = body.moved(lambda dot: (dot[0], dot[1] + drop))
-        self.page = Page(zoom)
+        self.page = page(zoom)
         self.crown = 0  # ряд, в котором макушка: на неё кладут ношу
 
     def drawn(self) -> Page:
@@ -433,7 +435,7 @@ class Puppet:
         self.page.dot(hand, "G" if gloved else self._shade(number, "H"))
 
     def _trunk(self) -> None:
-        shoulders = (4 if self.size < _SMALL else 5) if self.pose.flat else 3
+        shoulders = (4 if self.small else 5) if self.pose.flat else 3
         self.page.limb(self.body.hip, self.body.neck, (3, shoulders), "T")
         if self.look.belt:
             waist = off(self.body.hip, self.pose.body, 0.7)
@@ -461,7 +463,7 @@ class Puppet:
 
     def _crowned(self) -> None:
         tilt = gap(12.0, self.pose.head)
-        rows, middle = _turned(*_head(self.pose.face if self.pose.flat else "side", self.look, self.size < _SMALL),
+        rows, middle = _turned(*_head(self.pose.face if self.pose.flat else "side", self.look, self.small),
                                0 if abs(tilt) < 2 else round(tilt / 3))
         self.page.stamp(self.body.head, rows, middle)
         self.crown = near(self.body.head[1] - middle[1])

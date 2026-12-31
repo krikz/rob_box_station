@@ -1919,9 +1919,9 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
             host_tools.append(PHONE_TOOL)
     singer, cries = station_song.open_singer(BASE, log), station_chimera.load_cries(BASE)
     artist = station_artist.artist_here(BASE, log)
-    light = station_light.open_light(BASE, log, lambda: wifi_now()["ip"], artist,
-                                     station_moves.choreographer_here(BASE, log, station_pages))
-    frame = station_frame.Frame(BASE, log, lambda: wifi_now()["ip"], artist)
+    dances = station_moves.choreographer_here(BASE, log, station_pages)
+    light = station_light.open_light(BASE, log, lambda: wifi_now()["ip"], artist, dances)
+    frame = station_frame.Frame(BASE, log, lambda: wifi_now()["ip"], artist, light and light.director, dances)
     vacuum = station_vacuum.Vacuum(BASE, log, lambda: wifi_now()["ip"])
     car = station_car.Car(BASE, log)
     tv = station_tv.Tv(BASE, log, lambda: wifi_now()["ip"])
