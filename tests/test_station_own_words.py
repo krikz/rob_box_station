@@ -15,6 +15,7 @@ import station_car_told as told  # noqa: E402
 import station_ear  # noqa: E402
 import station_media_ask  # noqa: E402
 import station_own_words as sw  # noqa: E402
+import station_phrases as sp  # noqa: E402
 import test_serve_loop as loop  # noqa: E402
 import test_station_car as cars  # noqa: E402
 
@@ -69,6 +70,14 @@ def test_while_the_cloud_may_still_answer_only_a_clear_word_counts(base):
     _program(base, SPEAKS.format(answers="rashod 0.650"))
     assert sw.asked(base, SECOND, {}, print) == sw.MEANT["rashod"]
     assert sw.asked(base, SECOND, {}, print, hasty=True) == ()
+
+
+@pytest.mark.parametrize("answers, wish", [("rashod 0.100", sp.ALONE), ("rashod 0.950", sw.MEANT["rashod"])])
+def test_word_in_the_hum_is_louder_than_a_bare_name(base, monkeypatch, answers, wish):
+    """Буквами слышно одно имя, а слово за ним — нет: может, просьбу проглотил гул, а может, её ещё не сказали."""
+    monkeypatch.setattr(sp, "asked", lambda *given: sp.ALONE)
+    _program(base, SPEAKS.format(answers=answers))
+    assert sw.asked(base, SECOND, {}, print) == wish
 
 
 def test_a_long_talk_is_not_a_request(base):

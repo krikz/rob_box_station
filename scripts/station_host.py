@@ -2628,6 +2628,10 @@ async def own_deed(wishes: tuple, mute: bool, live: "LiveOut", buttons: "Buttons
     """Исполнить просьбу, которую разобрало своё ухо (:func:`station_own_words.asked`): как её сказали, а не вышло — как
     код поймёт наверняка. ``mute`` — интернета нет и у голоса: сказать можно только озвученное заранее."""
     armed, buttons.armed_until = buttons.armed_until, 0.0
+    if wishes == station_phrases.ALONE:  # «Игорёк!» — просьба вот-вот прозвучит: говорить поверх неё нечего
+        live.earcon()
+        buttons.arm(live._ring)  # noqa: SLF001
+        return True
     if wishes[-1] in (station_hearing.LOUDER, station_hearing.QUIETER):
         buttons.louder(VOL_STEP if wishes[-1] == station_hearing.LOUDER else -VOL_STEP)
         return True
@@ -3305,7 +3309,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                                 kws.unheard(pcm, name, wish[0])
                             if ring.state == "think":
                                 ring.idle()
-                            mic.flush()
+                            if wish != station_phrases.ALONE:  # а после имени просьба уже в очереди
+                                mic.flush()
                             continue
                     wishes = () if wish else None  # второй раз не пробуем: без облака этого не сделать
                 heard = await cloud
@@ -3343,7 +3348,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                     ring.idle()
                 if heard.error == "limited":
                     await asyncio.sleep(3)  # все провайдеры в лимите — переждать, а не жечь квоту шумом
-                mic.flush()
+                if wishes != station_phrases.ALONE:
+                    mic.flush()
                 continue
             kws.observe(pcm, text, WAKE_WORDS, name, heard.provider, now=t1)
             if not text:
