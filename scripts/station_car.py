@@ -24,12 +24,12 @@ import station_vin
 from station_car_ask import Order, again, asked
 from station_car_link import Air, Link, is_adapter
 from station_doctor import Doctor
-from station_elm import LANGUAGE, SENSORS, CarError, Elm
+from station_elm import CATALYST, CYLINDERS, LANGUAGE, SENSORS, CarError, Elm, Proof
 from station_keep import keep_json
-from station_trace import Trace
+from station_trace import COLUMNS, Trace
 from station_trip import (DIESEL, FAIR_KM, GOES_KMH, LONG_KM, REMEMBERED, RUNS_RPM, Guard, Trip, burning,
                           compared, usually)
-from station_words import quoted
+from station_words import quoted, words_of
 
 #: Столько после разговора о машине «а бензин?» — о ней. Дольше ответа не ждём: знакомство с адаптером — до полуминуты.
 NEAR_S, MOST_S = 120.0, 80.0
@@ -51,7 +51,11 @@ GAP_S = 600.0
 #: Это — чёрному ящику и диагносту, по столько за взгляд: спросить всё разом — секунды две, а скорость важнее. Датчики
 #: кислорода — рядом, с ними и нагрузка: их сравнивают между собой.
 ALSO, AT_ONCE = ("before_cat", "after_cat", "load", "short_trim", "long_trim", "throttle", "timing", "lambda", "intake",
-                 "pressure", "short_trim_2", "long_trim_2", "oil", "outside", "mileage"), 4
+                 "pressure", "short_trim_2", "long_trim_2", "oil", "outside", "mileage", "pedal", "opens", "fill",
+                 "loop", "purge", "egr", "rail", "cat_heat"), 4
+#: Самопроверки двигателя: на какой вопрос какие (пусто — все) — и раз во сколько взглядов спрашивать их без просьбы: в
+#: начале дороги и раза три в час, двигатель проверяет себя и на ходу.
+PROOFS, PROOFS_EVERY = {"doctor": (), "catalyst": CATALYST, "misfire": CYLINDERS}, 600
 
 
 class Car:
@@ -81,13 +85,19 @@ class Car:
         #: До какого часа «а бензин?» — о машине, а «два литра» — ответ о двигателе; ждёт ли колонка этого ответа.
         self._until = self._wonders = 0.0
         self._asks = False
-        #: О чём спросили в прошлый раз: «попробуй ещё раз» — об этом.
+        #: О чём спросили в прошлый раз: «попробуй ещё раз» — об этом; и слова последней фразы, о машине она или нет.
         self._last: Optional[Order] = None
+        self._words: list = []
         self._free = self._greeted = self._parked = False
         self._seek_until, self._missed = clock() + SEEK_S, float("-inf")
         #: Показания: последние, какие были, — и какие из них спросили в этот взгляд.
         self._seen: dict = {}
         self._fresh: set = set()
+        #: Самопроверки двигателя: (что, каким опытом) → :class:`station_elm.Proof`; помнит их и сама машина, и книжка.
+        #: Замолчал на них адаптер — больше не спрашиваем: без них остальное работало.
+        self._proofs = {(row[0], row[1]): Proof(*row) for row in self._book.get("proofs") or []}
+        self._no_proofs = False
+        self.trace.more = self._report
         self._begin()
         self._count_last_trip()
 
@@ -100,6 +110,12 @@ class Car:
     def here(self) -> bool:
         """Колонка едет в этой машине: адаптер на связи — или был только что, посреди поездки."""
         return self._elm is not None or self._trip.km > 0 and self._clock() - self._ticked < GAP_S
+
+    def doing(self) -> dict:
+        """Что с машиной — модели, вместе с вопросом о ней: тул она зовёт через раз, а без него «я не подключён»."""
+        about = any(word.startswith(CAR_WORDS) for word in self._words)
+        facts = {name: value for name, value in self.facts().items() if value not in (None, "", [], {})}
+        return {"joined": self.here, **facts} if about and self.known() else {}
 
     def owns(self, name: str) -> bool:
         """Подключилась машина, а не телефон: так его зовут — или это адрес адаптера."""
@@ -114,7 +130,7 @@ class Car:
             order = None
         if order is None and self._clock() < self._until and again(text):
             order = self._last
-        self._until, self._last = self._clock() + NEAR_S if order else 0.0, order
+        self._until, self._last, self._words = self._clock() + NEAR_S if order else 0.0, order, words_of(text)
         return order
 
     def asking(self) -> bool:
@@ -130,6 +146,8 @@ class Car:
         except CarError as exc:
             self.log(f"🚗 {order.do}: {exc.kind}: {exc}")
             lines = [(told.TROUBLE[exc.kind],)] + (self._used_to() if order.do == "burn" else [])
+            if order.do in ("catalyst", "misfire") and self._proofs:  # что двигатель намерил, известно и без него
+                lines += [(told.USUALLY,)] + self._about_proofs(order.do)
         except TimeoutError:
             job.cancel()
             self.log(f"🚗 {order.do}: не дождался")
@@ -167,8 +185,8 @@ class Car:
     # ---------------------------------------------------------------- ответ
 
     async def _answer(self, order: Order) -> list:
-        if order.do == "erase":
-            return [(told.READ_ONLY,)]
+        if order.do in ("erase", "oil_lamp"):  # это известно и без машины
+            return [(told.READ_ONLY if order.do == "erase" else told.OIL_LAMP,)]
         if order.do in ("enough", "charts"):  # записанное уже здесь, машина для этого не нужна
             return [(self.trace.stop() if order.do == "enough" else self.trace.send(),)]
         if order.do == "volume":  # назвали дома — тоже запомнить: до 31.12 «машину не слышу», и объём пропадал
@@ -184,8 +202,9 @@ class Car:
                 await self._part()
                 if order.do == "leave":
                     return [(told.FREE,)]
+                self._proofs.clear()
                 self._keep(address=None, language=None, make=None, told=None, channel=None, volume=None, averages=None,
-                           signs=None)  # другой адаптер — скорее всего, и другая машина
+                           signs=None, proofs=None, lamp_km=None, clear_km=None)  # другой адаптер — другая и машина
                 return [(told.FORGOT,)]
             met, self._free = not self.known(), False
             try:
@@ -208,19 +227,21 @@ class Car:
 
     async def _about(self, order: Order) -> list:
         """Спросить у машины, что нужно для ответа, и сложить его."""
-        do = "check" if order.do == "join" else order.do
+        do = "check" if order.do in ("join", "everything") else order.do
+        if order.do == "everything":  # спросили о том, о чём спрашивают редко: ответит модель, по числам
+            await self._read(*filter(self._elm.can, SENSORS))
         if do == "record":
             await self._read("speed", "rpm", "coolant", "volts")
             self._write_down()
             return [(self.trace.start(order.minutes),)]
-        if do in ("check", "errors", "doctor"):
+        if do in ("check", "errors", *PROOFS):
             await self._read_errors()
+        if do in PROOFS:
+            await self._read_proofs(*PROOFS[do])
+            return self._about_proofs(do)
         names = {"check": ("coolant", "fuel", "volts", "rpm"), "engine": ("coolant",), "battery": ("volts", "rpm"),
-                 "burn": ("rpm", *self._fuel_from()), "trip": ("rpm",), "errors": (), "doctor": ()}.get(do, (do,))
+                 "burn": ("rpm", *self._fuel_from()), "trip": ("rpm",), "errors": ()}.get(do, (do,))
         seen = await self._read(*names)
-        if do == "doctor":
-            signs = self._doctor.signs([*seen["errors"], *seen["maybe"]])
-            return told.doctor(seen, self._faults, signs, self._doctor.ready())
         if do == "check":
             return told.check(seen, self._faults, self._doctor.signs())
         if do == "errors":
@@ -228,6 +249,16 @@ class Car:
         if do in ("burn", "trip"):
             return (told.trip(self._trip.km, self._trip.seconds) if do == "trip" else []) + self._burnt(seen, order.now)
         return getattr(told, do)(seen)
+
+    def _about_proofs(self, do: str) -> list:
+        """Ответ, для которого двигатель проверял себя сам."""
+        codes, proofs = self._codes(), list(self._proofs.values())
+        if do == "misfire":
+            return told.misfire(codes, proofs, self._faults)
+        signs = self._doctor.signs(codes)
+        if do == "catalyst":
+            return told.catalyst(codes, proofs, [name for name in signs if name in ("worn", "copes")], self._faults)
+        return told.doctor(self._seen, self._faults, signs, self._doctor.ready(), proofs)
 
     def _burnt(self, seen: dict, now: bool) -> list:
         average, before, why = self._trip.average, self._book.get("averages") or [], ""
@@ -375,21 +406,51 @@ class Car:
             self._voice()
         return new
 
+    async def _read_proofs(self, *only: int) -> None:
+        """Самопроверки двигателя, все или только ``only``. В журнал — сырыми: по ним бригаде учиться."""
+        if self._no_proofs:
+            return
+        self._no_proofs = True
+        fresh = await self._elm.proofs(*only)
+        self._no_proofs = False
+        if fresh and not only:
+            self.log("🚗 самопроверки: " + ", ".join(
+                f"{proof.monitor:02X}/{proof.test:02X} {proof.value} ({proof.low}…{proof.high})" for proof in fresh))
+            seen = await self._read("lamp_km", "clear_km")
+            self._keep(lamp_km=seen["lamp_km"], clear_km=seen["clear_km"])
+        self._proofs.update({(proof.monitor, proof.test): proof for proof in fresh})
+        self._keep(proofs=[*map(list, self._proofs.values())] or None)
+
+    def _codes(self) -> list:
+        """Ошибки: нынешние, а не спрашивали ещё — из прошлой поездки."""
+        return [*self._seen.get("errors", self._book.get("told") or []), *self._seen.get("maybe", [])]
+
+    def _report(self) -> str:
+        """К графикам — письмом: ошибки и что двигатель намерил в себе сам."""
+        codes, proofs = self._book.get("told") or [], list(self._proofs.values())
+        return told.report(codes, self._book, proofs, self._faults) if codes or proofs else ""
+
     def facts(self) -> dict:
         """То же для модели: числа и слова."""
         seen = self._seen
-        found = [self._faults.find(code) for code in [*seen.get("errors", []), *seen.get("maybe", [])]]
+        found = [self._faults.find(code) for code in self._codes()]
         rounded = {name: round(value, 1) for name, value in seen.items() if isinstance(value, (int, float))}
         names = {"coolant": "engine_temperature_c", "fuel": "fuel_percent", "volts": "battery_volts", "rpm": "rpm",
                  "speed": "speed_kmh", "oil": "oil_temperature_c", "outside": "outside_temperature_c",
-                 "mileage": "mileage_km"}
-        average = self._trip.average
-        return {"make": self._book.get("make") or "unknown", "engine_running": (seen.get("rpm") or 0) > 0,
+                 "mileage": "mileage_km", "lamp_km": "km_with_check_lamp_on", "clear_km": "km_since_errors_erased"}
+        average, proofs = self._trip.average, self._proofs.values()
+        return {"make": self._book.get("make") or "unknown", "engine_running": self.here and (seen.get("rpm") or 0) > 0,
                 "errors": [{"code": one.code, "what": one.what, "how_urgent": one.urgent, "advice": one.hint}
                            for one in found],
                 **{names[name]: value for name, value in rounded.items() if name in names},
                 "trip_km": round(self._trip.km, 1), "trip_litres_per_100_km": round(average, 1) if average else None,
-                "fuel_is_wasted_on": self._trip.habits(), "sensors": self._doctor.numbers()}
+                "usual_litres_per_100_km": usually(self._book.get("averages") or []),
+                "fuel_is_wasted_on": self._trip.habits(), "sensors": self._doctor.numbers(),
+                "self_tests": {name: "failed" if spent > 1 else f"passed, {100 * spent:.0f} % of the limit"
+                               for name, spent in told.strains(proofs).items()},
+                "misfires_of_the_trip": told.missed(proofs),
+                "other_readings": {column.title: round(seen[name], column.places) for name, column in COLUMNS.items()
+                                   if name in rounded and name not in names}}
 
     # ---------------------------------------------------------------- дорога
 
@@ -460,13 +521,13 @@ class Car:
             raise CarError("asleep", "приехали")
         if self._silent:
             return
-        also = [name for name in ALSO if self._elm.can(name)]
+        also = [name for name in ALSO if self._elm.can(name) and name not in self._fresh]
         part = turn % max(-(-len(also) // AT_ONCE), 1)
         await self._read(*also[part * AT_ONCE:(part + 1) * AT_ONCE])
         if turn % WARM_EVERY == 0:
             await self._read("coolant", "volts")
         if turn % SLOW_EVERY == 0:
-            await self._read("fuel")
+            await self._read("fuel", "around")
             new = await self._read_errors()
             if not self._greeted:
                 self._greeted = True
@@ -474,6 +535,8 @@ class Car:
             elif new:
                 await self._call(told.errors(new, [], self._faults, new=True))
             await self._suspect()
+        if turn % PROOFS_EVERY == SLOW_EVERY // 2:
+            await self._read_proofs()
         passed = min(now - self._ticked, 5.0)
         self._trip.feed(passed, seen, self._book.get("volume", 0.0))
         self._doctor.look(passed, seen, self._fresh)
@@ -509,14 +572,17 @@ class Car:
 CAR_TOOL = "car"
 #: С этих слов говорят о машине; без них тула у модели нет.
 CAR_WORDS = tuple("машин автомоб авто двигат мотор бензин топлив дизел солярк обд obd чек ошибк аккумул генератор "
-                  "оборот перегре расход заправ бак масл колес завод завест поездк показани график".split())
+                  "оборот перегре расход заправ бак масл колес завод завест поездк показани график катализатор зажиган "
+                  "цилиндр троит датчик коленвал коллектор выхлоп дерга дёрга".split())
 CAR_FACTS = (
     "- The person's car: through a Bluetooth OBD2 adapter in its socket you read its instruments with the "
-    f"`{CAR_TOOL}` tool. You only read: you cannot start, stop, lock or heat the car, nor erase its errors — say so if "
-    "asked. Your code greets the driver and warns about overheating, new errors, a dying battery and low fuel by "
-    "itself. To join a car the person sits in it with the ignition on and says «Игорёк, подключись к машине».\n")
-_DEEDS = ("check", "doctor", "errors", "engine", "fuel", "burn", "battery", "rpm", "speed", "oil", "outside",
-          "mileage", "trip", "join", "leave", "record", "enough", "charts")
+    f"`{CAR_TOOL}` tool. Asked about the car, you find in `robot_tasks` → `car` what it shows: answer from these "
+    "numbers; `joined` false — they are of the last trip, say so. `rpm` is what the crankshaft sensor measures. You "
+    "only read: you cannot start, stop, lock or heat the car, nor erase its errors — say so if asked. Your code greets "
+    "the driver and warns about overheating, new errors, a dying battery and low fuel by itself. To join a car the "
+    "person sits in it with the ignition on and says «Игорёк, подключись к машине».\n")
+_DEEDS = ("check", "doctor", "catalyst", "misfire", "errors", "engine", "fuel", "burn", "battery", "rpm", "speed",
+          "oil", "outside", "mileage", "trip", "everything", "join", "leave", "record", "enough", "charts")
 
 
 def tool_row() -> tuple:
@@ -527,7 +593,9 @@ def tool_row() -> tuple:
         "person is driving. `how_urgent`: «стоп» — stop the car now, «скоро» — drive gently and see a mechanic "
         "soon, «можно» — not urgent. `burn` — consumption and advice, `check` — everything at once, `doctor` — errors "
         "and what the sensors show: `sensors` holds the averages of this trip (`trim_…` — how much more fuel than "
-        "planned the engine adds, %; within ±10 is healthy). `record` — write "
+        "planned the engine adds, %; within ±10 is healthy), `self_tests` — what the engine tested in itself. "
+        "`catalyst` — the catalytic converter, `misfire` — misfires by cylinder, `everything` — a question about any "
+        "other instrument: load, timing, pressures, throttle, mixture, oxygen sensors. `record` — write "
         "the instruments down (for `minutes`, if named), `enough` — finish, `charts` — send the charts and the table "
         "of the last trip: all three end with files in the owner's Telegram.")
     return CAR_TOOL, text, {"type": "object", "required": ["what"], "properties": {

@@ -461,6 +461,103 @@ def test_check_up_of_a_healthy_car(station):
     assert car.do(sc.Order("doctor"))[-1] == told.REST_FINE
 
 
+# ---------------------------------------------------------------- самопроверки двигателя
+
+#: Катализатор хуже порога на пятую часть, четвёртый цилиндр пропускает.
+PROOFS = {0x21: [(0x80, 0x20, 288, 0, 240)], 0xA2: [(0x0C, 0x24, 0, 0, 0xFFFF)], 0xA5: [(0x0C, 0x24, 412, 0, 0xFFFF)]}
+
+
+def test_engine_is_asked_how_it_tested_itself(station):
+    machine = car_kit.Car(errors={"7E8": ["P0420"]}, proofs=PROOFS)
+    car = station(machine, KNOWN)
+    assert car.do(car.asked("как там катализатор")) == [
+        "Катализатор плохо чистит выхлоп.", told.CAT_BAD, "Хуже порога на двадцать процентов.",
+        "Ехать можно, это не срочно."]
+    assert "06A2" not in machine.asked  # о чём не спросили, того не спрашивает и она: каждый вопрос — это время
+    assert car.do(car.asked("какой цилиндр троит"))[:2] == ["Пропуски зажигания в четвёртом цилиндре.",
+                                                            "За поездку их четыреста двенадцать."]
+    machine.errors.clear()
+    assert "не прошли: катализатор." in " ".join(car.do(car.asked("проведи диагностику")))
+    told_to_model = car.facts()
+    assert told_to_model["self_tests"] == {"катализатор": "failed"}
+    assert told_to_model["misfires_of_the_trip"] == {"verdict": "too many: see a mechanic", "cylinder 4": 412}
+
+
+def test_model_may_ask_for_every_instrument_of_the_car(station):
+    machine = _with(p03="0200", p06="83", p0E="94", p43="0040", p49="28")
+    car = station(machine, KNOWN)
+    assert car.do(sc.Order("everything"))[0] == "Ошибок нет."
+    told_to_model = car.facts()
+    assert told_to_model["rpm"] == 2300 and told_to_model["engine_temperature_c"] == 90
+    assert {"Нагрузка, %": 30, "Зажигание, °": 10, "Педаль газа, %": 16, "Смесь по датчику: 2 — да": 2,
+            "Поправка топлива, %": 2.3, "Расход воздуха, г/с": 16}.items() <= told_to_model["other_readings"].items()
+
+
+def test_question_about_the_car_brings_its_instruments_to_the_model(station):
+    """На десять вопросов о приборах живая модель позвала тул дважды, а в остальных ответила: «я не подключён»."""
+    machine = car_kit.Car(errors={"7E8": ["P0420"]}, proofs=PROOFS)
+    car = station(machine, KNOWN)
+    car.do(sc.Order("doctor"))
+    assert car.asked("что показывает датчик коленвала") is None  # отвечать модели — и вот ей показания
+    told_to_model = car.doing()
+    assert told_to_model["joined"] and told_to_model["errors"][0]["code"] == "P0420"
+    assert "trip_litres_per_100_km" not in told_to_model  # чего не знаем, того и не говорим
+    assert car.asked("почему трава зелёная") is None and car.doing() == {}
+    # колонку включили дома: машины рядом нет, а что с ней было — известно
+    home = station(trouble="absent")
+    assert home.asked("доедет ли наша машина до Казани") is None
+    told_to_model = home.doing()
+    assert not told_to_model["joined"] and not told_to_model["engine_running"]
+    assert told_to_model["errors"][0]["code"] == "P0420" and told_to_model["self_tests"] == {"катализатор": "failed"}
+    stranger = station(book={}, trouble="absent")
+    assert stranger.asked("доедет ли наша машина до Казани") is None and stranger.doing() == {}
+
+
+def test_oil_lamp_is_explained_without_the_car(station):
+    """Лампа давления масла мигала в поворотах — в разъёме такого показания нет, а ответ нужен сразу."""
+    car = station(book=KNOWN, trouble="absent")
+    assert car.do(car.asked("почему мигает лампочка масла")) == [told.OIL_LAMP] and not car._link.asked
+    assert told.OIL_LAMP in told.phrases(car._faults).values()
+
+
+def test_self_tests_are_read_on_the_way_and_go_with_the_charts(station):
+    machine = car_kit.Car(errors={"7E8": ["P0420"]}, proofs=PROOFS, pids={**car_kit.CRUISE, 0x21: "04D8"})
+    clock, parcels = Clock(until=700), []
+    car = station(machine, KNOWN, clock=clock)
+    _boxed(car, clock, parcels)
+    _drive(car)
+    raw = [line for line in station.log if "самопроверки" in line]  # раз в десять минут
+    assert raw == ["🚗 самопроверки: 21/80 288 (0…240), A2/0C 0 (0…65535), A5/0C 412 (0…65535)"] * 2
+    car.do(car.asked("пришли графики"))
+    words, _files = _came(parcels)[0]
+    assert words.startswith("Поездка") and "С лампой «чек» проехали 1240 км." in words
+    assert "катализатор — не в норме, 120 % от порога" in words
+    # дома, без машины и после перезапуска: что она намерила, колонка помнит
+    home = station(trouble="absent")
+    assert home.do(home.asked("как там катализатор"))[:4] == [
+        told.TROUBLE["absent"], told.USUALLY, "Катализатор плохо чистит выхлоп.", told.CAT_BAD]
+    home.do(home.asked("забудь адаптер"))
+    assert home.facts()["self_tests"] == {} and home.trace.more() == "" and not {"proofs", "lamp_km"} & set(home._book)
+
+
+def test_adapter_that_chokes_on_self_tests_is_not_asked_about_them_again(station):
+    machine = car_kit.Car(proofs=PROOFS)
+    car = station(machine, KNOWN, clock=Clock(until=400))
+    asks = Elm.proofs
+
+    async def choke(elm, *only):
+        machine.asked.append("06")
+        raise CarError("adapter", "молчит на 0600")
+
+    Elm.proofs = choke
+    try:
+        _drive(car)
+    finally:
+        Elm.proofs = asks
+    assert machine.asked.count("06") == 1 and car._trip.km > 5  # связь вернулась, поездка идёт
+    assert car.do(car.asked("проведи диагностику"))[0] == "Ошибок нет."
+
+
 # ---------------------------------------------------------------- чёрный ящик
 
 
@@ -469,7 +566,7 @@ def _boxed(car, clock, parcels):
     trace = st.Trace(car._path.parent, car.log, clock=lambda: 1_800_000_000 + clock.now, free=lambda: 1 << 30,
                      draw=lambda path, base, since, log: [b"png"])
     trace.deliver = lambda words, files: files and parcels.append((words, files)) or "Хозяин"
-    trace.tell, car.trace = car.tell, trace
+    trace.tell, trace.more, car.trace = car.tell, car.trace.more, trace
     return trace
 
 

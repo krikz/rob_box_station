@@ -14,11 +14,12 @@ CRUISE = {0x01: "00076500", 0x04: "4D", 0x05: "82", 0x0B: "2D", 0x0C: "23F0", 0x
 
 class Car:
     """Машина с адаптером. ``protocol`` — язык: 6 и 8 — CAN, 7 — CAN с длинными адресами, 3 и 5 — старая линия.
-    ``errors`` и ``maybe`` — по блокам: ``{"7E8": ["P0301"]}``."""
+    ``errors`` и ``maybe`` — по блокам: ``{"7E8": ["P0301"]}``, ``proofs`` — самопроверки двигателя: что проверял →
+    опыты, у каждого номер, единицы, значение и пределы: ``{0x21: [(0x80, 0x20, 120, 0, 100)]}``."""
 
     def __init__(self, protocol="6", pids=None, errors=None, maybe=None, number="XTA210990Y2766389", ignition=True,
-                 volts="14.1V", name="ELM327 v1.5", deaf=(), wide=False):
-        self.protocol, self.pids = protocol, dict(CRUISE if pids is None else pids)
+                 volts="14.1V", name="ELM327 v1.5", deaf=(), wide=False, proofs=None):
+        self.protocol, self.pids, self.proofs = protocol, dict(CRUISE if pids is None else pids), proofs or {}
         self.errors, self.maybe, self.number = errors or {}, maybe or {}, number
         self.ignition, self.volts, self.name = ignition, volts, name
         #: Команды, которых этот адаптер не знает; что у него спросили; команда, на которой он задумался насовсем.
@@ -66,8 +67,16 @@ class Car:
         asked = bytes.fromhex(question)
         answers = {}
         if asked[0] == 0x01:
-            mask = self._mask(asked[1]) if asked[1] % 0x20 == 0 else self.pids.get(asked[1])
+            mask = self._mask(asked[1], self.pids) if asked[1] % 0x20 == 0 else self.pids.get(asked[1])
             answers = {self.main: [bytes([0x41, asked[1]]) + bytes.fromhex(mask)]} if mask else {}
+        elif asked[0] == 0x06 and self.protocol in "6789" and self.proofs:
+            if asked[1] % 0x20 == 0:
+                rows = bytes([asked[1]]) + bytes.fromhex(self._mask(asked[1], self.proofs))
+            else:
+                rows = b"".join(bytes([asked[1], test, units]) + b"".join(number.to_bytes(2, "big", signed=number < 0)
+                                                                          for number in numbers)
+                                for test, units, *numbers in self.proofs.get(asked[1], ()))
+            answers = {self.main: [b"\x46" + rows]} if len(rows) > 1 else {}
         elif asked[0] in (0x03, 0x07):
             for ecu, codes in (self.errors if asked[0] == 0x03 else self.maybe or {self.main: []}).items():
                 answers[ecu] = self._codes(asked[0] + 0x40, codes)
@@ -77,8 +86,9 @@ class Car:
         first = ["SEARCHING..."] if question == "0100" else []
         return first + (lines or ["NO DATA"])
 
-    def _mask(self, first: int) -> str:
-        known = set(self.pids) | {0x20 * place for place in range(1, 6) if any(pid > 0x20 * place for pid in self.pids)}
+    def _mask(self, first: int, asks: dict) -> str:
+        """Карта: на какие вопросы этого режима машина отвечает. Последний номер в ней — есть ли и следующая."""
+        known = set(asks) | {0x20 * place for place in range(1, 8) if any(number > 0x20 * place for number in asks)}
         bits = sum(1 << (32 - pid + first) for pid in known if first < pid <= first + 0x20)
         return f"{bits:08X}" if bits else ""
 
