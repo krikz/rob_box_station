@@ -17,6 +17,7 @@ import station_hfp  # noqa: E402
 import station_lamp_ask  # noqa: E402
 import station_loud  # noqa: E402
 import station_media_ask  # noqa: E402
+import station_midnight  # noqa: E402
 import station_over  # noqa: E402
 import station_phrases as sp  # noqa: E402
 import station_song  # noqa: E402
@@ -46,7 +47,7 @@ CAR = {"rashod": "burn", "oshibki": "errors", "sbros": "erase", "temperatura": "
 MEDIA = {"prodolzhai": "resume", "sleduyushchii": "next", "predydushchii": "previous", "nazad": "back", "vpered": "ahead",
          "snachala": "again", "pauza": "pause", "podkast": "start", "shum_dozhdya": "start", "shum_morya": "start",
          "shum_lesa": "start", "shum_kostra": "start", "shum_belyi": "start"}
-LAMP = {"svet": "on", "temno": "off", "yarche": "brighter", "temnee": "dimmer"}
+LAMP = {"svet": "on", "temno": "off", "yarche": "brighter", "temnee": "dimmer", "salyut": "effect"}
 PHONE = {"trubka": "answer", "otboi": "hangup", "perezvoni": "redial"}
 
 
@@ -85,8 +86,11 @@ def test_code_understands_everything_else():
     assert (sp.FIRST["gromche"], sp.FIRST["tishe"]) == (station_hearing.LOUDER, station_hearing.QUIETER)
     beasts = {cry["creature"] for cry in json.loads((ROOT / "assets/chimera/profile.json").read_text(encoding="utf-8"))["calls"]}
     assert set(sp.CRIES.values()) == beasts
+    night = {"novyi_god": station_midnight.LOUD, "ne_krichi": station_midnight.LAMP}
+    assert {(do, station_midnight.asked(phrase)) for do, phrase in sp.ROWS if do in night} == set(night.items())
     numbered = {do for do in sp.WISHES if " " in do}
-    known = {*CAR, *MEDIA, *LAMP, *PHONE, "bez_taimera", "stop", "gromche", "tishe", "pesnya", *sp.IDLE, *numbered, ""}
+    known = {*CAR, *MEDIA, *LAMP, *PHONE, *night, "prazdnik", "bez_taimera", "stop", "gromche", "tishe", "pesnya", *sp.IDLE,
+             *numbered, ""}
     assert known == set(sp.WISHES)
 
 
