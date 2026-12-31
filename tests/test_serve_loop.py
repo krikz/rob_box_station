@@ -127,6 +127,8 @@ class _Live:
         self.unsaid, self.pending = station_unsaid.Unsaid(), station_pending.Pending()
         self.tells = ""  # что звучит, когда прервут
         self.hushes = 0  # сколько раз просили замолчать
+        self.wondered: list = []  # о чём спросили судью, ей ли это
+        self.to_me = types.SimpleNamespace(wonder=lambda *asked: self.wondered.append(asked))
         self.letters: list = []  # отвечать ли на письма вслух
         self.lines: list = []  # что ответили на письмо
 
@@ -1263,6 +1265,16 @@ def test_answer_to_a_question_needs_no_name(room, who_asks):
     assert room.heard == ["Игорёк, поставь будильник", "Игорёк, На семь утра", "Пойдём ужинать"]
     assert room.rushed == [False, True, False]  # ответа колонка ждёт — и облако спрашивает сразу второе
     assert not list(sh.KWS_DIR.glob("miss/*.wav"))  # имя подставил код: ответ — не промах распознавания имени
+
+
+def test_judge_is_asked_when_words_are_taken_without_the_name(room):
+    """31.12: имя послышалось в чужом разговоре, и колонка в него влезла. А после её вопроса за ответ сойдёт любая фраза."""
+    room.hears = {"igorek": 0.97}
+    room.turn = [(["О ком вы?"], lambda: setattr(room.stand, "rbx_asked", True)), (["Ясно."], _nothing), ([], _nothing)]
+    _say(room, "Вчера мы видели зайца")
+    _then_say(room, "Передай соль", "Игорёк, который час")
+    _serve(room)
+    assert room.live.wondered == [("Вчера мы видели зайца", False), ("Передай соль", True)]
 
 
 def test_question_asked_without_the_model_needs_no_name_either(room, monkeypatch):
