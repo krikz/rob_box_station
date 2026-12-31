@@ -1123,6 +1123,7 @@ def test_volume_is_turned_without_the_cloud(room, monkeypatch, word, step):
 @pytest.mark.parametrize("wish, turned, said, waits", [
     (("сделай погромче", "громче"), [sh.VOL_STEP], [], 0), (("слишком громко", "тише"), [-sh.VOL_STEP], [], 0),
     (("ты тут", "ты здесь"), [], ["heard"], 1),  # «слушаю» — и ждать, что скажут
+    ((sh.station_phrases.WHO,), [], ["who_to_call"], 1), ((sh.station_phrases.NOBODY,), [], ["nobody_to_call"], 0),
     (("молодец", "спасибо"), [], [], 0),  # дела в этом нет, но и «нет интернета» тут ни к чему
 ])
 def test_words_for_which_there_is_no_deed_are_answered_too(room, monkeypatch, wish, turned, said, waits):

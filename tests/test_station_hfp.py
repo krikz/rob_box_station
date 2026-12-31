@@ -227,8 +227,9 @@ class _FakeAt:
 
 def test_load_book_survives_bad_entry():
     hfp, _ = _hfp()
-    hfp.at = _FakeAt()
-    assert asyncio.run(hfp.load_book()) == 59
+    hfp.at, told = _FakeAt(), []
+    hfp.on_book = lambda: told.append(len(hfp.book))
+    assert asyncio.run(hfp.load_book()) == 59 and told == [59]
     assert "AT+CPBR=26,50" in hfp.at.asked and "AT+CPBR=30" in hfp.at.asked
 
 

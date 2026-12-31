@@ -78,6 +78,12 @@ def call_command(text: str, active: bool = False) -> Tuple[str, str]:
     return "", ""
 
 
+def briefly(reply: str) -> str:
+    """Чем заменить ответ, когда интернета нет и имя озвучить некому: ключ офлайн-фразы."""
+    return next(key for start, key in (("Звоню", "calling"), ("Перезваниваю", "calling"), ("Сбросил", "done"),
+                                       ("Нашёл несколько", "several_to_call"), ("", "not_called")) if reply.startswith(start))
+
+
 def number_to_dial(text: str) -> str:
     """Номер, который фраза звонка велит набрать напрямую, мимо книги контактов; ``""`` — в ней имя или это не набор.
 
@@ -288,6 +294,7 @@ class Hfp:
         self.at: Optional[AtChannel] = None
         self.device = ""  # «CC:42:10:02:44:57»
         self.book: List[Tuple[str, str]] = []
+        self.on_book: Callable[[], object] = lambda: None  # книга пришла
         self.book_at = 0.0
         self.ringing = ""
         self.in_call = False
@@ -541,6 +548,7 @@ class Hfp:
         self.book, self.book_at = book, steady()
         self.log(f"📞 книга телефона: {len(book)} контактов за {steady() - t0:.1f} с"
                  + (f", не прочитались {bad}" if bad else ""))
+        self.on_book()
         return len(book)
 
     async def handle(self, text: str) -> Optional[str]:

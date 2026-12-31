@@ -2563,6 +2563,10 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
             live.earcon()
             if reply:
                 live.speak(reply)
+                if getattr(live, "unvoiced", False):
+                    from station_hfp import briefly  # noqa: PLC0415
+
+                    live.say_offline(briefly(reply))
             await live.drain()
             return True
     reply = await bt.handle(rest)
@@ -2638,10 +2642,12 @@ async def own_deed(wishes: tuple, mute: bool, live: "LiveOut", buttons: "Buttons
     if wishes[-1] == station_phrases.FIRST["spasibo"]:  # «не надо», «молодец»: дела в этом нет
         live.earcon()
         return True
-    if wishes[-1] == station_phrases.FIRST["zdes"]:  # «ты здесь?» — и ждать, что скажут
-        live.say_offline("heard")
+    asks = {station_phrases.FIRST["zdes"]: "heard", station_phrases.WHO: "who_to_call"}.get(wishes[-1])
+    if asks or wishes[-1] == station_phrases.NOBODY:
+        live.say_offline(asks or "nobody_to_call")
         await live.drain()
-        buttons.arm(live._ring)  # noqa: SLF001
+        if asks:  # «ты здесь?», «кому позвонить?» — и ждать, что скажут
+            buttons.arm(live._ring)  # noqa: SLF001
         return True
     beast = station_phrases.CRIES.get(wishes[-1])
     if beast:  # «изобрази волка»: крик лежит на колонке, а просьбу о нём узнаёт ядро — до него без облака не дойдёт
@@ -3176,6 +3182,9 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         log(f"🎵 Bluetooth: не слежу за подключениями: {type(exc).__name__}: {exc}")
     hfp = await start_hfp(live, mic, ring)
     buttons.hfp = hfp
+    if hfp:
+        station_phrases.people = lambda: [name for _number, name in hfp.book]
+        hfp.on_book = lambda: loop.run_in_executor(None, station_phrases.learn_book)
     install_phone_tool(stand, hfp, live)
     Keys(asyncio.get_running_loop(), buttons.on_key, buttons.on_hold, setup.BUG_HOLD_S)
     letters = station_page.Letters()
