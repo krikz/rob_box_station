@@ -1837,8 +1837,8 @@ def test_a_guest_has_a_voice_of_his_own(monkeypatch, whispers):
 
 
 def test_a_label_instead_of_an_answer_is_not_read_aloud(monkeypatch):
-    """Модель повторила метку ядра («[ответ действием: …]»): вслух её не читаем. Ход спросит её ещё раз, а не вышло и
-    тогда — просим повторить."""
+    """Модель повторила метку ядра («[ответ действием: …]») рядом со словами: вслух её не читаем. Одну метку вместо
+    ответа ядро не пропустит само."""
     put = []
     monkeypatch.setattr(sh, "log", lambda line: None)
     monkeypatch.setattr(sh.LiveOut, "_put", lambda _self, line, voice, key: put.append((line, key)))
@@ -1851,11 +1851,10 @@ def test_a_label_instead_of_an_answer_is_not_read_aloud(monkeypatch):
         live = sh.LiveOut(stand, None, None)
         for line in ("[ответ действием: осёл не в списке — говорю сам]", "И-а! [ответ действием: сделано]", " "):
             stand.speech.say("t", 0, line, None)
-        stand.mumbled()
         live.close()
 
     asyncio.run(answers())
-    assert put == [("И-а!", ""), ("", "not_heard")]
+    assert put == [("И-а!", "")]
 
 
 def test_what_the_lamp_says_later_is_said_in_the_event_loop(monkeypatch):
@@ -2372,27 +2371,6 @@ def test_failed_turn_is_closed_in_the_memory_of_the_talk(monkeypatch, trouble_no
     asyncio.run(sh.turn_failed(types.SimpleNamespace(engine=types.SimpleNamespace(log=past)), live, text))
     assert told == [told_now] and said == [(("t2", "t2-failed", f"фраза {key}"), {"delivered": True})]
     assert live.pending.wish == waits
-
-
-@pytest.mark.parametrize("pulse, asked", [(0.03, 2), (0.46, 1)])
-def test_question_is_not_doubled_on_the_road(monkeypatch, pulse, asked):
-    """Модель думает дольше хеджа. Дома спросим ещё раз, а в машине второй такой же вопрос, 85 КБ, задержит первый."""
-    calls, pace = [], sh.station_net.Pace()
-    pace.note(pulse)
-
-    class _Brain:
-        async def complete(self):
-            calls.append(1)
-            await asyncio.sleep(0.2)
-            return "ответ"
-
-    for name in ("rob_box_llm", "rob_box_llm.providers", "rob_box_llm.providers.deepseek"):
-        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
-    sys.modules["rob_box_llm.providers.deepseek"].DeepSeekProvider = _Brain
-    monkeypatch.setattr(sh.station_net, "PACE", pace)
-    monkeypatch.setattr(sh, "log", lambda line: None)
-    sh.install_llm_hedge(0.1)
-    assert asyncio.run(_Brain().complete()) == "ответ" and len(calls) == asked
 
 
 def test_stop_cuts_the_ready_sound(monkeypatch):

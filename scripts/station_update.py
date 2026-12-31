@@ -59,6 +59,11 @@ RAW, AT_ONCE = "https://raw.githubusercontent.com", 4
 SPARE, CORE_ROOM, PACKED = 1 * 2**20, 7 * 2**20, 0.65
 #: Столько секунд новая версия живёт рядом с прежним ядром.
 SETTLED_S = 600.0
+#: Библиотеки, без которых ядро обходится с 0.7.386 — со своим клиентом модели. Рунтайм ставят один раз, и на прежних
+#: колонках они лежат до сих пор.
+CORE_CHAT = Path("src/rob_box_llm/rob_box_llm/chat_api.py")
+SPENT = ("annotated_types", "httpcore2", "httpx2", "jiter", "openai", "pydantic", "pydantic_core", "truststore",
+         "typing_inspection")
 
 
 def _get(url: str, token: str, accept: str = "application/vnd.github+json") -> bytes:
@@ -240,6 +245,12 @@ class Updater:
         if (self.base / "core.prev").exists():
             shutil.rmtree(self.base / "core.prev", ignore_errors=True)
             self.log("⬆ версия прижилась — прежнее ядро убрано")
+        site = self.base / "site"
+        spent = [path for name in SPENT for path in (site / name, *site.glob(f"{name}-*.dist-info")) if path.exists()]
+        if spent and (self.base / "core" / CORE_CHAT).is_file():
+            for path in spent:
+                shutil.rmtree(path, ignore_errors=True)
+            self.log(f"⬆ библиотеки, которые ядру больше не нужны, убраны: {len(spent)} каталогов")
 
     def _switch_core(self, candidate: Path) -> None:
         core, previous = self.base / "core", self.base / "core.prev"

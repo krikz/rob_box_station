@@ -54,7 +54,7 @@ jobs:
         run: |
           set -e
           tar tzf station-runtime-armv7.tar.gz | grep -qx 'python/bin/python3.12'
-          tar tzf station-runtime-armv7.tar.gz | grep -q '^rbx/site/openai/'
+          tar tzf station-runtime-armv7.tar.gz | grep -q '^rbx/site/httpx/'
           tar tzf station-core.tar.gz | grep -qx 'rbx/core/src/rob_box_dialog/rob_box_dialog/turn.py'
           tar tzf station-core.tar.gz | grep -qx 'rbx/core/SOURCE'
           ! tar tzf station-core.tar.gz | grep -q '\.env$'
