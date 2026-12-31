@@ -35,8 +35,8 @@ AHEAD_S, RETRY_S, CHECK_S = 3.0 * DAY, 300.0, 3600.0
 #: Пока часы не сверены (:func:`station_clock.right`), глядим на них чаще: сверятся — прыгнут. Праздник ближе этого, а
 #: который час, неизвестно уже столько секунд — попросить интернет.
 SOON_S, NEAR_S, BLIND_S = 5.0, 36.0 * HOUR, 180.0
-#: Начали праздник словом — столько сама его не начинает.
-CHEERED_S = 1800.0
+#: Начали праздник словом — столько сама его не начинает. Столько ждём телефон, у которого просим паузу.
+CHEERED_S, PHONE_S = 1800.0, 5.0
 #: С какой цифры считаем и сколько проходит от «звучи» до звука.
 COUNT, LAG_S = 10, 0.15
 #: Озвучить фразу — не дольше стольких секунд и со стольких раз; отдых между заходами: у провайдера предел в минуту.
@@ -267,7 +267,8 @@ class Party:
     ``calling`` — идёт разговор по телефону. ``shelf`` — где крики лежат впрок (:class:`station_offline.OfflinePhrases`),
     ``ahead(крик, голос)`` — озвучить для неё, не мешая разговору, ``voice`` — чьим голосом. ``right`` — сверены ли часы:
     без розетки колонка время забывает, и по таким часам она закричала бы под утро. ``blind`` — сказать, что который час,
-    неизвестно; не вышло — ``False``. ``steady`` — секунды, которые перевод часов не сдвинет."""
+    неизвестно; не вышло — ``False``. ``steady`` — секунды, которые перевод часов не сдвинет. ``music`` — попросить музыку
+    с телефона уступить (``True`` — играла и уступила) или продолжить: иначе отсчёт звучит поверх неё, а громкость общая."""
 
     def __init__(self, live, log: Callable[[str], None], *, mode: Callable[[], str],
                  shout: Callable[[str], Awaitable[bytes]], loud: Callable[[bool], None] = lambda on: None,
@@ -275,13 +276,15 @@ class Party:
                  calling: Callable[[], bool] = lambda: False, clock: Callable[[], float] = time.time,
                  pause=asyncio.sleep, shelf=None, ahead=None, voice: Callable[[], str] = lambda: "",
                  right: Callable[[], bool] = lambda: True, blind: Callable[[], bool] = lambda: True,
-                 steady: Callable[[], float] = time.monotonic) -> None:
+                 steady: Callable[[], float] = time.monotonic,
+                 music: "Callable[[bool], Awaitable[bool]] | None" = None) -> None:
         self._live, self._log, self._mode, self._shout, self._loud = live, log, mode, shout, loud
         self._quiet, self._talking, self._calling, self._clock, self._pause = quiet, talking, calling, clock, pause
         self._shelf, self._ahead, self._voice, self._stock_from = shelf, ahead, voice, 0.0
         self._right, self._blind, self._dark = right, blind, 0.0  # сколько секунд время неизвестно; сказано — ``None``
         self._done = 0.0  # эту полночь уже встретили
         self._steady, self._cheered = steady, float("-inf")  # когда праздник начали словом (:meth:`at_once`)
+        self._music = music
         self._voiced: dict = {}
         self._users = 0  # кому крики нужны сейчас: последний отдаёт память
         self._hushes = 0
@@ -465,6 +468,7 @@ class Party:
             player.pause()
         live.stop()  # что бы ни говорили — дальше отсчёт
         self._hushes, live.partying = live.hushes, True
+        phone = asyncio.ensure_future(self._phone(True))  # не ждём: до первой цифры меньше секунды
         try:
             self._loud(True)
             await self._count(midnight)
@@ -475,9 +479,19 @@ class Party:
                 self._loud(False)
             finally:
                 live.partying = False
+                if await phone and not self._over():
+                    await self._phone(False)
         self._log("🎆 просили тише" if self._over() else "🎆 с Новым годом!")
         if interrupted and not self._over():
             await asyncio.to_thread(player.do, station_media_ask.Order("resume"))
+
+    async def _phone(self, give_way: bool) -> bool:
+        """Музыка с телефона: пауза на праздник и дальше. Блютуз завис или телефон молчит — праздник без него."""
+        try:
+            return bool(self._music) and await asyncio.wait_for(self._music(give_way), PHONE_S)
+        except Exception as exc:  # noqa: BLE001 — блютуз отдельно, полночь отдельно
+            self._log(f"🎆 музыка с телефона: {type(exc).__name__}")
+            return False
 
     async def _count(self, midnight: float) -> None:
         """Отсчёт и «С Новым годом!» — одним звуком: между ними не должно быть ни щели. Опоздали — с той цифры, которая

@@ -9,6 +9,8 @@ import sys
 import types
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_bt as bt  # noqa: E402
 import station_host as sh  # noqa: E402
@@ -121,6 +123,21 @@ class _Phone(bt.BtMedia):
         async def call_get_all(_iface):
             return self._told
         return types.SimpleNamespace(call_get_all=call_get_all), iface
+
+
+@pytest.mark.parametrize("status, on, did, took", [
+    ("playing", True, ["pause"], True), ("paused", True, [], False), ("", True, [], False), ("paused", False, ["play"], True)],
+    ids=["играет", "на паузе", "телефона нет", "продолжить"])
+def test_phone_music_gives_way_to_the_speaker(status, on, did, took):
+    """Полночь: отсчёт на полной громкости утонул бы в музыке с телефона. Не играл — потом и не включаем."""
+    phone, done = _Phone(status), []
+
+    async def control(action: str) -> str:
+        done.append(action)
+        return ""
+
+    phone.control = control
+    assert asyncio.run(phone.give_way(on)) is took and done == did
 
 
 def test_what_the_phone_plays():

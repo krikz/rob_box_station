@@ -64,7 +64,14 @@ class _Home:
             self, self.log.append, steady=lambda: self.lived, mode=lambda: self.mode, shout=self.shout, loud=self.volume.append,
             quiet=lambda: self.whisper, talking=lambda: self.talk, calling=lambda: self.call,
             clock=lambda: MIDNIGHT + self.at, pause=self.pause, shelf=self.shelf, ahead=self.stock,
-            voice=lambda: "надёжный", right=lambda: self.right, blind=self.blind)
+            voice=lambda: "надёжный", right=lambda: self.right, blind=self.blind, music=self.music)
+        self.phone, self.phone_asked = False, []  # играет ли музыка с телефона и когда её просили уступить и продолжить
+
+    async def music(self, give_way: bool) -> bool:
+        self.phone_asked.append((self.at, give_way))
+        if self.phone is None:  # блютуз завис
+            await asyncio.Event().wait()
+        return self.phone
 
     def blind(self) -> bool:
         self.asked.append(self.at)
@@ -420,6 +427,35 @@ def test_what_was_playing_waits_and_goes_on():
     home.player.playing = True
     home.events[60] = home.stop
     assert not home.live(3600).player.playing  # просили тишины
+
+
+def test_music_from_the_phone_gives_way_to_the_count_and_goes_on_after():
+    """Громкость на колонке одна: на полной отсчёт утонул бы в музыке с телефона."""
+    home = _Home()
+    home.phone = True
+    home.live(3600)
+    (stopped, first), (went_on, second) = home.phone_asked
+    assert (first, second) == (True, False) and -12 < stopped < -10 and went_on > home.sounds[-1][0] > 200
+    assert home.sounds[0][0] == -10.15
+
+
+@pytest.mark.parametrize("phone, stop", [(False, False), (True, True)], ids=["молчал", "просили тишины"])
+def test_a_phone_that_need_not_play_is_left_alone(phone, stop):
+    home = _Home()
+    home.phone = phone
+    if stop:
+        home.events[60] = home.stop
+    home.live(3600)
+    assert [give_way for _, give_way in home.phone_asked] == [True]
+
+
+def test_a_hung_bluetooth_does_not_hold_the_midnight(monkeypatch):
+    monkeypatch.setattr(sm, "PHONE_S", 0.05)
+    home = _Home()
+    home.phone = None
+    home.live(3600)
+    assert home.sounds[0][0] == -10.15 and home.sounds[-1][1] == sm._LAST
+    assert "🎆 музыка с телефона: TimeoutError" in home.log
 
 
 def test_the_tail_of_what_it_paused_itself_does_not_cancel_the_count():

@@ -3219,7 +3219,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         shout=lambda line: voice.tts.synthesize_bytes(line, live.voice(), format=TTS_FORMAT, **station_midnight.SHOUT),
         loud=lambda on: ring_volume(on, VOL_MAX), quiet=lambda: voice.whispers(),
         talking=lambda: not live.waiting or buttons.armed(), calling=lambda: bool(hfp and hfp.in_call),
-        right=lambda: station_clock.right() or os.environ.get("RBX_NET_GUARD", "1") == "0", blind=ask_for_time)
+        right=lambda: station_clock.right() or os.environ.get("RBX_NET_GUARD", "1") == "0", blind=ask_for_time,
+        music=bt.give_way)
     asyncio.ensure_future(live.party.run())
     aside, apart = float("-inf"), station_apart.Apart(log)  # когда рядом последний раз говорили не колонке — и что
     voice_heard: "asyncio.Future | None" = None  # фраза, которую ждём от микрофона
