@@ -38,6 +38,8 @@ PATIENCE_S = 12.0
 #: Включили в розетку — столько ищем машину сами и так часто; дальше только по просьбе: дома искать некого. Приехали —
 #: ждём, что поедем дальше, столько.
 SEEK_S, AGAIN_S, WAIT_S = 15 * 60.0, 45.0, 4 * 3600.0
+#: Не нашли машину раньше, чем столько секунд назад, и ищем сейчас — на вопрос отвечаем сразу, а ищем дальше молча.
+MISSED_S = 180.0
 #: Ниже этого напряжения двигатель, скорее всего, заглушён. Тогда, приехав, саму машину без просьбы не трогаем: вопрос
 #: будит её блоки, и за ночь стоянки они посадят аккумулятор.
 RUNS_V = 13.0
@@ -82,7 +84,7 @@ class Car:
         #: О чём спросили в прошлый раз: «попробуй ещё раз» — об этом.
         self._last: Optional[Order] = None
         self._free = self._greeted = self._parked = False
-        self._seek_until = clock() + SEEK_S
+        self._seek_until, self._missed = clock() + SEEK_S, float("-inf")
         #: Показания: последние, какие были, — и какие из них спросили в этот взгляд.
         self._seen: dict = {}
         self._fresh: set = set()
@@ -173,6 +175,9 @@ class Car:
             self._wonders = 0.0
             await self._engine(order.litres)
             return [(told.NOTED,)] + self._used_to()
+        if order.do not in ("join", "leave", "forget") and self._elm is None and self._lock.locked() and (
+                self._clock() - self._missed < MISSED_S):
+            raise CarError("absent", "только что искали — и сейчас ищем")
         async with self._lock:
             if order.do in ("leave", "forget"):
                 self._free = True
@@ -191,6 +196,7 @@ class Car:
                 if met:  # адаптера ещё не видели, но он будет: ответы озвучить, пока есть сеть
                     self._keep(wanted=True)
                     self._voice()
+                self._seek_until = max(self._seek_until, self._clock() + SEEK_S)  # спросили — видно, собираются ехать
                 if exc.kind != "asleep" or order.do not in ("check", "join", "battery"):
                     raise
                 self._seen = {"volts": await self._elm.volts(), "rpm": 0.0}
@@ -262,9 +268,13 @@ class Car:
         for attempt in (1, 2):
             fresh = self._elm is None
             if fresh:
-                elm = await self._link.open(self._book.get("address") or "", bool(self._book.get("low_energy")),
-                                            self._book.get("channel") or 1)
-                self._elm = elm
+                try:
+                    elm = await self._link.open(self._book.get("address") or "", bool(self._book.get("low_energy")),
+                                                self._book.get("channel") or 1)
+                except CarError as exc:
+                    self._missed = self._clock() if exc.kind == "absent" else self._missed
+                    raise
+                self._elm, self._missed = elm, float("-inf")
                 self._keep(address=self._link.address, low_energy=self._link.low_energy, channel=self._link.channel)
                 await elm.open(self._book.get("language") or "")
             try:

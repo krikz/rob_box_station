@@ -249,6 +249,35 @@ def test_at_home_the_engine_is_noted_and_the_past_consumption_is_told(station):
     assert car.do(car.asked("сколько бензина")) == [told.TROUBLE["absent"]]
 
 
+def test_question_does_not_wait_for_the_search_that_goes_on(station):
+    """31.12: «машину не слышу» прозвучало через полминуты — спросивший уже отвернулся."""
+    clock = Clock()
+    car = station(book=KNOWN, trouble="absent", clock=clock)
+
+    async def ask():
+        with pytest.raises(CarError):
+            await car._reach(asked=False)
+        async with car._lock:  # уже искали, не нашли — и ищем снова
+            with pytest.raises(CarError) as failed:
+                await asyncio.wait_for(car._answer(sc.Order("burn")), 1)
+            assert failed.value.kind == "absent" and len(car._link.asked) == 1
+            clock.now += sc.MISSED_S + 1  # давно: может быть, уже в машине — подождать
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(car._answer(sc.Order("burn")), 0.05)
+
+    asyncio.run(ask())
+
+
+def test_asked_about_the_car_it_goes_on_searching(station):
+    clock = Clock()
+    car = station(book=KNOWN, trouble="absent", clock=clock)
+    clock.now += 2 * sc.SEEK_S  # дома: сама уже не ищет
+    assert car.do(car.asked("сколько бензина")) == [told.TROUBLE["absent"]]
+    clock.until, car._link.asked = clock.now + sc.SEEK_S / 2, []
+    _drive(car)
+    assert len(car._link.asked) > 5  # спросили — видно, собираются ехать
+
+
 def test_consumption_of_a_diesel_is_not_counted_by_the_air(station):
     _went(station.path.parent, "2026-12-30_19-00-00", 20, **COUNTRY)
     car = station(car_kit.Car(pids={**car_kit.CRUISE, 0x51: "04"}), KNOWN)
