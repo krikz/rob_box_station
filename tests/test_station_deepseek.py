@@ -14,20 +14,24 @@ HERE, THERE = "https://api.minimax.io/v1", "https://api.deepseek.com"
 
 
 class _Provider:
-    """Модель ядра. ``refuse`` — какие адреса сейчас отказывают."""
+    """Модель ядра. ``refuse`` — какие адреса сейчас отказывают, ``hang`` — какие пишут ответ без конца."""
 
     made: list = []
     refuse: tuple = ()
+    hang: tuple = ()
     _ALWAYS_BODY = {"thinking": {"type": "disabled"}}
 
     def __init__(self, base_url: str, api_key: str, model: str, timeout: float) -> None:
         self.asked, self.closed, self.where = [], False, (base_url, api_key, model)
         _Provider.made.append(self)
 
-    async def complete(self, messages, settings):
+    async def complete(self, messages, settings, silence_s, again):
         self.asked, self.settings = [message.content for message in messages], settings
+        self.patience = silence_s, again
         if self.where[0] in self.refuse:
             raise ConnectionError(self.where[0])
+        if self.where[0] in self.hang:
+            await asyncio.sleep(30)
         return SimpleNamespace(content="ответ")
 
     async def aclose(self) -> None:
@@ -47,6 +51,7 @@ def core(monkeypatch):
     monkeypatch.setenv("MINIMAX_API_KEY", "подписка")
     monkeypatch.setenv("DEEPSEEK_API_KEY", "счёт")
     monkeypatch.setattr(_Provider, "refuse", ())
+    monkeypatch.setattr(_Provider, "hang", ())
     _Provider.made.clear()
 
 
@@ -69,6 +74,15 @@ def test_no_money_here_is_asked_there(monkeypatch):
     with pytest.raises(ConnectionError, match=THERE):
         ask("вопрос")
     assert len(_Provider.made) == 4 and all(made.closed for made in _Provider.made)
+
+
+def test_the_whole_answer_has_its_time_too(monkeypatch):
+    """Молчащего замечает ядро, а кто пишет без конца, того обрывает срок ответа."""
+    monkeypatch.setattr(_Provider, "hang", (HERE,))
+    assert station_deepseek.asker("правила", timeout=0.05, temperature=0, max_tokens=9)("вопрос") == "ответ"
+    first, second = _Provider.made
+    assert first.closed and second.where[0] == THERE
+    assert second.patience == (station_deepseek.station_net.SILENT_S, station_deepseek.station_net.till_again)
 
 
 def test_thinks_only_when_asked_to():
@@ -99,7 +113,7 @@ def test_a_brain_for_the_chain(monkeypatch):
         monkeypatch.setitem(sys.modules, name, module)
     assert station_deepseek.brain("deepseek") is None and station_deepseek.brain("minimax") is None
     made = station_deepseek.brain("deepseek-minimax")
-    assert made.how == {"api_key": "подписка", "base_url": HERE, "model": "DeepSeek-Flash"}
+    assert made.how == {"api_key": "подписка", "base_url": HERE, "model": "DeepSeek-Flash", "sdk_max_retries": 0}
     assert made.name == made._inner.name == "deepseek-minimax"
     monkeypatch.delenv("MINIMAX_API_KEY")  # ключ DeepSeek чужому облаку не показываем
     with pytest.raises(RuntimeError, match="MINIMAX_API_KEY"):

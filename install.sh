@@ -84,12 +84,12 @@ fi
 say "тег $TAG"
 
 FREE=$($SSHN "df -m /data | awk 'NR==2 {print \$4}'")
-HAVE=$($SSHN "[ -x /data/opt/python/bin/python3.12 ] && [ -d $RBX/site/openai ] && echo yes || echo no")
+HAVE=$($SSHN "[ -x /data/opt/python/bin/python3.12 ] && [ -d $RBX/site/httpx ] && echo yes || echo no")
 HAVE_CORE=$($SSHN "[ -f $RBX/core/SOURCE ] && echo yes || echo no")
-# место — по тому, чего НЕТ: рунтайм 48,4 МБ распакованным + __pycache__, ядро 7,2 МБ (сборки 09.11) + запас 5 МБ;
+# место — по тому, чего НЕТ: рунтайм 30,8 МБ распакованным + __pycache__, ядро 7,2 МБ (сборки 31.12) + запас 5 МБ;
 # переустановка поверх места почти не берёт, кроме ядра (старое и новое рядом на время подмены)
 need=5
-[ "$HAVE" = yes ] || need=$((need + 52))
+[ "$HAVE" = yes ] || need=$((need + 35))
 [ "$HAVE_CORE" = yes ] && [ "${FORCE_CORE:-0}" != 1 ] || need=$((need + 9))
 [ "${FORCE_RUNTIME:-0}" = 1 ] && HAVE=no
 [ "${FORCE_CORE:-0}" = 1 ] && HAVE_CORE=no

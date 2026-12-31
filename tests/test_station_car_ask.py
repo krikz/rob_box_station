@@ -48,6 +48,8 @@ def test_a_question_that_names_the_car(phrase, do):
     ("хватит записывать", "enough"), ("останови запись", "enough"), ("хватит писать показания", "enough"),
     ("пришли графики", "charts"), ("пришли мне в телегу графики и таблицу", "charts"), ("покажи графики", "charts"),
     ("отправь запись поездки в телеграм", "charts"), ("пришли CSV", "charts"),
+    ("ну че где графики", "charts"), ("когда будут графики", "charts"), ("а графики где", "charts"),
+    ("ну что там с графиками", "charts"),
 ])
 def test_a_question_only_a_known_car_answers(phrase, do):
     assert asked(phrase) == Order(do, guess=True)

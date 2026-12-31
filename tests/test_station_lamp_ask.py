@@ -310,6 +310,27 @@ def test_change_the_picture_by_yourself(phrase, every, named):
     assert asked(phrase) == asked(phrase, near=True) == Order("follow", every, guess=not named)
 
 
+@pytest.mark.parametrize("phrase, what, named", [
+    ("меняй новогодние картинки", "новогодние картинки", False),
+    ("меняй на лампе новогодние картинки каждую минуту", "1 новогодние картинки", True),
+    ("пусть лампа показывает рисунки про море", "рисунки про море", True),
+    ("показывай картинки про космос раз в десять минут", "10 картинки про космос", False),
+    ("меняй картинки на зимние", "зимние картинки", False), ("рисуй разные картинки про котов", "картинки про котов", False),
+    ("включи на лампе новогодние картинки", "новогодние картинки", True),
+    ("больше не показывай новогодние картинки", "0", False)])
+def test_pictures_on_one_theme(phrase, what, named):
+    """31.12 на «меняй новогодние картинки» лампа показала одну ёлку — и всё."""
+    assert asked(phrase) == asked(phrase, near=True) == Order("follow", what, guess=not named)
+
+
+@pytest.mark.parametrize("phrase", [
+    "покажи новогодние картинки", "меняй картинки на телевизоре", "показывай живые картинки", "меняй разные картинки",
+    "показывай новогодние картинки на телевизоре", "нарисуй новогоднюю картинку", "покажи наши рисунки"])
+def test_theme_is_not_heard_in_everything(phrase):
+    order = asked(phrase)
+    assert order is None or order.do != "follow"
+
+
 @pytest.mark.parametrize("phrase, dance, named", [
     ("пусть танцует под музыку", "1", False), ("Пусть картинка танцует под музыку!", "1", True),
     ("пускай лампа пляшет в такт музыке", "1", True), ("не танцуй", "0", False), ("хватит танцевать", "0", False),

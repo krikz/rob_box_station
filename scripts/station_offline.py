@@ -191,6 +191,8 @@ class OfflinePhrases:
         self.folder, self.log = Path(folder), log
         #: Программа, которая сжимает (:class:`station_opus.Opus`), и ключи фраз, которых сотни.
         self._opus, self._many = opus, set()
+        #: Чей голос у фразы, если не голос колонки: герои сказок.
+        self._whose: Dict[str, str] = {}
         #: Озвучка оборвалась: пропала сеть.
         self.cut = False
         source = PHRASES if phrases is None else phrases
@@ -240,17 +242,21 @@ class OfflinePhrases:
         """Первый вариант ключа — для лога."""
         return (self.phrases.get(key) or [""])[0]
 
-    def key_for(self, text: str) -> str:
-        """id варианта по тексту (фраза кода совпала с офлайн-фразой) или пусто."""
+    def key_for(self, text: str, whose: str = "") -> str:
+        """id варианта по тексту (фраза кода совпала с офлайн-фразой) или пусто. Одно и то же говорят двое — тот, что голосом
+        ``whose``."""
         norm = " ".join((text or "").split())
-        return next((vid for vid, t in self.variants().items() if t == norm), "")
+        same = [vid for vid, t in self.variants().items() if t == norm]
+        return next((vid for vid in same if whose and self._whose.get(vid) == whose), same[0] if same else "")
 
-    def learn(self, phrases: Dict[str, str], instead: str = "") -> bool:
+    def learn(self, phrases: Dict[str, str], instead: str = "", whose: Optional[Dict[str, str]] = None) -> bool:
         """Ещё фразы, ключ → текст: их просят озвучить заранее. Есть новые — ``True``. ``instead`` — начало ключа: прежние
-        с ним больше не нужны, и звук их уходит."""
+        с ним больше не нужны, и звук их уходит. ``whose`` — чьим голосом, ключ → кто: у героев сказки он свой."""
+        self._whose.update(whose or {})
         if instead:
             for key in [key for key in self.phrases if key.startswith(instead) and key not in phrases]:
                 del self.phrases[key]
+                self._whose.pop(key, None)
             self._drop([vid for vid in self._index() if vid.startswith(instead) and vid not in phrases])
         fresh = {key: [" ".join(text.split())] for key, text in phrases.items() if key not in self.phrases}
         self.phrases.update(fresh)
@@ -260,7 +266,11 @@ class OfflinePhrases:
     def ready(self, text: str) -> bool:
         """Прозвучит ли эта фраза без сети."""
         vid = self.key_for(text)
-        return bool(vid) and self._sound(vid) is not None
+        return bool(vid) and self.voiced(vid)
+
+    def voiced(self, vid: str) -> bool:
+        """Озвучен ли этот вариант."""
+        return self._sound(vid) is not None
 
     # ------------------------------------------------------------------ файлы
 
@@ -334,12 +344,13 @@ class OfflinePhrases:
 
     def fresh(self, vid: str, voice: str) -> bool:
         entry = self._index().get(vid) or {}
-        return entry.get("sha") == _digest(self.variants().get(vid, ""), voice) and self._sound(vid) is not None
+        whose = self._whose.get(vid, voice)
+        return entry.get("sha") == _digest(self.variants().get(vid, ""), whose) and self._sound(vid) is not None
 
     def missing(self, voice: str) -> list:
         index = self._index()  # один раз: фраз бывает и триста
         return [vid for vid, text in self.variants().items()
-                if (index.get(vid) or {}).get("sha") != _digest(text, voice) or self._sound(vid) is None]
+                if (index.get(vid) or {}).get("sha") != _digest(text, self._whose.get(vid, voice)) or self._sound(vid) is None]
 
     def prune(self) -> None:
         """Убрать звук фраз, которых больше нет."""
@@ -378,9 +389,9 @@ class OfflinePhrases:
             if vid in self._many and not self._roomy():
                 self.log("📦 офлайн-фразы: на флешке тесно, остальные озвучу, когда понадобятся")
                 break
-            text = texts[vid]
+            text, whose = texts[vid], self._whose.get(vid, voice)
             try:
-                pcm = await synth(text, voice)
+                pcm = await synth(text, whose)
             except Exception as exc:  # noqa: BLE001 — сети нет, ключа нет: просто позже
                 self.log(f"📦 офлайн-фраза «{vid}» не синтезирована: {type(exc).__name__}")
                 self.cut = True
@@ -388,7 +399,7 @@ class OfflinePhrases:
             if not pcm:
                 continue
             try:
-                await asyncio.to_thread(self._store, vid, pcm, text, voice)  # доли секунды, а хост говорит и слушает
+                await asyncio.to_thread(self._store, vid, pcm, text, whose)  # доли секунды, а хост говорит и слушает
                 done += 1
             except OSError as exc:
                 self.log(f"📦 офлайн-фраза «{vid}» не записана: {exc}")

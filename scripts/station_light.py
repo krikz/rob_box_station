@@ -1018,11 +1018,13 @@ class Light:
                                  "line": f"Показываю ваши рисунки по очереди. Всего их {len(drawings)}."})
 
     def _follow(self, _lamp: Lamp, _seen: dict, what: str) -> str:
-        """Раз в ``what`` минут — новая картинка под то, что играет и о чём говорят; «0» — больше не менять."""
+        """Раз в столько минут — новая картинка под то, что играет и о чём говорят, или только о том, о чём просили:
+        «5 новогодние картинки». «0» — больше не менять."""
         if self.follower is None:
             return "Чтобы придумывать картинки, нужен ключ MiniMax или DeepSeek."
         self._ticket += not self._painting  # свою, недорисованную, уже не показывать
-        return self.follower.every(int(what) if what.isdigit() else None)
+        every, theme = re.fullmatch(r"(\d*)[\s,]*(.*)", " ".join(what.split())).groups()
+        return self.follower.every(int(every) if every else None, theme)
 
     def _dance(self, lamp: Lamp, _seen: dict, what: str) -> str:
         """Плясать ли нарисованному под музыку; «0» — нет."""
@@ -1342,7 +1344,8 @@ _DEEDS = {
             "too, as it was said («пусть прыгает выше», «не похоже, перерисуй»)",
     "text": f"the words to write, {lux.TEXT_MAX} characters at most",
     "follow": "in how many minutes to think up and draw a new picture by itself, again and again, after what is "
-              "playing or talked about right now («обновляй лампу раз в десять минут», «рисуй под радио»); 0 — stop "
+              "playing or talked about right now («обновляй лампу раз в десять минут», «рисуй под радио»); a subject "
+              "they name goes after the number («меняй новогодние картинки» — «5 новогодние картинки»); 0 — stop "
               "that; empty — every 5",
     "dance": "1 — a drawn picture dances while music plays, as it does unless told otherwise; 0 — it does not",
     "next": "", "cycle": "", "exhibit": "", "studio": "", "photo": "", "address": "", "list": "", "now": "",

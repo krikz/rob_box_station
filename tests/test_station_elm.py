@@ -98,15 +98,15 @@ def test_block_named_with_four_digits_is_the_same_block():
     car = car_kit.Car(errors={"7E8": ["P0420"]}, wide=True)
 
     async def look(elm):
-        return await elm.read("coolant"), await elm.errors(), await elm.maker()
+        return await elm.read("coolant"), await elm.errors(), await elm.number()
 
-    assert _talk(car, look) == (90, (["P0420"], []), "XTA")
+    assert _talk(car, look) == (90, (["P0420"], []), "XTA21099")
 
 
-def test_only_the_maker_is_taken_from_the_body_number():
+def test_only_the_maker_and_the_engine_are_taken_from_the_body_number():
     for protocol in ("6", "3"):
-        assert _talk(car_kit.Car(protocol), lambda elm: elm.maker()) == "XTA"
-    assert _talk(car_kit.Car(number="XTA"), lambda elm: elm.maker()) == ""
+        assert _talk(car_kit.Car(protocol), lambda elm: elm.number()) == "XTA21099"  # дальше — сама машина
+    assert _talk(car_kit.Car(number="XTA"), lambda elm: elm.number()) == ""
 
 
 def test_silent_car_is_told_from_a_silent_adapter():

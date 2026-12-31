@@ -21,27 +21,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import station_host as sh  # noqa: E402  (кладёт пути ядра в sys.path)
 
 sh.load_env()
-import openai.resources.chat.completions as occ  # noqa: E402
+from rob_box_llm.providers.deepseek import _OpenAICompatibleProvider as Brain  # noqa: E402
 
 PHRASES = sys.argv[1:] or ["Игорёк, как дела?", "Игорёк, который час?", "Игорёк, расскажи короткий анекдот."]
 CALLS: list = []
-_create = occ.AsyncCompletions.create
+_complete = Brain.complete
 
 
-async def _timed(self, *args, **asked):
-    began = time.time()
-    answer = await _create(self, *args, **asked)
-    usage = answer.usage
-    extra = (getattr(usage, "model_extra", None) or {}) if usage else {}
-    chars, tools = sum(len(str(m.get("content") or "")) for m in asked["messages"]), len(str(asked.get("tools", "")))
-    CALLS.append(f"{time.time() - began:.2f} с {asked.get('model')}: вопрос {getattr(usage, 'prompt_tokens', None)} "
-                 f"токенов, из кэша {extra.get('prompt_cache_hit_tokens')}, ответ "
-                 f"{getattr(usage, 'completion_tokens', None)}; знаков {chars}, тулы {tools}")
+async def _timed(self, messages, *, tools=(), **how):
+    began, messages, tools = time.time(), tuple(messages), tuple(tools)
+    answer = await _complete(self, messages, tools=tools, **how)
+    usage = answer.raw.usage or {}
+    cached = usage.get("prompt_cache_hit_tokens") or (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+    CALLS.append(f"{time.time() - began:.2f} с {self.name}: вопрос {usage.get('prompt_tokens')} токенов, из кэша {cached}, "
+                 f"ответ {usage.get('completion_tokens')}; знаков {sum(len(str(one.content)) for one in messages)}, "
+                 f"тулы {len(str(tools))}")
     return answer
 
 
 async def main() -> None:
-    occ.AsyncCompletions.create = _timed
+    Brain.complete = _timed
     with tempfile.TemporaryDirectory(prefix="probe_") as folder:
         stand = sh.make_stand(argparse.Namespace(db=os.environ.get("RBX_DB", ""), workdir=folder))
         try:

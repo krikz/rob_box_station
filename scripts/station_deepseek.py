@@ -9,6 +9,8 @@ import asyncio
 import os
 from typing import Callable, NamedTuple, Optional
 
+import station_net
+
 
 class Place(NamedTuple):
     """Имя для цепочки ядра и журнала, адрес, модель и переменная с ключом."""
@@ -39,7 +41,7 @@ def brain(name: str):
 
     if not _key(place):
         raise RuntimeError(f"нет ключа {place.key}")
-    made = build_deepseek_provider(api_key=_key(place), base_url=place.url, model=place.model)
+    made = build_deepseek_provider(api_key=_key(place), base_url=place.url, model=place.model, sdk_max_retries=0)
     made.name = made._inner.name = name  # noqa: SLF001 — откажет одно место, второе ядро по тому же имени не пропустит
     return made
 
@@ -48,6 +50,7 @@ def asker(system: str, *, timeout: float, max_tokens: int, temperature: Optional
           thinking: bool = False) -> Optional[Callable[[str], str]]:
     """Вопрос → ответ, ждёт сколько надо: звать из своего потока. ``None`` — ключа нет ни к одному месту.
 
+    ``timeout`` — сколько ждать весь ответ одного места; молчит — спросим во втором раньше (:func:`station_net.silent_s`).
     ``thinking`` — подумать, прежде чем ответить: от десяти секунд до минуты, и мысли входят в ``max_tokens``.
     Температуру думающая модель не берёт."""
     places = [(place, _key(place)) for place in PLACES if _key(place)]
@@ -63,10 +66,11 @@ def asker(system: str, *, timeout: float, max_tokens: int, temperature: Optional
             provider = (thoughtful if thinking else DeepSeekProvider)(
                 base_url=place.url, api_key=key, model=place.model, timeout=timeout)
             try:
-                response = await provider.complete(
+                response = await asyncio.wait_for(provider.complete(
                     [LLMMessage(role="system", content=system), LLMMessage(role="user", content=question)],
                     settings=LLMSettings(temperature=temperature, max_tokens=max_tokens),
-                )
+                    silence_s=station_net.silent_s(), again=station_net.till_again,
+                ), timeout)
                 return response.content
             except Exception:  # noqa: BLE001 — кончились деньги, нет сети, нет модели в подписке: спросим во втором
                 if number == len(places):
