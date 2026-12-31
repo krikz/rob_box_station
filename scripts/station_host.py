@@ -2047,6 +2047,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     stand.rbx_games.played = lambda name: stand.rbx_diary.note("game", name)
     if light:
         light.shown = lambda name: stand.rbx_diary.note("lamp", name)
+        light.chatty = lambda: any(one["open"] for one in stand.rbx_chat.people)
     if player:
         player.began = lambda what: stand.rbx_diary.note("played", what)
     stand.rbx_lists = station_list.Lists(BASE, log)

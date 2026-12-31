@@ -119,6 +119,8 @@ _STUDIO = ("Рисуй на телефоне или планшете: откро
 #: Картинку с телефона присылают со страницы колонки: как — тому, кто спросил вслух, и как она зовётся без имени.
 _SEND = ("Открой на телефоне мою страницу: под лампой там кнопка «Картинка с телефона».",
          "Можно! На моей странице под лампой есть кнопка «Картинка с телефона»: выбери снимок, и он загорится.")
+#: У кого из домашних есть чат с колонкой, тому проще прислать её туда (:meth:`Light.see`).
+_SEND_THERE = " А пришлёшь в чат, в Телеграм, — нарисую по ней сам."
 _PHOTO = "Картинка с телефона"
 #: Столько секунд подряд таймера нет — значит, он отзвонил или его сняли: пора вернуть лампе её картинку.
 _RUNG = 3
@@ -243,6 +245,8 @@ class Light:
         self.director, self._painter, self._thinker, self._artist = model, painter, thinker, artist
         #: Движения, которых нет в наборе, ставит :mod:`station_moves`.
         self._choreographer = choreographer
+        #: Есть ли у кого-нибудь чат с колонкой: туда присылают картинки.
+        self.chatty: Callable[[], bool] = lambda: False
         self._sitter: Optional[Sitter] = None  # последняя картинка, которую прислали, чтобы нарисовать по ней
         self._own_ip, self._transport, self._find = own_ip, transport, find
         self._clock, self._pause = clock, pause
@@ -1000,7 +1004,7 @@ class Light:
     def _photo(self, lamp: Lamp, _seen: dict, what: str) -> str:
         """Присланная картинка, а без неё — как её прислать."""
         if not what:
-            return random.choice(_SEND)
+            return random.choice(_SEND) + _SEND_THERE * self.chatty()
         name, source = json.loads(what)
         said = self._show(lamp, {**_named(name or _PHOTO, source=source), "dances": True})
         if not name:

@@ -1472,6 +1472,9 @@ def test_how_to_send_a_picture(home):
     home.do("now")  # лампа в доме есть
     order, said = home.say("как тебе передать картинку")
     assert order == ("photo", "") and "«Картинка с телефона»" in said and home.lamp.source is None
+    assert "Телеграм" not in said
+    home.light.chatty = lambda: True
+    assert "в Телеграм, — нарисую по ней" in home.say("как тебе передать картинку")[1]
 
 
 @pytest.mark.parametrize("asked, name", [
