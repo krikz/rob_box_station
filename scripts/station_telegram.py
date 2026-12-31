@@ -25,6 +25,7 @@ import secrets
 import struct
 import threading
 import time
+import traceback
 import zlib
 from pathlib import Path
 from typing import Callable, Iterable, NamedTuple, Optional
@@ -401,7 +402,8 @@ class Chat:
         except TelegramError:
             raise
         except Exception as exc:  # noqa: BLE001 — оборвался ответ облака, пришло невиданное письмо
-            self._log(f"✈ письмо не разобрал: {type(exc).__name__}: {exc}")
+            place = traceback.extract_tb(exc.__traceback__)[-1]  # а не текст: в нём может оказаться и код из письма
+            self._log(f"✈ письмо не разобрал: {type(exc).__name__}, {Path(place.filename).name}:{place.lineno}")
             self._say(message["chat"]["id"], "С этим письмом я не справился. Попробуй ещё раз.")
 
     def _take(self, message: dict) -> None:

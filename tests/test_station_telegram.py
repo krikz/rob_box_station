@@ -503,7 +503,7 @@ def test_one_bad_letter_does_not_silence_the_bot(home):
     home.invite("Папа", 9)
     home.chat.station = home.chat.station._replace(see=lambda picture, words: (_ for _ in ()).throw(IncompleteRead(b"{")))
     assert home.writes(9, "", photo=PHOTO) == ["С этим письмом я не справился. Попробуй ещё раз."]
-    assert "письмо не разобрал: IncompleteRead" in home.lines[-1]
+    assert "письмо не разобрал: IncompleteRead, test_station_telegram.py:" in home.lines[-1]
     assert home.writes(9, "что играет?") == ["ответ на «что играет?»"]
 
 
