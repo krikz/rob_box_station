@@ -3197,6 +3197,13 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             sing=singer and singer.wake, deed=lambda text: on_time(text, live))
         asyncio.ensure_future(bell.run())
 
+    def ask_for_time() -> bool:
+        """«Не знаю, который час» — тому, кто только что её включил."""
+        free = greeted and live.waiting and not live.busy() and not (hfp and hfp.in_call)
+        if free:
+            live.say_offline("no_time")
+        return bool(free)
+
     async def cry_ahead(line: str, name: str) -> bytes:
         """Крик к полуночи — впрок."""
         await live.aside()
@@ -3208,7 +3215,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         ahead=cry_ahead, voice=lambda: live.voice() or "",
         shout=lambda line: voice.tts.synthesize_bytes(line, live.voice(), format=TTS_FORMAT, **station_midnight.SHOUT),
         loud=lambda on: ring_volume(on, VOL_MAX), quiet=lambda: voice.whispers(),
-        talking=lambda: not live.waiting or buttons.armed(), calling=lambda: bool(hfp and hfp.in_call)).run())
+        talking=lambda: not live.waiting or buttons.armed(), calling=lambda: bool(hfp and hfp.in_call),
+        right=lambda: station_clock.right() or os.environ.get("RBX_NET_GUARD", "1") == "0", blind=ask_for_time).run())
     aside, apart = float("-inf"), station_apart.Apart(log)  # когда рядом последний раз говорили не колонке — и что
     voice_heard: "asyncio.Future | None" = None  # фраза, которую ждём от микрофона
     try:

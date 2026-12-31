@@ -41,7 +41,8 @@ class _Home:
         self.volume: list = []
         self.events: dict = {}
         self.mute: set = set()  # что синтез не осилит
-        self.net = self.lamp = True
+        self.net = self.lamp = self.right = True
+        self.asked: list = []  # когда просила интернет, чтобы узнать время
         self.whisper = self.talk = self.call = False
         self.left = 0.0
         self.hushes, self.partying = 0, False
@@ -53,7 +54,15 @@ class _Home:
             self, self.log.append, mode=lambda: self.mode, shout=self.shout, loud=self.volume.append,
             quiet=lambda: self.whisper, talking=lambda: self.talk, calling=lambda: self.call,
             clock=lambda: MIDNIGHT + self.at, pause=self.pause, shelf=self.shelf, ahead=self.stock,
-            voice=lambda: "надёжный")
+            voice=lambda: "надёжный", right=lambda: self.right, blind=self.blind)
+
+    def blind(self) -> bool:
+        self.asked.append(self.at)
+        return True
+
+    def clock_told(self, at: float) -> None:
+        """Интернет сказал, который час: часы прыгнули."""
+        self.at, self.right = at, True
 
     async def stock(self, line: str, voice: str) -> bytes:
         sound = await self.shout(line)
@@ -232,6 +241,58 @@ def test_cries_voiced_by_day_need_no_net_at_midnight(tmp_path, comes, goes):
     assert {line for _, line, _ in home.stocked} == set(sm.cries(2027)) and len(home.stocked) == LINES
     assert all(-3 * DAY - 100 < at < goes and voice == "надёжный" for at, _line, voice in home.stocked)
     assert f"🎆 к полуночи готово фраз: {LINES} из {LINES}" in home.log
+
+
+def _woken_without_net(folder: Path, at: float) -> _Home:
+    """Крики лежат впрок, а колонку перевезли и включили без интернета: часы стоят на том, когда её выключили."""
+    home = _Home(-DAY, folder=folder / "new_year")
+    home.events[-20 * 3600] = home.leave
+    with pytest.raises(_Morning):
+        asyncio.run(home.party.run())
+    again = _Home(at, folder=folder / "new_year")
+    again.net = again.right = False
+    return again
+
+
+def test_unsure_of_the_time_it_does_not_shout_at_five_in_the_morning(tmp_path):
+    home = _woken_without_net(tmp_path, -7 * 3600).live(3600)
+    assert not home.sounds and not home.said and not home.lit and not home.volume
+    assert "🎆 часы не сверены: когда полночь, не знаю — молчу" in home.log
+
+
+@pytest.mark.parametrize("asleep_at, told_at, real, first", [
+    (-7 * 3600, -7 * 3600 + 600, -40, -10.15),  # включили за десять минут, интернет — за сорок секунд
+    (-900, -300, -40, -10.15),  # погасла незадолго до полуночи, и ждала её по стоявшим часам
+    (-7 * 3600, -7 * 3600 + 600, 120, 120), (-900, -300, 120, 120),  # включили в 00:02: остаток пяти минут — наш
+    (-7 * 3600, -7 * 3600 + 600, 5 * 3600, None), (-900, -300, 5 * 3600, None),  # уже утро
+], ids=["за минуту", "за минуту, ждала", "в 00:02", "в 00:02, ждала", "утро", "утро, ждала"])
+def test_clock_that_was_set_right_decides(tmp_path, asleep_at, told_at, real, first):
+    home = _woken_without_net(tmp_path, asleep_at)
+    home.events[told_at] = lambda: home.clock_told(real)
+    home.live(9 * 3600)
+    if first is None:
+        assert not home.sounds and not home.said and not home.lit
+        return
+    assert first <= home.sounds[0][0] < first + 6 and sm._CHEER in home.sounds[0][1] and home.lit and not home.said
+    assert [line for _, line, _, _ in home.sounds].count(sm._CHEER) == (real > 0) and home.sounds[-1][0] < 300
+
+
+@pytest.mark.parametrize("at, mode, right, asks", [
+    (-10 * 3600, sm.LOUD, False, True), (-10 * 3600, sm.LAMP, False, False), (-10 * 3600, sm.LOUD, True, False),
+    (-3 * DAY, sm.LOUD, False, False), (9 * 3600, sm.LOUD, False, False)],
+    ids=["канун", "не просили кричать", "время верное", "ещё рано", "праздник прошёл"])
+def test_asks_once_for_the_net_to_learn_the_time(at, mode, right, asks):
+    home = _Home(at, mode)
+    home.net, home.right = False, right
+    home.live(at + 3600)
+    assert home.asked == ([pytest.approx(at + sm.BLIND_S, abs=10)] if asks else [])
+
+
+def test_the_net_came_in_time_and_nothing_is_asked():
+    home = _Home(-10 * 3600)
+    home.right = False
+    home.events[-10 * 3600 + 60] = lambda: setattr(home, "right", True)
+    assert not home.live(-9 * 3600).asked
 
 
 @pytest.mark.parametrize("mode", [sm.OFF, sm.LAMP])

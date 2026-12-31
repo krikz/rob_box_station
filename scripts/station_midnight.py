@@ -31,6 +31,9 @@ READY_S, LAMP_S, JOY_S, TICK_S = 1800.0, 120.0, 300.0, 60.0
 #: За сколько секунд до полуночи озвучить крики впрок; не вышло — ещё раз через столько; готово — проверить, тем ли
 #: голосом, через столько.
 AHEAD_S, RETRY_S, CHECK_S = 3.0 * DAY, 300.0, 3600.0
+#: Пока часы не сверены (:func:`station_clock.right`), глядим на них чаще: сверятся — прыгнут. Праздник ближе этого, а
+#: который час, неизвестно уже столько секунд — попросить интернет.
+SOON_S, NEAR_S, BLIND_S = 5.0, 36.0 * HOUR, 180.0
 #: С какой цифры считаем и сколько проходит от «звучи» до звука.
 COUNT, LAG_S = 10, 0.15
 #: Озвучить фразу — не дольше стольких секунд и со стольких раз; отдых между заходами: у провайдера предел в минуту.
@@ -249,16 +252,21 @@ class Party:
     """Ждёт полночь и празднует через динамик ``live``. ``mode`` — как просили встречать, ``shout`` — озвучить крик,
     ``loud`` — громкость до предела и обратно, ``quiet`` — просили шептать до утра, ``talking`` — с колонкой говорят,
     ``calling`` — идёт разговор по телефону. ``shelf`` — где крики лежат впрок (:class:`station_offline.OfflinePhrases`),
-    ``ahead(крик, голос)`` — озвучить для неё, не мешая разговору, ``voice`` — чьим голосом."""
+    ``ahead(крик, голос)`` — озвучить для неё, не мешая разговору, ``voice`` — чьим голосом. ``right`` — сверены ли часы:
+    без розетки колонка время забывает, и по таким часам она закричала бы под утро. ``blind`` — сказать, что который час,
+    неизвестно; не вышло — ``False``."""
 
     def __init__(self, live, log: Callable[[str], None], *, mode: Callable[[], str],
                  shout: Callable[[str], Awaitable[bytes]], loud: Callable[[bool], None] = lambda on: None,
                  quiet: Callable[[], bool] = lambda: False, talking: Callable[[], bool] = lambda: False,
                  calling: Callable[[], bool] = lambda: False, clock: Callable[[], float] = time.time,
-                 pause=asyncio.sleep, shelf=None, ahead=None, voice: Callable[[], str] = lambda: "") -> None:
+                 pause=asyncio.sleep, shelf=None, ahead=None, voice: Callable[[], str] = lambda: "",
+                 right: Callable[[], bool] = lambda: True, blind: Callable[[], bool] = lambda: True) -> None:
         self._live, self._log, self._mode, self._shout, self._loud = live, log, mode, shout, loud
         self._quiet, self._talking, self._calling, self._clock, self._pause = quiet, talking, calling, clock, pause
         self._shelf, self._ahead, self._voice, self._stock_from = shelf, ahead, voice, 0.0
+        self._right, self._blind, self._dark = right, blind, 0.0  # сколько секунд время неизвестно; сказано — ``None``
+        self._done = 0.0  # эту полночь уже встретили
         self._voiced: dict = {}
         self._hushes = 0
 
@@ -268,15 +276,31 @@ class Party:
             midnight, year = station_fields.new_year(self._clock())
             left = midnight - self._clock()
             if left > AHEAD_S:
-                self._clear()
+                if self._right():  # по чужому календарю не убираем
+                    self._clear()
             elif left > READY_S + RETRY_S and self._mode() == LOUD:
                 await self._stock(year)
-            if 0 < left <= READY_S and self._mode() in (LOUD, LAMP):
+            late = JOY_S if self._right() else 0.0  # включили в 00:02 — остаток пяти минут ещё наш
+            if -late < left <= READY_S and self._done != midnight and self._mode() in (LOUD, LAMP):
                 try:
                     await self.night(midnight, year)
                 except Exception as exc:  # noqa: BLE001 — сорвался праздник, а не колонка
                     self._log(f"🎆 праздник сорвался: {type(exc).__name__}: {exc}")
-            await self._pause(TICK_S)
+                self._done = midnight if self._right() else self._done
+            self._own_up(left)
+            await self._pause(self._tick())
+
+    def _tick(self) -> float:
+        return TICK_S if self._right() else SOON_S
+
+    def _own_up(self, left: float) -> None:
+        """Праздник близко, а время неизвестно: один раз сказать об этом, пока интернет ещё можно найти."""
+        if self._dark is None:
+            return
+        self._dark = 0.0 if self._right() else self._dark + SOON_S
+        if self._dark >= BLIND_S and 0 < left < NEAR_S and self._mode() == LOUD and self._blind():
+            self._dark = None
+            self._log("🎆 время неизвестно: попросил интернет")
 
     async def _stock(self, year: int) -> None:
         """Озвучить крики впрок, пока интернет есть."""
@@ -310,17 +334,24 @@ class Party:
         await self._until(midnight - LAMP_S)
         lamp = False
         try:
-            lamp = await asyncio.to_thread(self._light)
+            lamp = self._now_it_is(midnight) and await asyncio.to_thread(self._light)
         except Exception as exc:  # noqa: BLE001 — лампа отдельно: полночь и без неё наступит
             self._log(f"🎆 без лампы: {type(exc).__name__}")
         await self._prepare(lines, midnight - COUNT - 2)  # подняли за минуту до полуночи — сколько успеем
         await self._until(midnight - COUNT - 1)
-        if self._mode() == LOUD and not self._quiet() and not self._calling():
+        if not self._now_it_is(midnight):
+            self._log("🎆 полночь прошла, пока часы не были сверены" if self._right()
+                      else "🎆 часы не сверены: когда полночь, не знаю — молчу")
+        elif self._mode() == LOUD and not self._quiet() and not self._calling():
             await self._celebrate(midnight, [joy[0], *([_SALUTE] if lamp else []), *joy[1:]])
         else:
             self._log("🎆 праздную молча")
         self._voiced = {}
         await self._until(midnight + 1)
+
+    def _now_it_is(self, midnight: float) -> bool:
+        """Полночь — и правда она: часы сверены и не прыгнули через весь праздник."""
+        return self._right() and self._clock() < midnight + JOY_S
 
     async def _prepare(self, lines: list, deadline: float) -> None:
         """Озвучить крики заранее. Не вышло и с третьего захода — останутся словами: их скажет обычный голос."""
@@ -459,4 +490,4 @@ class Party:
     async def _until(self, moment: float) -> None:
         """Дождаться по часам, а не одним долгим сном: часы могли и подвести."""
         while (left := moment - self._clock()) > 0:
-            await self._pause(min(left, TICK_S))
+            await self._pause(min(left, self._tick()))
