@@ -13,8 +13,8 @@ from statistics import mean, median, pstdev
 
 #: Прогрет, °C; стоит и едет, км/ч; столько показаний хватит, чтобы судить, и столько помнить.
 WARM_C, STANDS_KMH, ROAD_KMH, ENOUGH, KEPT = 70.0, 2.0, 40.0, 25, 300
-#: Поправка к топливу, %: беда — и ещё норма. Холостые обороты и их разброс.
-TRIM, TRIM_FINE, IDLE_RPM, ROUGH_RPM = 12.0, 8.0, 1100.0, 60.0
+#: Поправка к топливу, %: беда — и ещё норма. Холостые обороты — и насколько они обычно гуляют: половина показаний дальше.
+TRIM, TRIM_FINE, IDLE_RPM, ROUGH_RPM = 12.0, 8.0, 1100.0, 40.0
 #: Столько в дороге двигатель обязан прогреться, с, и вот до скольких градусов. Столько стоит — холостые уже ровные, с.
 HEATS_S, HOT_C, SETTLES_S = 900.0, 74.0, 5.0
 #: Датчик после катализатора: колеблется сильнее, В, и вместе с передним — катализатор отработал; слабее — справляется.
@@ -92,7 +92,10 @@ class Doctor:
         if warm and median(warm) < HOT_C:
             found.append("thermostat")
         if turns:
-            found += ["idle_high"] * (median(turns) > IDLE_RPM) or ["idle_rough"] * (pstdev(turns) > ROUGH_RPM)
+            middle = median(turns)
+            # не разброс: газ при трогании — показание-другое на остановку. 30.12 держал ровно 750, а она сказала «плавают»
+            wander = median(abs(one - middle) for one in turns)
+            found += ["idle_high"] * (middle > IDLE_RPM) or ["idle_rough"] * (wander > ROUGH_RPM)
         return found
 
     def _catalyst(self) -> str:

@@ -2293,6 +2293,7 @@ def test_after_the_tunnel_phrases_are_ready_again(monkeypatch):
 def test_last_phrase_does_not_wait_for_the_net(monkeypatch):
     """Дальше сказать нечего: о сбое — сразу."""
     sounds = []
+    monkeypatch.setattr(sh.station_net, "online", lambda: True)
 
     async def tell() -> None:
         live = _teller_live(monkeypatch, _Teller(fails={"Да.": 9}), ["Да."])

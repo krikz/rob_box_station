@@ -28,12 +28,15 @@ PINS = ("1234", "0000", "6789", "1111")
 #: Столько ищем в эфире, ждём сопряжения и соединения, с. Имя старые адаптеры отдают только в самом конце поиска.
 #: Столько включается радио самой колонки.
 FIND_S, PAIR_S, JOIN_S, WAKE_S = 24, 25.0, 20.0, 10
+#: Столько ждём, что отзовётся порт, с: рядом хватает и двух. Сам Linux ждёт двадцать, а потом говорит «ещё соединяюсь»
+#: (115): 31.12 это сошло за отказ, искать начинали с начала, и «машину не слышу» звучало через полминуты.
+CALL_S = 8
 #: Где у адаптеров с Bluetooth LE труба: первые знаки службы. Прочие пробуем после них, а общие для всех — никогда.
 _TUBES = ("0000fff0", "0000ffe0", "000018f0", "e7810a71", "6e400001", "0000ffb0", "0000ae00")
 _NOT_TUBES = ("00001800", "00001801", "0000180a", "0000180f", "0000fe59")
-#: Не отозвался: так это зовёт BlueZ — и номера ошибок самого Linux (вышло время, выключен, не достать).
+#: Не отозвался: так это зовёт BlueZ — и номера ошибок самого Linux (вышло время, выключен, не достать, вышло наше время).
 _FAR = re.compile(r"page.?timeout|host is down|no route|timed? ?out|connectionattemptfailed", re.I)
-_AWAY = (110, 112, 113)
+_AWAY = (110, 112, 113, 115)
 #: Дело не в адаптере: Bluetooth самой колонки ещё поднимается (30.12, сразу после включения).
 _NOT_YET = re.compile(r"NotReady|not.?powered|create.?socket", re.I)
 
@@ -150,6 +153,7 @@ def by_channel(address: str, channel: int = 1) -> int:
     import struct  # noqa: PLC0415
 
     port = socket.socket(_BLUETOOTH, socket.SOCK_STREAM, _RFCOMM)
+    port.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, struct.pack("ll", CALL_S, 0))
     place = struct.pack("=H6sBx", _BLUETOOTH, bytes.fromhex(address.replace(":", ""))[::-1], channel)
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.connect(port.fileno(), place, len(place)):
@@ -405,6 +409,8 @@ class Link:
             except (AirError, OSError, asyncio.TimeoutError) as exc:
                 why = f"{type(exc).__name__}: {exc}"
                 self._log(f"🚗 порт не открылся: {why}")
+                if getattr(exc, "errno", None) in _AWAY:  # его нет рядом, а не порт закрыт: другой способ не поможет
+                    raise CarError("absent", why) from exc
                 continue
             if elm:
                 return elm

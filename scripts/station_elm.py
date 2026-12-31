@@ -254,9 +254,10 @@ class Elm:
         value = float(found.group()) if found else 0.0
         return value if VOLTS[0] <= value <= VOLTS[1] else None
 
-    async def maker(self) -> str:
-        """Три первых знака номера кузова: чья машина. Весь номер — личное, дальше этого места он не идёт."""
+    async def number(self) -> str:
+        """Первые восемь знаков номера кузова: чья машина и какой двигатель. Дальше в нём — сама машина: это личное, и из
+        этого места оно не выходит."""
         said = frames(await self.ask("0902"), self.protocol)
         parts = [answer[3:] for ecu in sorted(said)[:1] for answer in said[ecu] if answer[:2] == b"\x49\x02"]
         number = b"".join(parts).replace(b"\0", b"").decode("ascii", "replace")
-        return number[:3].upper() if len(number) == 17 else ""
+        return number[:8].upper() if len(number) == 17 else ""
