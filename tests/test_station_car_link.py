@@ -166,11 +166,14 @@ def test_known_adapter_is_called_by_address_without_a_search():
     assert elm.name and link.address == ADAPTER["Address"] and air.done == ["channel"]
 
 
-def test_known_adapter_far_away_is_not_searched_for():
-    air = Air(car_kit.Car(), [])
+@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize("trouble", [OSError(112, "Host is down"), OSError(115, "Operation now in progress")])
+def test_adapter_far_away_is_not_tried_in_every_way(known, trouble):
+    """31.12, дома: порт не отозвался за двадцать секунд, и ещё полминуты колонка пробовала другие способы."""
+    air = Air(car_kit.Car(), [] if known else [{**ADAPTER, "Paired": True}])
     with pytest.raises(CarError) as failed:
-        _open(air, known=ADAPTER["Address"], channel=OSError(112, "Host is down"))
-    assert failed.value.kind == "absent" and air.done == ["channel"]
+        _open(air, known=ADAPTER["Address"] if known else "", channel=trouble)
+    assert failed.value.kind == "absent" and "channel" in air.done and "serial" not in air.done
 
 
 def test_known_adapter_that_forgot_the_speaker_is_paired_again():

@@ -1554,10 +1554,10 @@ def test_release_without_pictures_has_no_lamp(tmp_path):
 class _Follower:
     """Тот, кто меняет картинки: запоминает, как часто просили."""
 
-    on, asked = False, None
+    on, asked, theme = False, None, ""
 
-    def every(self, minutes=None) -> str:
-        self.on, self.asked = minutes != 0, minutes
+    def every(self, minutes=None, theme="") -> str:
+        self.on, self.asked, self.theme = minutes != 0, minutes, theme
         return "Хорошо."
 
 
@@ -1613,6 +1613,15 @@ def test_how_often_to_change(home, phrase, minutes):
     assert home.say(phrase)[1] == "Хорошо." and follower.asked == minutes
     follower.told = "every 5 min"  # и модель разговора об этом знает
     assert home.light.doing() == "every 5 min"
+
+
+@pytest.mark.parametrize("what, minutes, theme", [
+    ("новогодние картинки", None, "новогодние картинки"), ("5 новогодние картинки", 5, "новогодние картинки"),
+    ("10, море и корабли", 10, "море и корабли"), ("3", 3, ""), ("", None, ""), ("0", 0, "")])
+def test_what_to_draw_about_comes_after_how_often(home, what, minutes, theme):
+    """Так просьбу разбирает код — и так же, на свой лад, её пишет модель."""
+    home.light.follower = follower = _Follower()
+    assert home.do("follow", what) == "Хорошо." and (follower.asked, follower.theme) == (minutes, theme)
 
 
 def test_enough_is_for_the_lamp_only_while_it_draws(home):

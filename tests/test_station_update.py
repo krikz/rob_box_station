@@ -100,6 +100,21 @@ def test_no_room_for_the_core(tmp_path, monkeypatch):
     assert (tmp_path / "prev/station_host.py").exists()  # на первом старте его ждёт сторож отката
 
 
+@pytest.mark.parametrize("free, left", [(4 * 2**20, 0), (8 * 2**20, 2)])
+def test_what_python_can_compile_again_makes_room_for_the_core(tmp_path, monkeypatch, free, left):
+    """31.12: ядру нужно было 4,1 МБ, свободно 3,4 — и больше ни одно новое ядро на колонку бы не встало."""
+    up, _ = _release_with_core(tmp_path, monkeypatch)
+    compiled = [tmp_path / place / "__pycache__/x.cpython-312.pyc" for place in ("core/src", "site/openai")]
+    for path in compiled:
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"x" * 2**20)
+    (tmp_path / "site/openai/x.py").write_text("x = 1\n", encoding="utf-8")
+    _disk(monkeypatch, tmp_path, free + 2 * 2**20 + 1000)
+    monkeypatch.setattr(su, "PACKED", 4 * 2**20 / 20)  # ядро в этом тесте — две строки, а нужно ему пять мегабайт
+    assert up.install("v0.2.4").startswith("Обновляюсь")
+    assert sum(path.exists() for path in compiled) == left and (tmp_path / "site/openai/x.py").exists()
+
+
 def test_core_is_smaller_on_the_disk_than_in_its_files(tmp_path, monkeypatch):
     """Диск сжимает сам: 28.12 каталог ядра в 8,1 МБ занял на нём 5,0."""
     files = {"core/SOURCE": b"ref v0.7.8\n", f"core/{su.CORE_HEART.as_posix()}": b"# turn\n" * 2**20}
@@ -120,6 +135,24 @@ def test_previous_core_goes_when_the_new_version_has_settled(tmp_path):
     updater.settle()
     updater.settle()  # второй раз убирать нечего
     assert [path.name for path in tmp_path.iterdir()] == ["core"] and len(told) == 1
+
+
+@pytest.mark.parametrize("own_client", [True, False], ids=["ядро со своим клиентом", "прежнее ядро"])
+def test_libraries_the_core_needs_no_more_go_too(tmp_path, own_client):
+    """Рунтайм обновление не ставит: на прежних колонках ``openai`` лежал бы вечно, а места на диске — считанные мегабайты."""
+    for name in ("openai/lib", "openai-3.46.0.dist-info", "pydantic_core", "pydantic_core-2.50.4.dist-info", "httpx", "httpcore",
+                 "httpx-0.28.1.dist-info"):
+        (tmp_path / "site" / name).mkdir(parents=True)
+    if own_client:
+        (tmp_path / "core" / su.CORE_CHAT).parent.mkdir(parents=True)
+        (tmp_path / "core" / su.CORE_CHAT).touch()
+    told = []
+    updater = su.Updater(tmp_path, lambda: "", told.append)
+    updater.settle()
+    updater.settle()
+    left = sorted(path.name for path in (tmp_path / "site").iterdir())
+    assert left == ["httpcore", "httpx", "httpx-0.28.1.dist-info"] if own_client else len(left) == 7
+    assert len(told) == own_client
 
 
 def test_release_carries_only_what_the_station_needs():
