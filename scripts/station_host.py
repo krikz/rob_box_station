@@ -34,6 +34,7 @@ import threading
 import time
 import wave
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -92,6 +93,7 @@ import station_frame  # noqa: E402  (настенная рамка Игортр�
 import station_games  # noqa: E402  (угадай число, кубик, камень-ножницы-бумага)
 import station_guest  # noqa: E402  (Дед Мороз и другие гости по телефону)
 import station_hearing  # noqa: E402  (обработка микрофонов: эхо, шум, направление; заводские слова)
+import station_hours  # noqa: E402  (который час и какое число — без интернета)
 import station_jokes  # noqa: E402  (анекдоты из книжки)
 import station_keep  # noqa: E402  (запись, которая переживает обрыв питания)
 import station_kws  # noqa: E402  (записи обращений — учить свою модель)
@@ -2649,6 +2651,16 @@ async def own_deed(wishes: tuple, mute: bool, live: "LiveOut", buttons: "Buttons
         if asks:  # «ты здесь?», «кому позвонить?» — и ждать, что скажут
             buttons.arm(live._ring)  # noqa: SLF001
         return True
+    told = {station_phrases.FIRST["chas"]: station_hours.time_told, station_phrases.FIRST["den"]: station_hours.day_told
+            }.get(wishes[-1])
+    if told:
+        words = told(datetime.now()) if station_clock.right() else ["no_time"]  # без розетки часы стояли
+        if not all(map(live.ready, words)):
+            return False
+        for word in words:
+            live.say_offline(word)
+        await live.drain()
+        return True
     beast = station_phrases.CRIES.get(wishes[-1])
     if beast:  # «изобрази волка»: крик лежит на колонке, а просьбу о нём узнаёт ядро — до него без облака не дойдёт
         live._stand.tools._t_chimera_perform({"creature": beast, "text": wishes[0]})  # noqa: SLF001
@@ -3226,6 +3238,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     live.refresh_offline(delay=8.0)  # пока сеть есть — досинтезировать фразы на случай, когда её не будет
     if getattr(live, "jokes", None):
         live.learn(live.jokes.stock(), station_jokes.AHEAD)
+        live.learn(station_hours.pieces())
     asyncio.ensure_future(place_keeper(live, greeted, lambda: mic.flush() or expect_answer(buttons, ring)))
     alarms = getattr(live, "alarms", None)
     if alarms:

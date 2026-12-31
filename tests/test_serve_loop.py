@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import types
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -1138,6 +1139,25 @@ def test_words_for_which_there_is_no_deed_are_answered_too(room, monkeypatch, wi
     room.mic.phrase(1.2)
     _serve(room)
     assert steps == turned and room.live.said == said and len(armed) == waits
+
+
+@pytest.mark.parametrize("wish, right, ready, said", [
+    (("сколько времени", "который час"), True, True, ["hours-h7", "hours-m5"]),
+    (("какое сейчас число", "какое сегодня число"), True, True, ["hours-d3", "hours-n31", "hours-y12"]),
+    (("сколько времени", "который час"), False, True, ["no_time"]),  # без розетки часы стояли
+    (("сколько времени", "который час"), True, False, ["no_internet"])])  # ещё не озвучено
+def test_the_hour_is_told_without_the_internet(room, monkeypatch, wish, right, ready, said):
+    now = types.SimpleNamespace(now=lambda: datetime(2026, 12, 31, 7, 5))
+    monkeypatch.setattr(sh, "datetime", now)
+    monkeypatch.setattr(sh.station_clock, "right", lambda: right)
+    monkeypatch.setattr(_Live, "ready", lambda live, key: ready, raising=False)
+    monkeypatch.setattr(sh, "net_trouble", lambda: "no_internet")
+    monkeypatch.setattr(sh.station_own_words, "asked", lambda base, pcm, own, log: wish)
+    room.hears, room.guard.lost = {"igorek": 0.97}, True
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.2)
+    _serve(room)
+    assert room.live.said == said
 
 
 @pytest.mark.parametrize("wish, voiced, said", [
