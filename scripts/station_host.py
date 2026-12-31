@@ -4733,6 +4733,7 @@ async def serve_setup_only() -> None:
         return
     Keys(loop, pressed)
     ring.set("connect")
+    station_pulse.keep(loop)
     await start_improv(setup, auth, ring, wifi_tried)
     if os.environ.get("RBX_NET_GUARD", "1") != "0":
         await setup.bring_networks_back(log)
