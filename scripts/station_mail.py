@@ -523,6 +523,21 @@ def install_tool(stand, mail: Mail, writer: Callable[[], str] = str) -> None:
     setattr(stand.tools, f"_t_{LETTER_TOOL}", letter)
 
 
+#: Так модель записывала просьбу к бригаде в память дома, пока письма ей были не под силу.
+_WISH = re.compile(rf"просьб[аы] (?:к |для )?(?:{_THEM})\b[:,.—-]* *(?P<text>.*\w.*)", re.IGNORECASE | re.DOTALL)
+
+
+def post_old_wishes(memory, mail: Mail) -> int:
+    """Просьбы к бригаде из памяти дома — письмами, а из памяти их убрать: бригада туда не заглядывает, а модель, глядя
+    на них, отвечала «уже передано» (30.12). ``memory`` — :class:`station_memory.Memory`; ответ — сколько ушло."""
+    wishes = [(fact["fact"], found["text"].strip()) for fact in reversed(memory.facts())
+              if (found := _WISH.fullmatch(fact["fact"].strip()))]
+    for fact, text in wishes:
+        mail.write("Бригада", text)
+        memory.outdate(fact)
+    return len(wishes)
+
+
 #: Что о письмах знает модель: слова — для человека, делает код.
 MAIL_FACTS = (
     "- Letters to your developers («бригада»: Буран, Вольфрам, Кортик, Рентген, Гром, Кульман, Лоцман, Камертон, "
