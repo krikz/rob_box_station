@@ -539,6 +539,117 @@ def test_engine_is_asked_how_it_tested_itself(station):
     assert told_to_model["misfires_of_the_trip"] == {"verdict": "too many: see a mechanic", "cylinder 4": 412}
 
 
+def _inspected(station, machine, book=None, monkeypatch=None, chat=True):
+    """Полная проверка: что сказала вслух, лист и что понесла в Телеграм."""
+    sheets, parcels = [], []
+    monkeypatch.setattr(sc.sheet, "drawn", lambda exam, base, log: sheets.append(exam) or [b"one", b"two"])
+    car = station(machine, book or KNOWN)
+    car.trace.deliver = lambda words, files: "Шифу" * bool(parcels.append((words, files)) or chat)
+    said = car.do(car.asked("проверь машину полностью"))
+    until = time.monotonic() + 5
+    while chat and not any(files for _, files in parcels) and time.monotonic() < until:
+        time.sleep(0.01)
+    return car, said, sheets, [(words, files) for words, files in parcels if files]
+
+
+def test_full_inspection_is_short_aloud_and_whole_on_the_sheet(station, monkeypatch):
+    """Шифу 31.12: «вывести все датчики, какие можно… прям хорошую, капитальную диагностику»."""
+    machine = car_kit.Car(errors={"7E8": ["P0420"]}, proofs=PROOFS, lasting={"7E8": ["P0420"]}, blamed="P0420",
+                          frozen={0x0D: "57"}, names={"7E8": "ECM", "7E9": "TCM"},
+                          pids={**car_kit.CRUISE, 0x21: "04D8", 0x65: "1B0C"})
+    car, said, sheets, parcels = _inspected(station, machine, monkeypatch=monkeypatch)
+    assert station.said[0] == told.INSPECTING  # сперва предупредила, что это не мигом
+    assert said[:2] == ["Есть ошибка.", "Катализатор плохо чистит выхлоп."] and said[-1] == told.SHEET
+    assert told.LASTS not in said and told.WIPED not in said  # ошибка на месте: о погашенной лампе и речи нет
+    exam = sheets[0]
+    assert exam.grade == 1 and exam.verdict.startswith("Есть ошибка. Катализатор плохо чистит выхлоп.")
+    assert exam.errors == [(2, "P0420", "Катализатор плохо чистит выхлоп.")]
+    assert exam.tests == {"катализатор": 1.2} and exam.misses == {1: 0, 4: 412}
+    assert exam.blamed == "P0420" and exam.frozen == {"speed": 87} and exam.strange == {"65": "1B0C"}
+    assert exam.blocks == {"двигатель": "ECM", "коробка передач": "TCM"}
+    assert exam.seen["rpm"] == 2300 and exam.seen["fuel"] and "errors" not in exam.seen
+    remarks = " ".join(words for _, words in exam.remarks)
+    assert "Стереть нельзя: P0420." in remarks and "С лампой «чек» проехали 1240 км." in remarks
+    words, files = parcels[0]
+    assert words.startswith("Проверка машины, ") and [name[-6:] for name, _ in files] == ["_1.png", "_2.png"]
+    assert "2766389" not in str(exam) + "".join(station.log)  # номер кузова — личное
+
+
+def test_errors_wiped_before_the_sale_are_seen(station, monkeypatch):
+    """Продавец погасил лампу: ошибок нет, а машина ещё не успела проверить себя и причину помнит."""
+    fresh = {**car_kit.CRUISE, 0x01: "00776565", 0x31: "0007"}
+    _, said, sheets, _ = _inspected(station, car_kit.Car(pids=fresh), monkeypatch=monkeypatch)
+    assert said[:2] == ["Ошибок нет.", told.WIPED]  # сразу, а не после «по датчикам всё в порядке»
+    assert sheets[0].grade == 1 and "катализатор" in sheets[0].waits
+    assert sheets[0].verdict == f"Ошибок нет. {told.WIPED}"
+    station.log.clear()
+    remembers = car_kit.Car(pids=fresh, lasting={"7E8": ["P0300"]})
+    _, said, sheets, _ = _inspected(station, remembers, monkeypatch=monkeypatch)
+    assert said[:2] == [told.LASTS, "Пропуски зажигания в разных цилиндрах."]  # какую именно — спросят первым делом
+    assert "Ошибок нет." not in said and told.WIPED not in said  # об одном и том же дважды не говорит
+    assert (sheets[0].grade, sheets[0].verdict) == (1, " ".join(said[:2]))
+
+
+def test_sheet_says_the_same_as_the_voice(station, monkeypatch):
+    """В памяти одна ошибка, вторую машина ещё проверяет: вслух — «есть ошибка», и на листе не «ошибок две»."""
+    machine = car_kit.Car(errors={"7E8": ["P0128"]}, maybe={"7E8": ["P0171"]})
+    _, said, sheets, _ = _inspected(station, machine, monkeypatch=monkeypatch)
+    assert said[0] == "Есть ошибка." and sheets[0].verdict.startswith(f"Есть ошибка. {said[1]}")
+    assert [(grade, code) for grade, code, _ in sheets[0].errors] == [(2, "P0128"), (1, "P0171")]
+    assert sheets[0].errors[1][2].endswith(sc.UNSURE)
+    machine.errors.clear()
+    station.log.clear()
+    _, said, sheets, _ = _inspected(station, machine, monkeypatch=monkeypatch)
+    assert said[0] == told.MAYBE and sheets[0].verdict.startswith(told.MAYBE) and sheets[0].grade == 1
+
+
+@pytest.mark.parametrize("proofs, flags, words", [
+    ({0x21: [(0x80, 0x20, 100, 0, 240)]}, "00070500", "Всё в порядке: ошибок нет, самопроверки пройдены."),
+    ({0x21: [(0x80, 0x20, 100, 0, 240)]}, "00076520", "Ошибок нет. Самопроверки, какие двигатель успел закончить, пройдены."),
+    ({}, "00070500", "Ошибок нет. О самопроверках двигателя машина не рассказывает.")])
+def test_sheet_does_not_praise_what_nobody_tested(station, monkeypatch, proofs, flags, words):
+    machine = car_kit.Car(proofs=proofs, pids={**car_kit.CRUISE, 0x01: flags})
+    _, _, sheets, _ = _inspected(station, machine, monkeypatch=monkeypatch)
+    assert (sheets[0].grade, sheets[0].verdict) == (0, words)
+
+
+def test_tests_unfinished_for_a_thousand_kilometres_are_not_a_wiped_memory(station, monkeypatch):
+    """Ездят по чуть-чуть, двигателю некогда себя проверить: никто ничего не стирал."""
+    pids = {**car_kit.CRUISE, 0x01: "00776565", 0x31: "1388"}
+    _, said, sheets, _ = _inspected(station, car_kit.Car(pids=pids), monkeypatch=monkeypatch)
+    assert told.WIPED not in said and sheets[0].waits and sheets[0].grade == 0
+    assert (-1, "С тех пор как ошибки стирали, проехали 5000 км.") in sheets[0].remarks
+
+
+def test_inspection_is_compared_with_the_last_one(station, monkeypatch):
+    was = {"at": 1, "codes": ["P0128"], "tests": {"катализатор": 0.6}, "volts": 14.2}
+    machine = car_kit.Car(proofs={0x21: [(0x80, 0x20, 216, 0, 240)]})
+    car, said, sheets, _ = _inspected(station, machine, {**KNOWN, "exams": [was]}, monkeypatch)
+    assert told.WORSENED in said
+    assert sheets[0].changes == [(True, "Катализатор: было 60 % от порога, стало 90 %."),
+                                 (False, "Ошибки P0128 больше нет.")]
+    assert len(car._book["exams"]) == 2 and car._book["exams"][-1]["tests"] == {"катализатор": 0.9}
+    _, said, sheets, _ = _inspected(station, machine, monkeypatch=monkeypatch, book=car._book)
+    assert sheets[0].changes == [] and told.WORSENED not in said and told.BETTER not in said
+
+
+def test_without_telegram_the_inspection_is_only_aloud(station, monkeypatch):
+    _, said, sheets, _ = _inspected(station, car_kit.Car(), monkeypatch=monkeypatch, chat=False)
+    assert said[-1] == told.NO_SHEET and not sheets
+
+
+def test_rare_readings_are_written_down_on_the_way(station):
+    """Что отвечают немногие машины, тоже идёт в таблицу поездки — по одному, важному не мешая."""
+    machine = _with(p62="8B", p34="80418000")
+    clock = Clock(until=200)
+    car = station(machine, KNOWN, clock=clock)
+    car.trace._clock = lambda: 1767200000.0 + clock.now
+    _drive(car)
+    car.trace._write()
+    head, rows = st.read(car.trace.files()[0])
+    assert {"Тяга двигателя, %", "Смесь по датчику, λ"} <= set(head) and len(rows) > 60
+
+
 def test_model_may_ask_for_every_instrument_of_the_car(station):
     machine = _with(p03="0200", p06="83", p0E="94", p43="0040", p49="28")
     car = station(machine, KNOWN)
@@ -730,3 +841,18 @@ def test_answer_is_spoken_phrase_by_phrase_and_told_to_the_model(station):
     assert spoken == ["Двигатель прогрет.", "Девяносто градусов."]
     assert deeds == [("какая температура двигателя", "car", {"what": "engine"},
                       "Двигатель прогрет. Девяносто градусов.")]
+
+
+@pytest.mark.parametrize("here, waited", [(True, []), (False, ["searching"])])
+def test_a_long_inspection_is_announced_once(here, waited):
+    """О проверке колонка говорит сама, как только машина ответила, — «сейчас посмотрю» вдогонку ни к чему."""
+    spoken = []
+
+    async def drain():
+        return None
+
+    car = SimpleNamespace(known=lambda: True, here=here, do=lambda order: (sc.time.sleep(1.8), ["Ошибок нет."])[1])
+    live = SimpleNamespace(car=car, earcon=lambda: None, _ring=None, speak=lambda line: None, drain=drain,
+                           say_offline=spoken.append, did=lambda *deed: None)
+    asyncio.run(sc.answer(live, "проверь машину полностью", sc.Order("inspect")))
+    assert spoken == waited

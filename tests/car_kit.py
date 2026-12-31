@@ -15,11 +15,14 @@ CRUISE = {0x01: "00076500", 0x04: "4D", 0x05: "82", 0x0B: "2D", 0x0C: "23F0", 0x
 class Car:
     """Машина с адаптером. ``protocol`` — язык: 6 и 8 — CAN, 7 — CAN с длинными адресами, 3 и 5 — старая линия.
     ``errors`` и ``maybe`` — по блокам: ``{"7E8": ["P0301"]}``, ``proofs`` — самопроверки двигателя: что проверял →
-    опыты, у каждого номер, единицы, значение и пределы: ``{0x21: [(0x80, 0x20, 120, 0, 100)]}``."""
+    опыты, у каждого номер, единицы, значение и пределы: ``{0x21: [(0x80, 0x20, 120, 0, 100)]}``. ``lasting`` — ошибки,
+    которых не стереть, ``blamed`` и ``frozen`` — стоп-кадр: какая зажгла лампу и показания, ``names`` — блок → имя."""
 
     def __init__(self, protocol="6", pids=None, errors=None, maybe=None, number="XTA210990Y2766389", ignition=True,
-                 volts="14.1V", name="ELM327 v1.5", deaf=(), wide=False, proofs=None):
+                 volts="14.1V", name="ELM327 v1.5", deaf=(), wide=False, proofs=None, lasting=None, blamed="",
+                 frozen=None, names=None):
         self.protocol, self.pids, self.proofs = protocol, dict(CRUISE if pids is None else pids), proofs or {}
+        self.lasting, self.blamed, self.frozen, self.names = lasting or {}, blamed, frozen or {}, names or {}
         self.errors, self.maybe, self.number = errors or {}, maybe or {}, number
         self.ignition, self.volts, self.name = ignition, volts, name
         #: Команды, которых этот адаптер не знает; что у него спросили; команда, на которой он задумался насовсем.
@@ -80,6 +83,14 @@ class Car:
         elif asked[0] in (0x03, 0x07):
             for ecu, codes in (self.errors if asked[0] == 0x03 else self.maybe or {self.main: []}).items():
                 answers[ecu] = self._codes(asked[0] + 0x40, codes)
+        elif question == "020200":
+            answers = {self.main: [b"\x42\x02\0" + (self._codes(0, [self.blamed])[0][2:4] if self.blamed else b"\0\0")]}
+        elif asked[0] == 0x02 and asked[1] in self.frozen:
+            answers = {self.main: [bytes([0x42, asked[1], 0]) + bytes.fromhex(self.frozen[asked[1]])]}
+        elif question == "0A" and self.lasting:
+            answers = {ecu: self._codes(0x4A, codes) for ecu, codes in self.lasting.items()}
+        elif question == "090A":
+            answers = {ecu: [b"\x49\x0A\x01" + name.encode().ljust(20, b"\0")] for ecu, name in self.names.items()}
         elif question == "0902":
             answers = {self.main: self._number()}
         lines = [line for ecu, parts in answers.items() for part in parts for line in self._frames(ecu, part)]
