@@ -1222,6 +1222,7 @@ def test_question_about_the_car_is_answered_by_the_code(monkeypatch, tmp_path):
     monkeypatch.setattr(sh, "remember_deed", lambda _stand, *deed: deeds.append(deed[:3]))
     monkeypatch.setattr(sh, "OFFLINE_DIR", tmp_path / "offline")
     monkeypatch.setattr(sh, "AGAIN_S", 0.02)
+    monkeypatch.setattr(sh, "ASIDE_S", 0.02)  # первая фраза ещё звучит — вторая попытка ждёт её конца, но не секунду
 
     async def synth(line, _voice):
         net.append(line)
@@ -1238,7 +1239,7 @@ def test_question_about_the_car_is_answered_by_the_code(monkeypatch, tmp_path):
         monkeypatch.setattr(live, "refresh_offline", lambda delay=0.0: real())  # восьми секунд после старта не ждём
         car.learn({"car-1": "Средний расход за поездку.", "car-2": "Семь литров на сто."})
         done = await sh.code_command("Игорёк, какой расход", live, None, None, None, None)
-        for _ in range(100):
+        for _ in range(500):
             await asyncio.sleep(0.01)
             if car.ready("Семь литров на сто."):
                 break
