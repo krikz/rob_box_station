@@ -11,6 +11,7 @@ assets/kws/* binary
 assets/noise/noise binary
 assets/phrases/* binary
 assets/player/player binary
+assets/tunnel/tunnel binary
 assets/voice/voice binary
 tests/data/tone.* binary
 # в архив выпуска не идёт: колонка держит его в памяти и качает по домашней сети

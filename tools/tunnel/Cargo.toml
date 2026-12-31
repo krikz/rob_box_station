@@ -1,0 +1,26 @@
+[package]
+name = "tunnel"
+description = "A door to one address through a VLESS, Naive or Hysteria2 server, for a small speaker"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+aes = { version = "0.8", default-features = false }
+blake2 = { version = "0.10", default-features = false }
+blake3 = { version = "1", default-features = false, features = ["pure"] }
+ctr = { version = "0.9", default-features = false }
+ml-kem = { version = "0.3", default-features = false }
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+socket2 = { version = "0.6", features = ["all"] }
+tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "rt", "sync", "time"] }
+x25519-dalek = { version = "2", default-features = false, features = ["static_secrets"] }
+
+[profile.release]
+opt-level = "z"
+codegen-units = 1
+lto = "fat"
+panic = "abort"
+strip = true

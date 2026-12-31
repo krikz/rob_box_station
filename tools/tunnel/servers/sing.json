@@ -1,0 +1,16 @@
+{
+  "inbounds": [
+    {
+      "type": "naive", "listen": "0.0.0.0", "listen_port": 8101,
+      "users": [{"username": "me", "password": "p@ss%word"}],
+      "tls": {"enabled": true, "server_name": "proxy.test", "certificate_path": "/keys/proxy.pem", "key_path": "/keys/proxy.key"}
+    },
+    {
+      "type": "hysteria2", "listen": "0.0.0.0", "listen_port": 8102,
+      "users": [{"password": "secret"}],
+      "obfs": {"type": "salamander", "password": "noise"},
+      "tls": {"enabled": true, "server_name": "proxy.test", "certificate_path": "/keys/proxy.pem", "key_path": "/keys/proxy.key", "alpn": ["h3"]}
+    }
+  ],
+  "outbounds": [{"type": "direct"}]
+}

@@ -9,17 +9,20 @@ import time
 import types
 import zlib
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_setup as ss  # noqa: E402
 import station_telegram as st  # noqa: E402
+import station_tunnel  # noqa: E402
 from station_mail import LETTERS_MOST, Mail  # noqa: E402
 from station_telegram import HOME, STRANGER, Chat, Station, TelegramError, spoken  # noqa: E402
 from station_telegram_page import TelegramPage  # noqa: E402
 
 TOKEN = "12345:AAsecret"
+SUBSCRIPTION = "https://host.example/sub/AAkey"
 
 
 def _at(hour: int) -> float:
@@ -27,23 +30,42 @@ def _at(hour: int) -> float:
     return time.mktime((2026, 12, 28, hour, 0, 0, 0, 0, -1))
 
 
+class _Tunnel:
+    """Туннель на столе: что лежит в подписках — в ``LISTS``."""
+
+    LISTS = {SUBSCRIPTION: ["vless://AAid@one.example:443#Первый", "hy2://AAkey@two.example#Второй"]}
+
+    def __init__(self, base: Path, log, given, lists: dict) -> None:
+        self.before, self.closed, self.trouble = lists, False, ""
+        self.lists = {url: self.LISTS[url] for url in given.lists}
+        self.links = [*given.links, *sum(self.lists.values(), [])]
+
+    def __str__(self) -> str:
+        return "сервер «Первый»"
+
+    def close(self) -> None:
+        self.closed = True
+
+
 class _Telegram:
-    """Telegram на столе: ``news`` — что ему написали, ``sent`` — что ответил бот, ``down`` — чем он сейчас отвечает."""
+    """Telegram на столе: ``news`` — что ему написали, ``sent`` — что ответил бот, ``down`` — чем он сейчас отвечает,
+    ``ways`` — какими дорогами к нему ходят, ``shut`` — какие из них закрыты."""
 
     def __init__(self) -> None:
-        self.news, self.sent, self.reactions, self.down, self.via = [], [], [], None, None
-        self.number, self.photos, self.voices = 0, [], []
+        self.news, self.sent, self.reactions, self.down, self.ways = [], [], [], None, []
+        self.number, self.photos, self.voices, self.shut = 0, [], [], set()
 
-    def __call__(self, token: str, via: str = ""):
-        self.via = via
+    def __call__(self, token: str, ways):
+        self.ways = ways = list(ways)
 
         def call(method: str, **fields) -> object:
-            if self.down:
-                raise self.down
+            if self.down or self.shut.issuperset(map(str, ways)):
+                raise self.down or TelegramError(0, "ConnectTimeout")
             if token != TOKEN:
                 raise TelegramError(401 if token else 404, "Unauthorized")
             return getattr(self, method)(**fields)
 
+        call.way = lambda: next(str(way) for way in ways if str(way) not in self.shut).replace(st.HOST, "")
         return call
 
     def getMe(self) -> dict:  # noqa: N802
@@ -90,8 +112,8 @@ class _Home:
     def start_again(self) -> None:
         """Колонку перезапустили."""
         self.mail = Mail(self.base, self.lines.append, clock=lambda: self.now)
-        self.chat = Chat(self.base, self.lines.append, self.mail, dial=self.telegram, clock=lambda: self.now,
-                         pause=lambda seconds: None)
+        self.chat = Chat(self.base, self.lines.append, self.mail, dial=self.telegram, dig=_Tunnel,
+                         clock=lambda: self.now, pause=lambda seconds: None)
         self.chat.station = Station(
             self._ask, bare=lambda words: words.partition(" ")[2] if words.startswith("Игорёк, ") else None,
             frame=lambda: self.lit, sound=lambda message: b"sound of " + message if self.opens else b"",
@@ -217,12 +239,12 @@ def test_a_bot_is_joined_by_its_token(tmp_path):
     assert home.chat.bot == "" and home.chat.join("12345:wrong") == "Такого бота нет: проверь токен."
     home.telegram.down = TelegramError(0, "ConnectTimeout")
     assert home.chat.join(TOKEN, " https://10.1.1.9:8443/ ").startswith("Telegram не отвечает.")
-    assert home.chat.bot == "" and home.chat.via == home.telegram.via == "10.1.1.9:8443"
+    assert home.chat.bot == "" and home.chat.via == "10.1.1.9:8443" and home.telegram.ways == [home.chat.via, st.HOST]
     home.telegram.down = None
     assert home.chat.join(TOKEN, home.chat.via) == "" and home.chat.bot == "home_speaker_bot"
     assert os.name == "nt" or (tmp_path / "telegram.json").stat().st_mode & 0o777 == 0o600
     home.start_again()
-    assert home.chat.bot == "home_speaker_bot" and home.telegram.via == "10.1.1.9:8443" and home.chat.hear()
+    assert home.chat.bot == "home_speaker_bot" and home.telegram.ways[0] == "10.1.1.9:8443" and home.chat.hear()
     assert not any(word in " ".join(home.lines) for word in ("secret", "wrong", "home_speaker_bot"))
 
 
@@ -524,9 +546,22 @@ def test_it_listens_and_carries_by_itself(home):
 # ------------------------------------------------------------------ соединение
 
 
-@pytest.mark.parametrize("via, where", [("", "api.telegram.org"), ("10.1.1.9:8443", "10.1.1.9:8443")])
-def test_the_way_through_is_only_a_way(monkeypatch, via, where):
-    """Проход меняет, куда соединяться, но не с кем: сертификат спрашивают у ``api.telegram.org``."""
+class _Door:
+    """Туннель, у которого спрашивают только дверь; ``address`` — где она, пусто — закрыта."""
+
+    address = "127.0.0.1:41233"
+
+    def door(self) -> str:
+        return self.address
+
+    def __str__(self) -> str:
+        return "туннель"
+
+
+@pytest.mark.parametrize("way, where, patience", [
+    (st.HOST, st.HOST, None), ("10.1.1.9:8443", "10.1.1.9:8443", None), (_Door(), _Door.address, (65.0, 20.0))])
+def test_the_way_through_is_only_a_way(monkeypatch, way, where, patience):
+    """Дорога меняет, куда соединяться, но не с кем: сертификат спрашивают у ``api.telegram.org``."""
     asked, answers = [], [{"ok": True, "result": {"username": "x"}}, {"ok": False, "error_code": 401,
                                                                       "description": "Unauthorized"}]
     client = types.SimpleNamespace(post=lambda url, **how: asked.append((url, how)) or types.SimpleNamespace(
@@ -534,11 +569,11 @@ def test_the_way_through_is_only_a_way(monkeypatch, via, where):
     monkeypatch.setitem(sys.modules, "httpx", types.SimpleNamespace(
         HTTPError=OSError, InvalidURL=KeyError, Timeout=lambda whole, connect: (whole, connect)))
     monkeypatch.setattr(st.station_net, "steady", lambda kind, timeout: client if timeout == (65.0, 8.0) else None)
-    call = st.line(TOKEN, via)
+    call = st.line(TOKEN, [way])
     assert call("getMe") == {"username": "x"}
     url, how = asked[0]
     assert url == f"https://{where}/bot{TOKEN}/getMe" and how["headers"] == {"Host": "api.telegram.org"}
-    assert how["extensions"] == {"sni_hostname": "api.telegram.org"}
+    assert how["extensions"] == {"sni_hostname": "api.telegram.org"} and how.get("timeout") == patience
     with pytest.raises(TelegramError) as refused:
         call("getMe")
     assert refused.value.code == 401
@@ -591,7 +626,7 @@ HOUSE, SPARE, STRAIGHT = "100.64.0.8:8444", "100.64.0.9:8444", "api.telegram.org
 
 def test_when_one_way_dies_another_is_taken(roads):
     """31.12: проход стоял дома, дома пропал интернет — и бот замолчал, хотя у колонки связь была."""
-    call = st.line(TOKEN, f"{HOUSE}, {SPARE}")
+    call = st.line(TOKEN, [HOUSE, SPARE, STRAIGHT])
     assert call("getMe") == HOUSE and call.way() == HOUSE
     roads.shut[HOUSE] = ConnectTimeout
     assert call("sendMessage", chat_id=1, text="поел") == SPARE and call.way() == SPARE
@@ -605,7 +640,7 @@ def test_when_one_way_dies_another_is_taken(roads):
 
 
 def test_letter_that_might_have_gone_is_not_sent_twice(roads):
-    call = st.line(TOKEN, HOUSE)
+    call = st.line(TOKEN, [HOUSE, STRAIGHT])
     roads.shut[HOUSE] = ReadTimeout
     with pytest.raises(TelegramError):
         call("sendMessage", chat_id=1, text="поел")
@@ -616,20 +651,93 @@ def test_letter_that_might_have_gone_is_not_sent_twice(roads):
 def test_every_way_is_shut(roads):
     roads.shut = dict.fromkeys((HOUSE, SPARE, STRAIGHT), ConnectTimeout)
     with pytest.raises(TelegramError) as lost:
-        st.line(TOKEN, f"{HOUSE} {SPARE}")("getMe")
+        st.line(TOKEN, [HOUSE, SPARE, STRAIGHT])("getMe")
     assert str(lost.value) == "ConnectTimeout" and roads.tried == [HOUSE, SPARE, STRAIGHT]
 
 
-@pytest.mark.parametrize("written, found", [
-    ("", []), (" https://10.1.1.9:8443/ ", ["10.1.1.9:8443"]), ("a.example, b.example:8443", ["a.example", "b.example:8443"]),
-    ("10.1.1.9:8443 10.1.1.9:8443", ["10.1.1.9:8443"]), ("проход дома", None), ("1.1.1.1 2.2.2.2 3.3.3.3 4.4.4.4 5.5.5.5", None),
-])
-def test_ways_as_people_write_them(written, found):
-    assert st.doors(written) == found
+def test_a_tunnel_finds_another_server_by_itself(roads):
+    """Оборвалось на полуслове — он остаётся первым; а закрылась его дверь — идём следующей дорогой."""
+    tunnel = _Door()
+    call = st.line(TOKEN, [tunnel, STRAIGHT])
+    roads.shut[tunnel.address] = ReadTimeout
+    with pytest.raises(TelegramError):
+        call("sendMessage", chat_id=1, text="поел")
+    assert call.way() == "туннель"
+    del roads.shut[tunnel.address]
+    assert call("sendMessage", chat_id=1, text="еду") == tunnel.address
+    tunnel.address = ""
+    assert call("getMe") == STRAIGHT and call.way() == "" and "" not in roads.tried
+
+
+# ------------------------------------------------------------------ туннель и подписка
+
+
+def test_a_subscription_is_a_way_too(tmp_path):
+    """Вписали подписку — ходим туннелем, а сама она остаётся тайной: ни в журнале её, ни на странице."""
+    home = _Home(tmp_path)
+    assert home.chat.join(TOKEN, f"10.1.1.9:8443\r\n{SUBSCRIPTION}") == ""
+    tunnel, *rest = home.telegram.ways
+    assert isinstance(tunnel, _Tunnel) and rest == ["10.1.1.9:8443", st.HOST]
+    assert home.chat.way == "через сервер «Первый», а всего их 2" and home.chat.hear()
+    assert home.chat.via == "https://host.example/…\n10.1.1.9:8443"
+    home.start_again()
+    assert home.telegram.ways[0].before == _Tunnel.LISTS  # подписка не откроется — пойдём по прежнему списку
+    home.telegram.ways[0].lists = {SUBSCRIPTION: ["vless://AAnew@three.example#Третий"]}
+    home.telegram.ways[0].learned()
+    home.start_again()
+    assert home.telegram.ways[0].before == {SUBSCRIPTION: ["vless://AAnew@three.example#Третий"]}
+    home.telegram.shut.add("сервер «Первый»")
+    assert home.chat.way == "через 10.1.1.9:8443"
+    assert not any(word in " ".join(home.lines) for word in ("AA", "example", "Первый"))
 
 
 def test_what_is_not_a_way_is_said_at_once(home):
-    assert home.chat.join(TOKEN, "дома на катане") == st.NOT_A_DOOR and home.chat.bot == "home_speaker_bot"
+    assert home.chat.join(TOKEN, "дома на катане") == station_tunnel.NOT_A_WAY and home.chat.bot == "home_speaker_bot"
+    assert home.chat.through(home.chat.ways("https://host.example/…")) == station_tunnel.NOT_A_WAY
+
+
+def test_a_tunnel_that_does_not_lead_says_why(tmp_path):
+    home = _Home(tmp_path)
+    home.telegram.shut |= {"сервер «Первый»", st.HOST}
+    dug = []
+
+    def dig(*about) -> _Tunnel:
+        dug.append(_Tunnel(*about))
+        dug[-1].trouble = "пароль не подошёл"
+        return dug[-1]
+
+    home.chat._dig = dig
+    assert home.chat.join(TOKEN, SUBSCRIPTION).startswith("Telegram не отвечает. Туннель: пароль не подошёл.")
+    assert dug[0].closed and home.chat.bot == "" and home.chat.via == "https://host.example/…"
+
+
+@pytest.mark.parametrize("words", [
+    SUBSCRIPTION, "vless://AAid@one.example:443?type=ws#Первый", f"Вот подписка {SUBSCRIPTION}"])
+def test_a_way_is_thrown_to_the_bot(home, words):
+    """Так удобнее всего: прислал ссылку в чат — и колонка ходит через неё. В чате ссылка не остаётся: это пароль."""
+    assert home.chat.through(home.chat.ways("10.1.1.9:8443")) == "Готово: хожу через 10.1.1.9:8443."
+    home.invite("Папа", 7)
+    said = home.writes(7, words)
+    assert said[0].startswith("Готово: хожу через сервер «Первый»") and home.asked == []
+    assert home.telegram.ways[1:] == ["10.1.1.9:8443", st.HOST]  # проходы, что вписали раньше, остаются
+    assert home.telegram.erased == [(7, 100 + home.telegram.number)]
+    assert not any(word in " ".join(home.lines) for word in ("AA", "example"))
+    first = home.telegram.ways[0]
+    assert home.writes(7, "hy2://AAkey@two.example#Второй") and first.closed and not home.telegram.ways[0].closed
+    assert home.chat.through(home.chat.ways("")) == "Готово: хожу напрямую." and home.telegram.ways == [st.HOST]
+    assert json.loads((home.base / "telegram.json").read_text("utf-8"))["lists"] == {}  # чужих паролей не храним
+
+
+def test_a_way_that_does_not_lead_changes_nothing(home):
+    home.invite("Папа", 7)
+    home.telegram.shut.add("сервер «Первый»")
+    assert home.writes(7, SUBSCRIPTION) == ["Этой дорогой до Telegram не дойти. Хожу прежней."]
+    assert home.chat.way == "напрямую" and home.chat.via == ""
+
+
+def test_a_page_in_the_chat_is_only_a_page(home):
+    home.invite("Папа", 7)
+    assert home.writes(7, "https://example.com/news") == ["ответ на «https://example.com/news»"]
 
 
 # ------------------------------------------------------------------ страница
@@ -665,7 +773,21 @@ def test_the_page_leads_from_a_token_to_a_chat(site):
     assert "Telegram сейчас не отвечает (&lt;ConnectTimeout&gt;)" in _page(site)
     assert "уходит и сама запись" in _page(site) and "уходят только слова" in _page(site, b"do=voices")
     assert "<b>Мама</b>" not in _page(site, "do=drop&name=Мама".encode())
-    assert "@BotFather" in _page(site, b"do=leave") and 'value="10.1.1.9:8443"' in _page(site)
+    assert "@BotFather" in _page(site, b"do=leave") and ">10.1.1.9:8443</textarea>" in _page(site)
+
+
+def test_the_page_changes_the_way(site):
+    """Страницу видит любой в домашней сети: дороги на ней — без паролей, но и так их можно оставить."""
+    site.auth.grant()
+    _page(site, f"do=join&token={TOKEN}".encode())
+    page = _page(site, f"do=way&via={quote('10.1.1.9:8443' + chr(10) + SUBSCRIPTION)}".encode())
+    assert "Готово: хожу через сервер «Первый», а всего их 2." in page and "AAkey" not in page
+    assert ">https://host.example/…\n10.1.1.9:8443</textarea>" in page and "Сейчас — через сервер «Первый»" in page
+    page = _page(site, f"do=way&via={quote('https://host.example/…')}".encode())
+    assert "Готово" in page and site.home.telegram.ways[0].lists == _Tunnel.LISTS
+    site.home.telegram.ways[0].trouble = "сервер не отвечает"
+    assert "Туннель не ведёт: сервер не отвечает." in _page(site)
+    assert station_tunnel.NOT_A_WAY in _page(site, "do=way&via=никак".encode())
 
 
 def test_those_who_came_by_tailscale_need_no_button(site):

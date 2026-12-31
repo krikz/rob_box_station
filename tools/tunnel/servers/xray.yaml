@@ -1,0 +1,77 @@
+# По одному серверу каждого вида, который умеет tools/tunnel. Ключи — только для этого стенда: пара к ним — в links.json.
+log: {loglevel: warning}
+outbounds: [{protocol: freedom}]
+inbounds:
+  - port: 8001
+    protocol: vless
+    settings: &plain {clients: [{id: b831381d-6324-4d53-ad4f-8cda48b30811}], decryption: none}
+  - port: 8002
+    protocol: vless
+    settings: *plain
+    streamSettings: {network: ws, wsSettings: &way {path: /way}}
+  - port: 8003
+    protocol: vless
+    settings: *plain
+    streamSettings:
+      security: tls
+      tlsSettings: &tls {certificates: [{certificateFile: /keys/proxy.pem, keyFile: /keys/proxy.key}]}
+  - port: 8004
+    protocol: vless
+    settings: &vision {clients: [{id: b831381d-6324-4d53-ad4f-8cda48b30811, flow: xtls-rprx-vision}], decryption: none}
+    streamSettings: {security: tls, tlsSettings: *tls}
+  - port: 8005
+    protocol: vless
+    settings: *plain
+    streamSettings: {network: ws, wsSettings: *way, security: tls, tlsSettings: *tls}
+  - port: 8006
+    protocol: vless
+    settings: *vision
+    streamSettings:
+      security: reality
+      realitySettings: &reality
+        dest: site.test:443
+        serverNames: [site.test]
+        privateKey: UGO-rbY5ebVEMP164NT95xSE5kemCmkJG_iwHss0Kng
+        shortIds: ["0a1b2c3d"]
+  - port: 8007
+    protocol: vless
+    settings: *plain
+    streamSettings: {security: reality, realitySettings: *reality}
+  - port: 8008
+    protocol: vless
+    settings:
+      clients: [{id: b831381d-6324-4d53-ad4f-8cda48b30811}]
+      decryption: mlkem768x25519plus.native.600s.0OeUB23Q_RJQih7XCTxX0NHioA6AP5VDdl3IuPs6cVE
+  - port: 8009
+    protocol: vless
+    settings:
+      clients: [{id: b831381d-6324-4d53-ad4f-8cda48b30811}]
+      decryption: mlkem768x25519plus.xorpub.600s.0OeUB23Q_RJQih7XCTxX0NHioA6AP5VDdl3IuPs6cVE
+    streamSettings: {network: ws, wsSettings: *way, security: tls, tlsSettings: *tls}
+  - port: 8010
+    protocol: vless
+    settings:
+      clients: [{id: b831381d-6324-4d53-ad4f-8cda48b30811}]
+      decryption: mlkem768x25519plus.random.600s.87EhPJVxftq40fsj_3GjpfDFqEqbaxVWPJKFUCzl9T7nXx_2k4Rb1k6jxktrOu5IdyQYw1cK4dc5gJ-mBCQSsw
+  - port: 8011
+    protocol: vless
+    settings:
+      clients: [{id: b831381d-6324-4d53-ad4f-8cda48b30811, flow: xtls-rprx-vision}]
+      decryption: mlkem768x25519plus.xorpub.600s.0OeUB23Q_RJQih7XCTxX0NHioA6AP5VDdl3IuPs6cVE
+  - port: 8012
+    protocol: vless
+    settings: *plain
+    streamSettings: {network: xhttp, xhttpSettings: *way, security: reality, realitySettings: *reality}
+  - port: 8013
+    protocol: vless
+    settings: *plain
+    streamSettings:
+      network: xhttp
+      xhttpSettings: {path: /way, host: proxy.test}
+      security: tls
+      tlsSettings: {alpn: [h2], certificates: [{certificateFile: /keys/proxy.pem, keyFile: /keys/proxy.key}]}
+  - port: 8014
+    protocol: vless
+    settings:
+      clients: [{id: b831381d-6324-4d53-ad4f-8cda48b30811}]
+      decryption: mlkem768x25519plus.xorpub.600s.0OeUB23Q_RJQih7XCTxX0NHioA6AP5VDdl3IuPs6cVE.87EhPJVxftq40fsj_3GjpfDFqEqbaxVWPJKFUCzl9T7nXx_2k4Rb1k6jxktrOu5IdyQYw1cK4dc5gJ-mBCQSsw

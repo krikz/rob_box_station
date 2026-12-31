@@ -1,0 +1,11 @@
+{
+	auto_https off
+	admin off
+}
+
+https://site.test {
+	tls /keys/site.pem /keys/site.key
+	respond / "site is here"
+	# Что прислали, то и назад: так видно, что ничего не потерялось ни туда, ни обратно.
+	respond /echo "{http.request.body}"
+}
