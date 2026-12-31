@@ -64,10 +64,12 @@ def studio(tmp_path, cloud):
             return subprocess.CompletedProcess(argv, 0, json.dumps([WALLS[counted.count("wall") - 1]]).encode(), b"")
         assert argv[-1] == "figure"
         counted.append(len(pictures))
-        drafts = DRAFTS[:2] if len(pictures) == 2 else DRAFTS[2:]  # два из бумаги и один из фетра
+        drafts = DRAFTS[:2] if len(pictures) == 2 else DRAFTS[2:]
         return subprocess.CompletedProcess(argv, 0, json.dumps(drafts).encode(), b"")
 
-    artist = Artist(tmp_path, log.append, lambda asked: told.append(asked) or TOLD, ask=cloud, run=count)
+    sights = {"Маяк": ("image/jpeg", b"\xff\xd8\xfflighthouse")}
+    artist = Artist(tmp_path, log.append, lambda asked: told.append(asked) or TOLD, ask=cloud, run=count,
+                    sight=lambda article: sights.get(article, ("", b"")))
     artist.told = told
     artist.said, artist.counted = log, counted
     return artist
@@ -92,6 +94,54 @@ def test_hero_who_looks_right_is_turned_left(studio, cloud):
     assert studio.draw("утюг", "steam iron").big.rows == ["..AA", "AAAA"]
     cloud.faces = "front"
     assert studio.draw("утюг", "steam iron").big.rows == ["AA..", "AAAA"]
+
+
+def test_thing_without_a_face_does_not_blink(studio, cloud):
+    """Тёмная точка на самоваре — не глаз: моргающий самовар человек увидел бы первым."""
+    studio._run = lambda argv, **_: subprocess.CompletedProcess(argv, 0, json.dumps(["ffaa00|AoA/AAA"]).encode(), b"")
+    cloud.best, cloud.faces = 1, "none"
+    assert studio.draw("самовар", "golden samovar").big.rows == ["AxA", "AAA"]
+    cloud.faces = "front"
+    assert studio.draw("робот", "golden robot").big.alive
+
+
+def test_flat_heroes_are_drawn_anew(studio, tmp_path):
+    """Плоских, каких рисовали до 31.12, модели не называем: опишет — нарисуем заново. А без сети сойдут и они."""
+    (tmp_path / "lamp_heroes.txt").write_text("hero|самовар|ffaa00|A.A/AAA\n", encoding="utf-8")
+    assert studio.names() == [] and studio.known("самовар") is None
+    assert studio.known("самовар", flat=True).big.rows == ["A.A", "AAA"]
+    drawn = studio.draw("самовар", "golden samovar")
+    assert studio.known("самовар") == drawn and studio.names() == ["самовар"]
+    assert len((tmp_path / "lamp_heroes.txt").read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_artist_looks_at_the_photo_first(studio, cloud):
+    """31.12: «не знаешь, что это такое, — зайди посмотри, как он выглядит»."""
+    def sees(path, body, within):
+        if "photo from the article «Маяк»" in body["prompt"]:
+            assert base64.b64decode(body["image_url"].removeprefix("data:image/jpeg;base64,")) == b"\xff\xd8\xfflighthouse"
+            return {"content": "A tall white tower\nwith two red stripes."}
+        return cloud(path, body, within)
+
+    studio._ask = sees
+    assert studio.draw("маяк", "old lighthouse, front view.", "Маяк")
+    told = "of old lighthouse, front view. On a photo: A tall white tower with two red stripes."
+    assert all(told in body["prompt"] for body in cloud.orders) and "«Маяк» на снимке" in studio.said[0]
+
+
+@pytest.mark.parametrize("sight, why", [
+    (lambda article: ("", b""), "снимка в статье «Маяк» нет"), (lambda article: 1 / 0, "«Маяк» не посмотрел"),
+    (lambda article: ("image/png", b"\x89PNG"), "«Маяк» не посмотрел")])
+def test_no_photo_is_not_a_dead_end(studio, cloud, sight, why):
+    """Статьи нет, сеть молчит, снимок не разглядеть — рисуем, как описала модель."""
+    def blind(path, body, within):
+        if "photo from the article" in body["prompt"]:
+            raise TimeoutError("молчит")
+        return cloud(path, body, within)
+
+    studio._sight, studio._ask = sight, blind
+    assert studio.draw("маяк", "old lighthouse", "Маяк") and why in studio.said[0]
+    assert all("of old lighthouse. A few" in body["prompt"] for body in cloud.orders)
 
 
 def test_new_drawing_takes_the_place_of_the_old_one(studio, cloud):
@@ -138,7 +188,7 @@ def test_one_answer_is_enough(studio, cloud, monkeypatch):
     monkeypatch.setattr(station_artist, "_LATE_S", 0.05)
 
     def slow(path, body, within):
-        if path == "image_generation" and "felt" in body["prompt"]:
+        if path == "image_generation" and "icon" in body["prompt"]:
             time.sleep(0.4)
         return cloud(path, body, within)
 
@@ -149,7 +199,7 @@ def test_one_answer_is_enough(studio, cloud, monkeypatch):
 
 
 def test_failed_half_is_not_a_failure(studio, cloud):
-    cloud.stuck = "paper"
+    cloud.stuck = "sprite"
     assert studio.draw("утюг", "steam iron").big.colours == [(0, 0, 255)], "остался один — он и лучший"
     assert "1 из 1" in studio.said[0]
 
@@ -167,7 +217,7 @@ def test_critic_who_says_nonsense_is_not_a_dead_end(studio, cloud, told):
 
 
 def test_nothing_came_out(studio, cloud, tmp_path):
-    cloud.stuck = "Children's"
+    cloud.stuck = "Pixel art"
     assert studio.draw("утюг", "steam iron") is None
     assert "«утюг» не нарисовал" in studio.said[0] and studio.names() == []
     cloud.stuck = ""

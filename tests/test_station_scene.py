@@ -85,6 +85,32 @@ def test_everything_a_hero_gives_off(gives):
         _played(who="дракон", gives=gives, look=look, second="замок", place="forest", weather="stars")
 
 
+def _tall(program: str) -> int:
+    """Во сколько рядов нарисован герой."""
+    return len(re.search(r'sprite hero.*?bitmap """\n(.*?)"""', program, re.S)[1].split())
+
+
+def test_narrow_hero_stands_full_height_beside_the_stream():
+    """Статуя-фонтан узкая: струйке места хватает и рядом с ней во весь рост, а не в одиннадцать рядов."""
+    slim, wide = (lux.figure_of(f"shaded|статуя|ffaa00|{'/'.join(['A' * across] * 9)}|ffaa00|{'/'.join(['A' * across] * 14)}")
+                  for across in (6, 12))
+    heights = [_tall(_checked(scene.compose({"name": "Фонтан", "who": "статуя", "gives": "stream"}, BOOK,
+                                            {"статуя": figure}))) for figure in (slim, wide)]
+    assert heights == [15, 10], "вместе с каймой"
+    placed = _checked(scene.compose({"name": "Фонтан", "who": "статуя", "gives": "stream", "place": "field"}, BOOK,
+                                    {"статуя": slim}))
+    assert _tall(placed) == 10, "а в поле он мельче: место нужно траве"
+
+
+def test_stream_comes_from_the_middle_and_water_from_the_top():
+    """Струйка — из середины статуи, а вода из шланга и хобота — сверху: 31.12 они били из макушки."""
+    def starts(gives: str) -> float:
+        program = _played(who="слон", gives=gives, look="left")
+        return float(re.search(r"\) \+ (\S+) - (?:7|15) \* fract", program)[1])
+
+    assert starts("stream") > 5 > starts("water")
+
+
 @pytest.mark.parametrize("weather", stage.WEATHER)
 def test_every_weather(weather):
     _played(who="дом", place="field", weather=weather)

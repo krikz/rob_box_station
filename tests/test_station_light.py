@@ -930,19 +930,21 @@ FIGURES = [f"hero|утюг|{colour}|.AA./AAAA|{colour}|.AAA./AAAAA" for colour i
 
 
 class _Portraitist:
-    """Художник без облака: первый его утюг синий, второй — красный, третий — зелёный."""
+    """Художник без облака: первый его утюг синий, второй — красный, третий — зелёный. ``flat`` — кого он рисовал раньше,
+    плоскими, ``articles`` — о ком смотрел снимок."""
 
     def __init__(self) -> None:
-        self.orders, self.drawn, self.able = [], {}, True
+        self.orders, self.drawn, self.able, self.flat, self.articles = [], {}, True, {}, []
 
     def names(self) -> list:
         return list(self.drawn)
 
-    def known(self, name: str):
-        return self.drawn.get(name.lower())
+    def known(self, name: str, flat: bool = False):
+        return self.drawn.get(name.lower()) or flat and self.flat.get(name.lower()) or None
 
-    def draw(self, name: str, look: str):
+    def draw(self, name: str, look: str, article: str = ""):
         self.orders.append(look)
+        self.articles.append(article)
         if self.able:
             self.drawn[name] = lux.figure_of(FIGURES[len(self.orders) - 1])
         return self.drawn.get(name) if self.able else None
@@ -967,7 +969,7 @@ def test_unknown_hero_is_drawn_by_the_artist(studio):
         studio.told.append(studio.lamp.source)
         return lux.figure_of(FIGURES[0])
 
-    studio.artist.draw = lambda name, look: (studio.artist.orders.append(look), pencil())[1]
+    studio.artist.draw = lambda name, look, article: (studio.artist.orders.append(look), pencil())[1]
     studio.answers = [IRON]
     assert studio.do("draw", "утюг") in PHRASES["lamp_draw"]
     assert studio.artist.orders == ["steam iron, side view, blue body"] and len(studio.questions) == 1
@@ -1068,6 +1070,22 @@ def test_drawn_hero_is_shown_without_the_model(studio):
     studio.answers = [ConnectionError("no route")]
     studio.do("draw", "утюг")
     assert studio.told == ["На лампе — Утюг."] and "sprite big_hero " in studio.lamp.source
+
+
+def test_artist_is_told_where_the_photo_is(studio):
+    """31.12: памятник по памяти вышел неузнаваемым — сначала художник смотрит на снимок в статье."""
+    studio.answers = ['{"name": "Маяк", "who": "старый маяк", "draw": {"старый маяк": "lighthouse"}, '
+                      '"photo": {"Старый маяк": "Маяк (Архангельск)"}}']
+    studio.do("draw", "старый маяк")
+    assert studio.artist.orders == ["lighthouse"] and studio.artist.articles == ["Маяк (Архангельск)"]
+
+
+def test_flat_hero_is_better_than_none(studio):
+    """Нарисованный до 31.12 плоским рисуется заново, а не вышло — сойдёт и он."""
+    studio.artist.flat["утюг"], studio.artist.able = lux.figure_of(FIGURES[2]), False
+    studio.answers = [IRON]
+    studio.do("draw", "утюг")
+    assert studio.artist.orders == ["steam iron, side view, blue body"] and _iron(studio, "0, 200, 20")
 
 
 def test_two_new_heroes_at_once(studio):

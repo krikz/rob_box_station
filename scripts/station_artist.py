@@ -3,7 +3,9 @@
 До 28.12 незнакомого героя выкладывала буквами модель, которая придумывает сценку: выходило неузнаваемо, а сама она
 этого не видела — «с каждой просьбой хуже». Теперь несколько рисунков сразу делает модель картинок, :mod:`station_dots`
 переводит их в точки, а зрячая модель смотрит на эти точки и говорит, на каких просьбу узнаёшь. Герой остаётся дома, и
-второй раз готов сразу. Всё это в подписке MiniMax: один герой — десятая доля процента её недельного запаса."""
+второй раз готов сразу. Всё это в подписке MiniMax: один герой — десятая доля процента её недельного запаса.
+
+Памятник, здание, машину художник сначала смотрит на снимке (:mod:`station_sight`): по памяти модель описывает их вообще."""
 
 from __future__ import annotations
 
@@ -24,6 +26,7 @@ from typing import Callable, NamedTuple, Optional
 import station_deepseek
 import station_dots
 import station_lux as lux
+import station_sight
 from station_keep import keep
 from station_words import alike, quoted, words_of
 
@@ -33,8 +36,8 @@ _URL, _KEY = "https://api.minimax.io/v1", "MINIMAX_API_KEY"
 _DRAW_S, _LATE_S, _LOOK_S = 45, 8, 25
 #: Рисунки в точки, с: колонке нужно по две на каждый.
 _DOTS_S = 60
-#: Столько героев помним: каждый — около килобайта.
-_KEPT = 300
+#: Столько героев помним: каждый — около двух килобайт. Первое слово их строки: плоские, до 31.12, начинались с hero.
+_KEPT, _SLUG = 300, "shaded"
 #: Имя из фильма облако не пропускает: такой у отказа код.
 _REFUSED = "1026"
 
@@ -49,12 +52,15 @@ class _Commission(NamedTuple):
     beside: Callable[[list], bytes]
 
 
-#: Герой: крупные куски видны и в четырнадцати точках, а тени и штрихи — нет. Бумага выходит чище, фетр — ярче.
+#: Герой: в четырнадцати точках видны крупные куски, а круглым его делают свет слева сверху и тень справа. До 31.12
+#: рисовали аппликацию из бумаги, плоскую: самовар и рука робота выходили одинаковыми пятнами.
 _HERO = _Commission(
-    "Children's {craft} of {look}. A few very large simple pieces of {stuff}, oversized head with huge eyes if it is a "
-    "character, simple calm pose, thick stubby limbs, strong contrast between neighboring pieces, no thin parts, no "
-    "text, fills the whole frame, isolated on a plain solid {back} background, no shadow",
-    (("paper cut-out applique", "smooth bright solid-color paper", 2), ("felt applique", "bright solid felt", 1)),
+    "{craft}, very large square pixels, of {look}. A few very large simple {stuff}, oversized head with huge black eyes "
+    "if it is a character, simple calm pose, thick stubby limbs, no thin parts, no small details, strong contrast between "
+    "neighboring parts. Strong light from the upper left: bright highlights and deep shadows on its volume. Vivid "
+    "saturated colors, the subject alone fills the whole frame, isolated on a plain solid {back} background, no text, no "
+    "ground, no shadow on the background",
+    (("Pixel art sprite, 16x16 pixels", "shapes", 2), ("Pixel art icon, 16x16 pixels", "rounded blocks", 1)),
     "figure", station_dots.sheet)
 #: Картина: чёрное на диодах не горит, и рисунок висит прямо на стене.
 _WALL = _Commission(
@@ -68,8 +74,15 @@ _BACKS = (("magenta #ff00ff", "red pink purple violet lilac magenta crimson scar
           ("green #00ff00", "green lime olive emerald"), ("cyan #00ffff", "blue cyan turquoise teal azure"))
 _LOOK = ("{count} pixel-art pictures in a row, numbered from left to right starting with 1. Each is meant to show: "
          "{look}. For each say honestly in a few words what it looks like by itself. Then choose the one a child would "
-         "recognize best, and say which way it faces: towards the left edge, towards the right edge, or front. Answer "
-         "only with JSON: {{\"seen\": [\"...\"], \"best\": 1, \"faces\": \"left|right|front\"}}")
+         "recognize best, and say which way it faces: towards the left edge, towards the right edge, or front; a thing "
+         "without eyes and a face — none. Answer only with JSON: {{\"seen\": [\"...\"], \"best\": 1, \"faces\": "
+         "\"left|right|front|none\"}}")
+#: Что увидеть на снимке: художнику он не покажет, перескажет. Сколько букв его слов берём.
+_SIGHT, _TELLS = ("This is a photo from the article «{article}». Describe its one main subject for an artist who will draw "
+                  "it very small and cannot see the photo: what it is, its pose, its two or three biggest shapes, what "
+                  "makes it recognizable, its colors as if brightly lit by the sun. Leave out water, smoke, people and "
+                  "everything behind it. Decent words only: never say that a statue is naked. English, one sentence, at "
+                  "most 35 words."), 300
 #: Как рассказать художнику о картине, которую просит человек.
 TELL = """Человек голосом просит картину для рамки на стене: экран 64×64 точки. Перескажи просьбу художнику. Верни
 только JSON, без пояснений:
@@ -137,25 +150,31 @@ class Artist:
     """Рисует и помнит нарисованных. Ждёт облако, поэтому звать — из своего потока."""
 
     def __init__(self, base: Path, log: Callable[[str], None], tell: Optional[Callable[[str], str]] = None, *,
-                 ask: Callable = asked, run=subprocess.run) -> None:
-        """``tell`` — модель, которая перескажет художнику просьбу человека (:data:`TELL`)."""
+                 ask: Callable = asked, run=subprocess.run, sight: Callable[[str], tuple] = station_sight.photo_of
+                 ) -> None:
+        """``tell`` — модель, которая перескажет художнику просьбу человека (:data:`TELL`), ``sight`` — снимок из статьи с
+        таким именем."""
         self._book, self._log, self._tell, self._ask, self._run = base / "lamp_heroes.txt", log, tell, ask, run
-        self._lock = threading.Lock()
+        self._sight, self._lock = sight, threading.Lock()
 
     def names(self) -> list:
-        """Кого здесь уже рисовали, новые — в конце."""
-        return [line.split("|", 2)[1] for line in self._lines()]
+        """Кого здесь уже рисовали со светом и тенью, новые — в конце. О плоских модели не говорим: пусть опишет их, и
+        художник нарисует заново."""
+        return [line.split("|", 2)[1] for line in self._lines() if line.startswith(f"{_SLUG}|")]
 
-    def known(self, name: str) -> Optional[lux.Figure]:
-        """Герой, которого уже рисовали, по имени в любой форме."""
-        return next((lux.figure_of(line) for line in self._lines() if _of(line, name)), None)
+    def known(self, name: str, flat: bool = False) -> Optional[lux.Figure]:
+        """Герой, которого уже рисовали, по имени в любой форме. ``flat`` — сойдёт и плоский, каких рисовали до 31.12."""
+        return next((lux.figure_of(line) for line in self._lines()
+                     if _of(line, name) and (flat or line.startswith(f"{_SLUG}|"))), None)
 
-    def draw(self, name: str, look: str) -> Optional[lux.Figure]:
-        """Нарисовать героя: ``look`` — кто это и по чему его узнают, по-английски. Не вышло — ``None``."""
-        drawn, faces = self._best(name, look, _HERO)
+    def draw(self, name: str, look: str, article: str = "") -> Optional[lux.Figure]:
+        """Нарисовать героя: ``look`` — кто это и по чему его узнают, по-английски, ``article`` — статья Википедии о нём.
+        Не вышло — ``None``."""
+        drawn, faces = self._best(name, self._sighted(look, article) if article else look, _HERO)
         if not drawn:
             return None
-        line = f"hero|{' '.join(re.split(r'[|,\s]+', name)).strip()}|{_turned(drawn) if faces == 'right' else drawn}"
+        drawn = _turned(drawn) if faces == "right" else _faceless(drawn) if faces == "none" else drawn
+        line = f"{_SLUG}|{' '.join(re.split(r'[|,\s]+', name)).strip()}|{drawn}"
         self._keep(line)
         return lux.figure_of(line)
 
@@ -176,6 +195,22 @@ class Artist:
         except Exception as exc:  # noqa: BLE001 — у провайдера модели их десяток: сеть, ключ, лимит
             self._log(f"🎨 не пересказал: {type(exc).__name__}: {exc}")
             return lux.titled(what), what
+
+    def _sighted(self, look: str, article: str) -> str:
+        """Описание героя вместе с тем, что видно на снимке. Снимка нет или его не разглядеть — прежнее."""
+        try:
+            kind, picture = self._sight(article)
+            if not picture:
+                self._log(f"🔎 снимка в статье {quoted(article)} нет")
+                return look
+            shown = f"data:{kind};base64,{base64.b64encode(picture).decode()}"
+            said = " ".join(str(self._ask("coding_plan/vlm", {
+                "prompt": _SIGHT.format(article=article), "image_url": shown}, _LOOK_S)["content"]).split())[:_TELLS]
+        except (OSError, ValueError, ArithmeticError, LookupError, TypeError, Refused) as exc:
+            self._log(f"🔎 {quoted(article)} не посмотрел: {type(exc).__name__}: {exc}")
+            return look
+        self._log(f"🔎 {quoted(article)} на снимке: {said}")
+        return f"{look.rstrip('. ')}. On a photo: {said}"
 
     def _best(self, name: str, look: str, order: _Commission) -> tuple:
         """Лучший рисунок — там, где просьбу узнают, — и куда на нём смотрят. Не вышло ни одного — пусто."""
@@ -255,6 +290,13 @@ def _turned(figure: str) -> str:
     """Рисунок, который смотрит вправо, — влево, как все в наборе."""
     fields = figure.split("|")
     fields[1::2] = ["/".join(row[::-1] for row in rows.split("/")) for rows in fields[1::2]]
+    return "|".join(fields)
+
+
+def _faceless(figure: str) -> str:
+    """У самовара глаз нет: тёмные точки, которые сошли за них, — прорези, и моргать они не будут."""
+    fields = figure.split("|")
+    fields[1::2] = [rows.replace("o", "x") for rows in fields[1::2]]
     return "|".join(fields)
 
 

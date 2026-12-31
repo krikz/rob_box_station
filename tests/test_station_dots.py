@@ -2,6 +2,7 @@
 
 import base64
 import json
+import math
 import subprocess
 import sys
 import zlib
@@ -47,6 +48,42 @@ def test_the_biggest_keeps_the_eyes_and_the_gap_between_the_legs():
     assert ".." in legs, "между ногами фон, а не пурпурное пятно"
     assert not any(red > 2 * green and blue > 2 * green for red, green, blue in drawing.colours), "и нигде его нет"
     assert (16, 24, 66) in drawing.colours, "чёрные сапоги видно: они тёмно-синие"
+
+
+def _ball(back: tuple = MAGENTA) -> Raster:
+    """Зелёный шар: слева сверху свет, справа снизу тень."""
+    rows = []
+    for y in range(64):
+        for x in range(64):
+            light = max(0.0, min(1.0, 1 - math.dist((x, y), (22, 20)) / 42))
+            rows.append((round(20 + 60 * light), round(70 + 185 * light), round(20 + 50 * light))
+                        if math.dist((x, y), (32, 32)) < 26 else back)
+    return Raster(64, 64, bytes(part for dot in rows for part in dot))
+
+
+def test_big_drawing_has_light_and_shade():
+    """31.12: самовар и рука робота выходили одинаковыми плоскими пятнами."""
+    sizes = lux.figure_of(f"hero|шар|{figure(_ball())}").sizes
+    big, tiny = sizes[-1], sizes[0]
+    lit, dark = (big.colours[ord(big.rows[row][column]) - 65] for row, column in ((3, 4), (11, 10)))
+    assert lit[1] > 2 * dark[1], "слева сверху светлее, чем справа снизу"
+    assert 5 < len(big.colours) <= 24 and max(map(max, big.colours)) == 255, "а самое светлое горит в полную силу"
+    assert len(tiny.colours) < len(big.colours), "в крошке тень — уже шум"
+    assert not any(red > green for red, green, _ in big.colours), "краска края — без фона"
+
+
+def test_eye_is_seen_among_the_shades():
+    """Средняя краска клетки с глазом уже не чёрная, но темнее всех вокруг — глаз на месте и моргает."""
+    picture = _canvas(MAGENTA, (8, 8, 56, 56, (200, 160, 90)), (18, 18, 23, 23, BLACK), (39, 18, 44, 23, BLACK))
+    drawing = _big(picture)
+    assert len(lux._spots(drawing.rows)) == 2 and drawing.alive
+
+
+def test_shadow_on_the_ground_is_the_back():
+    """Тень под героем темнее фона и чуть другого оттенка: на лампе она стала бы полоской под ногами."""
+    shadow = (40, 104, 72)
+    drawing = _big(_canvas(GREEN, (4, 54, 60, 60, shadow), (20, 10, 44, 56, (230, 120, 40))))
+    assert not any(green > red for red, green, _ in drawing.colours)
 
 
 def test_black_on_black_is_an_eye_only_inside():
