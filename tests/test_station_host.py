@@ -2370,27 +2370,6 @@ def test_failed_turn_is_closed_in_the_memory_of_the_talk(monkeypatch, trouble_no
     assert live.pending.wish == waits
 
 
-@pytest.mark.parametrize("pulse, asked", [(0.03, 2), (0.46, 1)])
-def test_question_is_not_doubled_on_the_road(monkeypatch, pulse, asked):
-    """Модель думает дольше хеджа. Дома спросим ещё раз, а в машине второй такой же вопрос, 85 КБ, задержит первый."""
-    calls, pace = [], sh.station_net.Pace()
-    pace.note(pulse)
-
-    class _Brain:
-        async def complete(self):
-            calls.append(1)
-            await asyncio.sleep(0.2)
-            return "ответ"
-
-    for name in ("rob_box_llm", "rob_box_llm.providers", "rob_box_llm.providers.deepseek"):
-        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
-    sys.modules["rob_box_llm.providers.deepseek"].DeepSeekProvider = _Brain
-    monkeypatch.setattr(sh.station_net, "PACE", pace)
-    monkeypatch.setattr(sh, "log", lambda line: None)
-    sh.install_llm_hedge(0.1)
-    assert asyncio.run(_Brain().complete()) == "ответ" and len(calls) == asked
-
-
 def test_stop_cuts_the_ready_sound(monkeypatch):
     """Крик, звонок, готовая фраза: штатная остановка чистит очередь и глушит их проигрыватель."""
     spawned = []

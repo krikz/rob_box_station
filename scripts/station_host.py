@@ -177,9 +177,6 @@ AGAIN_S, ASIDE_S = 300.0, 1.0
 PREBUF_S = float(os.environ.get("RBX_PREBUF_S", "1.0"))
 #: Earcon «услышал»: ``sound_pack/button_click.mp3`` робота → s16le 24 кГц моно (ffmpeg на ПК, mp3 колонка не играет).
 HEARD_PCM = BASE / "assets" / "heard.raw"
-#: Хедж запроса LLM: DeepSeek на тот же промпт отвечает то за 2 с, то за 12 с (замер 07.11, ~4 из 15 запросов
-#: 6–12 с). Не ответил за столько секунд — тот же запрос уходит второй раз, берётся первый ответ. 0 — выключено.
-HEDGE_S = float(os.environ.get("RBX_HEDGE_S", "4"))
 #: Кнопки колонки (замер 07.11, нажатия Шифу): event0 — «микрофон выкл», event1 (сенсорные) — громкость и кнопка Алисы.
 KEY_MUTE, KEY_VOL_DOWN, KEY_VOL_UP, KEY_ACTION = 113, 114, 115, 582
 #: Сенсорные кнопки срабатывают парой (Алиса + громкость минус в одну метку времени): второе нажатие в окне — шум.
@@ -990,50 +987,6 @@ async def selftest(voice: Voice, phrase: str) -> None:
     t0 = steady()
     heard = voice.hear(pcm)
     log(f"STT {heard.provider or heard.error} за {steady() - t0:.2f} с: «{heard.text}»")
-
-
-def install_llm_hedge(hedge_s: float = HEDGE_S) -> None:
-    """Хедж ``DeepSeekProvider.complete``: молчит дольше ``hedge_s`` — второй такой же запрос, берётся первый ответ.
-
-    Отказ одного из двух ждёт второго; отказ обоих — исключение первого (как без хеджа). Проигравший отменяется.
-    TODO: место хеджу — ядро (``rob_box_llm``), там он поможет и роботу; здесь — пока ядро не вынесено (ADR-0167).
-    """
-    if hedge_s <= 0:
-        return
-    from rob_box_llm.providers.deepseek import DeepSeekProvider  # noqa: PLC0415
-
-    orig = DeepSeekProvider.complete
-    if getattr(orig, "_rbx_hedged", False):
-        return
-
-    async def hedged(self, *a, **kw):
-        t0 = steady()
-        first = asyncio.ensure_future(orig(self, *a, **kw))
-        done, _ = await asyncio.wait({first}, timeout=hedge_s)
-        if not done and (longer := station_net.PACE.wait(hedge_s) - hedge_s):
-            station_net.PACE.hurry()  # сеть на месте? Нет её — вопрос оборвут, и ждать не придётся
-            done, _ = await asyncio.wait({first}, timeout=longer)
-        if done:
-            return first.result()
-        second = asyncio.ensure_future(orig(self, *a, **kw))
-        pending = {first, second}
-        error: BaseException | None = None
-        try:
-            while pending:
-                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-                for task in done:
-                    if task.exception() is None:
-                        who = "первый" if task is first else "второй"
-                        log(f"⏱ LLM хедж: ответил {who} запрос, {steady() - t0:.2f} с")
-                        return task.result()
-                    error = error or task.exception()
-            raise error
-        finally:
-            for task in pending:
-                task.cancel()
-
-    hedged._rbx_hedged = True
-    DeepSeekProvider.complete = hedged
 
 
 #: Живое состояние колонки для инструментов статуса (кнопки и хост его обновляют).
@@ -1882,7 +1835,6 @@ def watch_questions(stand) -> None:
 def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     import station_setup as setup  # noqa: PLC0415
 
-    install_llm_hedge()
     prompts = station_prompts(setup)
     # Тулы хоста — в каталог ядра и под своего владельца: до сборки беседы, чтобы срез тулов не успел закэшироваться
     # без них.

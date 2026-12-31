@@ -104,6 +104,21 @@ class Pace:
 
 #: Связь этого процесса.
 PACE = Pace()
+#: Модель молчит столько, с, — то же спросить ещё раз; столько — спросить другую. Обычно первое слово — через полторы секунды.
+AGAIN_S, SILENT_S = 4.0, 10.0
+
+
+def silent_s() -> float:
+    """Сколько терпеть молчание модели. 31.12 её сервер взял трубку и молчал — колонка ждала минуту."""
+    return PACE.wait(SILENT_S)
+
+
+async def till_again() -> None:
+    """Вернуться, когда молчащую модель пора спросить ещё раз. В машине второй такой же вопрос, 85 КБ, задержит первый."""
+    await asyncio.sleep(AGAIN_S)
+    if longer := PACE.wait(AGAIN_S) - AGAIN_S:
+        PACE.hurry()  # сеть на месте? Нет её — вопрос оборвут, и ждать не придётся
+        await asyncio.sleep(longer)
 
 
 def tailnet_address(name: str, within: float = 1.0) -> str:
@@ -318,7 +333,8 @@ def steady(kind: str, timeout):
 
 
 def steady_brains() -> list:
-    """Модель ядра: соединение не рвётся, и перед вопросом никто не спрашивает у DeepSeek остаток на счёте.
+    """Модель ядра: соединение не рвётся, терпение — по связи (:func:`silent_s`, :func:`till_again`), и перед вопросом никто не
+    спрашивает у DeepSeek остаток на счёте.
 
     Спрашивало ядро (``HealthAwareFallbackLLM``): раз в пять минут, до самого запроса и по новому соединению —
     0,55–1,66 с. Колонку спрашивают реже, так что ждал почти каждый вопрос. Кончатся деньги — DeepSeek ответит 402, и
@@ -333,6 +349,7 @@ def steady_brains() -> list:
 
     def noticed(name):
         provider = station_deepseek.brain(name) or build(name)
+        provider._first_chunk_timeout_s, provider._ask_again = silent_s, till_again  # noqa: SLF001
         client = getattr(getattr(provider, "_inner", provider), "_client", None)
         if client is not None:
             client._client = steady("AsyncClient", client.timeout)  # noqa: SLF001

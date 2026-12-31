@@ -75,7 +75,7 @@ os.chdir(sh.CORE)  # как run_host
 # Модель — заглушка по сценарию, но за НАСТОЯЩИМ мостом команд ядра: цепочку провайдеров собирает оно само,
 # подменяется только провайдер.
 import rob_box_harness.core.assembly as assembly
-from rob_box_llm.provider import LLMResponse, ProviderCapabilities, ToolCall
+from rob_box_llm.provider import LLMMessage, LLMResponse, ProviderCapabilities, ToolCall
 from rob_box_llm.providers.fake import FakeLLMProvider
 
 asked, script, about_face, shown, schemas = [], [], [], [], {}
@@ -455,13 +455,40 @@ from rob_box_core import tool_catalog as tc
 import yaml
 from rob_box_harness.health import is_quota_exhausted
 from rob_box_llm.errors import ProviderError
+from rob_box_llm.errors import TimeoutError as TurnTimeout
 from rob_box_llm.providers.deepseek import DeepSeekProvider
 from rob_box_llm.providers.minimax_tts import MiniMaxTTSProvider
 
 owners = stand.session.snapshot.owners
 chain = assembly.AgentSpec(name="p", provider_chain=tuple(sh.llm_chain()))
 # настоящую цепочку подменила заглушка, а соединение замечают при её сборке
-brains = [assembly.build_provider(name).name for name in chain.provider_chain]
+brains = [assembly.build_provider(name) for name in chain.provider_chain]
+
+
+async def at_the_silent():
+    """Сервер модели берёт трубку и молчит: сколько раз спросили и быстро ли ушли к другой."""
+    asked, told = [], []
+
+    async def hold(reader, writer):
+        asked.append(1)
+        await reader.read()
+        writer.close()
+
+    server = await asyncio.start_server(hold, "127.0.0.1", 0)
+    sh.station_net.SILENT_S, sh.station_net.AGAIN_S = 0.8, 0.2
+    for brain in brains:
+        asked.clear()
+        brain._inner._client.base_url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+        began = time.monotonic()
+        try:
+            await brain.complete([LLMMessage(role="user", content="Ты где?")])
+        except TurnTimeout:
+            told.append([brain.name, len(asked), time.monotonic() - began < 3])
+    server.close()
+    return told
+
+
+silent = asyncio.run(at_the_silent())
 once = DeepSeekProvider(api_key="x", timeout=1)  # вопрос вне разговора: station_deepseek
 asyncio.run(once.aclose())
 offered = sorted(sh.offered_tools(owners))
@@ -490,7 +517,9 @@ report = {
         "wake": list(stand.wake) == list(sh.WAKE_WORDS),
         "соединение модели открывается заранее": [url.rstrip("/") for _client, url in stand.rbx_lines]
         == ["https://api.minimax.io/v1"],
-        "у каждого мозга своё имя": brains == ["deepseek-minimax", "deepseek", "minimax"],
+        "у каждого мозга своё имя": [brain.name for brain in brains] == ["deepseek-minimax", "deepseek", "minimax"],
+        "молчащего спрашивают дважды и уходят к другому":
+        silent == [[name, 2, True] for name in ("deepseek-minimax", "deepseek", "minimax")],
         "и живёт долго": stand.rbx_lines[0][0]._transport._pool._keepalive_expiry == sh.station_net.KEEP_S,
         "спросил один раз — соединение закрыто": once._client.is_closed(),
         "голоса на странице зовутся как вслух": {
