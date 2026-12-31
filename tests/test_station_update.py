@@ -137,6 +137,24 @@ def test_previous_core_goes_when_the_new_version_has_settled(tmp_path):
     assert [path.name for path in tmp_path.iterdir()] == ["core"] and len(told) == 1
 
 
+@pytest.mark.parametrize("own_client", [True, False], ids=["ядро со своим клиентом", "прежнее ядро"])
+def test_libraries_the_core_needs_no_more_go_too(tmp_path, own_client):
+    """Рунтайм обновление не ставит: на прежних колонках ``openai`` лежал бы вечно, а места на диске — считанные мегабайты."""
+    for name in ("openai/lib", "openai-3.46.0.dist-info", "pydantic_core", "pydantic_core-2.50.4.dist-info", "httpx", "httpcore",
+                 "httpx-0.28.1.dist-info"):
+        (tmp_path / "site" / name).mkdir(parents=True)
+    if own_client:
+        (tmp_path / "core" / su.CORE_CHAT).parent.mkdir(parents=True)
+        (tmp_path / "core" / su.CORE_CHAT).touch()
+    told = []
+    updater = su.Updater(tmp_path, lambda: "", told.append)
+    updater.settle()
+    updater.settle()
+    left = sorted(path.name for path in (tmp_path / "site").iterdir())
+    assert left == ["httpcore", "httpx", "httpx-0.28.1.dist-info"] if own_client else len(left) == 7
+    assert len(told) == own_client
+
+
 def test_release_carries_only_what_the_station_needs():
     """Архив тега колонка держит в памяти и качает по домашней сети: проверкам и сборке в нём делать нечего."""
     root = Path(__file__).resolve().parents[1]
