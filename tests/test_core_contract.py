@@ -489,6 +489,36 @@ async def at_the_silent():
 
 
 silent = asyncio.run(at_the_silent())
+
+
+async def while_it_writes():
+    """Модель пишет рассказ: первый абзац колонка узнаёт раньше, чем та кончит."""
+    written, told = ('{"perform": {"kind": "tale", "cast": [], "segments": ["Жили-были.", ', '"Конец."]}}'), []
+    early = sh.station_early.Early(lambda line: told.append([line, time.monotonic()]) or line)
+    sh.station_early.listener = early.hear
+
+    async def tell(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
+        for part, end in zip(written, (None, "tool_calls")):
+            call = {"index": 0, "function": {"name": "" if end else "command", "arguments": part}}
+            event = {"id": "1", "choices": [{"index": 0, "delta": {"tool_calls": [call]}, "finish_reason": end}]}
+            writer.write(b"data: " + json.dumps(event).encode() + b"\n\n")
+            await writer.drain()
+            await asyncio.sleep(0.4)
+        writer.write(b"data: [DONE]\n\n")
+        writer.close()
+
+    server = await asyncio.start_server(tell, "127.0.0.1", 0)
+    sh.station_net.SILENT_S = sh.station_net.AGAIN_S = 5.0
+    brains[0]._inner._client.base_url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+    answer = await brains[0].complete([LLMMessage(role="user", content="Расскажи сказку")])
+    server.close()
+    call, = answer.tool_calls
+    return [line for line, _at in told], time.monotonic() - told[0][1] > 0.3, len(call.arguments["perform"]["segments"])
+
+
+tale = asyncio.run(while_it_writes())
 once = DeepSeekProvider(api_key="x", timeout=1)  # вопрос вне разговора: station_deepseek
 asyncio.run(once.aclose())
 offered = sorted(sh.offered_tools(owners))
@@ -518,6 +548,7 @@ report = {
         "соединение модели открывается заранее": [url.rstrip("/") for _client, url in stand.rbx_lines]
         == ["https://api.minimax.io/v1"],
         "у каждого мозга своё имя": [brain.name for brain in brains] == ["deepseek-minimax", "deepseek", "minimax"],
+        "рассказ начинают, пока модель пишет": tale == (["Жили-были."], True, 2),
         "молчащего спрашивают дважды и уходят к другому":
         silent == [[name, 2, True] for name in ("deepseek-minimax", "deepseek", "minimax")],
         "и живёт долго": stand.rbx_lines[0][0]._transport._pool._keepalive_expiry == sh.station_net.KEEP_S,

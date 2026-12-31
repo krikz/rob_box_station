@@ -111,6 +111,35 @@ def test_charts_of_the_last_trip_are_sent(road):
     assert len(lines) == 131 and lines[0][0] == "Время"
 
 
+def test_a_way_with_stops_is_one_picture(road):
+    """30.12: на остановках колонка гасла, и вечер в пути лёг в семь записей. Графики просят за дорогу, а не за кусок."""
+    road.drive(100)  # утром — другая поездка
+    road.now += st.WAY_S + 200
+    began = road.now
+    road.drive(120, volts=14.1)
+    road.now += 200
+    road.start()
+    road.drive(180, volts=14.1, coolant=88.0)
+    road.trace._write()
+    right = road.now + 1800
+    road.now = began + 330  # включилась без интернета: часы — с прошлого включения
+    road.start()
+    road.drive(20)
+    road.trace._write()
+    road.now = right
+    road.start()
+    road.drive(60, coolant=90.0)
+    assert len(road.trace.files()) == 5 and road.trace.send() == st.SENDING
+    words, files = road.parcel()
+    clock = [time.strftime("%H:%M", time.localtime(moment)) for moment in (began, road.now - 1)]
+    assert words.startswith(f"Поездка 30 декабря: {clock[0]} – {clock[1]}, 8,9 км")
+    lines = list(csv.reader(io.StringIO(next(body for name, body in files.items() if name.endswith(".csv"))
+                                        .decode("utf-8-sig")), delimiter=";"))
+    assert lines[0] == ["Время", "Скорость, км/ч", "Обороты, об/мин", "Антифриз, °C", "Напряжение, В"]
+    assert len(lines) == 1 + 120 + 180 + 60 and lines[1][3:] == ["", "14,10"] and lines[-1][3:] == ["90", ""]
+    assert len({name[:19] for name in files}) == 1
+
+
 def test_record_that_was_asked_for_ends_by_itself(road):
     road.drive(100)
     assert road.trace.start(2) == st.STARTED

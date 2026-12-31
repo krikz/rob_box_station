@@ -78,7 +78,7 @@ def _drive(car):
         asyncio.run(car._drive())
 
 
-KNOWN = {"address": ADDRESS, "language": "6", "maker": "Lada"}
+KNOWN = {"address": ADDRESS, "language": "6", "make": "Lada"}
 
 
 # ---------------------------------------------------------------- вопросы
@@ -90,7 +90,7 @@ def test_first_meeting_is_remembered(station):
     assert car.do(car.asked("подключись к машине")) == [told.KNOWN, "Ошибок нет.", "Двигатель прогрет.",
                                                         "В баке половина."]
     book = json.loads(station.path.read_text(encoding="utf-8"))
-    assert (book["address"], book["language"], book["maker"], book["channel"]) == (ADDRESS, "6", "Lada", 2)
+    assert (book["address"], book["language"], book["make"], book["channel"]) == (ADDRESS, "6", "Lada", 2)
     assert "2766389" not in station.path.read_text(encoding="utf-8") + "".join(station.log)  # номер кузова — личное
     assert car.known() and station.learnt and car.asked("какой расход").do == "burn"
 
@@ -213,6 +213,76 @@ def test_volume_of_the_engine_makes_consumption_possible(station):
     assert car.do(car.asked("какой расход")) == [told.EARLY] and car._book["volume"] == 1.6 and not car.asking()
     assert car.do(car.asked("двигатель два литра")) == [told.NOTED] and car._book["volume"] == 2.0
     assert car.asked("один и шесть") is None
+
+
+def _went(base, name, minutes, **seen):
+    """Запись прошлой поездки: столько минут таких показаний."""
+    rows = [[f"30.12.2026 19:{second // 60:02d}:{second % 60:02d}", *map(str, seen.values())]
+            for second in range(60 * minutes)]
+    (base / st.FOLDER).mkdir(exist_ok=True)
+    st.Trace._store(base / st.FOLDER / f"{name}.csv.gz", [[st.WHEN, *(st.COLUMNS[one].title for one in seen)], *rows], "wb")
+
+
+COUNTRY = {"speed": 90, "rpm": 2800, "pressure": 43, "intake": 15}
+
+
+def test_engine_is_known_by_the_body_number_and_the_past_ways_are_counted(station):
+    """30.12: проехали 213 километров, а на «какой расход» она просила объём двигателя."""
+    _went(station.path.parent, "2026-12-30_19-00-00", 20, **COUNTRY)
+    _went(station.path.parent, "2026-12-30_20-00-00", 3, **{**COUNTRY, "rpm": 5000})  # короче десяти километров — не в счёт
+    pids = {pid: value for pid, value in car_kit.CRUISE.items() if pid != 0x10}
+    car = station(car_kit.Car(pids=pids, number="Z8T4C5FS0AM000000"), {"address": ADDRESS, "maker": "Mitsubishi"})
+    assert car.do(car.asked("какой расход")) == [told.EARLY, told.USUALLY, "Четыре с половиной литра на сто."]
+    book = json.loads(station.path.read_text(encoding="utf-8"))
+    assert (book["make"], book["volume"], book["averages"]) == ("Peugeot или Citroen", 1.6, [pytest.approx(4.43, abs=0.02)])
+    assert "maker" not in book and "AM000000" not in str(book) + "".join(station.log)
+
+
+def test_at_home_the_engine_is_noted_and_the_past_consumption_is_told(station):
+    """31.12: дома «машину не слышу» — и названный объём пропадал, и о вчерашнем расходе она молчала."""
+    _went(station.path.parent, "2026-12-30_19-00-00", 20, **COUNTRY)
+    car = station(book=KNOWN, trouble="absent")
+    past = [told.USUALLY, "Четыре с половиной литра на сто."]
+    assert car.do(car.asked("какой расход автомобиля")) == [told.TROUBLE["absent"]]
+    assert car.do(car.asked("двигатель один и шесть")) == [told.NOTED, *past]
+    assert car.do(car.asked("какой расход автомобиля")) == [told.TROUBLE["absent"], *past]
+    assert car.do(car.asked("сколько бензина")) == [told.TROUBLE["absent"]]
+
+
+def test_question_does_not_wait_for_the_search_that_goes_on(station):
+    """31.12: «машину не слышу» прозвучало через полминуты — спросивший уже отвернулся."""
+    clock = Clock()
+    car = station(book=KNOWN, trouble="absent", clock=clock)
+
+    async def ask():
+        with pytest.raises(CarError):
+            await car._reach(asked=False)
+        async with car._lock:  # уже искали, не нашли — и ищем снова
+            with pytest.raises(CarError) as failed:
+                await asyncio.wait_for(car._answer(sc.Order("burn")), 1)
+            assert failed.value.kind == "absent" and len(car._link.asked) == 1
+            clock.now += sc.MISSED_S + 1  # давно: может быть, уже в машине — подождать
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(car._answer(sc.Order("burn")), 0.05)
+
+    asyncio.run(ask())
+
+
+def test_asked_about_the_car_it_goes_on_searching(station):
+    clock = Clock()
+    car = station(book=KNOWN, trouble="absent", clock=clock)
+    clock.now += 2 * sc.SEEK_S  # дома: сама уже не ищет
+    assert car.do(car.asked("сколько бензина")) == [told.TROUBLE["absent"]]
+    clock.until, car._link.asked = clock.now + sc.SEEK_S / 2, []
+    _drive(car)
+    assert len(car._link.asked) > 5  # спросили — видно, собираются ехать
+
+
+def test_consumption_of_a_diesel_is_not_counted_by_the_air(station):
+    _went(station.path.parent, "2026-12-30_19-00-00", 20, **COUNTRY)
+    car = station(car_kit.Car(pids={**car_kit.CRUISE, 0x51: "04"}), KNOWN)
+    car.do(sc.Order("speed"))
+    assert car._book["diesel"] and car.do(car.asked("двигатель два литра")) == [told.NOTED]
 
 
 def test_consumption_now_and_the_usual_one(station):
@@ -424,7 +494,7 @@ def test_the_whole_way_is_written_down_with_the_consumption_counted(station):
     assert len(rows) > 100 and last["Скорость, км/ч"] == "90" and last["Обороты, об/мин"] == "2300"
     assert last["Поправка топлива долгая, %"] == "5,5" and last["Кислород до катализатора, В"] == "0,69"
     assert last["Кислород после, В"] == "0,21" and last["Дроссель, %"] == "16" and float(
-        last["Расход, л/ч"].replace(",", ".")) == pytest.approx(4.35, abs=0.1)
+        last["Расход, л/ч"].replace(",", ".")) == pytest.approx(3.4, abs=0.1)
 
 
 def test_the_way_is_written_for_as_long_as_asked_and_sent(station):

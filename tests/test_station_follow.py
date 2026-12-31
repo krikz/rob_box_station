@@ -43,6 +43,13 @@ def test_radio_is_known_by_the_song_and_by_what_is_said_right_now():
     assert around.seen()[0][-1] == "Слышно было раньше: «выйду ночью в поле с конём»"
 
 
+def test_asked_for_one_theme_it_does_not_listen():
+    around = _around(_player(song="Любэ - Конь"), heard=AssertionError("слушать незачем"))
+    assert around.seen("новогодние картинки") == (
+        ["Сейчас четверг, тридцать первое декабря, вечер.", "Просили: «новогодние картинки»."], True)
+    assert not _around().seen("зимние картинки")[1] and _around(talk=["привет"]).seen("зимние картинки")[1]
+
+
 def test_other_show_begins_with_a_clean_sheet():
     player = _player(PODCAST, "Космос", "Чёрные дыры")
     around = _around(player, heard="горизонт событий")
@@ -97,7 +104,8 @@ class _Room:
         monkeypatch.setenv(follow.AGAIN, "")
         self.now, self.light, self.told, self.log = 1000.0, _Light(), [], []
         self.alive, self.heard, self.thought = True, [], ["Кит."]
-        around = types.SimpleNamespace(seen=lambda: (["Сейчас вечер."], self.alive), listen=self.heard.append)
+        around = types.SimpleNamespace(seen=lambda theme: (["Сейчас вечер.", *[f"Просили: {theme}"] * bool(theme)], self.alive),
+                                       listen=self.heard.append)
         self.follow = follow.Follow(self.light, around, self.think, self.log.append, clock=lambda: self.now)
 
     def think(self, told):
@@ -134,6 +142,21 @@ def test_the_talk_knows_that_the_lamp_draws_by_itself(room):
     assert "the last one — «Кит»" in room.follow.told
     room.follow.every(0)
     assert room.follow.told == ""
+
+
+def test_every_picture_is_on_the_theme_until_told_otherwise(room, monkeypatch):
+    said = room.follow.every(theme="новогодние картинки")
+    assert said == "Хорошо: новогодние картинки, новая — раз в три минуты. Первую рисую сейчас."
+    assert room.heard == [False] and "«новогодние картинки»" in room.follow.told  # звук хранить незачем
+    room.follow.turn()
+    room.now += 180
+    room.follow.turn()
+    assert all("Просили: новогодние картинки" in told for told in room.told) and len(room.told) == 2
+    monkeypatch.setattr(follow.station_deepseek, "asker", lambda *_rules, **_how: lambda question: "кит")
+    again = follow.open_follow(room.light, _around(), lambda line: None)  # обновилась — тема прежняя
+    assert again.on and "«новогодние картинки»" in again.told
+    room.follow.every(5)
+    assert "новогодние" not in room.follow.told and room.heard[-1] is True
 
 
 def test_busy_lamp_is_waited_for(room):
