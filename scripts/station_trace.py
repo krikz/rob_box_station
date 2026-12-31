@@ -22,7 +22,7 @@ import time
 import zlib
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, NamedTuple, Optional
+from typing import Callable, Iterator, NamedTuple, Optional
 
 import station_chart
 from station_chart import Line, Panel, number
@@ -122,6 +122,12 @@ class Trace:
     def files(self) -> list:
         """Поездки, новые — первыми."""
         return sorted(self._folder.glob("*.csv.gz"), reverse=True)
+
+    def past(self) -> Iterator[Iterator[tuple]]:
+        """Прошлые поездки, старые — первыми; у каждой — (секунда, показания). Той, что пишется сейчас, здесь нет."""
+        with self._lock:
+            now = self._path if 0 <= self._clock() - self._at <= GAP_S else None
+        return (looks(path) for path in reversed(self.files()) if path != now)
 
     def _turn_over(self, now: float, known: dict) -> None:
         """Новая поездка — или машина заговорила о том, о чём молчала: столбцов прибавилось."""
@@ -232,6 +238,17 @@ def read(path: Path) -> tuple:
         pass
     head = rows[0][1:] if rows and rows[0][:1] == [WHEN] else []
     return head, [row for row in rows[1:] if len(row) == len(head) + 1]
+
+
+def looks(path: Path) -> Iterator[tuple]:
+    """Запись → (секунда, показания) по строкам: чего не спрашивали, того нет."""
+    names = {column.title: name for name, column in COLUMNS.items()}
+    head, rows = read(path)
+    named = [names.get(title, title) for title in head]
+    for row in rows:
+        hours, minutes, seconds = map(int, row[0][-8:].split(":"))
+        yield 3600.0 * hours + 60 * minutes + seconds, {
+            name: float(said.replace(",", ".")) for name, said in zip(named, row[1:]) if said}
 
 
 def moment(row: list) -> float:
