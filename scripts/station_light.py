@@ -26,9 +26,11 @@ import station_scene as scene
 from station_artist import Artist
 from station_keep import keep_json
 from station_lamp import BRIGHTNESS_MAX, DARK, SLEEP_MAX_MIN, Lamp, LampError, find_lamp, is_lamp, lan_transport
-from station_lamp_ask import Order, amends, asked, complains, drawn_here, redraws, warmth_said
+from station_lamp_ask import (Order, amends, as_it_is, asked, complains, drawn_here, pictured, redraws,
+                              warmth_said)
 from station_moves import Choreographer, Staged
 from station_offline import PHRASES
+from station_sight import Seen, Sitter
 from station_when import MINUTE, span_words
 from station_words import alike, plural, quoted, words_of
 
@@ -117,6 +119,8 @@ _STUDIO = ("Рисуй на телефоне или планшете: откро
 #: Картинку с телефона присылают со страницы колонки: как — тому, кто спросил вслух, и как она зовётся без имени.
 _SEND = ("Открой на телефоне мою страницу: под лампой там кнопка «Картинка с телефона».",
          "Можно! На моей странице под лампой есть кнопка «Картинка с телефона»: выбери снимок, и он загорится.")
+#: У кого из домашних есть чат с колонкой, тому проще прислать её туда (:meth:`Light.see`).
+_SEND_THERE = " А пришлёшь в чат, в Телеграм, — нарисую по ней сам."
 _PHOTO = "Картинка с телефона"
 #: Столько секунд подряд таймера нет — значит, он отзвонил или его сняли: пора вернуть лампе её картинку.
 _RUNG = 3
@@ -146,9 +150,9 @@ _WARM = {"line": "Лампа горит тёплым белым.", "source": lux
 def _painted(wish: dict, source: str, sheet: dict) -> dict:
     """Рисунок модели под именем, которое она ему дала; ``wish`` — чем просили, ``sheet`` — её лист: по нему рисунок
     потом поправят."""
-    title = lux.title_in(source)
-    return {**_named(title or lux.titled(wish["asked"]), source=source), **wish, "sheet": sheet, "dances": True,
-            **({} if title else {"line": f"На лампе то, что попросили нарисовать: {wish['asked']}."})}
+    title, what = lux.title_in(source), pictured(wish["asked"]) or wish["asked"]
+    return {**_named(title or lux.titled(what), source=source), **wish, "sheet": sheet, "dances": True,
+            **({} if title else {"line": f"На лампе то, что попросили нарисовать: {what}."})}
 
 
 def _wished(what: str, before: Optional[dict]) -> dict:
@@ -174,6 +178,8 @@ class _Job(NamedTuple):
     again: bool
     quiet: bool = False  # рисует колонка по своей воле: говорить об этом незачем
     new: bool = True  # можно ли заказать художнику нового героя
+    sitter: Optional[Sitter] = None  # картинка, по которой рисуют главного из них
+    drawn: Optional[dict] = None  # кого по этой просьбе уже нарисовали и по какому описанию: лист исправят, а герой останется
 
 
 def _for_painter(job: _Job) -> str:
@@ -239,6 +245,9 @@ class Light:
         self.director, self._painter, self._thinker, self._artist = model, painter, thinker, artist
         #: Движения, которых нет в наборе, ставит :mod:`station_moves`.
         self._choreographer = choreographer
+        #: Есть ли у кого-нибудь чат с колонкой: туда присылают картинки.
+        self.chatty: Callable[[], bool] = lambda: False
+        self._sitter: Optional[Sitter] = None  # последняя картинка, которую прислали, чтобы нарисовать по ней
         self._own_ip, self._transport, self._find = own_ip, transport, find
         self._clock, self._pause = clock, pause
         self._path, self._shelf, folder = base / "lamp.json", base / "lamp_pictures", base / "assets" / "lamp"
@@ -338,6 +347,13 @@ class Light:
     def hang(self, name: str, source: str) -> str:
         """Картинка с телефона: показать, а с именем — и запомнить."""
         return self.do(Order("photo", json.dumps([name, source])))
+
+    def see(self, picture: bytes, words: str) -> Seen:
+        """Картинка из чата и подпись к ней → что на ней. Просить «как на картинке» — о последней, на которую посмотрели."""
+        seen = self._artist.see(picture, words) if self._artist else Seen(
+            "Чтобы разглядывать картинки, мне нужен ключ MiniMax.")
+        self._sitter = seen.sitter or self._sitter
+        return seen
 
     def answer(self, order: Order) -> str:
         """То же для тула модели: лампа задумалась — итог колонка скажет, когда он будет."""
@@ -977,7 +993,7 @@ class Light:
         if self.director is None:
             return "Такой картинки у меня нет, а чтобы рисовать новые, нужен ключ MiniMax или DeepSeek."
         self._ticket += 1
-        self._painting, self._drawing = self._ticket, what
+        self._painting, self._drawing = self._ticket, pictured(what) or what
         threading.Thread(target=self._paint, args=(lamp, what, self._ticket), daemon=True).start()
         return self._phrase("lamp_again" if self._before() and complains(what) else "lamp_draw")
 
@@ -988,7 +1004,7 @@ class Light:
     def _photo(self, lamp: Lamp, _seen: dict, what: str) -> str:
         """Присланная картинка, а без неё — как её прислать."""
         if not what:
-            return random.choice(_SEND)
+            return random.choice(_SEND) + _SEND_THERE * self.chatty()
         name, source = json.loads(what)
         said = self._show(lamp, {**_named(name or _PHOTO, source=source), "dances": True})
         if not name:
@@ -1136,8 +1152,10 @@ class Light:
 
     def _paint(self, lamp: Lamp, what: str, ticket: int) -> None:
         """Нарисовать новое и рассказать, что вышло. Свой поток: модель думает секунды, а лампа тем временем нужна."""
-        before = self._before()
-        job = _Job(lamp, ticket, what, _wished(what, before), before, bool(before) and complains(what))
+        before = None if pictured(what) else self._before()
+        wish = _wished(what, before)
+        job = _Job(lamp, ticket, what, wish, before, bool(before) and complains(what),
+                   sitter=self._sitter if pictured(wish["asked"]) else None, drawn={})
         try:
             try:
                 done = self._stage(job)
@@ -1184,12 +1202,14 @@ class Light:
                 self._artist and job.wish["tried"][-1].get("draw") or self._choreographer and scene.ordered(
                     job.wish["tried"][-1])):  # второй раз не то: пусть рисует другой
             return self._program(job, {"name": job.wish["asked"], "lux": True})
-        own, artist = self._artist.names()[-_OWN_MOST:] if self._artist else (), self._artist if job.new else None
+        own = self._artist.names()[-_OWN_MOST:] if self._artist and not pictured(job.what) else ()
+        artist = self._artist if job.new else None
         order = question = scene.again_for(job.before) if job.again else scene.order_for(job.what, job.before, own)
         for _ in range(TRIES):
             answer = self.director(question)
             try:
                 sheet = (scene.fresh if job.again else scene.kept)(scene.read(answer), job.before)
+                sheet = scene.alone(sheet) if as_it_is(job.what) else sheet
                 if sheet.get("lux") and self._painter:
                     return self._program(job, sheet)
                 sheet, film = self._staged(job, sheet)
@@ -1235,10 +1255,12 @@ class Light:
 
     def _cast(self, job: _Job, sheet: dict, artist: Optional[Artist]) -> dict:
         """Герои, которых нет в наборе: кого-то здесь уже рисовали, остальных нарисует ``artist``. Картинка не
-        понравилась или просят поправить самого героя — и его рисуют заново."""
-        looks = scene.strangers(sheet, self._figures) if self._artist else {}
-        before = scene.strangers((job.before or {}).get("sheet") or {}, self._figures) if looks else {}
-        anew = {name for name, look in looks.items() if name in before and (job.again or before[name] != look)}
+        понравилась или просят поправить самого героя — и его рисуют заново. Прислали новую — тоже: рыжий кот на ней другой."""
+        exact, fresh = bool(pictured(job.wish["asked"])), bool(pictured(job.what))
+        looks = scene.strangers(sheet, self._figures, exact) if self._artist else {}
+        before = scene.strangers((job.before or {}).get("sheet") or {}, self._figures, exact) if looks else {}
+        anew = {name for name, look in looks.items() if (job.drawn or {}).get(name) != look and (
+            fresh or name in before and (job.again or before[name] != look))}
         cast = {name: self._artist.known(name) for name in looks if name not in anew}
         wanted = {name: look for name, look in looks.items() if not cast.get(name)}
         flat = {name: self._artist.known(name, flat=True) for name in wanted}
@@ -1249,11 +1271,15 @@ class Light:
         if job.quiet:
             self._ordered.extend([self._clock()] * len(wanted))
         else:
-            self._sketch(job, random.choice(_ANEW if anew else _NEW))
-        articles = scene.articles(sheet)
+            self._sketch(job, random.choice(_ANEW if anew and not fresh else _NEW))
+        articles, main = scene.articles(sheet), str(sheet.get("who") or "").strip()
         with ThreadPoolExecutor(len(wanted)) as hands:
-            drawn = hands.map(lambda name: artist.draw(name, wanted[name], articles.get(name, "")) or flat[name], wanted)
-            return {**cast, **dict(zip(wanted, drawn))}
+            drawn = dict(zip(wanted, hands.map(
+                lambda name: artist.draw(name, wanted[name], articles.get(name, ""),
+                                         job.sitter if name == main else None) or flat[name], wanted)))
+        if job.drawn is not None:
+            job.drawn.update(wanted)
+        return {**cast, **drawn}
 
     def _sketch(self, job: _Job, line: str) -> None:
         """Пока художник рисует: сказать, сколько ждать, и зажечь карандаш."""

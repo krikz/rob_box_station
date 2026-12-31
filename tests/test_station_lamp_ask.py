@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from station_lamp_ask import Order, amends, asked, complains, warmth_said  # noqa: E402
+from station_lamp_ask import (  # noqa: E402
+    Order, after_picture, amends, as_it_is, asked, complains, pictured, warmth_said)
 
 
 @pytest.mark.parametrize("phrase, do, what", [
@@ -388,3 +389,23 @@ def test_the_thermometer_is_not_what_they_mean(phrase):
 ])
 def test_how_warm_it_is(phrase, warm):
     assert warmth_said(phrase) == warm
+
+
+@pytest.mark.parametrize("words", ["", "нарисуй это на лампе", "это мой кот, и включи музыку", "сколько времени?", "разбуди в 7"])
+def test_picture_from_the_chat_is_only_to_be_drawn(words):
+    """Подпись под картинкой бывает любой: «это», «мой» и «и включи» просьбу к лампе не меняют — их прочтёт режиссёр."""
+    phrase = after_picture("кот сидит на заборе", "A gray cat on a fence", words)
+    order = asked(phrase)
+    assert order.do == "draw" and not order.guess and order.what.startswith("как на картинке: кот сидит на заборе. A gray cat")
+    assert pictured(order.what) == pictured(phrase) == "кот сидит на заборе" and as_it_is(order.what) is not bool(words)
+    assert (f"Просьба к ней: «{words}»." in order.what) is bool(words)
+
+
+def test_long_words_of_a_picture_are_cut():
+    """Письмо из чата — не длиннее пятисот букв: иначе от просьбы не останется конца."""
+    assert len(after_picture("кот сидит на заборе", "gray " * 200, "ну " * 300)) < 480
+
+
+@pytest.mark.parametrize("phrase", ["нарисуй на лампе кота", "как на картинке", "нарисуй, как на картинке", ""])
+def test_not_from_a_picture(phrase):
+    assert pictured(phrase) == "" and not as_it_is(phrase)

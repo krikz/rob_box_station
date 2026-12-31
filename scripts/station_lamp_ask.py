@@ -304,6 +304,28 @@ def _hands(text: str) -> Optional[Order]:
     return Order("studio", guess=True) if _BY_HAND.fullmatch(text) else None
 
 
+#: В чат прислали картинку (:mod:`station_telegram`): что на ней, зрячая модель уже рассказала, и разбирать тут нечего.
+_AFTER, _WISH = "Нарисуй на лампе, ", " Просьба к ней: "
+_PICTURED = re.compile(r"как на картинке: (?P<line>.+?)(?:\. .*|\.?)", re.S)
+
+
+def after_picture(line: str, look: str, words: str) -> str:
+    """Просьба нарисовать по присланной картинке: ``line`` — что на ней, ``look`` — то же для художника, ``words`` —
+    подпись."""
+    return f"{_AFTER}как на картинке: {line}. {look[:260]}." + f"{_WISH}«{words[:100]}»." * bool(words)
+
+
+def pictured(what: str) -> str:
+    """Что на картинке, по которой рисуют; просят не по картинке — пусто."""
+    said = _PICTURED.fullmatch(what.removeprefix(_AFTER))
+    return said["line"] if said else ""
+
+
+def as_it_is(what: str) -> bool:
+    """Прислали картинку, а о ней ничего не попросили."""
+    return bool(pictured(what)) and _WISH not in what
+
+
 # ------------------------------------------------------------------ «пусть он прыгает выше»
 
 #: Так говорят, когда рисунок не понравился.
@@ -464,6 +486,8 @@ def _dances(text: str) -> Optional[Order]:
 def asked(text: str, near: bool = False) -> Optional[Order]:
     """Фраза без имени колонки → просьба к лампе или ``None``: решит модель. ``near`` — только что говорили о лампе:
     «выключи», «другой», «синий» — это о ней."""
+    if text.startswith(_AFTER) and pictured(text):
+        return Order("draw", text.removeprefix(_AFTER))
     if _TREE.fullmatch(text):
         return Order("effect", "ёлочка гори", guess=True)
     if mended := _thermometer(text, near):

@@ -147,6 +147,7 @@ class Live:
 
 phone, live = Phone(), Live()
 stand.rbx_live = live
+assert stand.rbx_light.chatty() is False, "чата с колонкой ещё ни у кого нет"
 sh.install_phone_tool(stand, phone, live)
 stand.rbx_light.answer = lambda order: f"{order.do}: {order.what}"  # лампа-заглушка: что её попросили сделать
 stand.rbx_player.answer = lambda order: f"{order.do} {order.kind}: {order.what}"  # и проигрыватель

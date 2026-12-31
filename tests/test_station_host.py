@@ -978,6 +978,16 @@ def test_what_the_code_did_with_the_lamp_is_told_to_the_model():
     assert live.done == [("включи лампу", "lamp", {"do": "on", "what": ""}, "Сделано.")]
 
 
+def test_picture_from_the_chat_goes_straight_to_the_lamp():
+    """Что на картинке, рассказала зрячая модель: «будильник на семь» и «портрет в рамке» на ней — не просьбы."""
+    live, light = _Live(), _Slow()
+    stranger = types.SimpleNamespace(asked=lambda *_args, **_given: pytest.fail("просьба ушла другому"), ringing=())
+    live.light, live.alarms, live.frame, live.mail, live.routines = light, stranger, stranger, stranger, stranger
+    phrase = sh.station_lamp_ask.after_picture("будильник в рамке показывает семь", "A red alarm clock", "разбуди меня")
+    assert asyncio.run(sh.code_command(f"Игорёк, {phrase}", live, None, None, None, None))
+    assert light.work == [(ON,)] and len(light.heard) == 1 and live.said == ["Сделано."] and len(live.done) == 1
+
+
 def test_lamp_hears_every_phrase_said_to_the_speaker(monkeypatch):
     """После разговора о лампе «выключи» — тоже ей, а заговорили о другом — уже нет: для этого ей нужны и чужие фразы.
     Сказанного не колонке она не слышит."""

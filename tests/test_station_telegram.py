@@ -8,6 +8,7 @@ import sys
 import time
 import types
 import zlib
+from http.client import IncompleteRead
 from pathlib import Path
 from urllib.parse import quote
 
@@ -18,6 +19,7 @@ import station_setup as ss  # noqa: E402
 import station_telegram as st  # noqa: E402
 import station_tunnel  # noqa: E402
 from station_mail import LETTERS_MOST, Mail  # noqa: E402
+from station_sight import Seen  # noqa: E402
 from station_telegram import HOME, STRANGER, Chat, Station, TelegramError, spoken  # noqa: E402
 from station_telegram_page import TelegramPage  # noqa: E402
 
@@ -53,7 +55,7 @@ class _Telegram:
 
     def __init__(self) -> None:
         self.news, self.sent, self.reactions, self.down, self.ways = [], [], [], None, []
-        self.number, self.photos, self.voices, self.shut = 0, [], [], set()
+        self.number, self.photos, self.voices, self.files, self.shut = 0, [], [], [], set()
 
     def __call__(self, token: str, ways):
         self.ways = ways = list(ways)
@@ -83,6 +85,7 @@ class _Telegram:
         return self.sendMessage(chat_id, caption)
 
     def getFile(self, file_id: str) -> dict:  # noqa: N802
+        self.files.append(file_id)
         return {"file_path": f"voice/{file_id}.oga"}
 
     def file(self, path: str) -> bytes:
@@ -117,10 +120,13 @@ class _Home:
         self.chat.station = Station(
             self._ask, bare=lambda words: words.partition(" ")[2] if words.startswith("Игорёк, ") else None,
             frame=lambda: self.lit, sound=lambda message: b"sound of " + message if self.opens else b"",
-            message=lambda sound: b"Ogg " + sound if sound else b"", words=lambda sound: self.says_in_voice)
+            message=lambda sound: b"Ogg " + sound if sound else b"", words=lambda sound: self.says_in_voice,
+            see=lambda picture, words: self.shown.append((picture, words)) or self.sees)
+        self.shown = []
 
-    #: Кадр с лампы — темно; открываются ли записи и что в них сказано.
+    #: Кадр с лампы — темно; открываются ли записи и что в них сказано; что видно на картинке.
     lit, opens, says_in_voice = b"", True, "Кирилл, иди ужинать"
+    sees = Seen("кот сидит на заборе", "A gray cat on a fence")
 
     def _ask(self, words: str, aloud: bool, who: str) -> str:
         self.asked.append(words)
@@ -385,7 +391,8 @@ def test_at_night_it_waits_for_the_morning(home):
 
 def test_what_cannot_be_said_is_answered(home):
     home.invite("Папа", 9)
-    assert home.writes(9, "") == ["Я понимаю только слова и голосовые."]  # картинка или наклейка
+    assert home.writes(9, "", location={"latitude": 55.7}) == ["Я понимаю слова, голосовые и картинки."]
+    assert "ни слов" in home.lines[-1], "и в журнале видно, что письмо было"
     assert home.writes(9, "скажи всем: " + "а" * (LETTERS_MOST + 1)) == [
         f"Вслух длинное не слушают: уложись в {LETTERS_MOST} букв."]
     home.chat.station = Station(lambda *_: "")
@@ -419,6 +426,95 @@ def test_the_lamp_is_shown(home):
     home.chat.station = home.chat.station._replace(frame=lambda: 1 / 0)
     assert home.writes(9, "что горит на лампе?") == ["ответ на «что горит на лампе?»"]
     assert len(home.telegram.photos) == 1
+
+
+# ------------------------------------------------------------------ картинки
+
+#: Снимок приходит в нескольких размерах, от мелкого к крупному.
+PHOTO = [{"file_id": f"cat{wide}", "width": wide, "height": wide} for wide in (90, 320, 800, 1280)]
+CAT = "Нарисуй на лампе, как на картинке: кот сидит на заборе. A gray cat on a fence."
+
+
+def test_a_picture_is_drawn_on_the_lamp(home):
+    """31.12 хозяин кинул боту картинку, а тот понимал «только слова и голосовые»."""
+    home.invite("Папа", 9)
+    home.lit = b"\1" * 1536
+    assert home.writes(9, "", photo=PHOTO) == [f"На картинке кот сидит на заборе. ответ на «{CAT}»"]
+    assert home.shown == [(b"voice/cat320.oga", "")] and home.telegram.files == ["cat320"], "точек на лампе — 32×16"
+    assert home.telegram.reactions == [(9, 102, "👀")] and home.heard == (False, "Папа")
+    assert len(home.telegram.photos) == 1 and home.aloud() == "" and "✈ «Папа» с картинкой: «»" in home.lines
+
+
+def test_words_under_the_picture_are_the_wish(home):
+    home.invite("Папа", 9)
+    home.writes(9, "", photo=PHOTO, caption="Игорёк, пусть  танцует")
+    assert home.shown[0][1] == "пусть танцует" and home.asked[0].endswith("Просьба к ней: «пусть танцует».")
+    home.writes(9, "", photo=PHOTO, caption="скажи всем: еду домой")
+    assert len(home.shown) == 1 and home.aloud() == "Папа передаёт: еду домой.", "а письмо домой — всё же письмо"
+
+
+def test_question_about_a_picture_is_answered(home):
+    home.invite("Папа", 9)
+    home.sees = Seen("Это сиамская кошка.")
+    assert home.writes(9, "", photo=PHOTO, caption="кто это?") == ["Это сиамская кошка."] and home.asked == []
+
+
+def test_an_album_is_one_picture(home):
+    """Альбом приходит по картинке: рисовать все — значит, показать одну последнюю, а ответить десять раз."""
+    home.invite("Папа", 9)
+    assert len(home.writes(9, "", photo=PHOTO, media_group_id="7", caption="в Казани")) == 1
+    assert home.writes(9, "", photo=PHOTO, media_group_id="7") == home.writes(9, "", photo=PHOTO, media_group_id="7") == []
+    assert len(home.writes(9, "", photo=PHOTO, media_group_id="8")) == len(home.writes(9, "", photo=PHOTO)) == 1
+
+
+def test_picture_sent_before_is_answered_with_words(home):
+    """«Нарисуй это» — в ответ на свой старый снимок. А ответ на снимок лампы от бота — просьба, как всегда."""
+    home.invite("Папа", 9)
+    home.writes(9, "нарисуй это", reply_to_message={"from": {"is_bot": False}, "photo": PHOTO})
+    assert home.shown == [(b"voice/cat320.oga", "нарисуй это")]
+    home.writes(9, "добавь луну", reply_to_message={"from": {"is_bot": True}, "photo": PHOTO, "caption": "Готово: Кот."})
+    assert len(home.shown) == 1 and home.asked[-1] == "добавь луну"
+
+
+@pytest.mark.parametrize("message, file", [
+    ({"photo": PHOTO[2:]}, "cat800"),  # мелких нет — самый мелкий из тех, что есть
+    ({"sticker": {"file_id": "still", "is_animated": False, "is_video": False, "thumbnail": {"file_id": "small"}}}, "still"),
+    ({"sticker": {"file_id": "moves", "is_animated": True, "thumbnail": {"file_id": "first"}}}, "first"),
+    ({"animation": {"file_id": "gif", "thumbnail": {"file_id": "first"}}, "document": {"file_id": "gif"}}, "first"),
+    ({"video": {"file_id": "film", "thumbnail": {"file_id": "first"}}}, "first"),
+    ({"document": {"file_id": "scan", "mime_type": "image/png", "thumbnail": {"file_id": "small"}}}, "small"),
+    ({"document": {"file_id": "book", "mime_type": "application/pdf", "thumbnail": {"file_id": "cover"}}}, None),
+    ({"video": {"file_id": "film"}}, None), ({"location": {"latitude": 1}}, None)])
+def test_what_has_a_picture_in_it(message, file):
+    assert st.picture_in(message).get("file_id") == file
+
+
+def test_a_picture_that_cannot_be_seen_is_answered(home):
+    home.invite("Папа", 9)
+    home.sees = Seen("")
+    assert home.writes(9, "", photo=PHOTO)[0].startswith("Не разглядел") and home.asked == []
+    home.telegram.getFile = lambda file_id: (_ for _ in ()).throw(TelegramError(400, "file is too big"))
+    assert home.writes(9, "", photo=PHOTO) == ["Картинка не открылась. Пришли ещё раз."]
+    assert "картинку не скачать: 400" in home.lines[-1]
+
+
+def test_one_bad_letter_does_not_silence_the_bot(home):
+    """Ответ облака оборвался на полуслове — это ``IncompleteRead``, и раньше поток, который читает чат, от него умирал."""
+    home.invite("Папа", 9)
+    home.chat.station = home.chat.station._replace(see=lambda picture, words: (_ for _ in ()).throw(IncompleteRead(b"{")))
+    assert home.writes(9, "", photo=PHOTO) == ["С этим письмом я не справился. Попробуй ещё раз."]
+    assert "письмо не разобрал: IncompleteRead, test_station_telegram.py:" in home.lines[-1]
+    assert home.writes(9, "что играет?") == ["ответ на «что играет?»"]
+
+
+def test_hello_says_who_looks_at_pictures(home):
+    """Присылать будут и домашние фотографии: куда они уходят, человек должен знать заранее."""
+    home.invite("Папа", 9)
+    assert "Смотрит на неё облако MiniMax" in home.writes(9, "/start")[0]
+
+
+def test_a_stranger_draws_nothing(home):
+    assert home.writes(66, "", photo=PHOTO) == [STRANGER] and home.shown == []
 
 
 # ------------------------------------------------------------------ голос

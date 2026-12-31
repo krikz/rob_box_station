@@ -19,9 +19,11 @@ import station_film  # noqa: E402
 import station_light  # noqa: E402
 import station_lux as lux  # noqa: E402
 from station_lamp import DARK  # noqa: E402
+from station_lamp_ask import after_picture  # noqa: E402
 from station_light import Light, install_tool, open_light, tool_row  # noqa: E402
 from station_moves import Staged  # noqa: E402
 from station_offline import PHRASES  # noqa: E402
+from station_sight import Seen, Sitter  # noqa: E402
 
 #: Лист режиссёра. А это — «пусть рисует художник», и его программа.
 GIRAFFE = '{"name": "Жираф ест листья", "who": "жираф", "does": "eat", "second": "клевер", "place": "field"}'
@@ -931,10 +933,10 @@ FIGURES = [f"hero|утюг|{colour}|.AA./AAAA|{colour}|.AAA./AAAAA" for colour i
 
 class _Portraitist:
     """Художник без облака: первый его утюг синий, второй — красный, третий — зелёный. ``flat`` — кого он рисовал раньше,
-    плоскими, ``articles`` — о ком смотрел снимок."""
+    плоскими, ``articles`` — о ком смотрел снимок, ``sitters`` — с чего рисовал."""
 
     def __init__(self) -> None:
-        self.orders, self.drawn, self.able, self.flat, self.articles = [], {}, True, {}, []
+        self.orders, self.drawn, self.able, self.flat, self.articles, self.sitters = [], {}, True, {}, [], []
 
     def names(self) -> list:
         return list(self.drawn)
@@ -942,9 +944,13 @@ class _Portraitist:
     def known(self, name: str, flat: bool = False):
         return self.drawn.get(name.lower()) or flat and self.flat.get(name.lower()) or None
 
-    def draw(self, name: str, look: str, article: str = ""):
+    def see(self, picture: bytes, words: str) -> Seen:
+        return Seen("кот на заборе", "gray cat on a fence", Sitter(picture.decode(), face=False)) if picture else Seen("")
+
+    def draw(self, name: str, look: str, article: str = "", sitter=None):
         self.orders.append(look)
         self.articles.append(article)
+        self.sitters.append(sitter and sitter.picture)
         if self.able:
             self.drawn[name] = lux.figure_of(FIGURES[len(self.orders) - 1])
         return self.drawn.get(name) if self.able else None
@@ -969,7 +975,7 @@ def test_unknown_hero_is_drawn_by_the_artist(studio):
         studio.told.append(studio.lamp.source)
         return lux.figure_of(FIGURES[0])
 
-    studio.artist.draw = lambda name, look, article: (studio.artist.orders.append(look), pencil())[1]
+    studio.artist.draw = lambda name, look, *_: (studio.artist.orders.append(look), pencil())[1]
     studio.answers = [IRON]
     assert studio.do("draw", "утюг") in PHRASES["lamp_draw"]
     assert studio.artist.orders == ["steam iron, side view, blue body"] and len(studio.questions) == 1
@@ -1095,6 +1101,90 @@ def test_two_new_heroes_at_once(studio):
     studio.do("draw", "как утюг гладит рубашку")
     assert sorted(studio.artist.orders) == ["iron", "shirt"] and "sprite second " in studio.lamp.source
     assert len(studio.told) == 2, "о том, что ждать, — один раз"
+
+
+# ------------------------------------------------------------------ в чат прислали картинку
+
+
+def _cat(look: str = "gray cat on a fence", **more: object) -> str:
+    """Лист, где кошка с картинки зовётся как готовая: описал её режиссёр, а приметы в имя вписать забыл."""
+    return json.dumps({"name": "Кошка на заборе", "who": "кошка", "draw": {"кошка": look}, **more}, ensure_ascii=False)
+
+
+def _sends(home, picture: bytes, words: str = "") -> str:
+    """Картинка из чата и подпись к ней: что ответит лампа."""
+    seen = home.light.see(picture, words)
+    return home.say(after_picture(seen.line, seen.look, words))[1]
+
+
+def test_cat_in_the_picture_is_not_any_cat(studio):
+    """31.12 хозяин кинул боту картинку: «он должен был по ней нарисовать на лампе». Кошка в наборе есть, а нужна — эта."""
+    studio.artist.drawn["кошка"] = lux.figure_of(FIGURES[2])  # и другую когда-то уже рисовали
+    studio.answers = [_cat()]
+    assert _sends(studio, b"cat.jpg") in PHRASES["lamp_draw"]
+    assert studio.artist.orders == ["gray cat on a fence"] and studio.artist.sitters == ["cat.jpg"], "с самой картинки"
+    assert _iron(studio, "0, 80, 255") and _shown(studio.told[-1], "Кошка на заборе")
+    assert studio.told[0] in station_light._NEW, "новая, а не «рисую заново»"
+    assert "Сейчас на лампе" not in studio.questions[0] and "у этой лампы есть" not in studio.questions[0]
+
+
+def test_picture_without_a_wish_fills_the_lamp(studio):
+    """Мужчина с телефоном «кричал» звуковыми волнами, а сам от них стал втрое мельче: без просьбы на лампе один он."""
+    extras = {"gives": "sound", "place": "forest", "weather": "snow", "second": "дом", "act": {"does": "говорит"}}
+    studio.answers = [_cat(**extras), _cat(does="dance", place="disco")]
+    _sends(studio, b"man.jpg")
+    assert "prop_" not in studio.lamp.source and "sprite second" not in studio.lamp.source
+    alone = studio.lamp.source
+    studio.clock.go(station_light.FRESH_S + 1)
+    _sends(studio, b"man.jpg", "пусть танцует на дискотеке")
+    assert "Просьба к ней: «пусть танцует на дискотеке»" in studio.questions[1] and studio.lamp.source != alone
+    assert studio.light._book["shown"]["sheet"]["place"] == "disco", "а попросили — исполнит"
+
+
+def test_scene_from_a_picture_is_corrected(studio):
+    """«Добавь луну» — и та же кошка под луной, а «не похоже» — снова с картинки."""
+    studio.answers = [_cat(), _cat(sky="moon"), _cat()]
+    _sends(studio, b"cat.jpg")
+    studio.say("добавь луну")
+    assert len(studio.artist.orders) == 1 and "prop_crescent_moon" in studio.lamp.source and _iron(studio, "0, 80, 255")
+    studio.say("не похоже, перерисуй")
+    assert studio.artist.sitters == ["cat.jpg"] * 2 and _iron(studio, "255, 0, 0")
+
+
+def test_sheet_is_mended_and_the_drawing_stays(studio):
+    """Лист не сыграть, а кошка уже нарисована: рисовать её второй раз — ещё полминуты."""
+    studio.answers = [_cat(place="underwater", show="fire"), _cat(place="underwater")]
+    _sends(studio, b"cat.jpg", "под водой, и чтобы горело")
+    assert "не видно" in studio.questions[1] and len(studio.artist.orders) == 1 and _iron(studio, "0, 80, 255")
+
+
+def test_another_picture_is_another_cat(studio):
+    """Две картинки подряд: вторая — не поправка к первой."""
+    studio.answers = [_cat(), _cat()]
+    _sends(studio, b"cat.jpg")
+    _sends(studio, b"other cat.jpg")
+    assert studio.artist.sitters == ["cat.jpg", "other cat.jpg"] and _iron(studio, "255, 0, 0")
+    assert "Сейчас на лампе" not in studio.questions[1]
+
+
+def test_who_is_added_is_not_drawn_from_the_picture(studio):
+    """«И мышку рядом»: с картинки — кошка, а мышь — по словам."""
+    studio.answers = [_cat(second="мышь в сапогах", draw={"кошка": "gray cat", "мышь в сапогах": "mouse in boots"})]
+    _sends(studio, b"cat.jpg", "и мышку в сапогах рядом")
+    assert dict(zip(studio.artist.orders, studio.artist.sitters)) == {"gray cat": "cat.jpg", "mouse in boots": None}
+
+
+def test_words_after_a_picture_are_about_words(studio):
+    studio.answers = [_cat(), IRON]
+    _sends(studio, b"cat.jpg")
+    studio.clock.go(station_light.FRESH_S + 1)
+    studio.do("draw", "утюг")
+    assert studio.artist.sitters == ["cat.jpg", None]
+
+
+def test_nobody_to_look_at_a_picture(home):
+    """Ключа MiniMax нет: смотреть и рисовать некому."""
+    assert "ключ" in home.light.see(b"cat.jpg", "").line and not home.light.see(b"cat.jpg", "").look
 
 
 # ------------------------------------------------------------------ движения нет в наборе: его ставит хореограф
@@ -1382,6 +1472,9 @@ def test_how_to_send_a_picture(home):
     home.do("now")  # лампа в доме есть
     order, said = home.say("как тебе передать картинку")
     assert order == ("photo", "") and "«Картинка с телефона»" in said and home.lamp.source is None
+    assert "Телеграм" not in said
+    home.light.chatty = lambda: True
+    assert "в Телеграм, — нарисую по ней" in home.say("как тебе передать картинку")[1]
 
 
 @pytest.mark.parametrize("asked, name", [
