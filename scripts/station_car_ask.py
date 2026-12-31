@@ -35,6 +35,10 @@ _SENSE = re.compile("|".join(f"(?P<{sense}>{words})" for sense, words in {
     "check": "проверь(?:те)?|проверить|посмотри(?:те)?|посмотреть|глянь|погляди|узнай|опроси|считай|прочитай|прочти",
     "exam": "диагностик(?:а|и|у|е|ой)|(?:само)?проверк[ау]|самопровер(?:ки|ок|ках)|продиагностируй|диагноз",
     "trouble": r"проблем\w*|неполадк\w+|болит|барахлит|здоров(?:а|ый)?",
+    "whole": r"полн(?:ая|ую|ой|ый|остью)|капитальн\w+|целиком|подробн\w+|глубок\w+|тщательн\w+|досконально"
+             r"|всю|весь|хорош(?:ая|ую|ей)",
+    "yearly": "техосмотр",
+    "look": "осмотр(?:а|ом)?",
     "cat": "катализатор(?:а|у|ом|е)?",
     "miss": r"пропуск(?:и|ов|ами|ах|ает|ают)?|тро(?:ит|ить|ил|ила|ение)",
     "spark": "зажигани(?:е|я|ю|ем|и)",
@@ -103,6 +107,11 @@ _ASKS = "how is za check tell"
 _BESIDE = "car engine adapter data trip write record begin send chart there tell"
 #: Смыслы, без которых это не вопрос; те, что рядом ничего не меняют; что узнать. Порядок важен: первое совпадение.
 _RULES = [(set(needed.split()), set(f"{needed} {beside}".split()), do) for needed, beside, do in (
+    # «проверь машину полностью», «полная диагностика», «капитальная проверка двигателя» — всё, что машина о себе знает
+    *((f"whole {what}", f"{_ASKS} car engine state begin sensor", "inspect")
+      for what in ("exam", "look", "check car", "check engine")),
+    ("yearly", f"{_ASKS} car engine", "inspect"), ("look car", f"{_ASKS} engine", "inspect"),
+    ("check sensor car", "engine state", "inspect"), ("check sensor engine", "state", "inspect"),
     ("erase error", "car engine light", "erase"),
     ("forget adapter", "car", "forget"),
     ("leave car", "adapter", "leave"), ("leave adapter", "car", "leave"),
@@ -117,7 +126,7 @@ _RULES = [(set(needed.split()), set(f"{needed} {beside}".split()), do) for neede
     ("save fuel", f"{_ASKS} car engine go", "burn"), ("litres per is", "car go eats km", "burn"),
     ("board temp", f"{_ASKS} car", "outside"),
     ("engine temp", f"{_ASKS} car state not", "engine"), ("car temp", f"{_ASKS} engine not", "engine"),
-    ("fuel", f"{_ASKS} left level car", "fuel"),
+    ("fuel", f"{_ASKS} left whole level car", "fuel"),
     ("rpm", f"{_ASKS} engine car", "rpm"),
     ("speed", f"{_ASKS} go car", "speed"),
     ("trip", f"{_ASKS} go car state km", "trip"), ("go is", "", "trip"),
@@ -180,7 +189,7 @@ def asked(text: str, near: bool = False, volumes: bool = False) -> Optional[Orde
     if not found or not all(found):
         return None
     senses = {match.lastgroup for match in found}
-    if len(senses) == 1 and not near and senses != {"exam"}:
+    if len(senses) == 1 and not near and not senses <= {"exam", "yearly"}:
         return None  # «бензин» или «ошибка» сами по себе — ещё не вопрос
     do = next((do for needed, allowed, do in _RULES + _NEAR * near if needed <= senses <= allowed), "")
     now = do == "burn" and bool(_NOW & set(words_of(text)))

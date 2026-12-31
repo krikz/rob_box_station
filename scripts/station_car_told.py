@@ -98,6 +98,21 @@ FEW = 100
 NO_MISS, FEW_MISS = "Пропусков зажигания машина не насчитала.", "Пропуски зажигания единичные, это не страшно."
 SENSORS_FINE, REST_FINE = "По датчикам всё в порядке: смесь, прогрев, холостой ход.", "По датчикам остальное в порядке."
 SENSORS_LATER = "Чтобы судить по датчикам, мне нужно минут пять дороги с прогретым двигателем."
+#: Полная проверка: пока спрашивает машину, — и чем кончить. Подробности — листом (:mod:`station_car_sheet`).
+INSPECTING = "Проверяю всё, что машина о себе знает. Это секунд двадцать."
+SHEET, NO_SHEET = "Подробности — картинками в Телеграме.", "Подключи ко мне Телеграм — буду присылать туда и лист проверки."
+WIPED = "Память ошибок недавно чистили или снимали аккумулятор: машина ещё не успела проверить себя заново."
+LASTS = "Лампа погашена, но причину машина ещё помнит."
+WORSENED, BETTER = "С прошлой проверки кое-что стало хуже.", "С прошлой проверки стало лучше."
+#: Чего машина ещё не проверила (:meth:`station_elm.Elm.unfinished`).
+WAITS = {"misfire": "пропуски зажигания", "fuel": "подача топлива", "parts": "датчики и проводка",
+         "catalyst": "катализатор", "cat_heat": "подогрев катализатора", "vapour": "улавливание паров бензина",
+         "second_air": "подача воздуха в выхлоп", "filter": "фильтр выхлопа", "oxygen": "датчики кислорода",
+         "oxygen_heat": "подогрев датчиков кислорода", "egr": "возврат выхлопа", "nox": "очистка от окислов азота",
+         "boost": "наддув", "soot": "сажевый фильтр"}
+#: Кто отвечает: обычные адреса блоков в CAN, короткие и длинные, и на старых линиях.
+BLOCKS = {"7E8": "двигатель", "7E9": "коробка передач", "18DAF110": "двигатель", "18DAF118": "коробка передач",
+          "10": "двигатель", "18": "коробка передач"}
 #: Подсказывает передачи по просьбе (:class:`station_gears.Coach`): о чём скажет — и что ответит на просьбу, смотря
 #: какая коробка (:attr:`station_gears.Gears.kind`).
 HINTS = {"up": "Пора повыше.", "down": "Пониже, двигателю тяжело.",
@@ -310,6 +325,33 @@ def doctor(seen: dict, faults: Faults, signs: list, ready: bool, proofs: list = 
     return lines + ([] if set(signs) - {"worn", "copes"} else [(REST_FINE if codes or failed else SENSORS_FINE,)])
 
 
+def inspected(seen: dict, faults: Faults, signs: list, ready: bool, proofs: list, wiped: bool, lasts: bool,
+              worse: Optional[bool]) -> list:
+    """Полная проверка вслух: то же, что диагностика, — и чего она не скажет: ошибки стёрли недавно (``wiped``), лампа
+    погашена, а причина нет (``lasts``), с прошлого раза стало хуже или лучше (``worse``; ``None`` — всё по-прежнему)."""
+    lines = doctor(seen, faults, signs, ready, proofs)
+    return (lines + [(LASTS,)] * lasts + [(WIPED,)] * (wiped and not lasts)
+            + ([] if worse is None else [(WORSENED if worse else BETTER,)]))
+
+
+def verdict(stored: list, fresh: list, signs: list, tests: dict, waits: list, faults: Faults) -> tuple:
+    """Строка наверху листа: 0 — всё хорошо, 1 — есть замечания, 2 — ехать нельзя, — и словами, теми же, что вслух
+    (:func:`errors`). ``waits`` — самопроверки, которых двигатель ещё не закончил."""
+    found = sorted((faults.find(code) for code in stored or fresh), key=lambda one: URGENT.index(one.urgent))
+    failed = [name for name, spent in tests.items() if spent > 1]
+    if found:
+        many = _COUNTS.get(len(found), _MANY) if stored else MAYBE
+        return 2 if found[0].urgent == STOP else 1, f"{many} {found[0].what} {_ADVICE[found[0].urgent]}"
+    if failed:
+        return 1, f"Ошибок нет, но самопроверку не прошли: {', '.join(failed)}."
+    if signs:
+        return 1, f"Ошибок нет, но есть замечания. {SIGNS[signs[0]][0]}"
+    if not tests:
+        return 0, "Ошибок нет. О самопроверках двигателя машина не рассказывает."
+    return 0, ("Ошибок нет. Самопроверки, какие двигатель успел закончить, пройдены." if waits else
+               "Всё в порядке: ошибок нет, самопроверки пройдены.")
+
+
 def strains(proofs: list) -> dict:
     """Самопроверки: что проверяли → сколько дозволенного израсходовано (:attr:`station_elm.Proof.strain`), худшее из
     опытов. Тех, что ещё не проходили, нет."""
@@ -456,7 +498,8 @@ def phrases(faults: Faults, codes: list = ()) -> dict:
     """Всё, что озвучить заранее: ключ → фраза. ``codes`` — ошибки, которые у этой машины уже бывали."""
     said = [HELLO, KNOWN, FREE, FORGOT, CLEAN, OLD_ERROR, NEW_ERROR, _MANY, MAYBE, READ_ONLY, DIPSTICK, EARLY, NOTED,
             ONLINE_ONLY, MEAN, LATELY, USUALLY, STANDING, ENGINE_OFF, *_SPEEDS.values(), *_TURNS.values(), *SAYS,
-            CAT_FINE, CAT_BAD, CAT_WAITS, NO_MISS, FEW_MISS, OIL_LAMP]
+            CAT_FINE, CAT_BAD, CAT_WAITS, NO_MISS, FEW_MISS, OIL_LAMP, INSPECTING, SHEET, NO_SHEET, WIPED, LASTS,
+            WORSENED, BETTER]
     for table in (_ADVICE, HABITS, _USUAL, ALARMS, TROUBLE, _COUNTS, HINTS):
         said += table.values()
     said += [words for rungs in (_ENGINE, _TANK, _CHARGING, _RESTING, _AREAS) for _, words in rungs]

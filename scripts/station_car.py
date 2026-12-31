@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
+import station_car_sheet as sheet
 import station_car_told as told
 import station_vin
 from station_car_ask import Order, again, asked
@@ -57,6 +58,17 @@ ALSO, AT_ONCE = ("before_cat", "after_cat", "load", "short_trim", "long_trim", "
 #: Самопроверки двигателя: на какой вопрос какие (пусто — все) — и раз во сколько взглядов спрашивать их без просьбы: в
 #: начале дороги и раза три в час, двигатель проверяет себя и на ходу.
 PROOFS, PROOFS_EVERY = {"doctor": (), "catalyst": CATALYST, "misfire": CYLINDERS}, 600
+#: То, что отвечают немногие машины, в дороге спрашиваем по одному, раз в столько взглядов: важному это не мешает.
+RARE_EVERY = 3
+RARE = ("mix_1", "mix_volts", "torque", "asked", "gear", "fuel_press", "rail_vacuum", "rail_abs", "cat_heat_2", "cat_out",
+        "egr_error", "throttle_rel", "throttle_b", "pedal_2", "pedal_rel", "injects", "ethanol", "hybrid", "torque_top")
+#: Ошибки стирали недавно: столько самопроверок ещё не закончено — или столько километров с тех пор проехали. А после
+#: ``WIPED_LONG_AGO``, км, незаконченное значит другое: одни только короткие поездки.
+WIPED_TESTS, WIPED_KM, WIPED_LONG_AGO = 3, 100.0, 1000.0
+#: Рядом с ошибкой, в которой машина ещё не уверена.
+UNSURE = "Под вопросом: машина это ещё проверяет."
+#: Сколько проверок помнить: сравнивать с прошлой.
+EXAMS = 12
 
 
 class Car:
@@ -73,7 +85,8 @@ class Car:
         self.online: Callable[[], bool] = lambda: True
         #: Чёрный ящик: показания раз в секунду, а по просьбе — графики. Кому нести, скажет хост.
         self.trace = Trace(base, log)
-        self._path, self._faults = base / "car.json", told.Faults(base / "assets" / "car" / "codes.txt")
+        self._base, self._path = base, base / "car.json"
+        self._faults = told.Faults(base / "assets" / "car" / "codes.txt")
         self._book: dict = {}
         try:
             book = json.loads(self._path.read_text(encoding="utf-8"))
@@ -208,7 +221,7 @@ class Car:
                     return [(told.FREE,)]
                 self._proofs.clear()
                 self._keep(address=None, language=None, make=None, told=None, channel=None, volume=None, averages=None,
-                           signs=None, proofs=None, lamp_km=None, clear_km=None, gears=None,
+                           signs=None, proofs=None, lamp_km=None, clear_km=None, gears=None, exams=None,
                            coach=None)  # другой адаптер — другая и машина
                 self._gears = self._gearbox()
                 return [(told.FORGOT,)]
@@ -240,6 +253,8 @@ class Car:
             await self._read("speed", "rpm", "coolant", "volts")
             self._write_down()
             return [(self.trace.start(order.minutes),)]
+        if do == "inspect":
+            return await self._inspect()
         if do in ("check", "errors", *PROOFS):
             await self._read_errors()
         if do in PROOFS:
@@ -281,6 +296,58 @@ class Car:
         if do == "catalyst":
             return told.catalyst(codes, proofs, [name for name in signs if name in ("worn", "copes")], self._faults)
         return told.doctor(self._seen, self._faults, signs, self._doctor.ready(), proofs)
+
+    async def _inspect(self) -> list:
+        """Полная проверка: спросить у машины всё, что она о себе знает. Вслух — коротко, подробности — листом."""
+        elm = self._elm
+        await self._call([(told.INSPECTING,)])
+        await self._read_errors()
+        await self._read_proofs()
+        lasting, (blamed, frozen), waits, blocks = (await elm.lasting(), await elm.frozen(), await elm.unfinished(),
+                                                    await elm.blocks())
+        await self._read(*filter(elm.can, SENSORS), "volts")
+        seen, codes, proofs, cleared = self._seen, self._codes(), list(self._proofs.values()), self._seen.get("clear_km") or 0
+        strange, signs, tests = await elm.strange(), self._signs(codes), told.strains(proofs)
+        self.log(f"🚗 полная проверка: блоки {blocks}, не стереть {lasting}, стоп-кадр {blamed or 'пуст'}, не закончено "
+                 f"{waits}, непонятное {strange}")
+        before, now = (self._book.get("exams") or [{}])[-1], sheet.summary(seen, tests, codes, time.time())
+        self._keep(exams=[*(self._book.get("exams") or []), now][-EXAMS:])
+        shifts = sheet.changes(before, now)
+        lasts = bool(lasting) and not codes
+        wiped = 0 < cleared < WIPED_KM or len(waits) >= WIPED_TESTS and cleared < WIPED_LONG_AGO
+        grade, verdict = told.verdict(seen["errors"], seen["maybe"], signs, tests, waits, self._faults)
+        remarks = [(1, f"Стереть нельзя: {', '.join(lasting)}. Машина забудет об этом сама, когда убедится, что причины "
+                       "больше нет.")] * bool(lasting) + [(1, told.WIPED)] * wiped
+        remarks += [(1, " ".join(told.SIGNS[name])) for name in signs]
+        if self._doctor.ready() and not signs:
+            remarks.append((0, told.SENSORS_FINE))
+        for name, words in (("lamp_km", "С лампой «чек» проехали"), ("clear_km", "С тех пор как ошибки стирали, проехали")):
+            remarks += [(-1, f"{words} {seen[name]:.0f} км.")] if seen.get(name) else []
+        state = "двигатель работает" if (seen.get("rpm") or 0) >= RUNS_RPM else "двигатель не работает"
+        exam = sheet.Exam(
+            "Проверка машины", " · ".join(filter(None, (sheet.day(now["at"]), self._book.get("make"), state))), verdict,
+            max(grade, *(mark for mark, _ in remarks), 0),
+            [(2, code, self._faults.find(code).what) for code in seen["errors"]]
+            + [(1, code, f"{self._faults.find(code).what} {UNSURE}") for code in seen["maybe"]],
+            remarks, tests, told.misses(proofs),
+            {name: value for name, value in seen.items() if isinstance(value, (int, float))}, blamed, frozen,
+            [told.WAITS[name] for name in waits],
+            {told.BLOCKS.get(who, f"блок {who}"): name for who, name in blocks.items()}, strange, shifts)
+        self._bring(exam, f"{exam.title}, {sheet.day(now['at'])}. {verdict}")
+        worse = None if not shifts else shifts[0][0]
+        lines = told.inspected(seen, self._faults, signs, self._doctor.ready(), proofs, wiped, lasts, worse)
+        return lines + [(told.SHEET if self.trace.deliver("", []) else told.NO_SHEET,)]
+
+    def _bring(self, exam: "sheet.Exam", words: str) -> None:
+        """Нарисовать лист и отнести в Телеграм: в своём потоке, ответ вслух его не ждёт."""
+        def bring() -> None:
+            name = time.strftime("proverka_%Y-%m-%d_%H-%M", time.localtime())
+            shots = sheet.drawn(exam, self._base, self.log)
+            if shots:
+                self.trace.deliver(words, [(f"{name}_{place}.png", shot) for place, shot in enumerate(shots, 1)])
+
+        if self.trace.deliver("", []):
+            threading.Thread(target=bring, daemon=True, name="exam").start()
 
     def _burnt(self, seen: dict, now: bool) -> list:
         average, before, why = self._trip.average, self._book.get("averages") or [], ""
@@ -551,6 +618,9 @@ class Car:
         many = 1 if coaches else AT_ONCE
         part = turn % max(-(-len(also) // many), 1)
         await self._read(*also[part * many:(part + 1) * many])
+        rare = [name for name in RARE if self._elm.can(name)] if turn % RARE_EVERY == 0 and not coaches else []
+        if rare:
+            await self._read(rare[turn // RARE_EVERY % len(rare)])
         if turn % WARM_EVERY == 0:
             await self._read("coolant", "volts")
         if turn % SLOW_EVERY == 0:
@@ -613,9 +683,9 @@ CAR_FACTS = (
     "only read: you cannot start, stop, lock or heat the car, nor erase its errors — say so if asked. Your code greets "
     "the driver and warns about overheating, new errors, a dying battery and low fuel by itself. To join a car the "
     "person sits in it with the ignition on and says «Игорёк, подключись к машине».\n")
-_DEEDS = ("check", "doctor", "catalyst", "misfire", "errors", "engine", "fuel", "burn", "battery", "rpm", "speed",
-          "oil", "outside", "mileage", "trip", "everything", "join", "leave", "record", "enough", "charts", "coach",
-         "hush")
+_DEEDS = ("check", "doctor", "inspect", "catalyst", "misfire", "errors", "engine", "fuel", "burn", "battery", "rpm",
+          "speed", "oil", "outside", "mileage", "trip", "everything", "join", "leave", "record", "enough", "charts",
+          "coach", "hush")
 
 
 def tool_row() -> tuple:
@@ -627,6 +697,8 @@ def tool_row() -> tuple:
         "soon, «можно» — not urgent. `burn` — consumption and advice, `check` — everything at once, `doctor` — errors "
         "and what the sensors show: `sensors` holds the averages of this trip (`trim_…` — how much more fuel than "
         "planned the engine adds, %; within ±10 is healthy), `self_tests` — what the engine tested in itself. "
+        "`inspect` — the full inspection, half a minute: everything the car knows about itself, the details go to the "
+        "owner's Telegram as pictures («проверь машину полностью»). "
         "`catalyst` — the catalytic converter, `misfire` — misfires by cylinder, `everything` — a question about any "
         "other instrument: load, timing, pressures, throttle, mixture, oxygen sensors. `record` — write "
         "the instruments down (for `minutes`, if named), `enough` — finish, `charts` — send the charts and the table "
@@ -661,8 +733,8 @@ async def answer(live, rest: str, order: Order) -> None:
         live._ring.set("think")  # noqa: SLF001
     known = live.car.known()
     job = asyncio.ensure_future(asyncio.to_thread(live.car.do, order))
-    if not (await asyncio.wait({job}, timeout=1.5))[0]:
-        live.say_offline("searching" if known else "car_meets")
+    if not (await asyncio.wait({job}, timeout=1.5))[0] and not (order.do == "inspect" and live.car.here):
+        live.say_offline("searching" if known else "car_meets")  # а о полной проверке она уже сказала сама
     lines = await job
     for line in lines:
         live.speak(line)

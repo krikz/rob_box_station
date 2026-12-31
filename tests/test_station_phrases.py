@@ -52,7 +52,7 @@ def test_words_around_a_request_do_not_make_it_another_one():
 
 CAR = {"rashod": "burn", "oshibki": "errors", "sbros": "erase", "temperatura": "engine", "za_bortom": "outside",
        "maslo": "oil", "probeg": "mileage", "akkumulyator": "battery", "benzin": "fuel", "mashina": "check", "skorost": "speed",
-       "oboroty": "rpm", "diagnostika": "doctor", "propuski": "misfire", "podklyuchis": "join", "zapis": "record",
+       "oboroty": "rpm", "diagnostika": "doctor", "proverka": "inspect", "propuski": "misfire", "podklyuchis": "join", "zapis": "record",
        "hvatit_zapis": "enough", "grafiki": "charts", "poezdka": "trip"}
 #: Дела одной семьи: катализатор — часть диагностики, лампа давления — тоже о масле.
 KIN = {"doctor": {"catalyst"}, "oil": {"oil_lamp"}}

@@ -73,6 +73,14 @@ class Proof(NamedTuple):
         return worst if (worst <= 1) == (self.low <= self.value <= self.high) else float("inf")
 
 
+#: Что вокруг двигателя было в миг, когда загорелась лампа: эти показания машина запоминает вместе с ошибкой.
+FROZEN = ("speed", "rpm", "load", "coolant", "intake", "pressure", "air", "throttle", "short_trim", "long_trim", "runs")
+#: Самопроверки, о которых машина говорит «ещё не закончила»: по битам ответа — у бензинового двигателя и у дизеля.
+_ALWAYS = ("misfire", "fuel", "parts")
+_PETROL = ("catalyst", "cat_heat", "vapour", "second_air", "filter", "oxygen", "oxygen_heat", "egr")
+_DIESEL = ("catalyst", "nox", "", "boost", "", "oxygen", "soot", "egr")
+
+
 def _percent(raw: int) -> float:
     return raw * 100 / 255
 
@@ -92,7 +100,10 @@ def _oxygen(raw: int) -> float:
 #: датчики кислорода до и после катализатора, В, ``lambda`` — какой смеси она хочет: 1 — ровно столько воздуха, сколько
 #: нужно, а ``loop`` — держит ли её по датчику: 2 — да. ``fill`` — сколько воздуха в цилиндрах против полного,
 #: ``pedal`` — педаль, ``opens`` — какой заслонку велено держать, ``egr`` и ``purge`` — сколько пускают назад выхлопа и
-#: паров бензина, %.
+#: паров бензина, %. Дальше — что отвечают немногие: ``torque`` — сколько двигатель тянет, а ``asked`` — сколько просит
+#: водитель, % от наибольшего (``torque_top``, Н·м); ``mix_1`` и ``mix_volts`` — смесь по широкополосному датчику, двух
+#: разных пород; ``warmups``, ``lamp_min`` и ``clear_min`` — прогревы и минуты с лампой и с очистки; ``gear`` — во
+#: сколько раз понижает коробка.
 SENSORS = {
     "loop": Sensor(0x03, 2, lambda raw: raw >> 8),
     "load": Sensor(0x04, 1, _percent),
@@ -129,7 +140,31 @@ SENSORS = {
     "oil": Sensor(0x5C, 1, lambda raw: raw - 40),
     "burn": Sensor(0x5E, 2, lambda raw: raw / 20),
     "mileage": Sensor(0xA6, 4, lambda raw: raw / 10),
+    "fuel_press": Sensor(0x0A, 1, lambda raw: raw * 3),
+    "rail_vacuum": Sensor(0x22, 2, lambda raw: raw * 0.079),
+    "egr_error": Sensor(0x2D, 1, _trim),
+    "warmups": Sensor(0x30, 1, float),
+    "mix_volts": Sensor(0x24, 4, lambda raw: (raw >> 16) / 32768),
+    "mix_1": Sensor(0x34, 4, lambda raw: (raw >> 16) / 32768),
+    "cat_heat_2": Sensor(0x3D, 2, lambda raw: raw / 10 - 40),
+    "cat_out": Sensor(0x3E, 2, lambda raw: raw / 10 - 40),
+    "throttle_rel": Sensor(0x45, 1, _percent),
+    "throttle_b": Sensor(0x47, 1, _percent),
+    "pedal_2": Sensor(0x4A, 1, _percent),
+    "lamp_min": Sensor(0x4D, 2, float),
+    "clear_min": Sensor(0x4E, 2, float),
+    "ethanol": Sensor(0x52, 1, _percent),
+    "rail_abs": Sensor(0x59, 2, lambda raw: raw * 10),
+    "pedal_rel": Sensor(0x5A, 1, _percent),
+    "hybrid": Sensor(0x5B, 1, _percent),
+    "injects": Sensor(0x5D, 2, lambda raw: raw / 128 - 210),
+    "asked": Sensor(0x61, 1, lambda raw: raw - 125),
+    "torque": Sensor(0x62, 1, lambda raw: raw - 125),
+    "torque_top": Sensor(0x63, 2, float),
+    "gear": Sensor(0xA4, 4, lambda raw: (raw & 0xFFFF) / 1000),
 }
+#: Это не показания: карты вопросов, лампа с самопроверками, стоп-кадр, где какие датчики и по какому стандарту машина.
+_NOT_READINGS = frozenset((0x01, 0x02, 0x13, 0x1C, 0x1D, 0x1E, 0x41, 0x4F, 0x50, *range(0, 0x100, 0x20)))
 
 
 def frames(lines: list, protocol: str) -> dict:
@@ -174,10 +209,12 @@ def codes(said: dict, mode: int, protocol: str) -> list:
         if answer[:1] != bytes([mode + 0x40]):
             continue
         pairs = answer[2 if protocol in "6789ABC" else 1:]  # в CAN перед ошибками стоит их число
-        for high, low in zip(pairs[::2], pairs[1::2]):
-            if high or low:
-                found.append(f"{'PCBU'[high >> 6]}{high >> 4 & 3}{high & 15:X}{low:02X}")
+        found += [_code(high, low) for high, low in zip(pairs[::2], pairs[1::2]) if high or low]
     return list(dict.fromkeys(found))
+
+
+def _code(high: int, low: int) -> str:
+    return f"{'PCBU'[high >> 6]}{high >> 4 & 3}{high & 15:X}{low:02X}"
 
 
 class Elm:
@@ -304,6 +341,54 @@ class Elm:
         stored, fresh = [codes(frames(await self.ask(f"{mode:02X}"), self.protocol), mode, self.protocol)
                          for mode in (0x03, 0x07)]
         return stored, [code for code in fresh if code not in stored]
+
+    async def lasting(self) -> list:
+        """Ошибки, которых не стереть: машина забудет их сама, когда убедится, что причины больше нет. Память о них завели
+        вместе с CAN."""
+        if self.protocol not in "6789":
+            return []
+        return codes(frames(await self.ask("0A"), self.protocol), 0x0A, self.protocol)
+
+    async def frozen(self) -> tuple:
+        """Стоп-кадр: какая ошибка зажгла лампу и показания в тот миг. Не зажигала ни одна — пусто."""
+        blamed = next((_code(*answer[:2]) for answer in await self._said("020200") if len(answer) >= 2 and any(answer[:2])),
+                      "")
+        seen = {}
+        for name in FROZEN if blamed else ():
+            sensor = SENSORS[name]
+            answers = [answer for answer in await self._said(f"02{sensor.pid:02X}00") if len(answer) >= sensor.size]
+            if answers:
+                seen[name] = sensor.value(int.from_bytes(answers[0][:sensor.size], "big"))
+        return blamed, seen
+
+    async def unfinished(self) -> list:
+        """Каких самопроверок двигатель ещё не закончил с тех пор, как ошибки стирали. Много — стирали недавно."""
+        answer = next((answer for answer in await self._said("0101") if len(answer) >= 4), b"")
+        if not answer:
+            return []
+        _, often, can, waits = answer[:4]
+        names = _DIESEL if often & 8 else _PETROL
+        return [name for bit, name in enumerate(_ALWAYS) if often >> bit & 1 and often >> bit + 4 & 1] + [
+            name for bit, name in enumerate(names) if name and can >> bit & 1 and waits >> bit & 1]
+
+    async def blocks(self) -> dict:
+        """Кто в машине отвечает: адрес блока → как он себя назвал, двигатель — первым. Не назвался — пусто."""
+        said = {ecu: "" for ecu in sorted(frames(await self.ask("0100"), self.protocol))}
+        if self.protocol in "6789":
+            for ecu, answers in frames(await self.ask("090A"), self.protocol).items():
+                name = b"".join(answer[3:] for answer in answers if answer[:2] == b"\x49\x0A")
+                said[ecu] = " ".join(name.replace(b"\0", b" ").decode("ascii", "replace").split())
+        return said
+
+    async def strange(self) -> dict:
+        """Показания, которых колонка пока не понимает: номер вопроса → ответ как есть. По ним учиться бригаде."""
+        ours = {sensor.pid for sensor in SENSORS.values()}
+        found = {}
+        for pid in sorted(self._known - ours - _NOT_READINGS):
+            answer = next(iter(await self._said(f"01{pid:02X}")), b"")
+            if answer:
+                found[f"{pid:02X}"] = answer.hex().upper()
+        return found
 
     async def proofs(self, *only: int) -> list:
         """Самопроверки двигателя, :class:`Proof`: все или только ``only``. Бывают у CAN: на старых линиях каждый

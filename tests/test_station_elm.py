@@ -116,6 +116,53 @@ def test_engine_tells_how_it_tested_itself(protocol):
     assert "0620" in car.asked and "06C0" not in car.asked  # дальше карт нет
 
 
+def test_moment_when_the_lamp_came_on_is_remembered_by_the_car():
+    """Стоп-кадр: «почему загорелся чек» понятнее, когда видно, что в тот миг делал двигатель."""
+    car = car_kit.Car(blamed="P0420", frozen={0x0C: "2328", 0x0D: "57", 0x05: "84", 0x07: "86"})
+    blamed, seen = _talk(car, lambda elm: elm.frozen())
+    assert blamed == "P0420" and seen == {"rpm": 2250, "speed": 87, "coolant": 92, "long_trim": pytest.approx(4.7, abs=0.05)}
+    healthy = car_kit.Car()
+    assert _talk(healthy, lambda elm: elm.frozen()) == ("", {}) and "020C00" not in healthy.asked
+
+
+def test_errors_that_cannot_be_erased():
+    car = car_kit.Car(lasting={"7E8": ["P0420"], "7E9": ["P0741"]})
+    assert _talk(car, lambda elm: elm.lasting()) == ["P0420", "P0741"]
+    assert _talk(car_kit.Car(), lambda elm: elm.lasting()) == []
+    old = car_kit.Car("3", lasting={"486B10": ["P0420"]})
+    assert _talk(old, lambda elm: elm.lasting()) == [] and "0A" not in old.asked  # на старых линиях такой памяти нет
+
+
+@pytest.mark.parametrize("raw, waits", [
+    ("00076500", []), ("00076521", ["catalyst", "oxygen"]), ("00776565", [
+        "misfire", "fuel", "parts", "catalyst", "vapour", "oxygen", "oxygen_heat"]),
+    ("000F4A4A", ["nox", "boost", "soot"])], ids=["всё проверено", "не всё", "ошибки только что стёрли", "дизель"])
+def test_what_the_car_has_not_checked_yet(raw, waits):
+    """Ошибки стёрли — машина проверяет себя заново. По этому и видно, что стирали их недавно."""
+    assert _talk(car_kit.Car(pids={0x01: raw}), lambda elm: elm.unfinished()) == waits
+
+
+def test_blocks_of_the_car_name_themselves():
+    car = car_kit.Car(names={"7E8": "ECM\0-EngineControl", "7E9": "TCM\0-TransmisCtrl"})
+    assert _talk(car, lambda elm: elm.blocks()) == {"7E8": "ECM -EngineControl", "7E9": "TCM -TransmisCtrl"}
+    assert _talk(car_kit.Car("3"), lambda elm: elm.blocks()) == {"10": ""}  # старая машина о себе не говорит
+
+
+def test_readings_nobody_knows_yet_are_kept_as_they_are():
+    """«Вывести все датчики, какие можно»: чего колонка не понимает, то идёт бригаде сырым."""
+    car = car_kit.Car(pids={**car_kit.CRUISE, 0x13: "03", 0x65: "1B0C", 0x9D: "00290029"})
+    assert _talk(car, lambda elm: elm.strange()) == {"65": "1B0C", "9D": "00290029"}  # 13 — это где какие датчики
+
+
+def test_rare_readings():
+    car = car_kit.Car(pids={0x34: "80418000", 0x5D: "6900", 0x61: "8B", 0x62: "7D", 0x63: "00D2", 0xA4: "00000E74"})
+
+    async def look(elm):
+        return [await elm.read(name) for name in ("mix_1", "injects", "asked", "torque", "torque_top", "gear")]
+
+    assert _talk(car, look) == [pytest.approx(1.002, abs=0.0005), 0, 14, 0, 210, pytest.approx(3.7)]
+
+
 def test_only_the_asked_self_tests_are_read():
     car = car_kit.Car(proofs=PROOFS)
     found = _talk(car, lambda elm: elm.proofs(*se.CATALYST))

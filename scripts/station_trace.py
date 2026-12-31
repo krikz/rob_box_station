@@ -71,9 +71,20 @@ COLUMNS = {
     "after_cat": Column("Кислород после, В", 2), "cat_heat": Column("Катализатор, °C"),
     "purge": Column("Продувка паров бензина, %"), "egr": Column("Возврат выхлопа, %"),
     "mileage": Column("Пробег, км", 1),
+    # а это отвечают немногие
+    "torque": Column("Тяга двигателя, %"), "asked": Column("Тягу просит водитель, %"),
+    "torque_top": Column("Наибольшая тяга, Н·м"), "gear": Column("Коробка понижает, раз", 2),
+    "mix_1": Column("Смесь по датчику, λ", 3), "mix_volts": Column("Смесь по датчику кислорода, λ", 3),
+    "cat_heat_2": Column("Катализатор, ряд 2, °C"), "cat_out": Column("Выхлоп после катализатора, °C"),
+    "fuel_press": Column("Давление бензина, кПа"), "rail_vacuum": Column("Давление топлива от впуска, кПа"),
+    "rail_abs": Column("Давление в рампе, кПа"), "egr_error": Column("Ошибка возврата выхлопа, %", 1),
+    "throttle_rel": Column("Дроссель от упора, %"), "throttle_b": Column("Дроссель, второй датчик, %"),
+    "pedal_2": Column("Педаль, второй датчик, %"), "pedal_rel": Column("Педаль от упора, %"),
+    "injects": Column("Впрыск, °", 1), "ethanol": Column("Спирт в бензине, %"),
+    "hybrid": Column("Тяговая батарея, %"),
 }
 #: Служебное: в таблице ни к чему.
-_ASIDE = frozenset(("fuel_kind", "runs", "lamp_km", "clear_km"))
+_ASIDE = frozenset(("fuel_kind", "runs", "lamp_km", "clear_km", "lamp_min", "clear_min", "warmups"))
 WHEN = "Время"
 _BLUE, _AMBER, _RED, _GREEN = (92, 200, 255), (255, 176, 72), (255, 107, 107), (126, 217, 87)
 _YELLOW, _VIOLET, _PINK = (255, 221, 87), (196, 144, 255), (255, 143, 199)
