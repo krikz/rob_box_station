@@ -1174,6 +1174,27 @@ def test_routine_does_everything_at_once_and_tells_after(monkeypatch, tmp_path):
     assert not stand.rbx_routines.running
 
 
+@pytest.mark.parametrize("offline, ready, starts", [(True, True, True), (True, False, False), (False, True, False)],
+                         ids=["облака нет", "праздновать нечем", "облако есть"])
+def test_happy_new_year_without_the_cloud_starts_the_party(monkeypatch, tmp_path, offline, ready, starts):
+    """«Игорёк, с Новым годом!» — а интернета нет: праздновать, а не отвечать, что его нет. Есть — ответит модель."""
+    stand, voice, _went = _with_routine(monkeypatch, tmp_path, ())
+    asked: list = []
+
+    async def not_for_me(_text: str) -> None:
+        return None
+
+    async def midnight() -> bool:
+        live, bt = sh.LiveOut(stand, voice, None), types.SimpleNamespace(handle=not_for_me)
+        live.party = types.SimpleNamespace(at_once=lambda: asked.append(True) or ready)
+        live.only_ready = offline
+        done = await sh.code_command("Игорёк, с Новым годом!", live, None, None, bt, None)
+        live.close()
+        return done
+
+    assert asyncio.run(midnight()) is starts and asked == [True] * offline
+
+
 def test_question_about_the_car_is_answered_by_the_code(monkeypatch, tmp_path):
     """«Какой расход» — без модели и по фразам: каждая озвучена заранее. Чего в пути не озвучили, пробуем ещё раз."""
     stand, voice, went = _with_routine(monkeypatch, tmp_path, ())

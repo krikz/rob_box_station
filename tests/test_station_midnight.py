@@ -26,6 +26,15 @@ class _Morning(BaseException):
     """Прожили, сколько хотели."""
 
 
+@pytest.fixture(autouse=True)
+def _threads_take_no_time(monkeypatch):
+    """Время в доме подставное, а у потока — настоящее: пока он работает, прошли бы часы."""
+    async def inline(work, *args):
+        return work(*args)
+
+    monkeypatch.setattr(sm.asyncio, "to_thread", inline)
+
+
 class _Home:
     """Дом в новогоднюю ночь: динамик, лампа, проигрыватель, хор и часы. Секунды — от полуночи."""
 
@@ -50,8 +59,9 @@ class _Home:
                                            fields=types.SimpleNamespace(on=False))
         self.player = types.SimpleNamespace(playing=False, sounding=False, pause=self.wait, do=self.resume)
         self.singer = types.SimpleNamespace(pick=lambda mood: mood, sing=lambda key, *how: (key, how))
+        self.lived, self.waits = 0.0, []  # сколько прошло на самом деле: перевод часов сюда не входит; кто чего ждёт
         self.party = sm.Party(
-            self, self.log.append, mode=lambda: self.mode, shout=self.shout, loud=self.volume.append,
+            self, self.log.append, steady=lambda: self.lived, mode=lambda: self.mode, shout=self.shout, loud=self.volume.append,
             quiet=lambda: self.whisper, talking=lambda: self.talk, calling=lambda: self.call,
             clock=lambda: MIDNIGHT + self.at, pause=self.pause, shelf=self.shelf, ahead=self.stock,
             voice=lambda: "надёжный", right=lambda: self.right, blind=self.blind)
@@ -79,10 +89,19 @@ class _Home:
         raise _Morning
 
     async def pause(self, seconds: float) -> None:
-        self.at += seconds
-        for moment in sorted(moment for moment in self.events if moment <= self.at):
-            self.events.pop(moment)()
-        await asyncio.sleep(0)
+        """Время идёт, только когда ждут все, — до ближайшего из сроков: праздник по слову и сторож часов живут разом."""
+        mine, calm = [self.lived + seconds], 0
+        self.waits.append(mine)
+        try:
+            while self.lived < mine[0]:
+                await asyncio.sleep(0)
+                calm = calm + 1 if mine[0] <= min(wait[0] for wait in self.waits) else 0
+                if calm > 2 and self.lived < mine[0]:
+                    self.at, self.lived = self.at + mine[0] - self.lived, mine[0]
+                    for moment in sorted(moment for moment in self.events if moment <= self.at):
+                        self.events.pop(moment)()
+        finally:
+            self.waits.remove(mine)
 
     async def shout(self, line: str) -> bytes:
         await self.pause(2.0)
@@ -275,6 +294,71 @@ def test_clock_that_was_set_right_decides(tmp_path, asleep_at, told_at, real, fi
         return
     assert first <= home.sounds[0][0] < first + 6 and sm._CHEER in home.sounds[0][1] and home.lit and not home.said
     assert [line for _, line, _, _ in home.sounds].count(sm._CHEER) == (real > 0) and home.sounds[-1][0] < 300
+
+
+def _said_happy_new_year(home: _Home, at: float) -> list:
+    """«Игорёк, с Новым годом!» без облака."""
+    took: list = []
+    home.events[at] = lambda: took.append(home.party.at_once())
+    return took
+
+
+def test_guests_have_counted_by_themselves_and_it_joins_at_once(tmp_path):
+    """Который час, она не знает — а гости знают. Празднует пять минут и второй раз сама не начинает."""
+    home = _woken_without_net(tmp_path, -7 * 3600)
+    word = -7 * 3600 + 600
+    took = _said_happy_new_year(home, word)
+    home.events[word + 400] = lambda: home.clock_told(60)  # интернет появился в 00:01
+    home.live(3600)
+    (at, first, _, whole), *joy, last = home.sounds
+    assert took == [True] and word <= at < word + 6 and first == sm._CHEER and whole
+    assert last[1] == sm._LAST and last[0] < word + sm.JOY_S and len(joy) > 8 and home.volume == [True, False]
+    assert home.asked == [pytest.approx(-7 * 3600 + sm.BLIND_S, abs=10)]  # раньше, чем начали праздновать
+    assert not home.said and "🎆 праздную: попросили" in home.log
+
+
+def test_a_party_begun_by_word_in_the_evening_does_not_cancel_the_midnight(tmp_path):
+    home = _woken_without_net(tmp_path, -7 * 3600)
+    _said_happy_new_year(home, -7 * 3600 + 600)
+    home.events[-7 * 3600 + 1200] = lambda: home.clock_told(-3600)
+    home.live(3600)
+    assert home.volume == [True, False] * 2 and home.sounds[-1][1] == sm._LAST
+    assert [round(at, 2) for at, what, *_ in home.sounds if what.startswith("Десять!")] == [-10.15]
+
+
+@pytest.mark.parametrize("change", [{"right": True}, {"mode": sm.LAMP}, {"whisper": True}],
+                         ids=["время верное", "кричать не просили", "шёпотом"])
+def test_by_word_it_congratulates_briefly_when_the_party_is_not_due(tmp_path, change):
+    home = _woken_without_net(tmp_path, -7 * 3600)
+    vars(home).update(change)
+    took = _said_happy_new_year(home, -6 * 3600)
+    home.live(-5 * 3600)
+    assert took == [True] and [what for _, what, *_ in home.sounds] == [sm._CHEER] and not home.volume
+
+
+@pytest.mark.parametrize("at, stocked", [(-60 * DAY, True), (-7 * 3600, False)], ids=["октябрь", "крики не озвучены"])
+def test_by_word_there_is_nothing_to_celebrate_with(tmp_path, at, stocked):
+    home = _woken_without_net(tmp_path, at) if stocked else _Home(at, folder=tmp_path / "new_year")
+    home.net = home.right = False
+    took = _said_happy_new_year(home, at + 60)
+    home.live(at + 3600)
+    assert took == [False] and not home.sounds and not home.said
+
+
+def test_said_again_in_the_middle_of_the_party_it_just_goes_on(tmp_path):
+    home = _woken_without_net(tmp_path, -7 * 3600)
+    took = _said_happy_new_year(home, -7 * 3600 + 60)
+    home.events[-7 * 3600 + 120] = lambda: took.append(home.party.at_once())
+    home.live(-6 * 3600)
+    assert took == [True, True] and [what for _, what, *_ in home.sounds].count(sm._CHEER) == 1
+    assert not home.asked  # отпраздновали — и время уже ни к чему
+
+
+@pytest.mark.parametrize("text, now", [
+    ("С Новым годом!", True), ("поздравь нас", True), ("Кричи ура", True), ("начинай отсчёт", True),
+    ("с Новым годом тебя", False), ("на Новый год поздравь нас громко", False), ("не кричи", False)])
+def test_words_that_start_the_party_right_now(text, now):
+    assert sm.cheered(text) is now
 
 
 @pytest.mark.parametrize("at, mode, right, asks", [
