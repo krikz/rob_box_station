@@ -2168,6 +2168,28 @@ def test_answer_that_lost_its_voice_waits_for_the_net(monkeypatch, trouble):
     assert (waits.line, waits.voice) == ("Зимой и летом одним цветом?", "дед") and left is None
 
 
+def test_party_without_a_voice_is_silent(monkeypatch):
+    """Крик не озвучен, а интернета нет: «не получается говорить» посреди праздника, да на всю громкость, — ни к чему."""
+    sounds: list = []
+    monkeypatch.setattr(sh.station_net, "online", lambda: False)
+
+    async def party() -> list:
+        voice = _Teller(fails={"Ура!": 1})
+        live = _teller_live(monkeypatch, voice, [])
+
+        async def sound(key: str) -> None:
+            sounds.append(key)
+
+        monkeypatch.setattr(live, "_fallback_sound", sound)
+        monkeypatch.setattr(live, "voice", lambda: "дед")
+        await asyncio.wait_for(live.play_party(lambda: False, ("Ура!", None), ("С Новым годом!", None)), 2)
+        live.close()
+        assert live.pending.wish is None
+        return [line for line, _ in voice.told]
+
+    assert asyncio.run(party()) == ["С Новым годом!"] and not sounds
+
+
 @pytest.mark.parametrize("trouble", ["fails", "tears"], ids=["ни звука", "на полуслове"])
 def test_answer_is_tried_again_when_only_the_voice_stumbled(monkeypatch, trouble):
     """Сеть на месте: второй раз — сразу, а не вышло и он — сказать об этом."""

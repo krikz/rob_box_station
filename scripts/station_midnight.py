@@ -2,8 +2,9 @@
 
 Просили дома 28.12.2026: салют, громкое поздравление и чтобы колонка минут пять радовалась во весь голос. Как встречать,
 говорят словами («на Новый год поздравь нас громко», «не кричи на Новый год») или выбирают на странице настроек, а не
-просили — колонка молчит. Голос готовится за полчаса: в полночь сеть занята у всех. Кнопка, «хватит» в паузе, звонок или
-своя музыка — и праздник окончен."""
+просили — колонка молчит. Крики она озвучивает за три дня и держит у себя: в полночь сеть занята у всех, а у бабушки в
+деревне её может и не быть. Чего не успела — за полчаса. Кнопка, «хватит» в паузе, звонок или своя музыка — и праздник
+окончен."""
 
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ import audioop
 import math
 import random
 import re
+import shutil
 import time
 from typing import Awaitable, Callable
 
@@ -26,6 +28,9 @@ SETTING, LOUD, LAMP, OFF = "RBX_NEW_YEAR", "loud", "lamp", "off"
 MODES = {OFF: "молчать", LAMP: "салют на лампе", LOUD: "отсчёт, салют и пять минут радости во весь голос"}
 #: За сколько секунд до полуночи готовить голос и зажечь отсчёт на лампе; сколько радоваться; как часто глядеть на часы.
 READY_S, LAMP_S, JOY_S, TICK_S = 1800.0, 120.0, 300.0, 60.0
+#: За сколько секунд до полуночи озвучить крики впрок; не вышло — ещё раз через столько; готово — проверить, тем ли
+#: голосом, через столько.
+AHEAD_S, RETRY_S, CHECK_S = 3.0 * DAY, 300.0, 3600.0
 #: С какой цифры считаем и сколько проходит от «звучи» до звука.
 COUNT, LAG_S = 10, 0.15
 #: Озвучить фразу — не дольше стольких секунд и со стольких раз; отдых между заходами: у провайдера предел в минуту.
@@ -218,6 +223,11 @@ def arranged(mode: str, now: float, lamp: bool) -> str:
     return _ARRANGED[mode].format(salute=_SALUTE_TOLD * lamp) if ahead else ""
 
 
+def cries(year: int) -> list:
+    """Всё, что прозвучит в эту полночь."""
+    return [*_NUMBERS, _CHEER, _FIRST.format(year=year_words(year)), *_JOY, _SALUTE, _LAST]
+
+
 def tight(pcm: bytes) -> bytes:
     """Крик без тишины по краям: синтез оставляет её от 0,15 до 0,45 с, а цифра должна попасть в свою секунду."""
     step, least = 2 * (RATE // 100), audioop.max(pcm, 2) // 50
@@ -238,15 +248,17 @@ def timeline(numbers: list) -> bytes:
 class Party:
     """Ждёт полночь и празднует через динамик ``live``. ``mode`` — как просили встречать, ``shout`` — озвучить крик,
     ``loud`` — громкость до предела и обратно, ``quiet`` — просили шептать до утра, ``talking`` — с колонкой говорят,
-    ``calling`` — идёт разговор по телефону."""
+    ``calling`` — идёт разговор по телефону. ``shelf`` — где крики лежат впрок (:class:`station_offline.OfflinePhrases`),
+    ``ahead(крик, голос)`` — озвучить для неё, не мешая разговору, ``voice`` — чьим голосом."""
 
     def __init__(self, live, log: Callable[[str], None], *, mode: Callable[[], str],
                  shout: Callable[[str], Awaitable[bytes]], loud: Callable[[bool], None] = lambda on: None,
                  quiet: Callable[[], bool] = lambda: False, talking: Callable[[], bool] = lambda: False,
                  calling: Callable[[], bool] = lambda: False, clock: Callable[[], float] = time.time,
-                 pause=asyncio.sleep) -> None:
+                 pause=asyncio.sleep, shelf=None, ahead=None, voice: Callable[[], str] = lambda: "") -> None:
         self._live, self._log, self._mode, self._shout, self._loud = live, log, mode, shout, loud
         self._quiet, self._talking, self._calling, self._clock, self._pause = quiet, talking, calling, clock, pause
+        self._shelf, self._ahead, self._voice, self._stock_from = shelf, ahead, voice, 0.0
         self._voiced: dict = {}
         self._hushes = 0
 
@@ -254,16 +266,44 @@ class Party:
         """Смотреть на часы, пока жив хост: их могут и перевести, а праздник — попросить в последний час."""
         while True:
             midnight, year = station_fields.new_year(self._clock())
-            if 0 < midnight - self._clock() <= READY_S and self._mode() in (LOUD, LAMP):
+            left = midnight - self._clock()
+            if left > AHEAD_S:
+                self._clear()
+            elif left > READY_S + RETRY_S and self._mode() == LOUD:
+                await self._stock(year)
+            if 0 < left <= READY_S and self._mode() in (LOUD, LAMP):
                 try:
                     await self.night(midnight, year)
                 except Exception as exc:  # noqa: BLE001 — сорвался праздник, а не колонка
                     self._log(f"🎆 праздник сорвался: {type(exc).__name__}: {exc}")
             await self._pause(TICK_S)
 
+    async def _stock(self, year: int) -> None:
+        """Озвучить крики впрок, пока интернет есть."""
+        if not self._shelf or self._clock() < self._stock_from:
+            return
+        self._learn(year)
+        try:
+            await self._shelf.refresh(self._ahead, self._voice())
+        except Exception as exc:  # noqa: BLE001 — флешка, сеть: праздник ещё впереди
+            self._log(f"🎆 крики впрок: {type(exc).__name__}: {exc}")
+        lying = sum(self._shelf.ready(line) for line in cries(year))
+        self._stock_from = self._clock() + (CHECK_S if lying == len(cries(year)) else RETRY_S)
+        self._log(f"🎆 криков впрок: {lying} из {len(cries(year))}")
+
+    def _learn(self, year: int) -> None:
+        self._shelf.learn({f"cry{year}-{place:02d}": line for place, line in enumerate(cries(year))})
+
+    def _clear(self) -> None:
+        """Праздник прошёл: место на флешке нужнее."""
+        if self._shelf and self._shelf.folder.is_dir():
+            shutil.rmtree(self._shelf.folder, ignore_errors=True)
+
     async def night(self, midnight: float, year: int) -> None:
         """Эта полночь: голос, отсчёт на лампе и — если не просили тише — отсчёт вслух и радость."""
         self._voiced = {}
+        if self._shelf:
+            self._learn(year)
         joy = [_FIRST.format(year=year_words(year)), *random.sample(_JOY, len(_JOY))]
         lines = [*_NUMBERS, _CHEER, *joy, _SALUTE, _LAST]
         await self._prepare(lines, midnight - LAMP_S)
@@ -284,7 +324,10 @@ class Party:
 
     async def _prepare(self, lines: list, deadline: float) -> None:
         """Озвучить крики заранее. Не вышло и с третьего захода — останутся словами: их скажет обычный голос."""
-        if self._mode() != LOUD or len(self._voiced) == len(lines) or self._clock() >= deadline:
+        if self._mode() != LOUD or len(self._voiced) == len(lines):
+            return
+        await asyncio.to_thread(self._take, lines)
+        if self._clock() >= deadline:
             return
         for _ in range(TRIES):
             for line in lines:
@@ -297,6 +340,12 @@ class Party:
                 break
             await self._pause(REST_S)
         self._log(f"🎆 к полуночи готово фраз: {len(self._voiced)} из {len(lines)}")
+
+    def _take(self, lines: list) -> None:
+        """Достать то, что лежит впрок."""
+        for line in lines if self._shelf else ():
+            if line not in self._voiced and (sound := self._shelf.pcm(self._shelf.key_for(line))):
+                self._voiced[line] = tight(sound)
 
     async def _put_by(self, line: str, within: float) -> None:
         try:
