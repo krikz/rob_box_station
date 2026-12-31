@@ -99,8 +99,8 @@ def test_code_understands_everything_else():
     night = {"novyi_god": station_midnight.LOUD, "ne_krichi": station_midnight.LAMP}
     assert {(do, station_midnight.asked(phrase)) for do, phrase in sp.ROWS if do in night} == set(night.items())
     numbered = {do for do in sp.WISHES if " " in do}
-    known = {*CAR, *MEDIA, *LAMP, *PHONE, *night, "chas", "den", "prazdnik", "bez_taimera", "stop", "gromche", "tishe", "anekdot", "pesnya",
-             *sp.IDLE, *numbered, ""}
+    known = {*CAR, *MEDIA, *LAMP, *PHONE, *night, "chas", "den", "prazdnik", "bez_taimera", "stop", "gromche", "tishe", "anekdot",
+             "skazka", "pesnya", *sp.IDLE, *numbered, ""}
     assert known == set(sp.WISHES)
 
 
