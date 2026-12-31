@@ -2393,6 +2393,7 @@ def test_stop_cuts_the_ready_sound(monkeypatch):
     queue.put_nowait(("ещё", None, ""))
     live_out = object.__new__(sh.LiveOut)
     live_out._queue, live_out._voice, live_out.unsaid = queue, voice, station_unsaid.Unsaid()
+    live_out.early = sh.station_early.Early(str)
     live_out._ahead = {}
     live_out.stop()
     assert queue.empty() and spawned[0].signals == ["TERM"] and not spawned[0].alive
