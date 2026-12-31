@@ -165,9 +165,9 @@ def test_doubt_of_the_net_is_a_price_too():
 
 @pytest.mark.parametrize("letters, heard", [
     ("игорек какой расход", True), ("и горек какой расход", True), ("игарек расход", True), ("какой расход игорек", True),
-    ("какой расход", False), ("игорь иди сюда", False), ("егор какой расход", False)])
+    ("какой расход", False), ("игорь иди сюда", False), ("егор какой расход", False), ("поехали с игорем", False)])
 def test_name_drowned_by_the_road_must_be_spelled(base, letters, heard):
-    """Другое ухо слышит имя на 0,4: им бывает и чужая речь. В 3400 чужих фразах буквами «игорек» не послышался ни разу."""
+    """Другое ухо слышит имя на 0,4: им бывает и чужая речь. В 3400 чужих фразах буквами «игорек» послышался один раз."""
     (base / sp.PROGRAM).write_text(SPEAKS.format(answers=_answer(("какой расход", 0.0), ("машина", -4.0), letters=letters)),
                                    encoding="utf-8")
     assert sp.asked(base, SECOND, print, drowned=True) == ("какой расход",) * heard
