@@ -77,6 +77,7 @@ _SENSE = re.compile("|".join(f"(?P<{sense}>{words})" for sense, words in {
     "send": "пришли(?:те)?|прислать|отправь(?:те)?|отправить|отправляй|скинь(?:те)?|вышли|перешли",
     "chart": r"график(?:и|ов|ами)?|таблиц(?:а|у|ы)|отчет(?:ы|ом)?|диаграмм\w+|csv|цсв",
     "there": r"телег(?:а|у|е)|телеграм\w*|тг",
+    "where": "где|когда|будут|будет|придут|обещал(?:а|и)?",
 }.items()))
 _FILLERS = set("а и ну ка же да ли то на в во по у к ко с со от из до о об про мне нам меня тебя мой моя моей мою "
                "моего моему моем нас наш наша нашей нашу нашего нашему себя там тут он она его ее ей ему ты сейчас "
@@ -121,6 +122,7 @@ _RULES = [(set(needed.split()), set(f"{needed} {beside}".split()), do) for neede
     *((f"{enough} {what}", _BESIDE, "enough") for enough in ("stop", "left") for what in ("write", "record")),
     *((f"send {what}", _BESIDE, "charts") for what in ("chart", "record", "data", "trip")),
     ("chart tell", _BESIDE, "charts"), ("chart car", _BESIDE, "charts"), ("chart trip", _BESIDE, "charts"),
+    ("chart where", f"{_BESIDE} how is", "charts"), ("chart how", _BESIDE, "charts"),  # «ну че где графики» (31.12)
     ("record data", _BESIDE, "record"), ("record car", _BESIDE, "record"), ("record trip", _BESIDE, "record"),
 )]
 #: То же одним словом — сразу после разговора о машине: «а бензин?», «а сколько градусов?».

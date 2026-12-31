@@ -28,10 +28,13 @@ import station_chart
 from station_chart import Line, Panel, number
 
 FOLDER = "trips"
-#: Сколько строк копить до записи на флешку; тишина дольше — это уже другая поездка, с.
+#: Сколько строк копить до записи на флешку; тишина дольше — это уже другая запись, с.
 BATCH, GAP_S = 60, 600.0
-#: Сколько поездок помнить, сколько байт им можно занять и сколько места оставить колонке самой.
-KEEP, MOST, SPARE = 8, 1 << 20, 3 << 19
+#: Стояли не дольше — дорога та же, с. Колонка гаснет вместе с зажиганием: 30.12 вечер в пути лёг в семь записей, и
+#: на «пришли графики» ушли бы последние полчаса из четырёх часов.
+WAY_S = 5400.0
+#: Сколько записей помнить, сколько байт им можно занять (десять часов дороги) и сколько места оставить колонке самой.
+KEEP, MOST, SPARE = 24, 1 << 19, 3 << 19
 #: Чаще не пишем: приборы можно спросить и дважды в секунду, а графику столько ни к чему, с.
 EVERY_S = 0.9
 #: Самая длинная запись по просьбе, мин; столько рисует программа, самое большее, с.
@@ -191,22 +194,38 @@ class Trace:
         """Прислать графики и таблицу последней поездки, а ``since`` — только с этого времени."""
         with self._lock:
             self._write()
-            path = next(iter(self.files()), None)
-        if path is None:
+        if not self.files():
             return EMPTY
         if not self.deliver("", []):
             return NO_CHAT
-        threading.Thread(target=self._send, args=(path, since), daemon=True).start()
+        threading.Thread(target=self._send, args=(since,), daemon=True).start()
         return SENDING
 
-    def _send(self, path: Path, since: float) -> None:
-        shots = self._draw(path, self._base, since, self._log)
+    def _send(self, since: float) -> None:
+        with tempfile.TemporaryDirectory(prefix="way-") as folder:
+            path = self.files()[0] if since else joined(self.way(), Path(folder))
+            shots = self._draw(path, self._base, since, self._log)
+            words, (head, rows) = caption(path, since), read(path)
         name = path.name.removesuffix(".csv.gz")
-        rows = read(path)
-        body = table([[WHEN, *rows[0]], *(row for row in rows[1] if moment(row) >= since)])
+        body = table([[WHEN, *head], *(row for row in rows if moment(row) >= since)])
         self._log(f"🚗 запись {name}: картинок {len(shots)}, таблица {len(body) >> 10} КБ")
-        self.deliver(caption(path, since), [*((f"{name}_{place}.png", shot) for place, shot in enumerate(shots, 1)),
-                                            (f"{name}.csv", body)])
+        self.deliver(words, [*((f"{name}_{place}.png", shot) for place, shot in enumerate(shots, 1)),
+                             (f"{name}.csv", body)])
+
+    def way(self) -> list:
+        """Последняя дорога — записи подряд, старые первыми: путь, столбцы, строки. Из тех, что ложатся одна поверх
+        другой, верна длинная: короткую колонка писала, включившись без интернета, со вчерашними часами."""
+        told = [(path, *read(path)) for path in self.files()]
+        spans: list = []
+        for piece in sorted((piece for piece in told if piece[2]), key=lambda piece: -len(piece[2])):
+            begin, end = moment(piece[2][0]), moment(piece[2][-1])
+            if all(end < other or begin > until for other, until, _piece in spans):
+                spans.append((begin, end, piece))
+        way: list = []
+        for begin, end, piece in sorted(spans, key=lambda span: -span[0]):
+            if not way or way[0][0] - end <= WAY_S:
+                way.insert(0, (begin, piece))
+        return [piece for _begin, piece in way]
 
 
 # ------------------------------------------------------------------ запись → числа
@@ -232,6 +251,22 @@ def read(path: Path) -> tuple:
         pass
     head = rows[0][1:] if rows and rows[0][:1] == [WHEN] else []
     return head, [row for row in rows[1:] if len(row) == len(head) + 1]
+
+
+def joined(pieces: list, folder: Path) -> Path:
+    """Куски одной дороги (:meth:`Trace.way`) — одной записью с именем первого. Столбцы сходятся по названиям."""
+    if len(pieces) == 1:
+        return pieces[0][0]
+    known = [column.title for column in COLUMNS.values()]
+    titles = sorted({title for _path, head, _rows in pieces for title in head},
+                    key=lambda title: (known.index(title) if title in known else len(known), title))
+    rows = [[WHEN, *titles]]
+    for _path, head, told in pieces:
+        at = [head.index(title) if title in head else None for title in titles]
+        rows += [[row[0], *("" if place is None else row[1 + place] for place in at)] for row in told]
+    path = folder / pieces[0][0].name
+    path.write_bytes(gzip.compress(table(rows), 6))
+    return path
 
 
 def moment(row: list) -> float:
