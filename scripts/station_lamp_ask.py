@@ -397,9 +397,33 @@ _BY_THE_WAY = _FILLERS | set(
     "ты мы он она они будешь хочу чтобы чтоб пусть пускай здесь вокруг рядом автоматически зависимости идет".split())
 
 
+#: «Меняй новогодние картинки», «показывай рисунки про море»: о чём они, сказано. Картинок много — одну просят нарисовать,
+#: а «покажи», «включи» — и о телевизоре: это только о названной лампе.
+_THEMED = re.compile(r"(?:(?P<kind>\w+[ыи]е) )?(?P<shows>картинки|рисунки|анимации)(?P<about> (?:про|о|об|на тему) .+)?"
+                     r"|(?P<these>картинки|рисунки|анимации) на (?P<other>\w+[ыи]е)")
+_AT_ONCE = r"(?:(?:включ|покаж|запуст)и(?:те)?|поставь(?:те)?)"
+#: Какие они, а не о чём: «живые картинки» — это одна из готовых, «детские рисунки» — те, что нарисовали дети.
+_NO_THEME = _BY_THE_WAY | set("живые математические готовые последние прошлые старые наши свои мои ваши детские такие "
+                              "красивые интересные классные прикольные".split())
+_AROUND = re.compile(r"\b(?:на лампе|на лампу|мне|нам|пожалуйста|только|лучше)\b")
+
+
+def _themed(line: str) -> str:
+    """О чём менять картинки: «новогодние картинки», «рисунки про море». Не сказано — пусто."""
+    verb = rf"(?:{_CHANGE}|{_AT_ONCE})" if "ламп" in line else _CHANGE
+    said = re.fullmatch(rf"(?P<before>(?:\w+ )*?){verb} (?P<what>.+)", " ".join(_AROUND.sub(" ", line).split()))
+    match = _THEMED.fullmatch(said["what"]) if said and set(said["before"].split()) <= _BY_THE_WAY | {"лампа"} else None
+    if not match:
+        return ""
+    kind, shows, about = match["kind"] or match["other"], match["shows"] or match["these"], match["about"] or ""
+    kind = "" if kind in _NO_THEME else kind
+    return " ".join(f"{kind or ''} {shows}{about}".split()) if kind or about else ""
+
+
 def _follows(text: str) -> Optional[Order]:
     """Менять картинку самой: «обновляй лампу раз в пять минут», «рисуй на лампе то, что играет». ``what`` — раз в
-    сколько минут: пусто — не сказали, «0» — больше не менять. Непонятное слово («рисуй кота») — просьба не отсюда."""
+    сколько минут: пусто — не сказали, «0» — больше не менять, — а за ним о чём: «5 новогодние картинки». Непонятное
+    слово («рисуй кота») — просьба не отсюда."""
     line, every = Phrase(text).line, ""
     for span in spans(line):
         if lead := _EVERY.search(line[:span.start]):
@@ -409,7 +433,8 @@ def _follows(text: str) -> Optional[Order]:
     words = _UNDER.sub("", bare).split()
     goes, ours, sounds = ([word for word in words if kind.fullmatch(word)] for kind in (_CHANGES, _OURS, _SOUNDS))
     if not goes or not set(words) <= {*goes, *ours, *sounds, *_BY_THE_WAY}:
-        return None
+        theme = _themed(" ".join(bare.split()))
+        return Order("follow", "0" if bare != line else f"{every} {theme}".strip(), "ламп" not in line) if theme else None
     if bare != line:
         return Order("follow", "0", not ours)
     return Order("follow", every, not ours) if every or sounds or _UNDER.search(bare) else None
