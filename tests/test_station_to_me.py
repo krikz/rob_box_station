@@ -26,8 +26,8 @@ def judge(monkeypatch):
         return made.sure
 
     made.to_me = stm.ToMe(made.lines.append, ask=ask, clock=lambda: made.now)
-    made.wait = lambda: [thread.join(5) for thread in threading.enumerate() if thread is not threading.current_thread()
-                         and thread.daemon]
+    others = set(threading.enumerate())  # потоки соседних тестов: их не ждём, иначе по пять секунд на каждый
+    made.wait = lambda: [thread.join(5) for thread in set(threading.enumerate()) - others]
     return made
 
 
