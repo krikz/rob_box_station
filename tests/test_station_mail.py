@@ -236,6 +236,18 @@ def test_the_model_writes_what_the_code_did_not_take(home):
     assert write({"text": " "})[1]["say"] == "Что передать бригаде?" and home.mail.asking()
 
 
+def test_old_wishes_leave_the_memory_of_the_home(home):
+    """26.12 «просьба к разработчикам…» осела в памяти: бригада её не видела, а модель отвечала «уже передано»."""
+    kept = ["Просьба к разработчикам: найти подкаст про китайский язык.", "На даче две кошки",
+            "Просьба к разработчикам: у колонки нет гарнитуры.", "Любимая просьба детей: сказка", "Кота зовут Батон"]
+    memory = types.SimpleNamespace(facts=lambda: [{"fact": fact} for fact in kept], outdate=lambda fact: kept.remove(fact))
+    assert station_mail.post_old_wishes(memory, home.mail) == 2
+    assert kept == ["На даче две кошки", "Любимая просьба детей: сказка", "Кота зовут Батон"]
+    assert [(row["to"], row["text"]) for row in home.mail.box()["letters"]] == [
+        ("Бригада", "у колонки нет гарнитуры."), ("Бригада", "найти подкаст про китайский язык.")]
+    assert station_mail.post_old_wishes(memory, home.mail) == 0
+
+
 @pytest.mark.parametrize("phrase", ["передай Кульману", "напиши письмо Кульману.", "передай Кульману, что",
                                     "скажи Кульману то что", "передай Кульману чтобы", "спроси у Кульмана, когда"])
 def test_a_letter_without_words_is_asked_about(home, phrase):

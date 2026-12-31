@@ -1981,6 +1981,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     station_mood.install_tool(stand, light, frame)
     stand.rbx_mail = station_mail.Mail(BASE, log)
     station_mail.install_tool(stand, stand.rbx_mail, lambda: getattr(getattr(stand, "rbx_live", None), "writer", ""))
+    station_mail.post_old_wishes(stand.rbx_memory, stand.rbx_mail)
     name = "игорёк" if "игорёк" in WAKE_WORDS else WAKE_WORDS[0]
     stand.rbx_chat = station_telegram.Chat(BASE, log, stand.rbx_mail, name=name.capitalize())
     stand.rbx_duck = station_duck.Duck(BASE, log)
