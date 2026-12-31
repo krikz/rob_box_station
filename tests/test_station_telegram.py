@@ -560,6 +560,78 @@ def test_the_way_through_is_only_a_way(monkeypatch, via, where):
     assert lost.value.code == 0 and TOKEN not in str(lost.value)
 
 
+class ConnectTimeout(OSError):
+    """Так ``httpx`` зовёт дорогу, которая не открылась."""
+
+
+class ReadTimeout(OSError):
+    """А так — ту, что оборвалась посреди разговора."""
+
+
+@pytest.fixture
+def roads(monkeypatch):
+    """Дороги до Telegram: ``shut`` — что с какой случилось, ``tried`` — куда стучались."""
+    made = types.SimpleNamespace(shut={}, tried=[])
+
+    def post(url: str, **_how) -> object:
+        where = url.split("/")[2]
+        made.tried.append(where)
+        if where in made.shut:
+            raise made.shut[where](where)
+        return types.SimpleNamespace(json=lambda: {"ok": True, "result": where})
+
+    monkeypatch.setitem(sys.modules, "httpx", types.SimpleNamespace(
+        HTTPError=OSError, InvalidURL=KeyError, Timeout=lambda whole, connect: None))
+    monkeypatch.setattr(st.station_net, "steady", lambda kind, timeout: types.SimpleNamespace(post=post))
+    return made
+
+
+HOUSE, SPARE, STRAIGHT = "100.64.0.8:8444", "100.64.0.9:8444", "api.telegram.org"
+
+
+def test_when_one_way_dies_another_is_taken(roads):
+    """31.12: проход стоял дома, дома пропал интернет — и бот замолчал, хотя у колонки связь была."""
+    call = st.line(TOKEN, f"{HOUSE}, {SPARE}")
+    assert call("getMe") == HOUSE and call.way() == HOUSE
+    roads.shut[HOUSE] = ConnectTimeout
+    assert call("sendMessage", chat_id=1, text="поел") == SPARE and call.way() == SPARE
+    roads.tried.clear()
+    assert call("getMe") == SPARE and roads.tried == [SPARE]  # в закрытую дверь больше не стучимся
+    roads.shut[SPARE] = ConnectTimeout
+    assert call("getMe") == STRAIGHT and call.way() == ""  # а тут Telegram виден и напрямую
+    del roads.shut[HOUSE]
+    roads.shut[STRAIGHT] = ConnectTimeout
+    assert call("getMe") == HOUSE
+
+
+def test_letter_that_might_have_gone_is_not_sent_twice(roads):
+    call = st.line(TOKEN, HOUSE)
+    roads.shut[HOUSE] = ReadTimeout
+    with pytest.raises(TelegramError):
+        call("sendMessage", chat_id=1, text="поел")
+    assert roads.tried == [HOUSE] and call.way() == ""  # но следующее письмо пойдёт другой дорогой
+    assert call("sendMessage", chat_id=1, text="еду") == STRAIGHT
+
+
+def test_every_way_is_shut(roads):
+    roads.shut = dict.fromkeys((HOUSE, SPARE, STRAIGHT), ConnectTimeout)
+    with pytest.raises(TelegramError) as lost:
+        st.line(TOKEN, f"{HOUSE} {SPARE}")("getMe")
+    assert str(lost.value) == "ConnectTimeout" and roads.tried == [HOUSE, SPARE, STRAIGHT]
+
+
+@pytest.mark.parametrize("written, found", [
+    ("", []), (" https://10.1.1.9:8443/ ", ["10.1.1.9:8443"]), ("a.example, b.example:8443", ["a.example", "b.example:8443"]),
+    ("10.1.1.9:8443 10.1.1.9:8443", ["10.1.1.9:8443"]), ("проход дома", None), ("1.1.1.1 2.2.2.2 3.3.3.3 4.4.4.4 5.5.5.5", None),
+])
+def test_ways_as_people_write_them(written, found):
+    assert st.doors(written) == found
+
+
+def test_what_is_not_a_way_is_said_at_once(home):
+    assert home.chat.join(TOKEN, "дома на катане") == st.NOT_A_DOOR and home.chat.bot == "home_speaker_bot"
+
+
 # ------------------------------------------------------------------ страница
 
 

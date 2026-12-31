@@ -8,9 +8,10 @@
 дома; «произнеси по-китайски „как дела“» колонка скажет сама. А голосовое прозвучит само — тем голосом, каким записано;
 письма из дома тоже приходят с записью.
 
-Из дома Telegram бывает не виден. Тогда нужен проход — машина, с которой он виден: её адрес и порт вписывают рядом с
-токеном. Шифрует и проверяет собеседника всё равно сама колонка, проход видит только шифр. Токен, имена и чаты лежат в
-``telegram.json`` (0600)."""
+Telegram бывает не виден — из дома, а с телефона и подавно. Тогда нужен проход — машина, с которой он виден: её адрес и
+порт вписывают рядом с токеном. Лучше два, в разных местах: 31.12 проход стоял дома, там пропал интернет, и бот в сотнях
+километров оттуда замолчал. Живой колонка находит сама (:func:`line`). Шифрует и проверяет собеседника всё равно она,
+проход видит только шифр. Токен, имена и чаты лежат в ``telegram.json`` (0600)."""
 
 from __future__ import annotations
 
@@ -110,25 +111,58 @@ class TelegramError(Exception):
 _FILES = {"photo": "photo.png", "voice": "voice.ogg"}
 
 
+#: Проход — имя или адрес машины и порт. Больше стольких не нужно: каждый закрытый — это ещё :data:`CONNECT_S`.
+_DOOR = re.compile(r"[\w-]+(?:\.[\w-]+)*(?::\d{1,5})?", re.ASCII)
+DOORS_MOST = 4
+NOT_A_DOOR = "Проход — это адрес и порт машины: 10.1.1.9:8443. Несколько — через запятую."
+
+
+def doors(via: str) -> Optional[list]:
+    """Проходы из строки, через запятую или пробел; вписать могут и адрес страницы целиком. Не понять — ``None``."""
+    found = [re.sub(r"^https?://|/.*$", "", one) for one in re.split(r"[,;\s]+", via) if one]
+    if len(found) > DOORS_MOST or not all(map(_DOOR.fullmatch, found)):
+        return None
+    return list(dict.fromkeys(found))
+
+
 def line(token: str, via: str = "") -> Callable[..., object]:
     """Разговор с Telegram по одному соединению: метод и его поля → ответ. Адрес запроса — с токеном, поэтому в журнал
-    не попадает ни он, ни текст сбоя."""
+    не попадает ни он, ни текст сбоя.
+
+    Дорог несколько: проходы по порядку, а за ними — напрямую. Закрыта одна — идём следующей и дальше держимся той, что
+    открылась. Просьбу повторяем, только пока соединения не было: оборвалось позже — письмо могло и уйти. Но и тогда
+    следующий разговор пойдёт другой дорогой: так и бывает, когда проход умер."""
     import httpx  # noqa: PLC0415  (на ПК, где идут тесты, его нет)
 
     logging.getLogger("httpx").setLevel(logging.WARNING)  # сама она пишет адреса целиком
     client = station_net.steady("Client", httpx.Timeout(HOLD_S + 15.0, connect=CONNECT_S))
+    ways, lock = [*(doors(via) or []), HOST], threading.Lock()
 
     def call(method: str, **fields) -> object:
         """Метод Telegram; ``file`` — забрать файл по пути ``path``."""
+        for left in reversed(range(len(ways))):
+            way = ways[0]
+            try:
+                return ask(way, method, fields)
+            except TelegramError as exc:
+                if exc.code:  # дошло, а Telegram отказал
+                    raise
+                with lock:
+                    if ways[0] == way:  # слушают и пишут два потока: дорогу меняет первый, кто споткнулся
+                        ways.append(ways.pop(0))
+                if not left or str(exc) not in SHUT:
+                    raise
+
+    def ask(way: str, method: str, fields: dict) -> object:
         files = {name: value if isinstance(value, tuple) else (_FILES[name], value)
                  for name, value in fields.items() if isinstance(value, (bytes, tuple))}
         body = {"files": files, "data": {name: value for name, value in fields.items() if name not in files}}
         where = {"headers": {"Host": HOST}, "extensions": {"sni_hostname": HOST}}
         try:
             if method == "file":
-                got = client.get(f"https://{via or HOST}/file/bot{token}/{fields['path']}", **where)
+                got = client.get(f"https://{way}/file/bot{token}/{fields['path']}", **where)
                 return got.content if got.status_code == 200 else b""
-            told = client.post(f"https://{via or HOST}/bot{token}/{method}", **where,
+            told = client.post(f"https://{way}/bot{token}/{method}", **where,
                                **(body if files else {"json": fields})).json()
         except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
             raise TelegramError(0, type(exc).__name__) from None
@@ -136,6 +170,7 @@ def line(token: str, via: str = "") -> Callable[..., object]:
             raise TelegramError(int(told.get("error_code", 0)), str(told.get("description", ""))[:120])
         return told["result"]
 
+    call.way = lambda: "" if ways[0] == HOST else ways[0]
     return call
 
 
@@ -173,8 +208,13 @@ class Chat:
 
     @property
     def via(self) -> str:
-        """Проход до Telegram — адрес и порт; пусто — напрямую."""
+        """Проходы до Telegram — адреса и порты, через запятую; пусто — только напрямую."""
         return self._book["via"]
+
+    @property
+    def way(self) -> str:
+        """Проход, которым ходим сейчас; пусто — напрямую."""
+        return getattr(self._call, "way", str)()
 
     @property
     def voices(self) -> bool:
@@ -192,7 +232,10 @@ class Chat:
 
     def join(self, token: str, via: str = "") -> str:
         """Подключить бота по токену. Что не вышло — словами, вышло — пусто."""
-        via = re.sub(r"^https?://|/.*$", "", via.strip())  # вписать могут и адрес целиком
+        found = doors(via)
+        if found is None:
+            return NOT_A_DOOR
+        via = ", ".join(found)
         self._keep(via=via)
         call = self._dial(token, via)
         try:
@@ -200,7 +243,7 @@ class Chat:
         except TelegramError as exc:
             self._log(f"✈ бот не подключился: {exc.code} {exc}")
             return "Такого бота нет: проверь токен." if exc.code in (401, 404) else (
-                "Telegram не отвечает. Попробуй ещё раз, а если он закрыт из дома — впиши проход.")
+                "Telegram не отвечает. Попробуй ещё раз, а если он закрыт отсюда — впиши проход.")
         self._keep(token=token, bot=bot, offset=0)
         self._call = call
         self._joined.set()

@@ -45,13 +45,15 @@ class TelegramPage:
 прозвучит дома. И просить колонку можно оттуда же — откуда угодно.</p>{_HOW}
 <form method="post"><label>Токен бота<input name="token" type="password" autocomplete="off" maxlength="80"
 placeholder="123456789:AA…"></label>
-<label>Проход <small>если из дома Telegram закрыт: адрес и порт своей машины, с которой он виден</small>
-<input name="via" autocomplete="off" maxlength="80" placeholder="пусто — напрямую" value="{html.escape(chat.via)}">
+<label>Проходы <small>если Telegram закрыт: адрес и порт своей машины, с которой он виден. Лучше два, в разных местах,
+через запятую: пропадёт один — колонка пойдёт через другой</small>
+<input name="via" autocomplete="off" maxlength="200" placeholder="пусто — напрямую" value="{html.escape(chat.via)}">
 </label><button name="do" value="join">Подключить</button> <small>сначала нажми любую кнопку на колонке, потом
 эту</small></form>"""
         lost = f"""<p class="note">Telegram сейчас не отвечает ({html.escape(chat.trouble)}): письма подождут на
 колонке.</p>""" if chat.trouble else ""
-        return f"""<p>Бот: <b>@{html.escape(chat.bot)}</b></p>{lost}
+        way = f"через {html.escape(chat.way)}" if chat.way else "напрямую"
+        return f"""<p>Бот: <b>@{html.escape(chat.bot)}</b> <small>{way}</small></p>{lost}
 <h2>Кто живёт дома</h2><p><small>Каждому — своя ссылка. Человек открывает её у себя, нажимает «Старт», и чат готов:
 чужих бот не слушает.</small></p>{"".join(map(_person, chat.people))}
 <form method="post"><label>Кого ещё<input name="name" maxlength="24" autocomplete="off" placeholder="Мама"></label>
