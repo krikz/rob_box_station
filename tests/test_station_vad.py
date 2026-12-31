@@ -129,8 +129,9 @@ def test_talk_in_the_room_is_not_asked_about_twice():
 
 def test_name_in_the_middle_of_a_talk_starts_the_phrase_anew():
     """Телевизор говорит шестую секунду — и тут звучит имя: просьба — то, что с имени, а не всё подряд."""
-    phrase, levels = _phrase(_Tape((LOUD, 6.0), (LOUD, 0.6, "имя"), (LOUD, 1.5), (ROOM, 2.0)))
-    assert phrase.named and levels.count(LOUD) * sh.FRAME_S == pytest.approx(1.2 + 1.5, abs=0.1)
+    talk = [(LOUD, 0.45), (60, 0.15)] * 10
+    phrase, levels = _phrase(_Tape(*talk, (LOUD, 0.6, "имя"), (LOUD, 1.5), (ROOM, 2.0)))
+    assert phrase.named and (levels.count(LOUD) + levels.count(60)) * sh.FRAME_S == pytest.approx(1.2 + 1.5, abs=0.1)
 
 
 def test_name_at_the_end_of_a_request_keeps_the_request():
@@ -218,6 +219,24 @@ def test_voice_is_heard_over_the_hum_of_the_road(ear):
 def test_hum_itself_is_not_a_phrase():
     with pytest.raises(_Over):
         _phrase(_Ride((0, 10.0)))
+
+
+@pytest.mark.parametrize("levels, quiet, noise", [(station_hearing.RAW, ROOM, 600), (station_hearing.CLEAN, 3, 120)])
+def test_new_noise_is_a_phrase_only_once(levels, quiet, noise):
+    """Машина тронулась, включили вытяжку: шум вырос вчетверо. Прежде он так и оставался «фразой» — по двенадцать секунд
+    подряд, пока не кончится, и просьбу в нём колонка дослушивала столько же."""
+    tape = _Tape((noise, 60.0), (quiet, 2.0), before=(quiet, 15.0))
+    tape.levels = levels
+    vad = sh.Vad()
+    assert vad.utterance(tape).seconds < 5
+    with pytest.raises(_Over):
+        vad.utterance(tape)
+
+
+def test_long_speech_is_not_noise():
+    """В речи паузы есть всегда: рассказ на десять секунд — одна фраза, а не три."""
+    phrase, levels = _phrase(_Tape(*[(LOUD, 0.45), (60, 0.15)] * 16, (ROOM, 2.0)))
+    assert phrase.seconds == pytest.approx(9.6 + 0.8, abs=0.3)
 
 
 @pytest.mark.parametrize("name, heard", [(0.4, True), (0.2, False)])

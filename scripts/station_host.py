@@ -155,6 +155,8 @@ START_FRAMES, END_SILENCE_S, MIN_S, MAX_S = 5, 0.8, 0.7, 12.0
 LEAD_FRAMES = round(1.2 / FRAME_S)
 #: Имя — в последней секунде: столько слушает своё ухо.
 NAME_FRAMES = round(1.0 / FRAME_S)
+#: Столько звук держится ровно, без единой паузы, — это не речь, а новый шум: машина тронулась, включили вытяжку.
+STEADY_S = 3.0
 #: В гуле фразу начинает и такое имя: порог громкости там не берёт и голос, а звали ли, решат буквы целой фразы. Просьбы
 #: MiniMax в ровном гуле громкостью с голос: понято двадцать из тридцати, а было девять (#311).
 HUM_NAME = 0.35
@@ -582,6 +584,15 @@ class Vad:
         voice = sorted(spoken)[len(spoken) * 4 // 5]
         return max(noise * 2, min(voice / 2, max(voice / 4, noise * 4)))
 
+    @staticmethod
+    def _settled(levels: list, noise: float) -> float:
+        """Каким стал шум, если звук давно держится ровно. Новый шум приняли за фразу, а оценка его растёт только между
+        фразами: до #311 колонка так и писала по двенадцать секунд подряд, пока он не кончится. Самое тихое место за три
+        секунды у речи впятеро тише её самой (150 длинных фраз Golos: не громче трети), у салона машины — вдвое."""
+        last = levels[-round(STEADY_S / FRAME_S):]
+        lull, order = min(sum(last[at:at + 5]) / 5 for at in range(len(last) - 4)), sorted(last)
+        return max(noise, order[len(last) // 2]) if lull > order[len(last) * 4 // 5] / 3 else noise
+
     def _without_lows(self, frame: bytes) -> int:
         """Громкость кадра без низов."""
         before, self.last = self.last + frame[:-2], frame[-2:]
@@ -613,12 +624,12 @@ class Vad:
                 self.hiss = 0.98 * self.hiss + 0.02 * high
             frames.append(fr)
             levels.append(rms)
-            highs.append(high if hum and rms > self.levels.low else 0)
+            highs.append(high)
             # речь рваная: 5 кадров из 10
             loud = loud or START_FRAMES <= max(sum(level > thr for level in levels[-10:]),
-                                               sum(level > self.hiss * 4 for level in highs[-10:]))
+                                               hum and sum(level > self.hiss * 4 for level in highs[-10:]))
             awaited = not start and self.expects() and START_FRAMES <= max(
-                sum(level > low for level in levels[-10:]), sum(level > self.hiss * 2 for level in highs[-10:]))
+                sum(level > low for level in levels[-10:]), hum and sum(level > self.hiss * 2 for level in highs[-10:]))
             words = self.ear.hear(fr) if self.ear else {}
             if passed < TAIL_FRAMES:
                 words = {}
@@ -634,7 +645,7 @@ class Vad:
                     begin = NAME_FRAMES
                 if not start:  # пока говорили вполголоса, это считалось шумом
                     self.noise = min(self.noise, float(sorted(levels)[len(levels) // 5]))
-                    self.hiss = min(self.hiss, float(sorted(highs)[len(highs) // 5]) or self.hiss)
+                    self.hiss = min(self.hiss, float(sorted(highs)[len(highs) // 5]))
             if begin or not start:
                 cut = max(0, len(frames) - LEAD_FRAMES)
                 frames, levels, highs = frames[cut:], levels[cut:], highs[cut:]
@@ -644,6 +655,9 @@ class Vad:
                 continue
             if not start:
                 continue
+            if (len(frames) - start) * FRAME_S >= STEADY_S and not passed % 10:
+                self.noise = self._settled(levels[start:], self.noise)
+                self.hiss = self._settled(highs[start:], self.hiss)
             hush = self._hush(levels[start:], self.noise)
             heard = hum and highs[-1] > self._hush(highs[start:], self.hiss)  # в гуле голос слышен только без низов
             silent = silent + FRAME_S if rms <= hush and not heard else 0.0
