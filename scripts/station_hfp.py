@@ -78,6 +78,12 @@ def call_command(text: str, active: bool = False) -> Tuple[str, str]:
     return "", ""
 
 
+def briefly(reply: str) -> str:
+    """Чем заменить ответ, когда интернета нет и имя озвучить некому: ключ офлайн-фразы."""
+    return next(key for start, key in (("Звоню", "calling"), ("Перезваниваю", "calling"), ("Сбросил", "done"),
+                                       ("Нашёл несколько", "several_to_call"), ("", "not_called")) if reply.startswith(start))
+
+
 def number_to_dial(text: str) -> str:
     """Номер, который фраза звонка велит набрать напрямую, мимо книги контактов; ``""`` — в ней имя или это не набор.
 

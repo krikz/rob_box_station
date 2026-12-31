@@ -127,6 +127,61 @@ def test_every_way_to_ask_for_a_joke_is_understood(tmp_path):
     assert all(jokes.asked(phrase) for do, phrase in sp.ROWS if do == "anekdot")
 
 
+BOOK = [("+79160000001", "Кир Петров"), ("+79160000002", "Мама"), ("+79160000003", "Taxi 24"), ("+79160000004", "Соколова Юлия"),
+        ("+79160000005", "Дядя Андрей"), ("+79160000006", "Кирилл")]
+
+
+@pytest.mark.parametrize("name, to, him", [
+    ("кир", "киру", "кира"), ("мама", "маме", "маму"), ("мария", "марии", "марию"), ("андрей", "андрею", "андрея"),
+    ("игорь", "игорю", "игоря"), ("таня", "тане", "таню"), ("петрова", "петровой", "петрову"), ("отец", "отцу", "отца"),
+    ("чайковский", "чайковскому", "чайковского"), ("гоги", "гоги", "гоги"), ("павел", "павлу", "павла"), ("любимая", "любимой", "любимую")])
+def test_name_in_the_case_it_is_called_by(name, to, him):
+    assert sp._forms(name) == (name, to, him)
+
+
+def test_every_name_of_the_phone_can_be_called():
+    """Строка списка — и телефон находит по ней того самого человека."""
+    calls, numbers = sp._calls(name for _number, name in BOOK), {}
+    for _whom, phrase in calls:
+        action, who = station_hfp.call_command(phrase)
+        found = station_hfp.find_contacts(who, BOOK)
+        assert action == "dial" and len(found) == 1, phrase
+        numbers.setdefault(found[0][0], []).append(phrase)
+    assert set(numbers) == {number for number, _name in BOOK} - {"+79160000003"}  # латиницу буквами не услышать
+    assert "позвони киру петрову" in numbers["+79160000001"] and "набери дядю андрея" in numbers["+79160000005"]
+    assert "позвони юлии соколовой" in numbers["+79160000004"] and sp._calls(["99 +7", "❤️"]) == []
+
+
+#: Подставная программа, которой дали книгу телефона, отвечает о ней; дали обычный список — что просят позвонить.
+DIALS = """#!/usr/bin/env python3
+import sys
+rows = sys.stdin.buffer.read().partition(b"\\0")[0].decode("cp1251").split("\\n")
+if "позвони киру" in rows:
+    print({price}, rows.index("позвони киру"))
+    print({other}, rows.index("позвони кириллу"))
+else:
+    print("-3.0", rows.index("позвони маме"))
+print("= -0.1 игорек пазвони киру")
+"""
+
+
+@pytest.mark.parametrize("price, other, hasty, wish", [
+    (-0.2, -1.5, False, ("позвони киру",)), (-0.2, -0.4, False, (sp.WHO,)),  # Киру или Кириллу — переспросить
+    (-0.2, -0.4, True, ()), (-2.5, -4.0, False, (sp.WHO,)), (-0.2, -1.5, True, ("позвони киру",))])
+def test_call_is_made_only_when_it_is_clear_whom_to(base, monkeypatch, price, other, hasty, wish):
+    (base / sp.PROGRAM).write_text(DIALS.format(price=price, other=other), encoding="utf-8")
+    assert sp.asked(base, SECOND, print, hasty=hasty) == ()  # телефона нет — и звонить некому
+    monkeypatch.setattr(sp, "people", lambda: [name for _number, name in BOOK])
+    assert sp.asked(base, SECOND, print, hasty=hasty) == wish
+
+
+@pytest.mark.parametrize("reply, key", [
+    ("Звоню: Кир.", "calling"), ("Звоню.", "calling"), ("Нашёл несколько: Кир, Кирилл. Скажи точнее.", "several_to_call"),
+    ("Телефон не дал набрать номер.", "not_called"), ("Сбросил.", "done")])
+def test_answer_about_a_call_has_a_short_twin(reply, key):
+    assert station_hfp.briefly(reply) == key and key in station_offline.PHRASES
+
+
 def test_ways_of_a_rule():
     assert sp._ways("(/какой) расход (/топлива)|пробег|расход") == [
         "расход", "расход топлива", "какой расход", "какой расход топлива", "пробег"]
