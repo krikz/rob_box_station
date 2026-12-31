@@ -795,7 +795,8 @@ def test_the_speaker_does_not_take_itself_for_a_tv(tmp_path, monkeypatch):
     monkeypatch.setattr(station_tv.socket, "create_connection",
                         lambda address, _wait: asked.append(address[0]) or contextlib.nullcontext())
     found = Tv(tmp_path, print, lambda: "192.168.1.119").near()
-    assert found == asked and len(found) == 253 and "192.168.1.119" not in found
+    assert sorted(found) == sorted(asked)  # спрашивают разом, и порядок у потоков свой
+    assert len(found) == 253 and "192.168.1.119" not in found
 
 
 @pytest.mark.parametrize("who", ["DQ08\nSN-2\n33\n", "sh: getprop: not found\n" * 3, ""])
