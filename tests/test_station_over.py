@@ -202,6 +202,22 @@ def test_face_on_the_wall_gets_the_loudness_of_the_raw_channel(mic, speaks, loud
     assert heard == loud
 
 
+def test_light_music_hears_the_room_only_while_the_microphone_is_allowed(mic):
+    """Сырой канал, и пока колонка звучит — тоже: чей звук слушать, решает программа. Микрофон выключен или идёт
+    телефонный разговор — лампе не достаётся ничего."""
+    heard: list = []
+    mic.fronts, mic.room, raw = [HEARING], heard.append, struct.pack("<h", 3) * (sh.FRAME_IN // 2)
+    mic._take(_three(1, 2, 3), 0.0)
+    mic.muted = True
+    mic._take(_three(1, 2, 3), 1.0)
+    assert heard == [raw, raw]
+    mic._cut = True
+    mic._take(_three(1, 2, 3), 2.0)
+    mic._cut, mic.tap = False, lambda frame: None
+    mic._take(_three(1, 2, 3), 3.0)
+    assert len(heard) == 2
+
+
 @pytest.mark.skipif(os.name == "nt", reason="программы — скрипты с #!")
 def test_microphone_reads_through_the_program_and_falls_back_without_it(monkeypatch, tmp_path):
     """Звук идёт через ``hearing``, а без неё — через ``echo``. Не открылся опорный канал — колонка слышит и без них."""

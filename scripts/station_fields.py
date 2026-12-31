@@ -5,14 +5,17 @@
 Считает их программа ``assets/fields/fields`` (исходник — ``tools/fields``): колонке это стоит нескольких процентов
 одного ядра. Кадры она шлёт лампе сама, по домашней сети, а лампа — с прошивки v0.4.0 — показывает. Что играет динамик,
 программа слышит от тех, через кого идёт микрофон (``tools/hearing``, ``tools/echo``): радио, песня и музыка с телефона
-для неё одно и то же. Здесь — как картинки зовут и кто рисует сейчас.
+для неё одно и то же. А молчит колонка — танцует под то, что играет рядом (:meth:`Fields.overhear`). Здесь — как
+картинки зовут и кто рисует сейчас.
 """
 from __future__ import annotations
 
+import contextlib
 import itertools
 import os
 import random
 import re
+import socket
 import subprocess
 import tempfile
 import threading
@@ -25,6 +28,8 @@ from station_when import DAY, HOUR, MINUTE, span_words
 from station_words import plural
 
 PROGRAM = "assets/fields/fields"
+#: Сюда программе — то, что слышно в комнате.
+ROOM = ("127.0.0.1", 4050)
 #: С какой прошивки лампа берёт кадры из сети.
 _SINCE = (0, 4)
 #: Столько секунд в подборке горит каждая.
@@ -50,7 +55,7 @@ class Field(NamedTuple):
         if self.draws == HOURGLASS:
             return "На лампе песочные часы. Поставь таймер — покажут, сколько ему осталось."
         if self.draws == MUSIC:
-            return "На лампе светомузыка: танцует под всё, что я играю."
+            return "На лампе светомузыка: танцует под всё, что играет, — у меня или рядом."
         if " " in self.draws:
             return f"На лампе {self.name.lower()}: сменяются раз в минуту."
         return f"На лампе — {self.name}."
@@ -145,6 +150,7 @@ class Fields:
         self._clock, self._pause = clock, pause
         self._sheet = Path(tempfile.gettempdir()) / "rbx_dance.lux"  # картинка танцору
         self._work: Optional[subprocess.Popen] = None
+        self._ear: Optional[socket.socket] = None  # есть, пока картинка танцует под звук
         self._host, self._quiet_at, self._over = "", -HUSH_S, threading.Event()
 
     def ready(self) -> bool:
@@ -175,9 +181,28 @@ class Fields:
         self._over.set()
         self._over = over = threading.Event()
         names = draws.split()
+        self._listen(names[0] in (DANCE, *MUSIC.split()))
         self._draw(names[0])
         if len(names) > 1:
             threading.Thread(target=self._take_turns, args=(names, over), daemon=True).start()
+
+    def _listen(self, on: bool) -> None:
+        ear, self._ear = self._ear, None
+        if ear:
+            ear.close()
+        if on:
+            ear = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            ear.setblocking(False)
+            ear.connect(ROOM)
+            self._ear = ear
+
+    def overhear(self, sound: bytes) -> None:
+        """Что слышно в комнате: сырой микрофон, 16 кГц моно. Играет ли колонка сама, программа разберёт. Дальше этой
+        машины звук не идёт."""
+        ear = self._ear
+        if ear:
+            with contextlib.suppress(OSError):  # программа упала или ещё не слушает: микрофон её не ждёт
+                ear.send(sound)
 
     def _draw(self, name: str) -> bool:
         """Попросить программу. Зерно — случай: и цвета, и узор каждый раз другие. Отсчёту — ещё срок: полночь и какой
@@ -201,6 +226,7 @@ class Fields:
     def stop(self) -> None:
         """Больше не рисовать."""
         self._over.set()
+        self._listen(False)
         work, self._work = self._work, None
         if work is None:
             return
