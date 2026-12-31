@@ -102,6 +102,7 @@ class Page:
                 "alarms": live.alarms and {"ringing": bool(live.alarms.ringing), "rows": live.alarms.rows()},
                 "routines": live.routines.rows() if live.routines else None,
                 "vacuum": self._sweeper(), "mail": live.mail.shown() if live.mail else [],
+                "unsent": live.mail.unsent() if live.mail else [],
                 "tv": live.tv.glance() if live.tv and live.tv.known() else None,
                 "spent": live.spent.line() if live.spent else ""}
 
@@ -212,9 +213,12 @@ class Page:
         return said
 
     async def _to_mail(self, wish: dict) -> str:
-        """Письмо бригады прочли с экрана, а с ``text`` — и ответили."""
+        """Письмо бригады прочли с экрана, а с ``text`` — и ответили. ``drop`` — своё письмо разработчикам убрать."""
         if not self._live.mail:
             raise ValueError("писем у колонки нет")
+        if wish.get("drop"):
+            self._live.mail.drop(int(wish["drop"]))
+            return ""
         return self._live.mail.seen(int(wish["letter"]), " ".join(str(wish.get("text", "")).split())[:LETTER_CHARS])
 
     async def _to_tv(self, wish: dict) -> str:

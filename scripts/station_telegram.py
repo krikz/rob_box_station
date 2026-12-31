@@ -72,7 +72,8 @@ _ALOUD = re.compile(
     r"(?:(?P<too>всем|домашним|дома|вслух|(?:в|на|через) (?:колонку|станцию))|(?P<him>детям|маме|папе|жене|мужу|бабушке|дедушке|ребятам"
     r"|(?!(?:мне|нам|ещ[её]|честно|точно|пожалуйста)\b)\w+(?=,? (?:что|чтобы) ))))"
     r"[,:]? (?:(?:то,? )?что )?(?P<text>.*\w.*)", re.IGNORECASE | re.DOTALL)
-#: «Гром, обновим вечером?» — это бригаде: её зовут так же, как в письмах, а «клод» и «вектор» — вся она.
+#: «Гром, обновим вечером?» — это бригаде: её зовут так же, как в письмах, а «клод» и «вектор» — вся она. Чужая
+#: колонка этих имён не знает.
 _CREW_CALL = re.compile(r"\W*(?P<name>\w+)(?=\W)\W*(?P<text>.*\w.*)", re.DOTALL)
 _CREW_NAMES = {name.lower(): name for name in CREW_TO} | {"клод": "Бригада", "вектор": "Бригада"}
 #: «Скажи в колонку: мурка, кыс-кыс» голосом — это просьба сказать самой, а не проиграть запись с этими словами.
@@ -333,7 +334,7 @@ class Chat:
             self._mail.write(author, words or "голосовое без слов", who["name"])
             return self._nod(chat, message["message_id"])
         called = _CREW_CALL.fullmatch(words)
-        mate = _CREW_NAMES.get(called["name"].lower()) if called else ""
+        mate = _CREW_NAMES.get(called["name"].lower()) if called and self._mail.tended else ""
         if mate:
             self._mail.write(mate, called["text"], who["name"])
             return self._say(chat, f"Передал {CREW_TO[mate]}.")

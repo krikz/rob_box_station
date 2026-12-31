@@ -2009,6 +2009,8 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
         station_light.install_tool(stand, light)
     station_mood.install_tool(stand, light, frame)
     stand.rbx_mail = station_mail.Mail(BASE, log)
+    stand.rbx_mail.by_hand = stand.rbx_reporter.by_hand
+    stand.rbx_reporter.letter = lambda text, link: stand.rbx_mail.write("Бригада", text, link=link)
     station_mail.install_tool(stand, stand.rbx_mail, lambda: getattr(getattr(stand, "rbx_live", None), "writer", ""))
     station_mail.post_old_wishes(stand.rbx_memory, stand.rbx_mail)
     name = "игорёк" if "игорёк" in WAKE_WORDS else WAKE_WORDS[0]
@@ -4523,8 +4525,9 @@ class Buttons:
         return f"Игорёк, {text}"
 
 
-async def file_bug_from_button(code: int) -> None:
-    """Удержание кнопки колонки: тот же сценарий, что «Завести баг» на странице, с хвостом лога на этот момент.
+async def file_bug_from_button(code: int, reporter=None) -> None:
+    """Удержание кнопки колонки: тот же сценарий, что «Завести баг» на странице, с хвостом лога на этот момент. Нет
+    токена — готовое письмо разработчикам ляжет на страницу (``reporter``).
 
     Сеть — в потоке, чтобы не держать цикл. Ошибку не глотаем: строка ``📮`` в логе скажет, вышло или нет.
     """
@@ -4537,6 +4540,9 @@ async def file_bug_from_button(code: int) -> None:
         except OSError:
             token = ""
     log(f"🔘 удержание {setup.BUG_HOLD_S:.0f} с (кнопка {code}) — завожу баг, прикладываю хвост лога")
+    if not token and reporter:
+        await asyncio.to_thread(reporter.file, "Держали кнопку на колонке: что-то пошло не так.")
+        return
     note, url = await asyncio.to_thread(setup.file_bug_from_hold, setup.LOG_PATH, BASE, token)
     log(f"📮 {note}" + (f" {url}" if url else ""))
 
@@ -4548,7 +4554,7 @@ async def start_setup(stand, mic: Mic, ring: Ring, buttons: "Buttons", page=None
     auth = setup.Auth()
     buttons.auth = auth
     buttons.bug = lambda code: asyncio.get_running_loop().call_soon(
-        lambda: asyncio.ensure_future(file_bug_from_button(code)))
+        lambda: asyncio.ensure_future(file_bug_from_button(code, getattr(stand, "rbx_reporter", None))))
     for name, value in (("RBX_WAKE", ",".join(WAKE_WORDS)), ("RBX_VOLUME", VOLUME), ("RBX_LED", str(LED_BRIGHT)),
                         ("RBX_RING_STYLE", "color")):
         os.environ.setdefault(name, value)  # форма страницы показывает то, что сейчас в силе

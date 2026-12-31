@@ -2607,6 +2607,16 @@ def test_button_hold_files_bug_with_log_tail(tmp_path, monkeypatch):
     assert "секретная реплика" not in body
 
 
+def test_button_hold_without_a_token_leaves_a_letter(monkeypatch):
+    """Чужая колонка: токена нет, и до 31.12 долгое нажатие кончалось строкой в журнале."""
+    monkeypatch.delenv("GH_ISSUE_TOKEN", raising=False)
+    monkeypatch.setattr(sh, "KEYS", Path("/no/such/.env"))
+    monkeypatch.setattr("station_setup.file_bug_from_hold", lambda *a: pytest.fail("отправлять нечем"))
+    said = []
+    asyncio.run(sh.file_bug_from_button(sh.KEY_ACTION, types.SimpleNamespace(file=said.append)))
+    assert len(said) == 1 and "кнопку" in said[0]
+
+
 def test_safe_code_command_survives_a_crashing_command(monkeypatch):
     """Сбой команды кода (обновление, клип, жалоба) не роняет хост: лог, тон ошибки, фраза считается обработанной."""
     logs, tones, drained = [], [], []

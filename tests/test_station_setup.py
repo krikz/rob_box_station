@@ -316,6 +316,24 @@ def test_bug_preview_shows_exactly_what_will_be_sent(tmp_path):
     assert "полный лог" in page
 
 
+def test_without_a_token_the_bug_goes_by_hand(tmp_path):
+    """31.12, чужая колонка: токена нет — кнопка открывает GitHub с этим же текстом, и в ссылку он помещается."""
+    import asyncio
+
+    import station_report
+
+    log = _bug_log(tmp_path)
+    log.write_text(_BUG_LOG + "18:50:00 ⚙ настройки сохранены\n" * 300, encoding="utf-8")
+    server = ss.SettingsServer(tmp_path / "s.json", tmp_path / ".env", ss.Auth(), lambda *a: None, lambda *a: None,
+                               base=tmp_path, log_path=log, token=lambda: "")
+    status, page = asyncio.run(server._handle("GET", "/bug", b""))
+    title, body = ss.bug_draft(log, tmp_path, by_hand=True)
+
+    assert status == "200 OK" and 'method="get" action="https://github.com/krikz/rob_box_station/issues/new"' in page
+    assert 'action="/bug"><label class="check">' in page and 'name="all" value="0"' not in page  # галочка — своя форма
+    assert title in page and body.count("⚙") > 5 and len(station_report.link(title, body)) <= station_report.LINK_MOST
+
+
 def test_bug_draft_strips_secrets_and_speech(tmp_path, monkeypatch):
     """Черновик по умолчанию: только служебные строки, ключи и реплики вырезаны, версии на месте."""
     log = _bug_log(tmp_path)
