@@ -86,6 +86,7 @@ import station_diary  # noqa: E402  («что ты тут делал без ме
 import station_door  # noqa: E402  (порт отладки — не для соседей по вайфаю)
 import station_duck  # noqa: E402  (сводки из DuckSidian: голосом и в личный чат)
 import station_ear  # noqa: E402  (своё ухо: имя и «стоп» без облака)
+import station_early  # noqa: E402  (начать рассказ, пока модель его дописывает)
 import station_face  # noqa: E402  (лицо в рамке: сценки и жизнь вместе с колонкой)
 import station_follow  # noqa: E402  (лампа под то, что играет)
 import station_frame  # noqa: E402  (настенная рамка Игортрет)
@@ -2017,6 +2018,8 @@ async def take_turn(stand, text: str, ended: float = 0.0, seconds: float = 0.0, 
     ended = ended or steady()
     calls = getattr(getattr(stand, "tools", None), "calls", ())
     text = station_chimera.another(station_routine.bare(text), calls)
+    if early := getattr(getattr(stand, "rbx_live", None), "early", None):
+        early.begin()
     return await stand.hear(text, ended - seconds, ended, **writer)
 
 
@@ -3512,6 +3515,8 @@ class LiveOut:
         self.unsaid, self.pending = station_unsaid.Unsaid(), station_pending.Pending()
         self._stand = stand
         self._t1 = 0.0
+        self.early = station_early.Early(self._start_early)
+        station_early.listener = self.early.hear
         self.offline = station_offline.OfflinePhrases(OFFLINE_DIR, log, opus=station_opus.Opus(BASE, log))
         self._refreshing: asyncio.Future | None = None
         self._again: asyncio.TimerHandle | None = None
@@ -3534,15 +3539,31 @@ class LiveOut:
         def live_say(turn_id, epoch, text, voice_id):
             ref = say(turn_id, epoch, text, voice_id)
             words = without_labels(text or "")
+            left = self.early.rest(words)
             if GAVE_UP.fullmatch(words):
                 self.gave_up = True
+            elif left and self.early.cut:  # прервали, а рассказ только дописан: «продолжай» — и он пойдёт дальше
+                self.unsaid.more(left, voice_id or self.voice())
+            elif left:
+                self._put(left, voice_id or self.voice(), "")  # у героя сказки голос свой
             elif words:
-                self._put(words, voice_id or self.voice(), "")  # у героя сказки голос свой
+                return ref  # это уже звучит
             elif text and text.strip():
                 log(f"модель ответила меткой, а не словами: {quoted(text)}")
             return ref
 
         stand.ports.stage, stand.speech.say = live_stage, live_say
+
+    def _start_early(self, paragraph: str) -> str:
+        """Первый абзац рассказа — вслух, пока модель пишет остальные. Просили чужой голос, ответа ждут письмом, идёт
+        сценарий — как раньше: сначала дослушать модель."""
+        words, asked = without_labels(paragraph), " ".join(recently_heard()[-1:]).lower()
+        if (self._letter is not None or self.only_ready or self.guise or self._following() or self.performing()
+                or "голос" in asked or "химер" in asked):
+            return ""
+        log(f"📖 первый абзац готов через {steady() - self._t1:.1f} с после фразы — рассказываю, модель ещё пишет")
+        self._put(words, self.voice(), "")
+        return words
 
     def voice(self) -> str | None:
         """Голос беседы (``set_voice`` хода) для MiniMax; ``None`` — голос провайдера по умолчанию."""
@@ -3958,6 +3979,7 @@ class LiveOut:
         """Кнопка Алисы во время речи: оборвать реплику и всё, что стоит в очереди. Песню — и пока она считается.
         Что не дали досказать, помним: :meth:`go_on`. ``asked`` — просили замолчать, а не просто назвали по имени."""
         self.hushes += asked
+        self.early.interrupted()
         if asked and self.call:
             self.call.hang_up()
         self._queue_held()
@@ -3982,6 +4004,7 @@ class LiveOut:
     def go_on(self, mistaken: bool = False) -> bool:
         """Досказать, на чём прервали. ``False`` — нечего. ``mistaken`` — прервала себя сама: имя послышалось."""
         left, hushed = self.unsaid.take()
+        self.early.cut = False
         self._voice.hushed = self._voice.hushed or bool(left) and hushed
         if left and mistaken:
             (line, voice, key), *others = left
