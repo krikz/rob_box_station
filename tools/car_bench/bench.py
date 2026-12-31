@@ -220,7 +220,7 @@ async def main(args):
 
     await ask("join", told.KNOWN, "Есть ошибка.", "Пропуски зажигания во втором цилиндре.")
     book = json.loads((base / "car.json").read_text(encoding="utf-8"))
-    assert book["address"] == THERE and book["low_energy"] == (args.kind == "le") and book["maker"] == "Lada"
+    assert book["address"] == THERE and book["low_energy"] == (args.kind == "le") and book["make"] == "Lada"
     await ask("fuel", "В баке половина.")
     await ask("leave", told.FREE)
     await asyncio.sleep(3)

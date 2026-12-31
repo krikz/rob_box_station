@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import types
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -808,6 +809,23 @@ def test_without_the_internet_the_cloud_is_not_waited_for(room, monkeypatch, nam
     assert len(room.phrases) == asked and room.live.said == said and len(checked) == (name > 0.5)
 
 
+@pytest.mark.parametrize("name, letters, heard", [
+    (0.1, True, [f"{sh.WAKE_WORDS[0]}, Как дела?"]), (0.1, False, []),
+    (0.3, True, [f"{sh.WAKE_WORDS[0]}, Как дела?"]), (0.3, False, ["Как дела?"]), (0.02, True, [])],
+    ids=["слышно буквами", "и буквами нет", "облако имени не записало", "решает облако", "имени нет"])
+def test_name_drowned_by_the_road_gets_a_second_opinion(room, monkeypatch, name, letters, heard):
+    """В гуле ухо слышит имя на 0,1 — и просьба оставалась дома, а облако писало её без имени. Буквы слышат его и там."""
+    given: list = []
+    monkeypatch.setattr(sh.station_phrases, "called", lambda base, pcm, log: given.append(len(pcm) / 2 / sh.RATE) or letters)
+    room.hears = {"igorek": name}
+    room.recognise, room.turn = [("Как дела?", _nothing)], [(["Отлично."], _nothing)]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(4.0)
+    _serve(room)
+    assert room.heard == heard and len(room.phrases) == len(heard)
+    assert given == [3.2] * (name > 0.05)  # имя — в начале фразы
+
+
 @pytest.mark.parametrize("name, lost, asked, turns", [(0.97, False, 3, 1), (0.3, False, 1, 0), (0.97, True, 1, 0)],
                          ids=["звали", "не звали", "интернета нет"])
 def test_phrase_that_got_lost_on_the_way_is_sent_again(room, monkeypatch, name, lost, asked, turns):
@@ -1138,6 +1156,25 @@ def test_words_for_which_there_is_no_deed_are_answered_too(room, monkeypatch, wi
     room.mic.phrase(1.2)
     _serve(room)
     assert steps == turned and room.live.said == said and len(armed) == waits
+
+
+@pytest.mark.parametrize("wish, right, ready, said", [
+    (("сколько времени", "который час"), True, True, ["hours-h7", "hours-m5"]),
+    (("какое сейчас число", "какое сегодня число"), True, True, ["hours-d3", "hours-n31", "hours-y12"]),
+    (("сколько времени", "который час"), False, True, ["no_time"]),  # без розетки часы стояли
+    (("сколько времени", "который час"), True, False, ["no_internet"])])  # ещё не озвучено
+def test_the_hour_is_told_without_the_internet(room, monkeypatch, wish, right, ready, said):
+    now = types.SimpleNamespace(now=lambda: datetime(2026, 12, 31, 7, 5))
+    monkeypatch.setattr(sh, "datetime", now)
+    monkeypatch.setattr(sh.station_clock, "right", lambda: right)
+    monkeypatch.setattr(_Live, "ready", lambda live, key: ready, raising=False)
+    monkeypatch.setattr(sh, "net_trouble", lambda: "no_internet")
+    monkeypatch.setattr(sh.station_own_words, "asked", lambda base, pcm, own, log: wish)
+    room.hears, room.guard.lost = {"igorek": 0.97}, True
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.2)
+    _serve(room)
+    assert room.live.said == said
 
 
 @pytest.mark.parametrize("wish, voiced, said", [
