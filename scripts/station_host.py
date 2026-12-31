@@ -3195,8 +3195,16 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             dawn=lambda seconds: light and light.do(station_light.Order("dawn", str(seconds))),
             sing=singer and singer.wake, deed=lambda text: on_time(text, live))
         asyncio.ensure_future(bell.run())
+
+    async def cry_ahead(line: str, name: str) -> bytes:
+        """Крик к полуночи — впрок."""
+        await live.aside()
+        return await voice.tts.synthesize_bytes(line, name or None, format=TTS_FORMAT, **station_midnight.SHOUT)
+
     asyncio.ensure_future(station_midnight.Party(
         live, log, mode=lambda: os.environ.get(station_midnight.SETTING, ""),
+        shelf=station_offline.OfflinePhrases(BASE / "new_year", log, {}, opus=station_opus.Opus(BASE, log)),
+        ahead=cry_ahead, voice=lambda: live.voice() or "",
         shout=lambda line: voice.tts.synthesize_bytes(line, live.voice(), format=TTS_FORMAT, **station_midnight.SHOUT),
         loud=lambda on: ring_volume(on, VOL_MAX), quiet=lambda: voice.whispers(),
         talking=lambda: not live.waiting or buttons.armed(), calling=lambda: bool(hfp and hfp.in_call)).run())
@@ -3530,11 +3538,15 @@ class LiveOut:
 
         self._refreshing = asyncio.ensure_future(run())
 
-    async def _voice_ahead(self, text: str, voice: str) -> bytes:
-        """Озвучить фразу впрок. Дорога в облако бывает узкой: пока колонку слушают, она отвечает или должна ответ, это
-        подождёт."""
+    async def aside(self) -> None:
+        """Подождать своей очереди: дорога в облако бывает узкой, и пока колонку слушают, она отвечает или должна ответ,
+        озвучивать впрок — потом."""
         while self.phrase or self.busy() or self.pending.wish:
             await asyncio.sleep(ASIDE_S)
+
+    async def _voice_ahead(self, text: str, voice: str) -> bytes:
+        """Озвучить фразу впрок."""
+        await self.aside()
         return await self._voice.synth_pcm(text, voice or None)
 
     def learn(self, phrases: dict) -> None:
@@ -3631,7 +3643,7 @@ class LiveOut:
                                 f"голос {voice_id or '—'}: «{line}»")
             except Exception as exc:  # noqa: BLE001
                 log(f"реплика не прозвучала ({type(exc).__name__}): «{line}»")
-                if not started and not (clip and (clip.done.done() or clip.over())):  # отмену не озвучиваем ошибкой
+                if not started and not clip:  # праздник и личная сводка обойдутся: «не могу говорить» — не к месту
                     await self._fallback_sound("sing_fail" if song else "tts_fail")
             finally:
                 if clip:

@@ -11,6 +11,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_midnight as sm  # noqa: E402
+from station_offline import OfflinePhrases  # noqa: E402
 
 MIDNIGHT = datetime(2027, 1, 1).timestamp()
 #: Десять цифр, «С Новым годом!», крики, салют и последний.
@@ -28,8 +29,10 @@ class _Morning(BaseException):
 class _Home:
     """Дом в новогоднюю ночь: динамик, лампа, проигрыватель, хор и часы. Секунды — от полуночи."""
 
-    def __init__(self, at: float = -3600.0, mode: str = sm.LOUD) -> None:
+    def __init__(self, at: float = -3600.0, mode: str = sm.LOUD, folder: "Path | None" = None) -> None:
         self.at, self.mode = at, mode
+        self.stocked: list = []  # что озвучено впрок: секунда, крик и чьим голосом
+        self.shelf = folder and OfflinePhrases(folder, lambda line: None, {})
         self.log: list = []
         self.sounds: list = []  # (секунда, что, сколько звучит, можно ли прервать именем)
         self.said: list = []
@@ -49,7 +52,13 @@ class _Home:
         self.party = sm.Party(
             self, self.log.append, mode=lambda: self.mode, shout=self.shout, loud=self.volume.append,
             quiet=lambda: self.whisper, talking=lambda: self.talk, calling=lambda: self.call,
-            clock=lambda: MIDNIGHT + self.at, pause=self.pause)
+            clock=lambda: MIDNIGHT + self.at, pause=self.pause, shelf=self.shelf, ahead=self.stock,
+            voice=lambda: "надёжный")
+
+    async def stock(self, line: str, voice: str) -> bytes:
+        sound = await self.shout(line)
+        self.stocked.append((self.at, line, voice))
+        return sound
 
     def live(self, until: float) -> "_Home":
         self.events[until] = self.leave
@@ -203,6 +212,39 @@ def test_without_the_net_it_says_what_it_would_have_shouted():
     home.live(3600)
     assert home.sounds[0][:3] == (-10.15, " ".join([*sm._NUMBERS, sm._CHEER]), 10.0)  # на месте семи — тишина
     assert home.said == [(-10.15, sm._CHEER)]  # встаёт в очередь за отсчётом: прозвучит в полночь
+
+
+DAY = 24 * 3600
+
+
+@pytest.mark.parametrize("comes, goes", [(-9e9, -2 * DAY), (-20 * 3600, -19 * 3600)], ids=["был вначале", "был час"])
+def test_cries_voiced_by_day_need_no_net_at_midnight(tmp_path, comes, goes):
+    """31.12, проба: интернета нет с вечера — и вместо радости восемнадцать раз на всю громкость «не получается говорить».
+    А в деревне, где его раздаёт телефон, так и будет."""
+    home = _Home(-3.2 * DAY, folder=tmp_path / "new_year")
+    home.net = comes < -DAY * 5
+    home.events[comes] = lambda: setattr(home, "net", True)
+    home.events[goes] = lambda: setattr(home, "net", False)
+    home.live(3600)
+    (at, what, seconds, _whole), *joy = home.sounds
+    assert at == -10.15 and what.endswith(sm._CHEER) and seconds == pytest.approx(13.0, abs=0.05)
+    assert not home.said and joy[-1][1] == sm._LAST and len(joy) > 12
+    assert {line for _, line, _ in home.stocked} == set(sm.cries(2027)) and len(home.stocked) == LINES
+    assert all(-3 * DAY - 100 < at < goes and voice == "надёжный" for at, _line, voice in home.stocked)
+    assert f"🎆 к полуночи готово фраз: {LINES} из {LINES}" in home.log
+
+
+@pytest.mark.parametrize("mode", [sm.OFF, sm.LAMP])
+def test_nothing_is_voiced_ahead_unless_it_was_asked_to_shout(tmp_path, mode):
+    home = _Home(-DAY, mode, tmp_path / "new_year").live(3600)
+    assert not home.stocked and not home.sounds and not (tmp_path / "new_year").exists()
+
+
+def test_after_the_holiday_the_cries_are_gone(tmp_path):
+    home = _Home(-DAY, folder=tmp_path / "new_year")
+    home.events[3600] = lambda: home.said.append((tmp_path / "new_year").is_dir())
+    home.live(2 * DAY)
+    assert home.said == [True] and not (tmp_path / "new_year").exists()
 
 
 @pytest.mark.parametrize("at, begins, first", [(-60, -10.15, "Десять!"), (-4.6, None, None)])
