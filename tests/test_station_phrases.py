@@ -115,10 +115,11 @@ def base(tmp_path) -> Path:
     return tmp_path
 
 
-def _answer(*answers: tuple, certain: float = 0.0, letters: str = "игорек") -> str:
-    """Что отвечает программа: фразы с ценами и последней строкой — буквы."""
+def _answer(*answers: tuple, certain: float = 0.0, letters: "str | None" = None) -> str:
+    """Что отвечает программа: фразы с ценами и последней строкой — буквы; не даны — первую фразу сказали чисто."""
     number = {phrase: place for place, (_do, phrase) in enumerate(sp.ROWS)}
-    return "\n".join([*(f"{price:.3f} {number[phrase]}" for phrase, price in answers), f"= {certain:.3f} {letters}"])
+    said = f"игорек {answers[0][0]}" if letters is None else letters
+    return "\n".join([*(f"{price:.3f} {number[phrase]}" for phrase, price in answers), f"= {certain:.3f} {said}"])
 
 
 @pytest.mark.parametrize("answers, given, wish", [
@@ -146,19 +147,27 @@ def test_the_closest_line_decides(base, answers, given, wish):
 def test_doubt_of_the_net_is_a_price_too():
     """Крик тюленя «похож» на «не надо», потому что похож на всё сразу: сеть в нём ни в чём не уверена."""
     clear, seal = (sp.understood(_answer(("не надо", -0.5), ("машина", -4.0), certain=certain)) for certain in (-0.2, -1.4))
-    assert clear[:2] == seal[:2] == ("spasibo", "не надо") and clear.lead == 3.5 and clear.letters == "игорек"
+    assert clear[:2] == seal[:2] == ("spasibo", "не надо") and clear.lead == 3.5 and clear.letters == "игорек не надо"
     assert sp.sure(clear, sp.SURE) and not sp.sure(seal, sp.SURE)
 
 
 @pytest.mark.parametrize("letters, heard", [
     ("игорек какой расход", True), ("и горек какой расход", True), ("игарек расход", True), ("какой расход игорек", True),
-    ("какой расход", False), ("игорь иди сюда", False), ("егор какой расход", False), ("", False)])
+    ("какой расход", False), ("игорь иди сюда", False), ("егор какой расход", False)])
 def test_name_drowned_by_the_road_must_be_spelled(base, letters, heard):
     """Другое ухо слышит имя на 0,4: им бывает и чужая речь. В 3400 чужих фразах буквами «игорек» не послышался ни разу."""
     (base / sp.PROGRAM).write_text(SPEAKS.format(answers=_answer(("какой расход", 0.0), ("машина", -4.0), letters=letters)),
                                    encoding="utf-8")
     assert sp.asked(base, SECOND, print, drowned=True) == ("какой расход",) * heard
     assert sp.asked(base, SECOND, print) == ("какой расход",)
+
+
+@pytest.mark.parametrize("letters, enough", [
+    ("игорек вой", True), ("игорек по", False), ("игореко", False), ("игоре", False), ("и горек", False), ("", False),
+    ("повой", True), ("горек пово", True)])
+def test_a_scrap_of_a_request_is_not_a_request(letters, enough):
+    """Гул глотает просьбу целиком, остаётся «о» — и дешевле всех строк обходится самая короткая."""
+    assert sp.sure(sp.understood(_answer(("повой", -1.3), ("машина", -4.0), letters=letters)), sp.SURE) == enough
 
 
 def test_silence_is_not_a_request():
