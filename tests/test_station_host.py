@@ -1778,7 +1778,7 @@ def test_ded_moroz_answers_the_phone(monkeypatch):
     monkeypatch.setattr(sh, "play_click", lambda: None)
     monkeypatch.setattr(sh, "remember_answer", lambda *asked: None)
     monkeypatch.setattr(guests.random, "choice", lambda lines: lines[0])
-    monkeypatch.setattr(sh.station_offline.OfflinePhrases, "key_for", lambda _self, line: "")
+    monkeypatch.setattr(sh.station_offline.OfflinePhrases, "key_for", lambda *_: "")
     monkeypatch.setenv("RBX_VOICE", "Russian_ReliableMan")
     chosen = types.SimpleNamespace(snapshot=types.SimpleNamespace(voice=types.SimpleNamespace(applied=None)))
     stand = types.SimpleNamespace(session=chosen, speech=sh.station_stand.Speech(),
@@ -1946,7 +1946,7 @@ def test_its_own_name_in_its_own_words_is_not_a_call(monkeypatch, line, deaf):
 
     async def tell() -> None:
         live = sh.LiveOut(stand, _Voice(), types.SimpleNamespace(over=types.SimpleNamespace(deaf=False)))
-        monkeypatch.setattr(live.offline, "key_for", lambda _line: "")
+        monkeypatch.setattr(live.offline, "key_for", lambda *_: "")
         monkeypatch.setattr(live.offline, "pcm", lambda key: None)
         live._queue.put_nowait((line, None, ""))
         await live.drain()
@@ -1986,7 +1986,7 @@ def test_tale_goes_on_from_where_it_was_cut(monkeypatch, mistaken):
 
     async def tell() -> None:
         live = sh.LiveOut(stand, _Voice(), mic)
-        monkeypatch.setattr(live.offline, "key_for", lambda line: "")
+        monkeypatch.setattr(live.offline, "key_for", lambda *_: "")
         monkeypatch.setattr(live.offline, "pcm", lambda key: None)
         for item in ((TALE, "рассказчик", ""), ("Кто там?", "Ваня", ""), ("Секунду, думаю.", None, "thinking")):
             live._queue.put_nowait(item)
@@ -2082,7 +2082,7 @@ def _teller_live(monkeypatch, voice, lines) -> "sh.LiveOut":
     stand = types.SimpleNamespace(ports=types.SimpleNamespace(stage=lambda *_: None),
                                   speech=types.SimpleNamespace(say=lambda *_: None))
     live = sh.LiveOut(stand, voice, None)
-    monkeypatch.setattr(live.offline, "key_for", lambda _line: "")
+    monkeypatch.setattr(live.offline, "key_for", lambda *_: "")
     monkeypatch.setattr(live.offline, "pcm", lambda key: None)
     for line in lines:
         live._queue.put_nowait((line, "дед", ""))
@@ -3017,7 +3017,7 @@ def test_core_that_gave_up_does_not_ask_to_repeat(monkeypatch):
                                           voice=types.SimpleNamespace(applied=None))))
         voice = _Teller()
         live = sh.LiveOut(stand, voice, None)
-        monkeypatch.setattr(live.offline, "key_for", lambda _line: "")
+        monkeypatch.setattr(live.offline, "key_for", lambda *_: "")
         monkeypatch.setattr(live.offline, "pcm", lambda key: None)
         refs = [stand.speech.say("7", 1, line, "") for line in (
             "Секунду, думаю.", "deepseek не ответил — повтори, пожалуйста.")]

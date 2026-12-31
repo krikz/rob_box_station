@@ -78,7 +78,7 @@ import station_apart  # noqa: E402  (чужой разговор остаётс�
 import station_artist  # noqa: E402  (рисует тех, кого нет в наборе лампы, и картины для рамки)
 import station_back  # noqa: E402  (интернет появился — сказать об этом)
 import station_bell  # noqa: E402  (как они звонят)
-import station_book  # noqa: E402  (книжки анекдотов и загадок)
+import station_book  # noqa: E402  (книжки анекдотов, загадок и сказок)
 import station_car  # noqa: E402  (машина через адаптер OBD2)
 import station_chimera  # noqa: E402  (крики зверей)
 import station_choice  # noqa: E402  (подкаст или радио на выбор)
@@ -126,6 +126,7 @@ import station_song  # noqa: E402  (пение CHIMERA — тоже без се�
 import station_spent  # noqa: E402  (сколько ушло на Яндекс)
 import station_stand  # noqa: E402  (разговор на ядре: память, тулы, речь)
 import station_stt  # noqa: E402  (STT: MiniMax → Яндекс, хедж)
+import station_tales  # noqa: E402  (сказки впрок — для дороги без интернета)
 import station_telegram  # noqa: E402  (чат с колонкой для тех, кто не дома)
 import station_telegram_page  # noqa: E402  (страница, на которой его заводят)
 import station_tts  # noqa: E402  (голос: MiniMax, а молчит — Яндекс)
@@ -817,7 +818,7 @@ class Voice:
     def manner(self, voice: str | None) -> dict:
         """Чьим голосом и как звучит ответ: темп и тон — как просили («говори медленнее»), а шёпотом — ещё и голосом,
         который это умеет."""
-        manner = station_guest.manner(voice) or {
+        manner = station_guest.manner(voice) or station_tales.manner(voice) or {
             "voice": voice, "speed": station_tts.SPEED.now(), "pitch": int(station_tts.PITCH.now())}
         if not self.whispers():
             return manner
@@ -833,7 +834,8 @@ class Voice:
 
     async def synth_pcm(self, text: str, voice: str | None = None) -> bytes:
         """Синтез целиком в PCM 24 кГц (офлайн-фразы заранее, обычным темпом: просьба о нём — ненадолго)."""
-        return await self.tts.synthesize_bytes(text, voice or None, format=TTS_FORMAT)
+        manner = station_tales.manner(voice) or {"voice": voice or None}
+        return await self.tts.synthesize_bytes(text, manner.pop("voice"), format=TTS_FORMAT, **manner)
 
     async def play_pcm(self, pcm: bytes, mic: Mic | None = None, on_sound=None) -> None:
         """Готовый звук (офлайн-фраза, крик зверя, тон) в динамик, микрофон заглушён на время — свой звук не уходит в
@@ -2023,7 +2025,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
         player.screen = tv.here
         if singer:
             singer.plays = True
-    stand.rbx_jokes = station_jokes.Jokes(BASE, log)
+    stand.rbx_jokes, stand.rbx_tales = station_jokes.Jokes(BASE, log), station_tales.Tales(BASE, log)
     stand.rbx_games = station_games.Games(log, riddles=station_book.Book(BASE, "riddles", log),
                                           cities=BASE / "assets" / "cities.txt",
                                           flags=BASE / "assets" / "lamp" / "flags.txt",
@@ -2288,6 +2290,30 @@ def tells_of_own_tale(live: "LiveOut", rest: str, player) -> bool:
     told = getattr(getattr(live, "_stand", None), "told_at", float("-inf"))
     return bool(_OWN_TALE.search(rest.lower())) and not player.playing and (
         told > player.left_at and time.monotonic() - told < OWN_TALE_S)
+
+
+async def tale_from_stock(live: "LiveOut", rest: str) -> bool:
+    """«Расскажи сказку», а сети нет или она еле дышит: из озвученных впрок — по ролям, и звери в ней подают голос. На хорошей
+    связи новую придумает модель."""
+    tales = getattr(live, "tales", None)
+    told = tales.asked(rest, live.offline.voiced) if tales and (live.only_ready or station_net.PACE.slow) else []
+    if not told:
+        return False
+    live.earcon()
+    stand, words = live._stand, [line.text for line in told]  # noqa: SLF001
+    cries = stand.ports.beasts(SimpleNamespace(kind="tale", segments=words))
+    remember_answer(stand, rest, " ".join(words))
+    stand.told_at = time.monotonic()
+    if live.diary:
+        live.diary.note("tale", station_tales.title(told))
+    log(f"📖 сказка из запаса: {station_tales.title(told)}, абзацев {len(told)}")
+    for number, line in enumerate(told):
+        live.speak(line.text, who=line.who)
+        if number in cries:
+            stand.ports.cry(cries[number])
+    await live.drain()
+    live.learn_tales()  # на место рассказанной — следующая
+    return True
 
 
 async def listening_order(live: "LiveOut", rest: str, lamp_too: bool, bt):
@@ -2570,6 +2596,8 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         live.answer(rest, joke)
         await live.drain()
         live.learn(jokes.stock(), station_jokes.AHEAD)  # на место рассказанного — следующий
+        return True
+    if await tale_from_stock(live, rest):
         return True
     move = games.asked(rest) if games else None
     if move:  # «загадай число», «брось кубик», «давай поиграем»
@@ -3264,6 +3292,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     if getattr(live, "jokes", None):
         live.learn(live.jokes.stock(), station_jokes.AHEAD)
         live.learn(station_hours.pieces())
+    if getattr(live, "tales", None):
+        live.learn_tales()
     asyncio.ensure_future(place_keeper(live, greeted, lambda: mic.flush() or expect_answer(buttons, ring)))
     alarms = getattr(live, "alarms", None)
     if alarms:
@@ -3550,7 +3580,7 @@ class LiveOut:
                                       lambda percent, keep: set_volume(volume_at(percent), keep), log)
         self.countdown, self.world = station_midnight.Countdown(), station_world.World()
         self.will, self.place = station_midnight.Will(), getattr(stand, "rbx_place", None)
-        self.jokes = getattr(stand, "rbx_jokes", None)
+        self.jokes, self.tales = getattr(stand, "rbx_jokes", None), getattr(stand, "rbx_tales", None)
         self.games, self.lists = getattr(stand, "rbx_games", None), getattr(stand, "rbx_lists", None)
         self.diary = getattr(stand, "rbx_diary", None)
         self.speaker = station_memory.Speaker()
@@ -3662,9 +3692,14 @@ class LiveOut:
         await self.aside()
         return await self._voice.synth_pcm(text, voice or None)
 
-    def learn(self, phrases: dict, instead: str = "") -> None:
+    def learn_tales(self) -> None:
+        """Озвучить впрок следующие сказки."""
+        told = self.tales.stock()
+        self.learn({line.key: line.text for line in told}, station_tales.AHEAD, {line.key: line.who for line in told if line.who})
+
+    def learn(self, phrases: dict, instead: str = "", whose: "dict | None" = None) -> None:
         """Ещё фразы, которые должны звучать без сети. Прежние озвучиваются — эти следом за ними."""
-        if self.offline.learn(phrases, instead):
+        if self.offline.learn(phrases, instead, whose):
             going = self._refreshing
             if going is not None and not going.done():
                 going.add_done_callback(lambda _done: self.refresh_offline())
@@ -3741,7 +3776,7 @@ class LiveOut:
                 elif isinstance(key, bytes):  # звонок будильника, крик зверя
                     await self._voice.play_pcm(key, self._mic, mark)
                 else:
-                    key = key or self.offline.key_for(line)
+                    key = key or self.offline.key_for(line, voice_id or "")
                     cached = await asyncio.to_thread(self.offline.pcm, key) if key else None
                     if key == "tone":
                         await self._voice.play_pcm(station_offline.tone(line), self._mic, mark)
@@ -3862,9 +3897,10 @@ class LiveOut:
         """То же, но чужим голосом: гостя (:mod:`station_guest`)."""
         self._put(text, voice, "")
 
-    def speak(self, text: str, key: str = "") -> None:
-        """Фраза кода (не хода модели) — в ту же очередь динамика; ``key`` — офлайн-фраза, если она уже есть."""
-        self._put(text, self.voice(), key)
+    def speak(self, text: str, key: str = "", who: str = "") -> None:
+        """Фраза кода (не хода модели) — в ту же очередь динамика; ``key`` — офлайн-фраза, если она уже есть, ``who`` —
+        герой сказки, если говорит он."""
+        self._put(text, who or self.voice(), key)
 
     def _put(self, line: str, voice: str | None, key: str) -> None:
         """Слова — в очередь динамика. Отвечаем на письмо — они уходят и на страницу, а вслух — только если просили.
@@ -4055,8 +4091,9 @@ class LiveOut:
         for speech in self._ahead.values():
             speech.drop()
         self._ahead.clear()
-        if left:
-            self.unsaid.keep(left, steady() - self._since if self._since else 0.0, self._voice.hushed)
+        if left:  # озвученное заранее звучит только целиком: досказывать его — с начала абзаца
+            whole = not self._since or self.offline.ready(left[0][0])
+            self.unsaid.keep(left, 0.0 if whole else steady() - self._since, self._voice.hushed)
         self._song = None
         self._voice.stop()
 
@@ -4067,7 +4104,7 @@ class LiveOut:
         self._voice.hushed = self._voice.hushed or bool(left) and hushed
         if left and mistaken:
             (line, voice, key), *others = left
-            self._deaf_to, rest = station_unsaid.split(line, station_unsaid.MISTAKEN)
+            self._deaf_to, rest = (line, "") if self.offline.ready(line) else station_unsaid.split(line, station_unsaid.MISTAKEN)
             left = [(self._deaf_to, voice, key), *([(rest, voice, key)] if rest else []), *others]
         for item in left:
             self._queue.put_nowait(item)
