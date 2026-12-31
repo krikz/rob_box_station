@@ -1113,6 +1113,26 @@ def test_words_for_which_there_is_no_deed_are_answered_too(room, monkeypatch, wi
     assert steps == turned and room.live.said == said and len(armed) == waits
 
 
+@pytest.mark.parametrize("wish, voiced, said", [
+    (("засеки двадцать минут", "поставь таймер на двадцать минут"), False, ["timer_set"]),
+    (("поставь таймер на минуту",), True, []),  # ответ прозвучал сам
+    (("громкость на сорок", "громкость сорок"), False, ["done"]), (("какой расход",), False, [])])
+def test_deed_is_confirmed_though_its_answer_cannot_be_voiced(room, monkeypatch, wish, voiced, said):
+    """«Таймер на двадцать минут поставил» без интернета не озвучить, а молча поставленный таймер — всё равно что нет."""
+    async def done(text, live, *others) -> bool:
+        live.unvoiced = not voiced
+        return True
+
+    monkeypatch.setattr(sh, "code_command", done)
+    monkeypatch.setattr(sh, "net_trouble", lambda: "no_internet")
+    monkeypatch.setattr(sh.station_own_words, "asked", lambda base, pcm, own, log: wish)
+    room.hears, room.guard.lost = {"igorek": 0.97}, True
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.2)
+    _serve(room)
+    assert room.live.said == said
+
+
 def test_beast_cries_without_the_cloud(room, monkeypatch):
     """Крики лежат на колонке, а просьбу о них узнаёт ядро, до которого без интернета дело не доходит."""
     cried: list = []

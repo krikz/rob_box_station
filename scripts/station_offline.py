@@ -50,6 +50,10 @@ PHRASES: Dict[str, List[str]] = {
     # что понятно и без облака (:mod:`station_phrases`): машина на связи, а интернета в дороге нет
     "own_words": ["А про машину, громкость и подкасты спрашивай: это я понимаю и без интернета.",
                   "Про машину и подкасты можно и без интернета: просто скажи, что нужно."],
+    # дело сделано, а ответ о нём без сети не озвучить (:data:`station_phrases.BRIEFLY`)
+    "timer_set": ["Таймер поставил.", "Засёк."],
+    "timer_off": ["Отменил.", "Хорошо, отменил."],
+    "done": ["Готово.", "Сделал."],
     "stt_fail": ["Не могу разобрать речь: распознавание не отвечает. Попробуй ещё раз.",
                  "Распознавание речи молчит. Повтори чуть позже.",
                  "Не получилось распознать — сервис не отвечает. Ещё раз?"],
@@ -239,7 +243,7 @@ class OfflinePhrases:
             for key in [key for key in self.phrases if key.startswith(instead) and key not in phrases]:
                 del self.phrases[key]
             self._drop([vid for vid in self._index() if vid.startswith(instead) and vid not in phrases])
-        fresh = {key: [text] for key, text in phrases.items() if key not in self.phrases}
+        fresh = {key: [" ".join(text.split())] for key, text in phrases.items() if key not in self.phrases}
         self.phrases.update(fresh)
         self._many |= set(fresh)
         return bool(fresh)

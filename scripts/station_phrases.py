@@ -165,6 +165,10 @@ FIRST = {do: next(phrase for whose, phrase in ROWS if whose == do) for do in WIS
 SURELY = {do: (phrase,) for do, phrase in FIRST.items()} | {"prodolzhai": ("продолжай", "продолжай слушать")}
 #: Просьба → кому подать голос.
 CRIES = {phrase: do.removeprefix("krik ") for do, phrase in FIRST.items() if do.startswith("krik ")}
+#: Просьба → что сказать без интернета, когда ответ кода заранее не озвучен: сроков и чисел слишком много, чтобы хранить все.
+BRIEFLY = {phrase: key for do, phrase in FIRST.items() for kind, key in (
+    ("taimer", "timer_set"), ("bez_taimera", "timer_off"), ("gromkost", "done"), ("cherez", "done"), ("zapis", "done"),
+    ("hvatit_zapis", "done"), ("novyi_god", "done"), ("ne_krichi", "done")) if do.partition(" ")[0] == kind}
 LISTED = "\n".join([*(one for _do, one in ROWS), *(f"+{word}" for word in AROUND)]).encode("cp1251")
 
 #: Цена буквы, которой в строке нет. Цена строки — на букву, ноль — сказано ровно это.

@@ -19,6 +19,7 @@ import station_lamp_ask  # noqa: E402
 import station_loud  # noqa: E402
 import station_media_ask  # noqa: E402
 import station_midnight  # noqa: E402
+import station_offline  # noqa: E402
 import station_over  # noqa: E402
 import station_phrases as sp  # noqa: E402
 import station_song  # noqa: E402
@@ -101,6 +102,11 @@ def test_code_understands_everything_else():
     known = {*CAR, *MEDIA, *LAMP, *PHONE, *night, "prazdnik", "bez_taimera", "stop", "gromche", "tishe", "anekdot", "pesnya",
              *sp.IDLE, *numbered, ""}
     assert known == set(sp.WISHES)
+
+
+def test_short_answers_are_among_the_voiced_ones():
+    assert set(sp.BRIEFLY.values()) <= set(station_offline.PHRASES)
+    assert {phrase for phrase in sp.BRIEFLY if "минут" in phrase} >= {"поставь таймер на двадцать минут"}
 
 
 def test_every_song_of_the_book_can_be_asked_for():

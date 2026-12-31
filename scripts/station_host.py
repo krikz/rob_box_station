@@ -2532,8 +2532,8 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         live.answer(rest, done)
         await live.drain()
         return True
-    jokes, ready = getattr(live, "jokes", None), live.offline.ready if getattr(live, "only_ready", False) else bool
-    joke = jokes.asked(rest, ready) if jokes else ""
+    jokes = getattr(live, "jokes", None)
+    joke = jokes.asked(rest, live.offline.ready if live.only_ready else bool) if jokes else ""
     if joke:  # «расскажи анекдот», «ещё один»: у модели их десяток, а выдуманные не смешны
         live.earcon()
         if diary:
@@ -2641,11 +2641,15 @@ async def own_deed(wishes: tuple, mute: bool, live: "LiveOut", buttons: "Buttons
         live._stand.tools._t_chimera_perform({"creature": beast, "text": wishes[0]})  # noqa: SLF001
         await live.drain()
         return True
-    live.called, live.only_ready = True, mute
+    live.called, live.only_ready, live.unvoiced = True, mute, False
     try:
         for wish in wishes:
             log(f"👂 без облака: «{wish}»")
             if await safe_code_command(f"{WAKE_WORDS[0]}, {wish}", live, updater, reporter, bt, mic, hfp):
+                briefly = station_phrases.BRIEFLY.get(wishes[-1])
+                if live.unvoiced and briefly:  # «Таймер на двадцать минут поставил» не прозвучит, а «Таймер поставил» — да
+                    live.say_offline(briefly)
+                    await live.drain()
                 live.pending.drop()
                 return True
     finally:
@@ -3461,8 +3465,8 @@ class LiveOut:
     #: Чьим голосом просили ответить: «поздравь нас голосом Деда Мороза».
     guise = ""
     #: Интернета нет и у голоса: говорить только озвученное заранее (:func:`own_deed`). Когда подсказали, какие слова
-    #: колонка понимает и так.
-    only_ready, _hinted = False, float("-inf")
+    #: колонка понимает и так. ``unvoiced`` — ответ был, но прозвучать не смог.
+    only_ready, unvoiced, _hinted = False, False, float("-inf")
     #: Сколько раз просили замолчать — и праздник ли сейчас (``station_midnight``): он идёт и в паузах между криками.
     hushes, partying = 0, False
     #: Ядро закрыло ход словами «не ответил — повтори»: что делать дальше, решает :func:`gave_up`.
@@ -3795,6 +3799,7 @@ class LiveOut:
                 return
         if self.only_ready and not key and not self.offline.ready(line):
             log(f"🔇 без интернета не озвучить: {quoted(line)}")
+            self.unvoiced = True
             return
         self._queue.put_nowait((line, voice if key else self.guise or voice, key))
         if self._now and self._since:  # что-то уже звучит — эту успеем озвучить
