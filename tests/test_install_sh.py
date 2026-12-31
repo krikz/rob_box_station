@@ -4,6 +4,7 @@
 import hashlib
 import io
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,7 @@ import tarfile
 from pathlib import Path
 
 import pytest
+import station_update
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL = (ROOT / "install.sh").read_text(encoding="utf-8")
@@ -72,6 +74,13 @@ def test_yandexoff_log_does_not_count_its_own_grep():
     """Без ``grep -v grep`` в счёт попадал сам grep: «1 left» в логе при каждой загрузке, хотя Алиса заглушена."""
     line = _line_with("yandex off:", YANDEXOFF)
     assert "grep -v grep | grep -cE" in line
+
+
+def test_python_already_there_is_known_by_a_library_that_stays():
+    """Узнавала по ``openai``, а ядро от неё отказалось: каждая установка поверх качала бы рунтайм заново."""
+    library = re.search(r"\$RBX/site/(\w+)", INSTALL).group(1)
+    assert library not in station_update.SPENT
+    assert f"\n{library}==" in (ROOT / "tools" / "runtime.lock").read_text(encoding="utf-8")
 
 
 # -- установка целиком на подставных curl и ssh: ассет сверяется с SHA256SUMS до того, как попадёт в колонку -------

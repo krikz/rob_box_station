@@ -86,6 +86,7 @@ import station_diary  # noqa: E402  («что ты тут делал без ме
 import station_door  # noqa: E402  (порт отладки — не для соседей по вайфаю)
 import station_duck  # noqa: E402  (сводки из DuckSidian: голосом и в личный чат)
 import station_ear  # noqa: E402  (своё ухо: имя и «стоп» без облака)
+import station_early  # noqa: E402  (начать рассказ, пока модель его дописывает)
 import station_face  # noqa: E402  (лицо в рамке: сценки и жизнь вместе с колонкой)
 import station_follow  # noqa: E402  (лампа под то, что играет)
 import station_frame  # noqa: E402  (настенная рамка Игортрет)
@@ -117,6 +118,7 @@ import station_pending  # noqa: E402  (просьба, которую не за�
 import station_phrases  # noqa: E402  (просьбы без облака: какие они бывают)
 import station_place  # noqa: E402  («мы приехали в Казань»: город и часы)
 import station_player  # noqa: E402  (подкасты, радио, книги и сказки)
+import station_pulse  # noqa: E402  (замерло всё — запустить заново)
 import station_routine  # noqa: E402  (сценарии: «спокойной ночи» — и всё погасло)
 import station_song  # noqa: E402  (пение CHIMERA — тоже без сети)
 import station_spent  # noqa: E402  (сколько ушло на Яндекс)
@@ -182,9 +184,6 @@ AGAIN_S, ASIDE_S = 300.0, 1.0
 PREBUF_S = float(os.environ.get("RBX_PREBUF_S", "1.0"))
 #: Earcon «услышал»: ``sound_pack/button_click.mp3`` робота → s16le 24 кГц моно (ffmpeg на ПК, mp3 колонка не играет).
 HEARD_PCM = BASE / "assets" / "heard.raw"
-#: Хедж запроса LLM: DeepSeek на тот же промпт отвечает то за 2 с, то за 12 с (замер 07.11, ~4 из 15 запросов
-#: 6–12 с). Не ответил за столько секунд — тот же запрос уходит второй раз, берётся первый ответ. 0 — выключено.
-HEDGE_S = float(os.environ.get("RBX_HEDGE_S", "4"))
 #: Кнопки колонки (замер 07.11, нажатия Шифу): event0 — «микрофон выкл», event1 (сенсорные) — громкость и кнопка Алисы.
 KEY_MUTE, KEY_VOL_DOWN, KEY_VOL_UP, KEY_ACTION = 113, 114, 115, 582
 #: Сенсорные кнопки срабатывают парой (Алиса + громкость минус в одну метку времени): второе нажатие в окне — шум.
@@ -724,15 +723,27 @@ def stop_player(proc: "subprocess.Popen | None", why: str = "") -> None:
     подготовленном, но не запущенном устройстве (``tdm prepare`` без ``playback enable`` в ``dmesg``); хост ждал
     его, микрофон оставался заглушён «на время речи» — 35 мин глухоты. Повторено руками: SIGKILL → следующий
     ``aplay`` висит; SIGTERM — 3 из 3 без зависания. SIGKILL — только если ``aplay`` не вышел за секунду.
+
+    31.12 он не вышел: сеть медленная, фраза ещё не вся здесь, и ``aplay`` ждал звука из трубы — а из этого ожидания
+    SIGTERM его не выводит (проверено: жив и через две секунды). Выводит конец трубы — поэтому её закрываем. В своём
+    потоке: запись, которая ещё висит, держит замок трубы, пока ``aplay`` не выйдет.
     """
     if proc is None or proc.poll() is not None:
         return
     proc.terminate()
+    if proc.stdin:
+        threading.Thread(target=close_pipe, args=(proc,), daemon=True).start()
     try:
         proc.wait(timeout=1.0)
     except subprocess.TimeoutExpired:
         log(f"⚠ aplay не вышел по SIGTERM за 1 с{' (' + why + ')' if why else ''} — SIGKILL, звук может сломаться")
         proc.kill()
+
+
+def close_pipe(proc: "subprocess.Popen") -> None:
+    """Конец звука для ``aplay``. Ждёт, пока допишут начатый кусок: звать только из потока."""
+    with contextlib.suppress(OSError, ValueError):  # aplay уже вышел — или трубу закрыли до нас
+        proc.stdin.close()
 
 
 #: Проигрывание дольше длины звука на столько секунд — зависло (сломанный микшер, драйвер): обрываем и слушаем.
@@ -745,9 +756,21 @@ async def wait_player(proc: "subprocess.Popen", pcm: bytes | None, deadline: flo
     """Отдать ``pcm`` в ``aplay`` и дождаться конца, но не дольше ``deadline`` секунд."""
     try:
         await asyncio.wait_for(asyncio.to_thread(proc.communicate, pcm), deadline)
+    except ValueError:  # трубу закрыл stop_player: замолчать попросили раньше, чем звук начался
+        pass
     except asyncio.TimeoutError:
         log(f"⚠ {what}: звук не доиграл за {deadline:.0f} с — aplay завис, обрываю")
         await asyncio.to_thread(stop_player, proc, what)
+
+
+async def feed(proc: "subprocess.Popen", data: bytes, rate: int) -> None:
+    """Кусок звука — в трубу ``aplay``. Не берёт дольше, чем кусок звучит, — завис: снять, фразу начнут снова."""
+    try:
+        await asyncio.wait_for(asyncio.to_thread(proc.stdin.write, data), len(data) / (2 * rate) + PLAY_SLACK_S)
+    except asyncio.TimeoutError:
+        log("⚠ aplay не берёт звук — завис, обрываю")
+        await asyncio.to_thread(stop_player, proc, "не берёт звук")
+        raise
 
 
 class _NoAudioYet(Exception):
@@ -843,12 +866,12 @@ class Voice:
             if on_sound:
                 on_sound()
             while data and not self.cut:
-                await asyncio.wait_for(asyncio.to_thread(self.proc.stdin.write, data), PLAY_SLACK_S * 2)
+                await feed(self.proc, data, station_song.RATE)
                 if mic:
                     mic.muted_since = steady()  # песня длиннее терпения сторожа глухоты, но она идёт
                 data = await asyncio.wait_for(asyncio.to_thread(render.read), PLAY_SLACK_S * 2)
-        except BrokenPipeError:
-            if not self.cut:  # кнопка снимает aplay прямо посреди записи
+        except (BrokenPipeError, ValueError):
+            if not self.cut:  # кнопка снимает aplay и закрывает трубу прямо посреди записи
                 raise
         finally:
             await asyncio.to_thread(render.stop)
@@ -861,13 +884,15 @@ class Voice:
                 mic.muted = False
 
     async def _play_out(self, proc: subprocess.Popen, what: str) -> None:
-        """Звук кончился — закрыть вход ``aplay`` и дать доиграть: осталось не больше запаса, секунды. Дольше — завис."""
+        """Звук кончился — закрыть вход ``aplay`` и дать доиграть: осталось не больше запаса, секунды. Дольше — завис.
+        Закрывает поток, а не цикл событий: 31.12 запись, повисшая рядом, держала замок трубы, цикл ждал его
+        одиннадцать минут, и с ним стояло всё — слух, кнопки, страница и сторож глухоты."""
+        def finish() -> None:
+            close_pipe(proc)
+            proc.wait()
+
         try:
-            proc.stdin.close()
-        except (BrokenPipeError, OSError):
-            pass  # aplay остановлен кнопкой
-        try:
-            await asyncio.wait_for(asyncio.to_thread(proc.wait), PLAY_SLACK_S * 3)
+            await asyncio.wait_for(asyncio.to_thread(finish), PLAY_SLACK_S * 3)
         except asyncio.TimeoutError:
             log(f"⚠ {what}: aplay не доиграл хвост — завис, обрываю")
             await asyncio.to_thread(stop_player, proc, f"хвост: {what}")
@@ -969,13 +994,13 @@ class Voice:
                     proc, data, pending = start(rate), pending, b""
                 else:
                     data = chunk.samples
-                await asyncio.wait_for(asyncio.to_thread(proc.stdin.write, data), PLAY_SLACK_S * 2)
+                await feed(proc, data, rate)
                 if steady() - t0 > STREAM_MAX_S:
                     log(f"⚠ поток TTS дольше {STREAM_MAX_S:.0f} с — обрываю фразу")
                     break
             if proc is None and pending and not (self.cut or self.torn):  # фраза короче запаса
                 proc = start(rate)
-                await asyncio.wait_for(asyncio.to_thread(proc.stdin.write, pending), PLAY_SLACK_S * 2)
+                await feed(proc, pending, rate)
         except Exception as exc:  # noqa: BLE001
             if proc is None:
                 raise _NoAudioYet() from exc
@@ -1029,50 +1054,6 @@ async def selftest(voice: Voice, phrase: str) -> None:
     t0 = steady()
     heard = voice.hear(pcm)
     log(f"STT {heard.provider or heard.error} за {steady() - t0:.2f} с: «{heard.text}»")
-
-
-def install_llm_hedge(hedge_s: float = HEDGE_S) -> None:
-    """Хедж ``DeepSeekProvider.complete``: молчит дольше ``hedge_s`` — второй такой же запрос, берётся первый ответ.
-
-    Отказ одного из двух ждёт второго; отказ обоих — исключение первого (как без хеджа). Проигравший отменяется.
-    TODO: место хеджу — ядро (``rob_box_llm``), там он поможет и роботу; здесь — пока ядро не вынесено (ADR-0167).
-    """
-    if hedge_s <= 0:
-        return
-    from rob_box_llm.providers.deepseek import DeepSeekProvider  # noqa: PLC0415
-
-    orig = DeepSeekProvider.complete
-    if getattr(orig, "_rbx_hedged", False):
-        return
-
-    async def hedged(self, *a, **kw):
-        t0 = steady()
-        first = asyncio.ensure_future(orig(self, *a, **kw))
-        done, _ = await asyncio.wait({first}, timeout=hedge_s)
-        if not done and (longer := station_net.PACE.wait(hedge_s) - hedge_s):
-            station_net.PACE.hurry()  # сеть на месте? Нет её — вопрос оборвут, и ждать не придётся
-            done, _ = await asyncio.wait({first}, timeout=longer)
-        if done:
-            return first.result()
-        second = asyncio.ensure_future(orig(self, *a, **kw))
-        pending = {first, second}
-        error: BaseException | None = None
-        try:
-            while pending:
-                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-                for task in done:
-                    if task.exception() is None:
-                        who = "первый" if task is first else "второй"
-                        log(f"⏱ LLM хедж: ответил {who} запрос, {steady() - t0:.2f} с")
-                        return task.result()
-                    error = error or task.exception()
-            raise error
-        finally:
-            for task in pending:
-                task.cancel()
-
-    hedged._rbx_hedged = True
-    DeepSeekProvider.complete = hedged
 
 
 #: Живое состояние колонки для инструментов статуса (кнопки и хост его обновляют).
@@ -1924,7 +1905,6 @@ def watch_questions(stand) -> None:
 def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     import station_setup as setup  # noqa: PLC0415
 
-    install_llm_hedge()
     prompts = station_prompts(setup)
     # Тулы хоста — в каталог ядра и под своего владельца: до сборки беседы, чтобы срез тулов не успел закэшироваться
     # без них.
@@ -2080,6 +2060,8 @@ async def take_turn(stand, text: str, ended: float = 0.0, seconds: float = 0.0, 
     ended = ended or steady()
     calls = getattr(getattr(stand, "tools", None), "calls", ())
     text = station_chimera.another(station_routine.bare(text), calls)
+    if early := getattr(getattr(stand, "rbx_live", None), "early", None):
+        early.begin()
     return await stand.hear(text, ended - seconds, ended, **writer)
 
 
@@ -3250,6 +3232,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             live.deliver(line, until, asked, lambda: bool(hfp and hfp.in_call)), loop).result(),
             chat.card if chat else lambda _chat, _words: False)
     asyncio.ensure_future(deaf_watchdog(mic, live, lambda: bool(hfp and hfp.in_call), buttons=buttons))
+    station_pulse.keep(loop)  # а за самим циклом событий следит поток: сторожа из цикла встают вместе с ним
     asyncio.ensure_future(log_keeper(setup.LOG_PATH))  # лог в /tmp (ОЗУ) не растёт без предела
     asyncio.ensure_future(mail_carrier(live, lambda: bool(hfp and hfp.in_call),
                                        expect=lambda: mic.flush() or expect_answer(buttons, ring)))
@@ -3578,6 +3561,8 @@ class LiveOut:
         self.unsaid, self.pending = station_unsaid.Unsaid(), station_pending.Pending()
         self._stand = stand
         self._t1 = 0.0
+        self.early = station_early.Early(self._start_early)
+        station_early.listener = self.early.hear
         self.offline = station_offline.OfflinePhrases(OFFLINE_DIR, log, opus=station_opus.Opus(BASE, log))
         self._refreshing: asyncio.Future | None = None
         self._again: asyncio.TimerHandle | None = None
@@ -3600,16 +3585,31 @@ class LiveOut:
         def live_say(turn_id, epoch, text, voice_id):
             ref = say(turn_id, epoch, text, voice_id)
             words = without_labels(text or "")
+            left = self.early.rest(words)
             if GAVE_UP.fullmatch(words):
                 self.gave_up = True
+            elif left and self.early.cut:  # прервали, а рассказ только дописан: «продолжай» — и он пойдёт дальше
+                self.unsaid.more(left, voice_id or self.voice())
+            elif left:
+                self._put(left, voice_id or self.voice(), "")  # у героя сказки голос свой
             elif words:
-                self._put(words, voice_id or self.voice(), "")  # у героя сказки голос свой
+                return ref  # это уже звучит
             elif text and text.strip():
                 log(f"модель ответила меткой, а не словами: {quoted(text)}")
             return ref
 
         stand.ports.stage, stand.speech.say = live_stage, live_say
-        stand.mumbled = lambda: self.say_offline("not_heard")
+
+    def _start_early(self, paragraph: str) -> str:
+        """Первый абзац рассказа — вслух, пока модель пишет остальные. Просили чужой голос, ответа ждут письмом, идёт
+        сценарий — как раньше: сначала дослушать модель."""
+        words, asked = without_labels(paragraph), " ".join(recently_heard()[-1:]).lower()
+        if (self._letter is not None or self.only_ready or self.guise or self._following() or self.performing()
+                or "голос" in asked or "химер" in asked):
+            return ""
+        log(f"📖 первый абзац готов через {steady() - self._t1:.1f} с после фразы — рассказываю, модель ещё пишет")
+        self._put(words, self.voice(), "")
+        return words
 
     def voice(self) -> str | None:
         """Голос беседы (``set_voice`` хода) для MiniMax; ``None`` — голос провайдера по умолчанию."""
@@ -4025,6 +4025,7 @@ class LiveOut:
         """Кнопка Алисы во время речи: оборвать реплику и всё, что стоит в очереди. Песню — и пока она считается.
         Что не дали досказать, помним: :meth:`go_on`. ``asked`` — просили замолчать, а не просто назвали по имени."""
         self.hushes += asked
+        self.early.interrupted()
         if asked and self.call:
             self.call.hang_up()
         self._queue_held()
@@ -4049,6 +4050,7 @@ class LiveOut:
     def go_on(self, mistaken: bool = False) -> bool:
         """Досказать, на чём прервали. ``False`` — нечего. ``mistaken`` — прервала себя сама: имя послышалось."""
         left, hushed = self.unsaid.take()
+        self.early.cut = False
         self._voice.hushed = self._voice.hushed or bool(left) and hushed
         if left and mistaken:
             (line, voice, key), *others = left
