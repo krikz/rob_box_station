@@ -9,6 +9,7 @@ tools/hearing/out/
 tools/noise/out/
 tools/player/out/
 tools/tailscale/out/
+tools/tunnel/out/
 tools/voice/out/
 training/kws/data/
 training/kws/venv/

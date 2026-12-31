@@ -8,10 +8,10 @@
 дома; «произнеси по-китайски „как дела“» колонка скажет сама. А голосовое прозвучит само — тем голосом, каким записано;
 письма из дома тоже приходят с записью.
 
-Telegram бывает не виден — из дома, а с телефона и подавно. Тогда нужен проход — машина, с которой он виден: её адрес и
-порт вписывают рядом с токеном. Лучше два, в разных местах: 31.12 проход стоял дома, там пропал интернет, и бот в сотнях
-километров оттуда замолчал. Живой колонка находит сама (:func:`line`). Шифрует и проверяет собеседника всё равно она,
-проход видит только шифр. Токен, имена и чаты лежат в ``telegram.json`` (0600)."""
+Telegram бывает не виден — из дома, а с телефона и подавно. Тогда нужна другая дорога: сервер по ссылке, подписка с
+целым их списком (:mod:`station_tunnel`) или проход — своя машина, с которой он виден. Впишут их на странице или бросят
+боту в чат, а живую колонка находит сама (:func:`line`). Шифрует и проверяет собеседника всё равно она: кто бы ни стоял
+посередине, видит он только шифр. Токен, имена, чаты и дороги лежат в ``telegram.json`` (0600)."""
 
 from __future__ import annotations
 
@@ -26,19 +26,22 @@ import threading
 import time
 import zlib
 from pathlib import Path
-from typing import Callable, NamedTuple, Optional
+from typing import Callable, Iterable, NamedTuple, Optional
 
 import station_net
 import station_smiles
+import station_tunnel
 from station_keep import keep_json
 from station_mail import CREW_TO, DAY, LETTERS_MOST, Mail, asked, whom_of
+from station_tunnel import Tunnel, Ways
 from station_words import quoted
 
 HOST = "api.telegram.org"
 #: Столько Telegram держит вопрос «что нового», пока ответить нечего; после сбоя спрашиваем снова через столько.
 HOLD_S, AGAIN_S = 50, 15.0
-#: Столько ждём соединения. Закрытый Telegram молчит, а человек на странице ждёт: без срока — больше двух минут.
-CONNECT_S = 8.0
+#: Столько ждём соединения. Закрытый Telegram молчит, а человек на странице ждёт: без срока — больше двух минут. А
+#: туннель за это время перебирает серверы: ему — дольше.
+CONNECT_S, SEARCH_S = 8.0, 20.0
 #: Сколько раз стучимся с ответом. Только пока соединения не было: оборвалось позже — ответ мог и уйти, а два одинаковых
 #: хуже, чем ни одного.
 KNOCKS, SHUT = 3, ("ConnectTimeout", "ConnectError")
@@ -112,58 +115,59 @@ class TelegramError(Exception):
 _FILES = {"photo": "photo.png", "voice": "voice.ogg"}
 
 
-#: Проход — имя или адрес машины и порт. Больше стольких не нужно: каждый закрытый — это ещё :data:`CONNECT_S`.
-_DOOR = re.compile(r"[\w-]+(?:\.[\w-]+)*(?::\d{1,5})?", re.ASCII)
-DOORS_MOST = 4
-NOT_A_DOOR = "Проход — это адрес и порт машины: 10.1.1.9:8443. Несколько — через запятую."
-
-
-def doors(via: str) -> Optional[list]:
-    """Проходы из строки, через запятую или пробел; вписать могут и адрес страницы целиком. Не понять — ``None``."""
-    found = [re.sub(r"^https?://|/.*$", "", one) for one in re.split(r"[,;\s]+", via) if one]
-    if len(found) > DOORS_MOST or not all(map(_DOOR.fullmatch, found)):
-        return None
-    return list(dict.fromkeys(found))
-
-
-def line(token: str, via: str = "") -> Callable[..., object]:
+def line(token: str, ways: Iterable = (HOST,)) -> Callable[..., object]:
     """Разговор с Telegram по одному соединению: метод и его поля → ответ. Адрес запроса — с токеном, поэтому в журнал
     не попадает ни он, ни текст сбоя.
 
-    Дорог несколько: проходы по порядку, а за ними — напрямую. Закрыта одна — идём следующей и дальше держимся той, что
-    открылась. Просьбу повторяем, только пока соединения не было: оборвалось позже — письмо могло и уйти. Но и тогда
-    следующий разговор пойдёт другой дорогой: так и бывает, когда проход умер."""
+    ``ways`` — дороги по порядку: туннель (:class:`station_tunnel.Tunnel`), адреса проходов, а напрямую — сам
+    :data:`HOST`. Закрыта одна — идём следующей и дальше держимся той, что открылась. Просьбу повторяем, только пока
+    соединения не было: оборвалось позже — письмо могло и уйти. Но и тогда следующий разговор пойдёт другой дорогой: так
+    и бывает, когда проход умер. В туннеле дорог много: сначала — другим сервером, а оборвалось и там — мимо него."""
     import httpx  # noqa: PLC0415  (на ПК, где идут тесты, его нет)
 
     logging.getLogger("httpx").setLevel(logging.WARNING)  # сама она пишет адреса целиком
     client = station_net.steady("Client", httpx.Timeout(HOLD_S + 15.0, connect=CONNECT_S))
-    ways, lock = [*(doors(via) or []), HOST], threading.Lock()
+    ways, lock, torn = list(ways), threading.Lock(), False
 
     def call(method: str, **fields) -> object:
         """Метод Telegram; ``file`` — забрать файл по пути ``path``."""
+        nonlocal torn
         for left in reversed(range(len(ways))):
             way = ways[0]
             try:
-                return ask(way, method, fields)
+                said = ask(way, method, fields)
+                torn = False
+                return said
             except TelegramError as exc:
                 if exc.code:  # дошло, а Telegram отказал
+                    torn = False
+                    raise
+                shut = str(exc) in SHUT
+                torn = not (shut or torn or isinstance(way, str))
+                if torn:  # в туннеле, и в первый раз
+                    way.pass_by()
                     raise
                 with lock:
                     if ways[0] == way:  # слушают и пишут два потока: дорогу меняет первый, кто споткнулся
                         ways.append(ways.pop(0))
-                if not left or str(exc) not in SHUT:
+                if not left or not shut:
                     raise
 
-    def ask(way: str, method: str, fields: dict) -> object:
+    def ask(way, method: str, fields: dict) -> object:
         files = {name: value if isinstance(value, tuple) else (_FILES[name], value)
                  for name, value in fields.items() if isinstance(value, (bytes, tuple))}
         body = {"files": files, "data": {name: value for name, value in fields.items() if name not in files}}
         where = {"headers": {"Host": HOST}, "extensions": {"sni_hostname": HOST}}
+        door = way
+        if not isinstance(way, str):
+            door, where["timeout"] = way.door(), httpx.Timeout(HOLD_S + 15.0, connect=SEARCH_S)
+            if not door:
+                raise TelegramError(0, SHUT[-1])
         try:
             if method == "file":
-                got = client.get(f"https://{way}/file/bot{token}/{fields['path']}", **where)
+                got = client.get(f"https://{door}/file/bot{token}/{fields['path']}", **where)
                 return got.content if got.status_code == 200 else b""
-            told = client.post(f"https://{way}/bot{token}/{method}", **where,
+            told = client.post(f"https://{door}/bot{token}/{method}", **where,
                                **(body if files else {"json": fields})).json()
         except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
             raise TelegramError(0, type(exc).__name__) from None
@@ -171,17 +175,27 @@ def line(token: str, via: str = "") -> Callable[..., object]:
             raise TelegramError(int(told.get("error_code", 0)), str(told.get("description", ""))[:120])
         return told["result"]
 
-    call.way = lambda: "" if ways[0] == HOST else ways[0]
+    call.way = lambda: "" if ways[0] == HOST else str(ways[0])
     return call
+
+
+def _roads(given: Ways, tunnel: Optional[Tunnel]) -> list:
+    """Туннель, за ним проходы, а напоследок — напрямую."""
+    return [*([tunnel] if tunnel else ()), *given.doors, HOST]
+
+
+def _shut(tunnel: Optional[Tunnel]) -> None:
+    if tunnel:
+        tunnel.close()
 
 
 class Chat:
     """Бот колонки и чаты своих. ``station`` — сама колонка: её даёт :meth:`start`."""
 
     def __init__(self, base: Path, log: Callable[[str], None], mail: Mail, *, name: str = "Игорёк", dial=line,
-                 pause=time.sleep, clock=time.time) -> None:
+                 dig=Tunnel, pause=time.sleep, clock=time.time) -> None:
         self._path, self._log, self._mail, self._name = base / "telegram.json", log, mail, name
-        self._dial, self._pause, self._clock = dial, pause, clock
+        self._dial, self._dig, self._pause, self._clock = dial, dig, pause, clock
         self._lock, self._joined = threading.RLock(), threading.Event()
         self.station = Station(lambda words, aloud, who: "")
         self.trouble = ""  # чем кончился последний разговор с Telegram; пусто — всё хорошо
@@ -189,14 +203,17 @@ class Chat:
         self._late: collections.deque = collections.deque()  # что выяснилось позже ответа: кому, что и о лампе ли
         self._parcels: collections.deque = collections.deque()  # кому, что сказать под первым файлом и сами файлы
         #: ``people`` — {name, code, chat, sent}: код приглашения, чат (0 — ещё не открыт) и последнее письмо в нём.
-        #: ``voices`` — отдавать ли с письмом из дома и запись голоса.
-        self._book = {"token": "", "via": "", "bot": "", "offset": 0, "voices": True, "people": []}
+        #: ``voices`` — отдавать ли с письмом из дома и запись голоса. ``via`` — дороги, которые вписали; ``lists`` —
+        #: что лежало в подписках в прошлый раз.
+        self._book = {"token": "", "via": "", "lists": {}, "bot": "", "offset": 0, "voices": True, "people": []}
         try:
             self._book.update(json.loads(self._path.read_text(encoding="utf-8")))
         except (OSError, ValueError, TypeError):
             pass
-        self._call = dial(self._book["token"], self._book["via"]) if self._book["token"] else None
-        if self._call:
+        self._call, self._tunnel = None, None
+        if self._book["token"]:
+            tunnel = self._dug(self._given)
+            self._go(dial(self._book["token"], _roads(self._given, tunnel)), tunnel)
             self._joined.set()
         self._share()
 
@@ -209,13 +226,21 @@ class Chat:
 
     @property
     def via(self) -> str:
-        """Проходы до Telegram — адреса и порты, через запятую; пусто — только напрямую."""
-        return self._book["via"]
+        """Дороги до Telegram, какими их показать: по одной на строке и без паролей; пусто — только напрямую."""
+        return self._given.shown()
 
     @property
     def way(self) -> str:
-        """Проход, которым ходим сейчас; пусто — напрямую."""
-        return getattr(self._call, "way", str)()
+        """Какой дорогой ходим сейчас, словами."""
+        way, servers = getattr(self._call, "way", str)(), len(self._tunnel.links) if self._tunnel else 0
+        if not way:
+            return "напрямую"
+        return f"через {way}" + (f", а всего их {servers}" if servers > 1 and way == str(self._tunnel) else "")
+
+    @property
+    def astray(self) -> str:
+        """Почему не ведёт туннель; пусто — ведёт, или его нет."""
+        return self._tunnel.trouble if self._tunnel else ""
 
     @property
     def voices(self) -> bool:
@@ -233,20 +258,22 @@ class Chat:
 
     def join(self, token: str, via: str = "") -> str:
         """Подключить бота по токену. Что не вышло — словами, вышло — пусто."""
-        found = doors(via)
-        if found is None:
-            return NOT_A_DOOR
-        via = ", ".join(found)
-        self._keep(via=via)
-        call = self._dial(token, via)
+        given = self.ways(via)
+        if given is None:
+            return station_tunnel.NOT_A_WAY
+        self._keep(via=str(given))
+        tunnel = self._dug(given)
+        call = self._dial(token, _roads(given, tunnel))
         try:
             bot = call("getMe")["username"]
         except TelegramError as exc:
             self._log(f"✈ бот не подключился: {exc.code} {exc}")
+            why = f" Туннель: {tunnel.trouble}." if tunnel and tunnel.trouble else ""
+            _shut(tunnel)
             return "Такого бота нет: проверь токен." if exc.code in (401, 404) else (
-                "Telegram не отвечает. Попробуй ещё раз, а если он закрыт отсюда — впиши проход.")
+                f"Telegram не отвечает.{why} Попробуй ещё раз, а если он закрыт отсюда — впиши другую дорогу.")
         self._keep(token=token, bot=bot, offset=0)
-        self._call = call
+        self._go(call, tunnel)
         self._joined.set()
         self._log("✈ бот подключён")
         return ""
@@ -257,6 +284,56 @@ class Chat:
         with self._lock:
             self._call = None
             self._keep(token="", bot="", people=[{**one, "chat": 0} for one in self._book["people"]])
+        _shut(self._tunnel)
+
+    # ---------------------------------------------------------------- дороги до Telegram
+
+    @property
+    def _given(self) -> Ways:
+        """Дороги, которые вписали, как есть, с паролями."""
+        return station_tunnel.ways(self._book["via"]) or Ways()
+
+    def _dug(self, given: Ways) -> Optional[Tunnel]:
+        """Туннель, если для этих дорог он нужен."""
+        if not given.links and not given.lists:
+            return None
+        return self._dig(self._path.parent, self._log, given, self._book["lists"])
+
+    def _go(self, call: Callable, tunnel: Optional[Tunnel]) -> None:
+        """Дальше разговаривать так."""
+        old, self._call, self._tunnel = self._tunnel, call, tunnel
+        if tunnel:
+            tunnel.learned = lambda: self._keep(lists=tunnel.lists)
+        lists = tunnel.lists if tunnel else {}
+        if lists != self._book["lists"]:
+            self._keep(lists=lists)
+        _shut(old)
+
+    def ways(self, written: str) -> Optional[Ways]:
+        """Дороги, которые вписали на странице. Прежние она показывает без паролей: их узнаём."""
+        return station_tunnel.ways(written, self._given)
+
+    def through(self, given: Optional[Ways]) -> str:
+        """Ходить до Telegram другой дорогой. Сначала — проверить её: не ведёт — останемся на прежней. Что вышло —
+        словами."""
+        if given is None:
+            return station_tunnel.NOT_A_WAY
+        tunnel, token = self._dug(given), self._book["token"]
+        try:
+            self._dial(token, [tunnel] if tunnel else given.doors or (HOST,))("getMe")
+        except TelegramError:
+            why = f": {tunnel.trouble}" if tunnel and tunnel.trouble else ""
+            _shut(tunnel)
+            return f"Этой дорогой до Telegram не дойти{why}. Хожу прежней."
+        self._keep(via=str(given))
+        self._go(self._dial(token, _roads(given, tunnel)), tunnel)
+        self._log("✈ дорога до Telegram новая")
+        return f"Готово: хожу {self.way}."
+
+    def _thrown(self, words: str) -> str:
+        """Боту бросили ссылку на сервер или подписку — пойти через неё. Не бросили — пусто."""
+        given = station_tunnel.thrown(words)
+        return self.through(given._replace(doors=self._given.doors)) if given else ""
 
     def add(self, name: str) -> str:
         """Записать своего. Что не так — словами."""
@@ -320,7 +397,7 @@ class Chat:
                 return self._say(chat, words)
         elif not words or words.startswith("/"):
             return self._say(chat, self._hello(who) if words else "Я понимаю только слова и голосовые.")
-        private = None if sound else self.station.secret(who["name"], chat, words)
+        private = None if sound else self._thrown(words) or self.station.secret(who["name"], chat, words)
         if private is not None:
             with contextlib.suppress(TelegramError):
                 self._talk("deleteMessage", chat_id=chat, message_id=message["message_id"])

@@ -1,0 +1,52 @@
+# Настоящие серверы для tests/test_tunnel_program.py: сайт, а перед ним — по одному серверу каждого вида. Нужен только
+# docker; программу перед этим собирает tools/tunnel/build.sh.
+#
+#   docker compose -f tools/tunnel/servers/compose.yml run --rm check
+#   docker compose -f tools/tunnel/servers/compose.yml down --volumes
+name: tunnel-servers
+
+services:
+  keys:
+    image: alpine/openssl:3.5.4
+    entrypoint: [sh, /servers/keys.sh]
+    volumes: [".:/servers:ro", "keys:/keys"]
+
+  site:
+    image: caddy:2.11.9-alpine
+    command: [caddy, run, --config, /servers/Caddyfile, --adapter, caddyfile]
+    volumes: &seen [".:/servers:ro", "keys:/keys:ro"]
+    depends_on: &signed {keys: {condition: service_completed_successfully}}
+    networks: {default: {aliases: [site.test]}}
+
+  xray:
+    image: ghcr.io/xtls/xray-core:26.12.31
+    command: [run, -c, /servers/xray.yaml]
+    volumes: *seen
+    depends_on: *signed
+
+  sing:
+    image: ghcr.io/sagernet/sing-box:v1.14.13
+    command: [run, -c, /servers/sing.json]
+    volumes: *seen
+    depends_on: *signed
+
+  hysteria:
+    image: tobyxdd/hysteria:v2.14.1
+    command: [server, -c, /servers/hysteria.yaml]
+    volumes: *seen
+    depends_on: *signed
+
+  check:
+    image: python:3.12-slim
+    command: [sh, -c, "pip install -q --root-user-action=ignore 'pytest>=8,<10' &&
+      python -m pytest tests/test_tunnel_program.py -q -rs -p no:cacheprovider"]
+    working_dir: /repo
+    environment: {TUNNEL_RUN: /repo/tools/tunnel/out/tunnel.x86_64, PYTHONDONTWRITEBYTECODE: "1"}
+    volumes: ["../../..:/repo:ro", "keys:/keys:ro"]
+    depends_on: [site, xray, sing, hysteria]
+
+volumes: {keys: }
+
+networks:
+  default:
+    ipam: {config: [{subnet: 11.213.7.0/24}]}  # в домашние сети, вроде 172.17, новый Xray не пускает

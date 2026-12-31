@@ -1,0 +1,57 @@
+# Туннель до Telegram. Программа лежит в комплекте готовой (assets/tunnel): обновлятор кладёт файлы тега как есть, собрать
+# её на колонке нечем. Здесь проверяется, что лежит ровно то, что собирается из исходника, и что через каждый вид сервера —
+# настоящие Xray, sing-box и Hysteria — она доводит до места, ничего не теряя.
+name: tunnel
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/tunnel.yml"
+      - "assets/tunnel/**"
+      - "tests/test_tunnel_program.py"
+      - "tools/tunnel/**"
+  push:
+    branches: [main]
+    paths:
+      - "assets/tunnel/**"
+      - "tools/tunnel/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tunnel-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tunnel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Сборка для колонки и для этой машины
+        run: bash tools/tunnel/build.sh
+
+      - name: В комплекте — эта же программа
+        run: |
+          sha256sum tools/tunnel/out/tunnel.aarch64 assets/tunnel/tunnel
+          cmp tools/tunnel/out/tunnel.aarch64 assets/tunnel/tunnel
+          cmp tools/tunnel/out/LICENSES assets/tunnel/LICENSES
+
+      - name: Свои тесты и придирки
+        run: |
+          docker run --rm -v "$PWD/tools/tunnel:/tunnel" -v tunnel-cargo:/usr/local/cargo/registry -w /tunnel \
+            -e CARGO_TARGET_DIR=/build rust:1.91.1 bash -euc '
+              rustup component add rustfmt clippy
+              cargo fmt --check
+              cargo clippy --locked --all-targets -- -D warnings
+              cargo test --locked'
+
+      - name: Через настоящие серверы
+        run: docker compose -f tools/tunnel/servers/compose.yml run --quiet-pull --rm check
+
+      - name: Что говорили серверы
+        if: failure()
+        run: docker compose -f tools/tunnel/servers/compose.yml logs --tail 60

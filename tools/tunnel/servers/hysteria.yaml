@@ -1,0 +1,6 @@
+listen: :8201
+tls: {cert: /keys/proxy.pem, key: /keys/proxy.key}
+auth: {type: password, password: secret}
+masquerade:  # чем отвечает тем, кто не знает пароля
+  type: string
+  string: {content: no such page, statusCode: 404}
