@@ -25,6 +25,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Callable, Dict, List, Mapping, Optional, Tuple
 
+import station_keys
 import station_midnight
 from station_clock import steady
 from station_keep import keep
@@ -51,14 +52,12 @@ WIFI_BUSY = threading.Event()
 HTTP_PORT = int(os.environ.get("RBX_HTTP_PORT", "8080"))
 #: Через столько секунд страница, на которой чего-то ждут, заглядывает снова.
 AGAIN_S = 4
-#: Ключи, которые правятся со страницы (имена из ``scripts/dialogue/.env`` колонки).
-#: GH_ISSUE_TOKEN — жалоба в GitHub («пожалуйся»): fine-grained, право Issues: Read and write только на
-#: krikz/rob_box_station. Токена обновлений здесь нет намеренно: репозиторий публичный, обновления читаются анонимно,
-#: а лишнее поле только сбивало — 08.11 отозванный токен из него ронял обновления в 401 (issue #11).
-#: Если репозиторий когда-нибудь закроют, GITHUB_TOKEN вписывается в ``.env`` руками.
-#: YANDEX_API_KEY — распознавание и синтез Яндекса; JEV_API_KEY — чойсер.
-KEY_NAMES = ("DEEPSEEK_API_KEY", "MINIMAX_API_KEY", "MINIMAX_GROUP_ID", "YANDEX_API_KEY", "YANDEX_FOLDER_ID",
-             "JEV_API_KEY", "GH_ISSUE_TOKEN")
+#: Ключи, которые правятся со страницы (имена из ``scripts/dialogue/.env`` колонки). Токена обновлений здесь нет
+#: намеренно: репозиторий публичный, обновления читаются анонимно, а лишнее поле только сбивало — 08.11 отозванный
+#: токен из него ронял обновления в 401 (issue #11). Если репозиторий когда-нибудь закроют, GITHUB_TOKEN вписывается в
+#: ``.env`` руками. ``MINIMAX_GROUP_ID`` и ``JEV_API_KEY`` колонке не нужны: голос идёт и без первого, второго она не
+#: зовёт.
+KEY_NAMES = station_keys.NAMES
 #: Лог хоста для страницы ``/log`` (#17): текущий прогон и прошлый (``.1`` — до перезапуска).
 LOG_PATH = Path(os.environ.get("RBX_LOG", "/tmp/station.log"))
 #: Строки, по которым видно, что колонка делала (как в жалобах): остальное — по ``?all=1``.
@@ -495,9 +494,12 @@ def render_page(settings: Dict[str, str], env: Dict[str, str], note: str = "", p
     party = settings.get(station_midnight.SETTING) or station_midnight.OFF
     parties = "".join(f'<option value="{k}"{" selected" if k == party else ""}>{html.escape(v)}</option>'
                       for k, v in station_midnight.MODES.items())
-    keys = "".join(f'<label>{k} <small>сейчас {html.escape(mask(env.get(k, "")))}</small>'
-                   f'<input name="{k}" type="password" placeholder="пусто — не менять" autocomplete="off"></label>'
-                   for k in KEY_NAMES)
+    keys = "<h3>Ключи</h3>" + "".join(
+        f'<p><b>{cloud.name}</b> — {cloud.gives} <a href="{cloud.where}" target="_blank" rel="noopener">Где взять</a></p>'
+        + "".join(f'<label>{title} <small>сейчас {html.escape(mask(env.get(k, "")))}</small><input name="{k}" '
+                  f'type="password" placeholder="{"пусто — не менять" if env.get(k) else "вставь сюда"}" autocomplete="off"></label>'
+                  for k, title in cloud.fields)
+        for cloud in station_keys.CLOUDS)
     msg = f'<p class="note">{html.escape(note)}</p>' if note else ""
     prompt_form = ""
     if prompts is not None:
@@ -520,11 +522,16 @@ def render_page(settings: Dict[str, str], env: Dict[str, str], note: str = "", p
 <label>Пароль<input name="password" type="password" autocomplete="off"></label>
 <button type="submit">Подключить</button> <small>старая сеть не забывается: не вышло за 30 с — колонка вернётся в
 неё; кольцо мигнёт зелёным (вышло) или красным (нет)</small></form>"""
+    fresh = not any(env.get(name) for name in ("MINIMAX_API_KEY", "YANDEX_API_KEY"))  # слышать ей пока нечем
+    top = ("<h1>Привет! Я Игорёк</h1><p>Я уже в сети, но слышать, думать и говорить мне помогают облака, а к ним нужен "
+           "ключ. Хватит одного, MiniMax. Впиши его, нажми на мне любую кнопку и за минуту — «Сохранить» внизу.</p>"
+           if fresh else
+           '<p><a href="/">← к Игорьку</a></p><h1>Настройки</h1><p>Чтобы сохранить: нажми любую кнопку на колонке, потом '
+           "кнопку на странице (на это минута).</p>")
     return f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Настройки Игорька</title>
-<style>{STYLE}</style></head><body><p><a href="/">← к Игорьку</a></p><h1>Настройки</h1>{msg}
-<p>Чтобы сохранить: нажми любую кнопку на колонке, потом кнопку на странице (на это минута).</p>
-<h3>Основное</h3><form method="post" action="/save">
+<style>{STYLE}</style></head><body>{top}{msg}
+<form method="post" action="/save">{keys if fresh else ""}<h3>Основное</h3>
 {field("Вейк-слова (через запятую)", "wake", settings.get("RBX_WAKE", ""))}
 <label>Голос<select name="voice">{named}</select></label>
 {field("Громкость (60–255)", "volume", settings.get("RBX_VOLUME", "230"), "number")}
@@ -534,7 +541,7 @@ def render_page(settings: Dict[str, str], env: Dict[str, str], note: str = "", p
 <label>Город <small>для погоды; пусто — {html.escape(home_place({**settings, "RBX_PLACE": ""}))}</small>
 <input name="place" maxlength="{PLACE_CHARS}" value="{html.escape(settings.get("RBX_PLACE", ""))}"></label>
 <label>В новогоднюю полночь<select name="midnight">{parties}</select></label>
-<h3>Ключи</h3>{keys}
+{"" if fresh else keys}
 <button type="submit">Сохранить</button></form>{prompt_form}{wifi_form}</body></html>"""
 
 
@@ -851,6 +858,7 @@ class SettingsServer:
         self.log_path = log_path or LOG_PATH
         self.token = token or self._issue_token
         self._bug_at = 0.0  # когда со страницы последний раз завели баг — для паузы
+        self.opened = float("-inf")  # когда настройки последний раз открывали
 
     def _issue_token(self) -> str:
         """Токен для issue: окружение, иначе ``.env`` (права 600). На страницу и в репозиторий не попадает."""
@@ -860,6 +868,9 @@ class SettingsServer:
     async def start(self) -> None:
         await asyncio.start_server(self._client, "0.0.0.0", HTTP_PORT)
         self.log(f"⚙ страница настроек: порт {HTTP_PORT}")
+        if HTTP_PORT == 8080:  # у пробы рядом с рабочей колонкой порт свой, и этот ей не нужен
+            with contextlib.suppress(OSError):  # и без порта: такой адрес колонка диктует вслух
+                await asyncio.start_server(self._client, "0.0.0.0", 80)
 
     async def _client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -941,6 +952,7 @@ class SettingsServer:
         if self.page and path in MAIN.get(method, ()):
             return await self._main(method, path, body)
         if method == "GET" and path in ("/", "/settings"):
+            self.opened = steady()
             return "200 OK", await self._page()
         if method == "GET" and target.split("?")[0] == "/log":
             query = urllib.parse.parse_qs(target.partition("?")[2])
@@ -964,6 +976,9 @@ class SettingsServer:
         if not self.auth.ok():
             return "403 Forbidden", await self._page("Не сохранено: нажми любую кнопку на колонке и повтори.")
         try:
+            wrong = await asyncio.to_thread(self._wrong_keys, form) if target == "/save" else []
+            if wrong:
+                raise ValueError("; ".join(wrong))
             note = {"/save": self._save, "/prompt": self._prompt, "/wifi": self._wifi}[target](form)
         except ValueError as exc:
             return "400 Bad Request", await self._page(f"Не сохранено: {exc}")
@@ -1044,6 +1059,11 @@ class SettingsServer:
         self.log(f"📮 удержание: {note}" + (f" {url}" if url else ""))
         text = note + (f" {url}" if url else "")
         return ("200 OK" if note.startswith("Завёл") else "502 Bad Gateway"), text
+
+    def _wrong_keys(self, form: Dict[str, str]) -> List[str]:
+        """Вписанные ключи — сперва облакам: с негодным колонка перезапустилась бы и замолчала."""
+        new = check_keys(form)
+        return station_keys.refused(new, read_env(self.env_path)) if new else []
 
     def _save(self, form: Dict[str, str]) -> str:
         new = check_settings(form, self._voices())

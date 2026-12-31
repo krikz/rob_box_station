@@ -12,6 +12,9 @@ from typing import AsyncIterator, Callable, NamedTuple, Optional, Sequence
 
 import station_net
 
+#: Голос колонки из коробки, пока на странице не выбрали другой. До 31.12 чистая говорила по-русски голосом ядра
+#: ``male-qn-qingse``, китайским: нашу спас выбор, сделанный ещё в ноябре.
+HOME_VOICE = "Russian_ReliableMan"
 URL = "https://tts.api.cloud.yandex.net/speech/v1/tts:synthesize"
 #: Втрое меньше данных, чем у MiniMax: запасной нужен как раз тогда, когда с сетью плохо.
 RATE = 16000

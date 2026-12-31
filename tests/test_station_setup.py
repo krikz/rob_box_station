@@ -593,6 +593,38 @@ def test_save_with_bad_key_changes_nothing(tmp_path):
     assert server.env_path.read_text(encoding="utf-8") == "DEEPSEEK_API_KEY=old\n" and saved == []
 
 
+@pytest.mark.parametrize("code, status, kept", [(401, "400", "old"), (200, "200", "sk-new"), (0, "200", "sk-new")],
+                         ids=["не узнали", "подошёл", "облако молчит"])
+def test_a_key_is_shown_to_its_cloud_first(tmp_path, monkeypatch, code, status, kept):
+    """С негодным ключом колонка перезапускалась и замолкала. Теперь его не берёт сама страница — и говорит почему."""
+    import asyncio
+
+    monkeypatch.setattr(ss.station_keys, "_ask", lambda *question: code)
+    saved = []
+    server = _server(tmp_path, saved)
+    server.env_path.write_text("MINIMAX_API_KEY=old\n", encoding="utf-8")
+    server.auth.grant()
+
+    async def no_wifi():
+        return {}
+
+    monkeypatch.setattr(server, "_wifi_info", no_wifi)
+    form = ss.urllib.parse.urlencode({**_FORM, "MINIMAX_API_KEY": "sk-new"}).encode()
+    answer, page = asyncio.run(server._handle("POST", "/save", form))
+    assert answer.startswith(status) and ss.read_env(server.env_path) == {"MINIMAX_API_KEY": kept}
+    assert ("Не сохранено: MiniMax этот ключ не узнаёт" in page) is (not saved) is (code == 401)
+
+
+def test_a_clean_speaker_asks_for_a_key_first():
+    """Чужой человек открывает страницу впервые: сперва — какой ключ, что он даёт и где его взять."""
+    fresh, known = ss.render_page({}, {}), ss.render_page({}, {"MINIMAX_API_KEY": "sk-1234567890"})
+    assert fresh.index("Хватит одного, MiniMax") < fresh.index("MINIMAX_API_KEY") < fresh.index("Основное")
+    assert known.index("Основное") < known.index("MINIMAX_API_KEY") and "Привет!" not in known
+    for page in (fresh, known):
+        assert [page.count(f'name="{name}"') for name in ss.KEY_NAMES] == [1] * len(ss.KEY_NAMES)
+        assert "MINIMAX_GROUP_ID" not in page and "JEV" not in page
+
+
 @pytest.mark.parametrize("headers, foreign", [
     (None, False),
     ({}, False),

@@ -89,6 +89,7 @@ import station_duck  # noqa: E402  (сводки из DuckSidian: голосом
 import station_ear  # noqa: E402  (своё ухо: имя и «стоп» без облака)
 import station_early  # noqa: E402  (начать рассказ, пока модель его дописывает)
 import station_face  # noqa: E402  (лицо в рамке: сценки и жизнь вместе с колонкой)
+import station_first  # noqa: E402  (первый день: чего не хватает и куда зайти)
 import station_follow  # noqa: E402  (лампа под то, что играет)
 import station_frame  # noqa: E402  (настенная рамка Игортрет)
 import station_games  # noqa: E402  (угадай число, кубик, камень-ножницы-бумага)
@@ -796,7 +797,8 @@ class Voice:
         from rob_box_llm.providers.minimax_tts import MiniMaxTTSProvider  # noqa: PLC0415
 
         self.tts = MiniMaxTTSProvider(
-            client=station_net.steady("AsyncClient", MiniMaxTTSProvider.DEFAULT_TIMEOUT))
+            client=station_net.steady("AsyncClient", MiniMaxTTSProvider.DEFAULT_TIMEOUT),
+            default_voice=station_tts.HOME_VOICE)
         self.spent = station_spent.Spent(BASE, log)
         self.spare, self.voices = station_tts.Yandex.maybe_from_env(self.spent.said), station_tts.Voices(log)
         self.stt = station_stt.SttChain.from_env(spent=self.spent.heard, pack=station_opus.Opus(BASE, log).pack)
@@ -4559,11 +4561,6 @@ async def start_setup(stand, mic: Mic, ring: Ring, buttons: "Buttons", page=None
                         ("RBX_RING_STYLE", "color")):
         os.environ.setdefault(name, value)  # форма страницы показывает то, что сейчас в силе
 
-    def identify() -> None:
-        click()
-        ring.set("listen")
-        asyncio.get_running_loop().call_later(1.5, ring.idle)
-
     def on_saved(new: dict, keys: list) -> bool:
         """Сохранили на странице. Ключи, имя и голос беседа берёт при запуске: сменились — запуск новый. До v0.4 новое
         имя ядро не узнавало, а голос, выбранный раньше словами, возвращался поверх выбранного на странице."""
@@ -4609,14 +4606,25 @@ async def start_setup(stand, mic: Mic, ring: Ring, buttons: "Buttons", page=None
                                    voices=station_stand.voices()).start()
     except OSError as exc:
         log(f"⚙ страница настроек не поднялась: {exc}")
+    buttons.improv = await start_improv(setup, auth, ring, wifi_tried)
+
+
+async def start_improv(setup, auth, ring: "Ring", wifi_tried) -> "object | None":
+    """Wi-Fi с телефона по Bluetooth. Не поднялся — ``None``, остальное работает."""
+    def identify() -> None:
+        click()
+        ring.set("listen")
+        asyncio.get_running_loop().call_later(1.5, ring.idle)
+
     improv = setup.Improv(auth, identify, log, wifi_tried)
     try:
         await asyncio.wait_for(improv.start(), IMPROV_START_S)
-        buttons.improv = improv
+        return improv
     except asyncio.TimeoutError:
         log(f"📶 Improv не ответил за {IMPROV_START_S:.0f} с — без Wi-Fi по Bluetooth, остальное работает")
     except Exception as exc:  # noqa: BLE001
         log(f"📶 Improv не поднялся: {type(exc).__name__}: {exc}")
+    return None
 
 
 def wifi_done(outcome: str, ring: "Ring", mic: Mic, live: "LiveOut") -> None:
@@ -4673,32 +4681,75 @@ async def finish_turn(live: "LiveOut", mic: Mic, ring: "Ring | None", result, bu
 
 
 async def serve_setup_only() -> None:
-    """Ключей STT нет — держим только страницу настроек: ключи вписывают там, дальше процесс перезапускается."""
+    """Ключей STT нет. Колонка сама говорит, чего ей не хватает (:mod:`station_first`), берёт Wi-Fi с телефона и держит
+    страницу: ключ впишут там, и процесс перезапустится."""
     import station_setup as setup  # noqa: PLC0415
 
-    loop = asyncio.get_running_loop()
-    auth = setup.Auth()
-    Keys(loop, lambda code: auth.grant())  # любая кнопка колонки открывает окно настройки
+    loop, auth, ring = asyncio.get_running_loop(), setup.Auth(), Ring(None)
+    opus = station_opus.Opus(BASE, log)
     for name, value in (("RBX_WAKE", ",".join(WAKE_WORDS)), ("RBX_VOLUME", VOLUME), ("RBX_LED", str(LED_BRIGHT))):
         os.environ.setdefault(name, value)  # форма показывает то, что сейчас в силе
+
+    async def address() -> str:
+        return setup.wpa_status(await setup.wpa("status")).get("ip_address", "")
+
+    async def play(words: tuple) -> None:
+        words = words or station_first.lines(await address())
+        pcm = await asyncio.to_thread(station_first.sound, BASE, words, opus.open)
+        log(f"👋 первый день: {' '.join(words)}")
+        if pcm:
+            player = subprocess.Popen(aplay_cmd(), stdin=subprocess.PIPE)
+            try:
+                await wait_player(player, pcm, len(pcm) / (2 * TTS_RATE) + PLAY_SLACK_S, "первые слова")
+            finally:
+                stop_player(player, "перебили")  # договорил — уже вышел сам
+
+    teller = station_first.Teller(play)
+
+    def pressed(_code: int) -> None:
+        """Любая кнопка открывает окно настройки. Страница уже открыта — значит, жмут, чтобы сохранить."""
+        auth.grant()
+        teller.say(*["save"] * (steady() - page.opened < station_first.READING_S))
+
+    def wifi_tried(outcome: str) -> None:
+        ring.flash("speak" if outcome == setup.JOINED else "muted")
+        teller.say(*[f"wifi_{outcome}"] * (outcome != setup.JOINED))
 
     def on_saved(new: dict, keys: list) -> bool:
         os.environ.update(new)
         set_timezone()
         volume = int(new.get("RBX_VOLUME", VOLUME))
         subprocess.run(["amixer", "-q", "sset", "Master", str(volume)], check=False)
-        if keys:  # ключи читает только новый процесс
+        if keys:
             log("⚙ ключи сохранены — перезапуск")
-            loop.call_later(1.0, start_anew)
+            asyncio.ensure_future(leave())
         return bool(keys)
 
+    async def leave() -> None:
+        """Ключи читает только новый процесс. Сперва — ответ странице: без него человек видит ошибку."""
+        await asyncio.sleep(1.0)
+        await asyncio.wait({teller.say("saved")})
+        start_anew()
+
+    page = setup.SettingsServer(SETTINGS, KEYS, auth, on_saved, log, prompts=station_prompts(setup),
+                                on_wifi=wifi_tried, voices=station_stand.voices())
     try:
-        await setup.SettingsServer(SETTINGS, KEYS, auth, on_saved, log,
-                                   prompts=station_prompts(setup), voices=station_stand.voices()).start()
+        await page.start()
     except OSError as exc:
         log(f"⚙ страница настроек не поднялась: {exc}")
         return
-    await asyncio.to_thread(station_door.shut, log)
+    Keys(loop, pressed)
+    ring.set("connect")
+    station_pulse.keep(loop)
+    await start_improv(setup, auth, ring, wifi_tried)
+    if os.environ.get("RBX_NET_GUARD", "1") != "0":
+        await setup.bring_networks_back(log)
+        await asyncio.to_thread(station_door.shut, log)
+    for _ in range(10):  # после включения сеть находится не сразу
+        if await address():
+            break
+        await asyncio.sleep(2)
+    teller.say()
     await asyncio.Event().wait()
 
 
@@ -4724,7 +4775,8 @@ def restart_self(mic: Mic, why: str = "сменились ключи", announce:
     ``announce`` — сказать «Перезапускаюсь» офлайн-фразой (у обновления своя фраза — там ``False``)."""
     log(f"⚙ перезапуск хоста: {why}")
     mic.close()
-    pcm = station_offline.OfflinePhrases(OFFLINE_DIR, log).pcm("restarting") if announce else None
+    opus = station_opus.Opus(BASE, log)  # фразы сжаты: без него «Перезапускаюсь» с 30.12 не звучало
+    pcm = station_offline.OfflinePhrases(OFFLINE_DIR, log, opus=opus).pcm("restarting") if announce else None
     if pcm:
         subprocess.run(aplay_cmd(), input=pcm, check=False, timeout=15)
     start_anew()

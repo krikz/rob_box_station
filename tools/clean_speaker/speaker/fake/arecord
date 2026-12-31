@@ -1,0 +1,3 @@
+#!/bin/sh
+# Микрофоны: тишина в темпе звука.
+while head -c 57600 /dev/zero; do sleep 0.1; done
