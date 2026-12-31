@@ -152,27 +152,52 @@ def test_every_name_of_the_phone_can_be_called():
     assert "позвони юлии соколовой" in numbers["+79160000004"] and sp._calls(["99 +7", "❤️"]) == []
 
 
-#: Подставная программа, которой дали книгу телефона, отвечает о ней; дали обычный список — что просят позвонить.
-DIALS = """#!/usr/bin/env python3
+#: Подставная программа отвечает теми из этих строк, какие есть в списке; сомневается сеть всегда.
+PICKS = """#!/usr/bin/env python3
 import sys
 rows = sys.stdin.buffer.read().partition(b"\\0")[0].decode("cp1251").split("\\n")
-if "позвони киру" in rows:
-    print({price}, rows.index("позвони киру"))
-    print({other}, rows.index("позвони кириллу"))
-else:
-    print("-3.0", rows.index("позвони маме"))
-print("= -0.1 игорек пазвони киру")
+for phrase, price in {prices!r}:
+    if phrase in rows:
+        print(price, rows.index(phrase))
+print("= -1.0 {letters}")
 """
 
 
-@pytest.mark.parametrize("price, other, hasty, wish", [
-    (-0.2, -1.5, False, ("позвони киру",)), (-0.2, -0.4, False, (sp.WHO,)),  # Киру или Кириллу — переспросить
-    (-0.2, -0.4, True, ()), (-2.5, -4.0, False, (sp.WHO,)), (-0.2, -1.5, True, ("позвони киру",))])
-def test_call_is_made_only_when_it_is_clear_whom_to(base, monkeypatch, price, other, hasty, wish):
-    (base / sp.PROGRAM).write_text(DIALS.format(price=price, other=other), encoding="utf-8")
-    assert sp.asked(base, SECOND, print, hasty=hasty) == ()  # телефона нет — и звонить некому
+@pytest.fixture
+def phone(base, monkeypatch):
+    """Телефон с книгой: чем ответит программа на следующую фразу."""
     monkeypatch.setattr(sp, "people", lambda: [name for _number, name in BOOK])
-    assert sp.asked(base, SECOND, print, hasty=hasty) == wish
+    monkeypatch.setattr(sp, "_ASKED_WHO", [float("-inf")])
+
+    def heard(letters: str, *prices: tuple, **given) -> tuple:
+        text = PICKS.format(prices=[*prices, ("позвони маме", -3.0), ("который час", -9.0)], letters=letters)
+        (base / sp.PROGRAM).write_text(text, encoding="utf-8")
+        return sp.asked(base, SECOND, print, **given)
+
+    return heard
+
+
+@pytest.mark.parametrize("price, other, hasty, wish", [
+    (-0.2, -1.5, False, ("позвони киру",)), (-0.2, -1.5, True, ("позвони киру",)),
+    (-0.2, -0.4, False, (sp.WHO,)), (-0.2, -0.4, True, ()),  # Киру или Кириллу — переспросить, если облако не подскажет
+    (-0.5, -1.5, False, (sp.WHO,)), (-2.5, -4.0, False, (sp.WHO,))])  # похоже, но не то: такого в книге может и не быть
+def test_call_is_made_only_when_it_is_clear_whom_to(phone, monkeypatch, price, other, hasty, wish):
+    prices = ("позвони киру", price), ("позвони кириллу", other)
+    assert phone("игорек пазвони киру", *prices, hasty=hasty) == wish
+    monkeypatch.setattr(sp, "people", tuple)
+    assert phone("игорек пазвони киру", *prices, hasty=hasty) == ()  # телефона нет — и звонить некому
+
+
+@pytest.mark.parametrize("letters, prices, wish", [
+    ("киру", [("киру", -0.1), ("кириллу", -1.0)], ("позвони киру",)),  # на «кому?» отвечают именем
+    ("набери кира", [("набери кира", -0.1), ("набери кирилла", -1.0)], ("позвони киру",)),
+    ("васе", [("маме", -1.9), ("киру", -2.4)], (sp.NOBODY,)),  # второй раз не спрашивает
+    ("не надо", [("не надо", 0.0)], ("не надо", "спасибо"))])
+def test_answer_to_whom(phone, monkeypatch, letters, prices, wish):
+    assert phone("игорек позвони ки", ("позвони киру", -0.9)) == (sp.WHO,)
+    assert phone(letters, *prices) == wish
+    monkeypatch.setattr(sp, "WHO_S", 0.0)
+    assert phone("киру", ("киру", -0.1)) == ()  # не спрашивала — и просто имя не просьба
 
 
 @pytest.mark.parametrize("reply, key", [

@@ -7,6 +7,7 @@
 Сказали другое — до ближайшей строки далеко: за каждую букву, которой в ней нет, берётся плата."""
 from __future__ import annotations
 
+import functools
 import itertools
 import re
 import subprocess
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Callable, Iterable, NamedTuple
 
 import station_name
+from station_clock import steady
 from station_words import plural, spelled, words_of
 
 PROGRAM, MODEL = "assets/phrases/phrases_run", "assets/phrases/phrases.bin"
@@ -143,9 +145,15 @@ WISHES |= {f"cherez {span}": f"выключи радио через {span}|(вы
 
 #: Кому звонить: имена из книги телефона (ставит ``station_host``). Звонит телефон, интернет ему не нужен.
 people: Callable[[], Iterable[str]] = tuple
-#: С этих слов просят позвонить. Набрать чужого — хуже, чем переспросить: порог и отрыв строже, а не ясно, кого, — ``WHO``.
-#: Больше стольких строк не разбираем.
-_DIALS, WHO, CALL_SURE, CALL_LEAD, CALLS_MOST = ("позвони", "набери", "вызови"), "кому позвонить", -1.4, 0.35, 6000
+#: С этих слов просят позвонить. Больше стольких строк не разбираем.
+_DIALS, CALLS_MOST = ("позвони", "набери", "вызови"), 20000
+#: Не ясно, кому, — спросить (``WHO``) и столько секунд ждать имя без «позвони». Не ясно снова — такого в книге нет.
+WHO, NOBODY, WHO_S = "кому позвонить", "такого в книге нет", 15.0
+#: Набрать чужого — хуже, чем переспросить: здесь сомнение сети строке не помогает, судим по одной её цене. На книге из трёхсот
+#: имён с этим порогом набраны четыре просьбы из пяти, а человека в книге не было — похожего не набрала ни разу из четырёхсот.
+CALL_SURE, CALL_LEAD = -0.4, 0.3
+#: Когда спросила «кому?».
+_ASKED_WHO = [float("-inf")]
 #: Окончание имени → с какими звонят ему и набирают его: «Кир» — «Киру» и «Кира».
 _CASES = (("ия", "ии ию"), ("ая", "ой ую"), ("ова", "овой ову"), ("ева", "евой еву"), ("а", "е у"), ("я", "е ю"),
           ("кий", "кому кого"), ("ый", "ому ого"), ("й", "ю я"), ("ь", "ю я"), ("ец", "цу ца"), ("ок", "ку ка"), ("о", "о о"),
@@ -153,6 +161,7 @@ _CASES = (("ия", "ии ию"), ("ая", "ой ую"), ("ова", "овой о�
 _ODD_CASES = (("павел", "павлу павла"), ("лев", "льву льва"), ("любовь", "любови любовь"))
 
 
+@functools.lru_cache(4096)
 def _forms(word: str) -> tuple:
     """Имя: как записано, кому позвонить и кого набрать."""
     odd = next((rule for rule in _ODD_CASES if rule[0] == word), None)
@@ -160,17 +169,25 @@ def _forms(word: str) -> tuple:
     return (word, *(word.removesuffix(end) + case for case in cases.split()))
 
 
-def _calls(names: Iterable[str]) -> list:
-    """[(кого, фраза)] по всей книге: «позвони Киру», «набери Кира Петрова». Зовут и по имени, и по фамилии, и целиком в
-    любом порядке. Чего буквами не записать — номер, латиница, сердечко, — пропускаем."""
+@functools.lru_cache(2)
+def _calls(names: tuple, bare: bool = False) -> list:
+    """[(кого, фраза)] по всей книге: «позвони Киру», «набери Кира Петрова», а на «кому позвонить?» (``bare``) — и просто
+    «Киру». Зовут и по имени, и по фамилии, и целиком в любом порядке. Чего буквами не записать — номер, латиница,
+    сердечко, — пропускаем."""
     rows = {}
     for name in names:
         words = [word for word in words_of(name) if re.fullmatch("[а-я]{2,}", word)][:3]
         for whom in (*([word] for word in words if len(word) > 2), *((words[:2], words[1::-1]) if len(words) > 1 else ())):
             itself, to, him = map(" ".join, zip(*map(_forms, whom)))
-            for phrase in (f"позвони {to}", f"позвони {itself}", f"набери {him}", f"набери {itself}"):
+            for phrase in (f"позвони {to}", f"позвони {itself}", f"набери {him}", f"набери {itself}", *(to, him, itself) * bare):
                 rows.setdefault(phrase, f"zvonok {' '.join(sorted(whom))}")
     return [(whom, phrase) for phrase, whom in rows.items()][:CALLS_MOST]
+
+
+def learn_book() -> None:
+    """Книга телефона пришла: разложить её на просьбы заранее — на тысячу имён уходит секунда-другая."""
+    for bare in (False, True):
+        _calls(tuple(people()), bare)
 
 
 def _ways(rules: str) -> list:
@@ -225,13 +242,15 @@ ANSWER_S = 5.0
 
 
 class Heard(NamedTuple):
-    """Самая похожая строка: дело, фраза, сколько ей верим, отрыв от следующего дела — и что слышно буквами."""
+    """Самая похожая строка: дело, фраза, сколько ей верим, отрыв от следующего дела — и что слышно буквами. ``price`` — цена
+    самой строки, без сомнений сети."""
 
     do: str
     phrase: str
     worth: float
     lead: float
     letters: str
+    price: float = 0.0
 
 
 def asked(base: Path, pcm: bytes, log: Callable[[str], None], at_home: bool = False, hasty: bool = False,
@@ -242,9 +261,10 @@ def asked(base: Path, pcm: bytes, log: Callable[[str], None], at_home: bool = Fa
     еле-еле: верить, только если оно есть и в буквах."""
     if not ((base / PROGRAM).is_file() and (base / MODEL).is_file()):
         return ()
+    again = steady() - _ASKED_WHO[0] < WHO_S
     try:
         heard = _listen(base, pcm, ROWS)
-        book = _calls(people()) if _dials(heard.letters) else []
+        book = _calls(tuple(people()), again) if _dials(heard.letters) or again and not sure(heard, SURE) else []
         heard = _listen(base, pcm, book) if book else heard
     except (OSError, ValueError, IndexError, subprocess.SubprocessError) as exc:
         log(f"⚠ своё ухо, фразы: {type(exc).__name__}: {str(exc)[-120:]}")
@@ -255,8 +275,13 @@ def asked(base: Path, pcm: bytes, log: Callable[[str], None], at_home: bool = Fa
     if drowned and not named(heard.letters):
         return ()
     if book:
-        clear = heard.worth >= CALL_SURE and heard.lead >= CALL_LEAD
-        return (heard.phrase,) if clear else () if hasty else (WHO,)
+        if heard.price >= CALL_SURE and heard.lead >= CALL_LEAD:
+            _ASKED_WHO[0] = float("-inf")
+            return (next(phrase for whom, phrase in book if whom == heard.do),)
+        if hasty:
+            return ()
+        _ASKED_WHO[0] = float("-inf") if again else steady()
+        return (NOBODY if again else WHO,)
     if heard.do in (CAR if at_home else ()) or heard.do in (IDLE if hasty else ()):
         return ()
     if not sure(heard, HASTY if hasty else SURE):
@@ -309,4 +334,4 @@ def understood(told: str, rows: list = ROWS) -> Heard:
     price, do, phrase = found[0]
     second = next((other for other, whose, _phrase in found if whose != do), float("-inf"))
     _mark, certain, *letters = last.split()
-    return Heard(do, phrase, price + DOUBT * float(certain), price - second, " ".join(letters))
+    return Heard(do, phrase, price + DOUBT * float(certain), price - second, " ".join(letters), price)
