@@ -1,4 +1,4 @@
-"""Книжка колонки: анекдоты, загадки. Записи — через пустую строку, первая строка каждой — «@» и темы, по которым её
+"""Книжка колонки: анекдоты, загадки, сказки. Записи — через пустую строку, первая строка каждой — «@» и темы, по которым её
 просят. Рассказанное колонка помнит и повторяет, только когда кончится всё."""
 from __future__ import annotations
 
@@ -49,6 +49,10 @@ class Book:
         """Следующие: которых ещё не было, а кончились — самые давние. Порядок свой у каждой книжки и всегда один."""
         turns = {key: place for place, key in enumerate(self._told)}
         return sorted(self.entries, key=lambda entry: (turns.get(entry.key, -1), entry.key))[:count]
+
+    def last(self) -> Optional[Entry]:
+        """Рассказанная последней."""
+        return next((entry for entry in self.entries if self._told and entry.key == self._told[-1]), None)
 
     def pick(self, topic: str = "", ready: Callable[[str], bool] = lambda _text: True) -> Optional[Entry]:
         """Любая на эту тему, которой ещё не было; были все — самая давняя. Нет такой темы — ``None``. ``ready`` — годится
