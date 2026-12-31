@@ -1,0 +1,7 @@
+#!/bin/sh
+# Вместо динамика — файлы: что звучало, по порядку. Звучит столько, сколько длится.
+rate=24000
+while [ $# -gt 0 ]; do [ "$1" = -r ] && rate=$2; shift; done
+out=/tmp/heard/$(date +%H%M%S)_$$_$rate
+cat > "$out.part" && mv "$out.part" "$out.raw"
+sleep $(($(wc -c < "$out.raw") / rate / 2))

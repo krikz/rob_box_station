@@ -1,0 +1,9 @@
+#!/bin/sh
+# wpa_cli -i wlan0 <команда>
+shift 2
+case "$1" in
+  status) cat /tmp/wifi ;;
+  scan_results) printf 'bssid / frequency / signal level / flags / ssid\naa\t2412\t-40\t[WPA2]\tHome\n' ;;
+  list_networks) printf 'network id / ssid / bssid / flags\n0\tHome\tany\t[CURRENT]\n' ;;
+  *) echo OK ;;
+esac

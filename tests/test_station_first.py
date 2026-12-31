@@ -38,7 +38,7 @@ class _Speaker:
     """Чистая колонка: сеть, страница, кнопки — подставные, а что звучит, видно."""
 
     def __init__(self, monkeypatch, address: str) -> None:
-        self.said, self.address, self.restarted = [], address, []
+        self.said, self.played, self.address, self.restarted = [], [], address, []
         speaker = self
 
         class _Page(ss.SettingsServer):
@@ -56,7 +56,9 @@ class _Speaker:
             return f"wpa_state=COMPLETED\nip_address={speaker.address}\n" if speaker.address else "wpa_state=SCANNING\n"
 
         async def played(_player, pcm, _deadline, _what) -> None:
+            words = speaker.said[-1]
             await asyncio.sleep(0.05)
+            speaker.played.append(words)
 
         def sound(_base, words, _opened) -> bytes:
             speaker.said.append(" ".join(words))
@@ -142,10 +144,37 @@ def _quick(sleep):
     return nap
 
 
-def test_saved_key_is_told_before_the_restart(monkeypatch):
+def test_saved_key_interrupts_and_the_page_is_answered_first(monkeypatch):
+    """Чистая колонка в контейнере, 31.12: ключ сохранили, пока она ещё говорила, — и она перезапустилась, не ответив
+    странице."""
+    monkeypatch.setattr(sh.asyncio, "sleep", _quick(asyncio.sleep))
+
     async def story(speaker) -> None:
-        speaker.page.on_saved({"RBX_VOLUME": "200"}, ["MINIMAX_API_KEY"])
+        speaker.press(0)
+        await asyncio.sleep(0.01)
+        assert speaker.page.on_saved({"RBX_VOLUME": "200"}, ["MINIMAX_API_KEY"]) is True and not speaker.restarted
         await asyncio.sleep(0.1)
 
     speaker = _Speaker(monkeypatch, "10.1.1.13")
-    assert speaker.live(story)[1:] == ["saved"] and speaker.restarted == [True]
+    guide, again, saved = speaker.live(story)
+    assert (guide, saved) == (again, "saved") and speaker.restarted == [True]
+    assert speaker.played == [guide, saved]  # начатое второй раз перебили
+
+
+def test_a_new_word_interrupts_and_the_same_does_not():
+    begun, ended = [], []
+
+    async def play(words: tuple) -> None:
+        begun.append(words)
+        await asyncio.sleep(0.05)
+        ended.append(words)
+
+    async def run() -> None:
+        teller = station_first.Teller(play)
+        assert teller.say() is teller.say()
+        await asyncio.sleep(0.01)
+        await asyncio.wait({teller.say("saved")})
+        await asyncio.wait({teller.say("saved")})
+
+    asyncio.run(run())
+    assert begun == [(), ("saved",), ("saved",)] and ended == [("saved",)] * 2

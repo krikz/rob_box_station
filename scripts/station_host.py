@@ -4686,43 +4686,50 @@ async def serve_setup_only() -> None:
     import station_setup as setup  # noqa: PLC0415
 
     loop, auth, ring = asyncio.get_running_loop(), setup.Auth(), Ring(None)
-    opus, telling = station_opus.Opus(BASE, log), asyncio.Lock()
+    opus = station_opus.Opus(BASE, log)
     for name, value in (("RBX_WAKE", ",".join(WAKE_WORDS)), ("RBX_VOLUME", VOLUME), ("RBX_LED", str(LED_BRIGHT))):
         os.environ.setdefault(name, value)  # форма показывает то, что сейчас в силе
 
     async def address() -> str:
         return setup.wpa_status(await setup.wpa("status")).get("ip_address", "")
 
-    async def tell(*words: str) -> None:
-        """Сказать это, а не названо — чего не хватает. Уже говорит — не начинать заново: кнопку жмут и трижды."""
-        if telling.locked():
-            return
-        async with telling:
-            words = words or station_first.lines(await address())
-            pcm = await asyncio.to_thread(station_first.sound, BASE, words, opus.open)
-            log(f"👋 первый день: {' '.join(words)}")
-            if pcm:
-                player = subprocess.Popen(aplay_cmd(), stdin=subprocess.PIPE)
+    async def play(words: tuple) -> None:
+        words = words or station_first.lines(await address())
+        pcm = await asyncio.to_thread(station_first.sound, BASE, words, opus.open)
+        log(f"👋 первый день: {' '.join(words)}")
+        if pcm:
+            player = subprocess.Popen(aplay_cmd(), stdin=subprocess.PIPE)
+            try:
                 await wait_player(player, pcm, len(pcm) / (2 * TTS_RATE) + PLAY_SLACK_S, "первые слова")
+            finally:
+                stop_player(player, "перебили")  # договорил — уже вышел сам
+
+    teller = station_first.Teller(play)
 
     def pressed(_code: int) -> None:
         """Любая кнопка открывает окно настройки. Страница уже открыта — значит, жмут, чтобы сохранить."""
         auth.grant()
-        asyncio.ensure_future(tell(*["save"] * (steady() - page.opened < station_first.READING_S)))
+        teller.say(*["save"] * (steady() - page.opened < station_first.READING_S))
 
     def wifi_tried(outcome: str) -> None:
         ring.flash("speak" if outcome == setup.JOINED else "muted")
-        asyncio.ensure_future(tell(*[f"wifi_{outcome}"] * (outcome != setup.JOINED)))
+        teller.say(*[f"wifi_{outcome}"] * (outcome != setup.JOINED))
 
     def on_saved(new: dict, keys: list) -> bool:
         os.environ.update(new)
         set_timezone()
         volume = int(new.get("RBX_VOLUME", VOLUME))
         subprocess.run(["amixer", "-q", "sset", "Master", str(volume)], check=False)
-        if keys:  # ключи читает только новый процесс
+        if keys:
             log("⚙ ключи сохранены — перезапуск")
-            asyncio.ensure_future(tell("saved")).add_done_callback(lambda _said: start_anew())
+            asyncio.ensure_future(leave())
         return bool(keys)
+
+    async def leave() -> None:
+        """Ключи читает только новый процесс. Сперва — ответ странице: без него человек видит ошибку."""
+        await asyncio.sleep(1.0)
+        await asyncio.wait({teller.say("saved")})
+        start_anew()
 
     page = setup.SettingsServer(SETTINGS, KEYS, auth, on_saved, log, prompts=station_prompts(setup),
                                 on_wifi=wifi_tried, voices=station_stand.voices())
@@ -4742,7 +4749,7 @@ async def serve_setup_only() -> None:
         if await address():
             break
         await asyncio.sleep(2)
-    await tell()
+    teller.say()
     await asyncio.Event().wait()
 
 

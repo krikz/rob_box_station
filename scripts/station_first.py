@@ -7,8 +7,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
-from typing import Callable, List
+from typing import Awaitable, Callable, List, Optional
 
 #: Страницу открывали не раньше — значит, она ещё перед человеком.
 READING_S = 900.0
@@ -50,3 +51,21 @@ def sound(base: Path, words: List[str], opened: Callable[[bytes], bytes]) -> byt
         except OSError:
             continue
     return b"".join(voiced)
+
+
+class Teller:
+    """Говорит по одному. Новое перебивает прежнее: ключ уже подошёл — дослушивать адрес незачем. А то же самое заново не
+    начинает: кнопку жмут и трижды подряд."""
+
+    def __init__(self, play: Callable[[tuple], Awaitable[None]]) -> None:
+        self._play, self._words = play, ()
+        self._job: Optional[asyncio.Task] = None
+
+    def say(self, *words: str) -> asyncio.Task:
+        """Сказать это, а не названо — чего не хватает. Ждать — ``asyncio.wait``: перебьют — задача отменится."""
+        if self._job and not self._job.done():
+            if self._words == words:
+                return self._job
+            self._job.cancel()
+        self._words, self._job = words, asyncio.ensure_future(self._play(words))
+        return self._job
