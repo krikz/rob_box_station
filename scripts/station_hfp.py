@@ -87,13 +87,18 @@ def number_to_dial(text: str) -> str:
     return who if action == "dial" and _NUMBER_RE.match(who) else ""
 
 
-def _stem(word: str) -> str:
-    """«Киру», «Кира», «Киром» → «кир»: падеж русского имени срезается грубо (окончание 1–3 буквы)."""
-    w = word.lower().replace("ё", "е")
-    for end in ("ому", "ему", "ой", "ей", "ом", "ем", "ую", "ю", "у", "е", "а", "я", "ы", "и", "ь"):
-        if len(w) - len(end) >= 3 and w.endswith(end):
-            return w[: -len(end)]
-    return w
+#: Окончания имён; беглая гласная: «Павел» — «Павлу», «отец» — «отцу», «Игорёк» — «Игорьку».
+_ENDINGS = ("ому", "ему", "ого", "его", "ой", "ей", "ом", "ем", "ым", "им", "ую", "ою", "ею", "ю", "у", "е", "а", "я", "ы",
+            "и", "ь", "й")
+_FLEETING = (("ел", "л"), ("ец", "ц"), ("ек", "ьк"), ("ок", "к"), ("лев", "льв"))
+
+
+def _stems(word: str) -> set:
+    """«Киру», «Кира», «Киром» → «кир». Окончание срезается грубо и всеми способами сразу: «Андрей» — это и «андре», как в
+    «Андрею», и «андр». До 31.12 способ был один, и «позвони Сергею» отвечало «не нашёл» — и так каждому десятому имени."""
+    word = word.lower().replace("ё", "е")
+    cut = {word[:-len(end)] for end in _ENDINGS if word.endswith(end) and len(word) - len(end) >= 2}
+    return {word, *cut, *(word.removesuffix(end) + short for end, short in _FLEETING if word.endswith(end))}
 
 
 def parse_cpbr(line: str) -> Optional[Tuple[str, str]]:
@@ -108,15 +113,15 @@ def parse_cpbr(line: str) -> Optional[Tuple[str, str]]:
 def find_contacts(who: str, book: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
     """Контакты, чьё имя совпало со словами просьбы по основам («Киру» → «Кир»); нет точных — по началу слова
     («Кир» → «Кирилл»)."""
-    want = [_stem(w) for w in re.findall(r"\w+", who) if len(w) >= 2]
+    want = [_stems(w) for w in re.findall(r"\w+", who) if len(w) >= 2]
     if not want:
         return []
     exact, prefix = [], []
     for number, name in book:
-        words = [_stem(w) for w in re.findall(r"\w+", name)]
-        if all(any(n == q for n in words) for q in want):
+        words = [_stems(w) for w in re.findall(r"\w+", name)]
+        if all(any(asked & own for own in words) for asked in want):
             exact.append((number, name))
-        elif all(any(n.startswith(q) for n in words) for q in want):
+        elif all(any(max(own, key=len).startswith(tuple(stem for stem in asked if len(stem) > 2)) for own in words) for asked in want):
             prefix.append((number, name))
     seen, out = set(), []
     # точное имя есть — только оно: 09.11 «позвони Киру» переспрашивало «Кир, …Кириченко, Кирилл …»
