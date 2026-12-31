@@ -195,7 +195,7 @@ class _Stand:
 
     def __init__(self, base: Path) -> None:
         self.base, self.quiet, self.told, self.catalogue, self.mic = base, True, [], _Catalogue(), _Mic()
-        self.log, self.finder = [], None
+        self.log, self.finder, self.players = [], None, []
         self.start()
 
     def start(self) -> None:
@@ -204,9 +204,21 @@ class _Stand:
                                             catalogue=self.catalogue, stream=_Stream, larder=self.larder,
                                             online=lambda: not self.catalogue.down,
                                             nap=lambda seconds: time.sleep(0.001))
+        self.players.append(self.player)
         self.player.mic, self.player.quiet, self.player.tell = self.mic, lambda: self.quiet, self.told.append
         self.offered = []
         self.player.offer = lambda phrase, asks=False: self.offered.append((phrase, asks))
+
+    def over(self) -> None:
+        """Тест кончился — уняться и потокам: опоздавший допишет своё в списки следующего."""
+        rests = []
+        for player in self.players:
+            if player._thread:
+                rests.append(threading.Event())
+                player._turn = lambda here=rests[-1]: (here.set(), threading.Event().wait())
+            player.pause()
+        _Speaker.limit = 10**9
+        assert all(here.wait(5.0) for here in rests)
 
     def finds(self, *shows) -> _Finder:
         self.finder = _Finder(*shows)
@@ -243,8 +255,7 @@ def stand(tmp_path, monkeypatch) -> _Stand:
     monkeypatch.setattr(station_player, "pipe_size", lambda pipe, size: None)
     stand = _Stand(tmp_path)
     yield stand
-    stand.player.pause()
-    _Speaker.limit = 10**9
+    stand.over()
 
 
 def test_plays_and_closes_the_microphone(stand):

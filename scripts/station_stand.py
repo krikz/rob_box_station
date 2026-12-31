@@ -25,7 +25,7 @@ from station_alarm import YEAR
 from station_clock import steady
 from station_offline import PHRASES
 from station_when import date_words, hour_words
-from station_words import without_labels, words_of
+from station_words import words_of
 
 #: Агент ядра, которым говорит колонка: «Личность» (голос в динамик), а не оператор и не чат.
 AGENT = "personality"
@@ -295,8 +295,6 @@ class Stand:
         self._asked = self._promised = float("-inf")
         #: Когда рассказала сказку сама, по ``time.monotonic``.
         self.told_at = float("-inf")
-        #: Модель дважды ответила не словами: сказать об этом (ставит ``station_host.LiveOut``).
-        self.mumbled: Callable[[], None] = lambda: None
         # поиска по смыслу на колонке нет: порт закрыт, отказ мгновенный, ищет по словам
         self.memory = VoiceMemory(str(memory), ollama_base_url="http://127.0.0.1:9", ollama_timeout=0.2)
         self.session = Session(AGENT, clock=self._clock, wake_words=self.wake, owners=tuple(owners))
@@ -392,7 +390,7 @@ class Stand:
             return None
         return Addressed(rest, VOICE, utterance_id=heard.utterance_id)
 
-    async def _turn(self, decision, again: bool = True) -> Turn:
+    async def _turn(self, decision) -> Turn:
         from rob_box_dialog.turn import settle  # noqa: PLC0415
 
         self.tools.calls.clear()
@@ -400,12 +398,6 @@ class Stand:
         await self.engine.run(decision)
         await settle(self.engine)  # несколько дел подряд идут уже после ответа
         acted, performed = bool(self.tools.calls), list(self.ports.performed)
-        answer = [line for line in self.speech.said if line not in STALLING]
-        if answer and not acted and not performed and not any(map(without_labels, answer)):
-            if again:
-                self._unsay()
-                return await self._turn(decision, again=False)
-            self.mumbled()
         self.now += self.speech.heard_by(self.engine)
         for turn_id, segments, told in performed:
             self.engine.log.performance_ended(turn_id, "done", segments)
@@ -417,16 +409,6 @@ class Stand:
         elif self.speech.said and not acted and not performed:
             self._promised = self.now
         return Turn(True, said=self.speech.said, acted=acted, log="\n".join(self.journal.lines))
-
-    def _unsay(self) -> None:
-        """Модель ответила меткой из прошлых ходов («[ответ действием: perform tale — сделано]») — и ничего не сделала.
-        30.12 так вышло с каждой пятой сказкой. Ход — вон из окна: по нему она учится отвечать так же; и спросить
-        снова."""
-        self.journal(f"модель ответила меткой: {self.speech.said} — спрашиваю ещё раз")
-        turns = self.engine.log._turns  # noqa: SLF001
-        for speech_id in self.speech.sounding:
-            self.engine.log._speech.pop(speech_id, None)  # noqa: SLF001
-        turns.pop(next(reversed(turns)), None)
 
     def close(self) -> None:
         self.memory.close()

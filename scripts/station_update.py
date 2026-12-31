@@ -6,8 +6,8 @@
 нужен, только если репозиторий закроют.
 
 Перед установкой — проверка места: новые файлы, прежние в ``prev/`` и запас. Мало — уходит прошлая версия и прежнее
-ядро (с нынешними колонка уже прожила), и только потом отказ словами. Прежнее ядро уходит и само, когда новая версия
-прожила десять минут.
+ядро (с нынешними колонка уже прожила), а ради нового ядра — и кеши Питона, и только потом отказ словами. Прежнее ядро
+уходит и само, когда новая версия прожила десять минут.
 Качаются только изменившиеся файлы (:meth:`Updater._new_only`): в дороге связь рвётся раз в минуту, а выпуск одним
 куском — пять мегабайт сначала. Не вышло — архив целиком, как раньше.
 Порядок: старые файлы → ``prev/``, новые — на место, ``VERSION`` = тег, перезапуск хоста. Сторож (отдельный процесс,
@@ -59,6 +59,11 @@ RAW, AT_ONCE = "https://raw.githubusercontent.com", 4
 SPARE, CORE_ROOM, PACKED = 1 * 2**20, 7 * 2**20, 0.65
 #: Столько секунд новая версия живёт рядом с прежним ядром.
 SETTLED_S = 600.0
+#: Библиотеки, без которых ядро обходится с 0.7.386 — со своим клиентом модели. Рунтайм ставят один раз, и на прежних
+#: колонках они лежат до сих пор.
+CORE_CHAT = Path("src/rob_box_llm/rob_box_llm/chat_api.py")
+SPENT = ("annotated_types", "httpcore2", "httpx2", "jiter", "openai", "pydantic", "pydantic_core", "truststore",
+         "typing_inspection")
 
 
 def _get(url: str, token: str, accept: str = "application/vnd.github+json") -> bytes:
@@ -206,6 +211,7 @@ class Updater:
         if asset is None:
             raise ValueError(f"в релизе {tag} нет {CORE_ASSET}")
         self._room(CORE_ROOM, "core.prev")  # не prev/: на первом старте им откатывает сторож
+        self._forget_compiled()
         raw = _get(f"{root}/assets/{int(asset['id'])}", token, "application/octet-stream")
         if asset.get("digest") != "sha256:" + hashlib.sha256(raw).hexdigest():
             raise ValueError("SHA-256 архива ядра не совпадает с релизом")
@@ -239,6 +245,12 @@ class Updater:
         if (self.base / "core.prev").exists():
             shutil.rmtree(self.base / "core.prev", ignore_errors=True)
             self.log("⬆ версия прижилась — прежнее ядро убрано")
+        site = self.base / "site"
+        spent = [path for name in SPENT for path in (site / name, *site.glob(f"{name}-*.dist-info")) if path.exists()]
+        if spent and (self.base / "core" / CORE_CHAT).is_file():
+            for path in spent:
+                shutil.rmtree(path, ignore_errors=True)
+            self.log(f"⬆ библиотеки, которые ядру больше не нужны, убраны: {len(spent)} каталогов")
 
     def _switch_core(self, candidate: Path) -> None:
         core, previous = self.base / "core", self.base / "core.prev"
@@ -433,6 +445,18 @@ class Updater:
                 self.log(f"⬆ места мало — убираю {past}")
                 shutil.rmtree(self.base / past, ignore_errors=True)
         return shutil.disk_usage(self.base).free
+
+    def _forget_compiled(self) -> None:
+        """Ядру тесно — убрать кеши Питона у нынешнего ядра и библиотек: новому ядру прежние не подойдут, а что ещё
+        пригодится, Питон соберёт на старте сам. 31.12 на колонке было свободно 3,4 МБ, ядро просило 4,1, а кешей на ней
+        лежало двенадцать — на флешке это семь."""
+        if shutil.disk_usage(self.base).free >= CORE_ROOM:
+            return
+        caches = [cache for part in ("core", "site") for cache in (self.base / part).rglob("__pycache__")]
+        for cache in caches:
+            shutil.rmtree(cache, ignore_errors=True)
+        if caches:
+            self.log(f"⬆ места мало — убраны кеши Питона, каталогов: {len(caches)}")
 
     def _replace(self, prev: Path, dest: Path, data: bytes, touched: list) -> None:
         """Записать файл установки: прежний — в ``prev/`` (его же берёт сторож отката), запись — в ``touched``
