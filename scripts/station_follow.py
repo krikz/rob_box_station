@@ -2,7 +2,7 @@
 
 Идёт передача — о том, что в ней говорят или поют прямо сейчас: последние секунды собственного звука уходят в
 распознавание. Музыка с телефона — по названию песни. Не играет ничего — о чём говорили рядом, а тихо — о времени года и
-суток.
+суток. Попросили о чём-то одном («меняй новогодние картинки») — только о нём.
 
 Просьбы («обновляй лампу раз в пять минут», «рисуй то, что играет», «больше не меняй») разбирает ``station_lamp_ask``,
 рисует ``station_light``, здесь — что вокруг, что нарисовать и когда."""
@@ -25,16 +25,16 @@ from station_stand import PARTS_OF_DAY
 from station_when import HOUR, MINUTE, date_words, span_words
 from station_words import quoted
 
-#: Перезапустилась сама, обновившись, — рисует дальше: раз в сколько минут просили. Выключили из розетки — забыла.
+#: Перезапустилась сама, обновившись, — рисует дальше: раз в сколько минут просили и о чём. Выключили из розетки — забыла.
 AGAIN = "RBX_FOLLOW_AGAIN"
-#: Раз в сколько минут, если не сказали, и реже какого срока — уже не «обновляй».
-USUAL_MIN, MOST_MIN = 5, 720
+#: Раз в сколько минут, если не сказали, — под то, что вокруг, и на одну тему; и реже какого срока — уже не «обновляй».
+USUAL_MIN, THEME_MIN, MOST_MIN = 5, 3, 720
 #: Столько тихо и никто с колонкой не говорит — рисовать не для кого.
 IDLE_S = 3 * HOUR
 #: Лампа занята рисунком, который попросил человек, — подождать; не отвечает столько раз подряд — её нет.
 BUSY_S, LOST_TIMES = 30.0, 3
 #: Сколько прошлых картинок не повторять.
-REMEMBER = 8
+REMEMBER = 24
 #: Сколько последних кусков звука по 0,1 с хранить и меньше скольких распознавать незачем; частота распознавания.
 BLOCKS, FEW, STT_RATE = 250, 50, 16000
 #: Сколько знаков услышанного показать модели, сколько прошлых кусков той же передачи и сколько фраз, сказанных рядом.
@@ -49,6 +49,8 @@ RULES = """Ты придумываешь картинки для лампы: с�
 океане, повар подбрасывает блин, рыцарь скачет к замку. Мелочей и надписей на лампе не видно.
 Важнее всего то, что слышно сейчас, потом — название передачи или песни, потом — разговор рядом; время года и суток —
 только если больше ничего нет.
+«Просили» — рисуй только об этом, но тему бери широко: новогодние картинки — это сказочные герои, звери, игрушки, угощение,
+каток, салют, город в огнях, зимний лес. Каждый раз другой герой, другое дело и другое место.
 Песня — её герой или место, а слов в ней нет — огни, волны или эквалайзер в её настроении.
 Речь отвлечённая — вещь, по которой её узнают: о деньгах — копилка, о спорте — мяч, о программах — робот за ноутбуком.
 Банка, министерства, процента и графика не нарисовать: назови зверя, человека, предмет или место.
@@ -76,11 +78,15 @@ class Around:
             self._player.tap = collections.deque(maxlen=BLOCKS) if on else None
         self._earlier.clear()
 
-    def seen(self) -> tuple:
-        """Строки и есть ли среди них живое: что-то играет или рядом говорят."""
+    def seen(self, theme: str = "") -> tuple:
+        """Строки и есть ли вокруг живое: что-то играет или рядом говорят. ``theme`` — о чём просили рисовать: тогда
+        слушать незачем."""
         now = self._now()
+        today = f"Сейчас {date_words(now.date())}, {PARTS_OF_DAY[now.hour // 6]}."
+        if theme:
+            return [today, f"Просили: «{theme}»."], bool(self._player and self._player.playing or self._talk())
         alive = [*self._playing(), *self._on_phone(), *self._talked()]
-        return [f"Сейчас {date_words(now.date())}, {PARTS_OF_DAY[now.hour // 6]}.", *alive], bool(alive)
+        return [today, *alive], bool(alive)
 
     def _playing(self) -> list:
         player = self._player
@@ -132,7 +138,7 @@ class Follow:
                  clock: Callable[[], float] = time.monotonic) -> None:
         self._light, self._around, self._think, self._log, self._clock = light, around, think, log, clock
         self._period = self._due = self._alive = 0.0
-        self._first, self._lost = False, 0
+        self._first, self._lost, self._theme = False, 0, ""
         self._drawn: collections.deque = collections.deque(maxlen=REMEMBER)
         self._wake, self._thread = threading.Event(), None
 
@@ -144,22 +150,27 @@ class Follow:
     def told(self) -> str:
         """Что она делает сама — модели разговора: по описанию тула видно, что умеет, а не что делает сейчас."""
         last = f", the last one — «{self._drawn[-1]}»" if self._drawn else ""
-        return (f"every {round(self._period / MINUTE)} min you yourself draw a new picture on the lamp, after what plays "
-                f"and what is said nearby{last}; «больше не меняй» stops it") if self.on else ""
+        about = f"as asked: «{self._theme}»" if self._theme else "after what plays and what is said nearby"
+        return (f"every {round(self._period / MINUTE)} min you yourself draw a new picture on the lamp, {about}{last}; "
+                "«больше не меняй» stops it") if self.on else ""
 
-    def every(self, minutes: Optional[int] = None) -> str:
-        """Раз в столько минут, первую — сразу; 0 — больше не менять. Что сказать человеку."""
-        was, minutes = self.on, USUAL_MIN if minutes is None else min(minutes, MOST_MIN)
-        self._period, self._first, self._lost = minutes * MINUTE, True, 0
+    def every(self, minutes: Optional[int] = None, theme: str = "") -> str:
+        """Раз в столько минут, первую — сразу; 0 — больше не менять. ``theme`` — только об этом: «новогодние картинки».
+        Что сказать человеку."""
+        usual = THEME_MIN if theme else USUAL_MIN
+        was, minutes = self.on, usual if minutes is None else min(minutes, MOST_MIN)
+        self._period, self._first, self._lost, self._theme = minutes * MINUTE, True, 0, theme
         self._due = self._alive = self._clock()
-        os.environ[AGAIN] = str(minutes)
-        self._around.listen(minutes > 0)
+        os.environ[AGAIN] = f"{minutes} {theme}".strip()
+        self._around.listen(minutes > 0 and not theme)
         if minutes and self._thread is None:
             self._thread = threading.Thread(target=self._run, daemon=True)
             self._thread.start()
         self._wake.set()
         if not minutes:
             return "Хорошо, картинку больше не меняю." if was else "Я её сам и не меняю."
+        if theme:
+            return f"Хорошо: {theme}, новая — раз в {span_words(minutes * MINUTE)}. Первую рисую сейчас."
         return f"Хорошо, раз в {span_words(minutes * MINUTE)} буду рисовать под то, что слышу. Первую рисую сейчас."
 
     def _run(self) -> None:
@@ -187,7 +198,7 @@ class Follow:
         return max(0.0, self._due - self._clock()) if self.on else None
 
     def _draw(self) -> None:
-        lines, alive = self._around.seen()
+        lines, alive = self._around.seen(self._theme)
         if alive:
             self._alive = self._clock()
         elif self._clock() - self._alive > IDLE_S:
@@ -216,7 +227,8 @@ class Follow:
 def open_follow(light, around: Around, log: Callable[[str], None]) -> Optional[Follow]:
     """``None`` — придумывать картинки некому: нет ключа ни MiniMax, ни DeepSeek."""
     think = station_deepseek.asker(RULES, timeout=20, temperature=1.0, max_tokens=100)
-    follow, minutes = Follow(light, around, think, log) if think else None, int(os.environ.get(AGAIN) or 0)
-    if follow and minutes:
-        follow.every(minutes)
+    follow = Follow(light, around, think, log) if think else None
+    minutes, _, theme = (os.environ.get(AGAIN) or "0").partition(" ")
+    if follow and int(minutes):
+        follow.every(int(minutes), theme)
     return follow
