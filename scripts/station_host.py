@@ -131,6 +131,7 @@ import station_stt  # noqa: E402  (STT: MiniMax → Яндекс, хедж)
 import station_tales  # noqa: E402  (сказки впрок — для дороги без интернета)
 import station_telegram  # noqa: E402  (чат с колонкой для тех, кто не дома)
 import station_telegram_page  # noqa: E402  (страница, на которой его заводят)
+import station_to_me  # noqa: E402  (ей ли сказали: судья, пока молча)
 import station_tts  # noqa: E402  (голос: MiniMax, а молчит — Яндекс)
 import station_unsaid  # noqa: E402  (прервали на полуслове — досказать)
 import station_tv  # noqa: E402  (телевизор с приставкой на Android)
@@ -3460,6 +3461,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                     ring.idle()
                 continue  # очередь не чистим: после своего «Слушаю» её очистила озвучка, после шума в ней — человек
             text = station_name.called(text, WAKE_WORDS, sounds, log, awaited=armed)
+            if station_name.in_text(heard.text, WAKE_WORDS) == "none" and (armed or text != heard.text):
+                live.to_me.wonder(heard.text, armed)
             live.called = station_name.in_text(text, WAKE_WORDS) == "start"  # назвал человек, а не код — ниже
             if live.called or armed:
                 live.pending.drop()  # попросили снова — или уже о другом
@@ -3615,6 +3618,7 @@ class LiveOut:
         self._queue: asyncio.Queue = asyncio.Queue()
         self._ahead: dict = {}  # какие из них уже озвучиваются: ``id`` фразы в очереди → ``station_tts.Ahead``
         self.unsaid, self.pending = station_unsaid.Unsaid(), station_pending.Pending()
+        self.to_me = station_to_me.ToMe(log)  # судья, ей ли сказано: пока только в журнал
         self._stand = stand
         self._t1 = 0.0
         self.early = station_early.Early(self._start_early)
@@ -3813,6 +3817,8 @@ class LiveOut:
                 self._now = None
                 if started and not getattr(self._voice, "cut", False) and len(line) > station_unsaid.LONG:
                     self.unsaid.forget()
+                if started and not (song or isinstance(key, bytes)):
+                    self.to_me.said(line)
                 if self._song is key:
                     self._song = None
                 self._queue.task_done()
