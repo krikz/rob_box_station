@@ -3,6 +3,7 @@
 
 import json
 import sys
+from http.client import IncompleteRead
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -115,8 +116,8 @@ def test_question_or_a_wish(words, question):
 
 
 def test_model_is_asked_again():
-    """Один вопрос из десяти в плохой час зависает, а бывает, что вместо строк приходит пусто."""
-    eyes = _Eyes(TimeoutError("The read operation timed out"), "", CAT)
+    """Один вопрос из десяти в плохой час зависает или обрывается, а бывает, что вместо строк приходит пусто."""
+    eyes = _Eyes(IncompleteRead(b"{"), "", CAT)
     assert eyes.see().line == "кот сидит на заборе" and len(eyes.asked) == 3
     blind = _Eyes(*[RuntimeError("1026 input new_sensitive")] * 9)
     assert blind.see() == ("", "", None) and len(blind.asked) == 3 and "1026" in blind.log[0]

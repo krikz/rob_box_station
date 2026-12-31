@@ -8,6 +8,7 @@ import sys
 import time
 import types
 import zlib
+from http.client import IncompleteRead
 from pathlib import Path
 from urllib.parse import quote
 
@@ -495,6 +496,21 @@ def test_a_picture_that_cannot_be_seen_is_answered(home):
     home.telegram.getFile = lambda file_id: (_ for _ in ()).throw(TelegramError(400, "file is too big"))
     assert home.writes(9, "", photo=PHOTO) == ["Картинка не открылась. Пришли ещё раз."]
     assert "картинку не скачать: 400" in home.lines[-1]
+
+
+def test_one_bad_letter_does_not_silence_the_bot(home):
+    """Ответ облака оборвался на полуслове — это ``IncompleteRead``, и раньше поток, который читает чат, от него умирал."""
+    home.invite("Папа", 9)
+    home.chat.station = home.chat.station._replace(see=lambda picture, words: (_ for _ in ()).throw(IncompleteRead(b"{")))
+    assert home.writes(9, "", photo=PHOTO) == ["С этим письмом я не справился. Попробуй ещё раз."]
+    assert "письмо не разобрал: IncompleteRead" in home.lines[-1]
+    assert home.writes(9, "что играет?") == ["ответ на «что играет?»"]
+
+
+def test_hello_says_who_looks_at_pictures(home):
+    """Присылать будут и домашние фотографии: куда они уходят, человек должен знать заранее."""
+    home.invite("Папа", 9)
+    assert "Смотрит на неё облако MiniMax" in home.writes(9, "/start")[0]
 
 
 def test_a_stranger_draws_nothing(home):

@@ -15,6 +15,7 @@ import json
 import re
 import ssl
 import urllib.request
+from http.client import HTTPException
 from typing import Callable, NamedTuple, Optional
 from urllib.parse import urlencode
 
@@ -107,7 +108,7 @@ def seen(picture: bytes, words: str, ask: Callable[[str, dict, float], dict], lo
         try:
             said = str(ask("coding_plan/vlm", {"prompt": question, "image_url": shown}, _LOOK_S)["content"])
             return Seen(_plain(said)) if asks(words) else _drawn(said, shown)
-        except (OSError, ValueError, LookupError, TypeError, RuntimeError) as exc:
+        except (OSError, HTTPException, ValueError, LookupError, TypeError, RuntimeError) as exc:
             log(f"🔎 картинку не разглядел: {type(exc).__name__}: {exc}")
     return Seen("")
 
