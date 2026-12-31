@@ -342,6 +342,7 @@ def steady_brains() -> list:
 
     Звать до сборки стенда. Ответ — список: при сборке в него ляжет соединение основной модели, для :class:`Ready`."""
     import station_deepseek  # noqa: PLC0415
+    import station_early  # noqa: PLC0415
     from rob_box_harness.core import assembly  # noqa: PLC0415
 
     assembly._default_balance_checkers = lambda spec: {}  # noqa: SLF001
@@ -350,6 +351,7 @@ def steady_brains() -> list:
     def noticed(name):
         provider = station_deepseek.brain(name) or build(name)
         provider._first_chunk_timeout_s, provider._ask_again = silent_s, till_again  # noqa: SLF001
+        station_early.overhear(provider)
         client = getattr(getattr(provider, "_inner", provider), "_client", None)
         if client is not None:
             client._client = steady("AsyncClient", client.timeout)  # noqa: SLF001
