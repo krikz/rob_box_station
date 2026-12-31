@@ -7,6 +7,7 @@ import base64
 import json
 import sys
 import threading
+import time
 import types
 from pathlib import Path
 
@@ -19,6 +20,7 @@ import station_face_ask  # noqa: E402
 import station_frame as sf  # noqa: E402
 from station_lamp import LampError  # noqa: E402
 from station_lamp_ask import Order  # noqa: E402
+from station_moves import Staged  # noqa: E402
 
 HOME, OWN = "10.1.1.77", "10.1.1.13"
 
@@ -298,6 +300,154 @@ def test_no_frame_no_picture(tmp_path):
     frame, wall, _, _ = _frame(tmp_path, host="", named="")
     frame._artist = _Artist()
     assert frame.do(Order("draw", "кота")).status == "offline" and frame._artist.orders == []
+
+
+# ------------------------------------------------------------------ танец: просят о движении
+
+BARYNYA = ('{"name": "Барыня", "who": "Дед Мороз", "place": "holiday", "weather": "snow", "act": {"who": "Дед Мороз", '
+           '"does": "пляшет барыню", "find": "barynya dance"}}')
+STILL = '{"name": "Утюг", "who": "утюг", "does": "stand"}'
+
+
+class _Show:
+    """Отдельная программа с танцем (``station_wall``): рамка видит её кадры, пока программу не остановили."""
+
+    def __init__(self, wall, command, **_) -> None:
+        assert command[:3] == ["nice", "-n", "10"] and command[-1].endswith("station_wall.py")
+        self.wall, self.sent, self.over = wall, b"", None
+        self.stdin = types.SimpleNamespace(write=self._take, close=lambda: None)
+        self.stdout = types.SimpleNamespace(readline=lambda: b"ready\n" if "poses" in self.order["act"] else b"")
+
+    def _take(self, order: bytes) -> None:
+        self.sent += order
+        self.wall.streaming = not self.wall.old
+
+    @property
+    def order(self) -> dict:
+        return json.loads(self.sent)
+
+    def poll(self):
+        return self.over and 0
+
+    def _ended(self, how: str) -> None:
+        self.over, self.wall.streaming = how, False
+
+    def terminate(self) -> None:
+        self._ended("попрощалась")
+
+    def kill(self) -> None:
+        self.over = "молча"
+
+
+class _Choreographer:
+    """Хореограф без облака: набросок, потом чистовик. ``meanwhile`` — что случится между ними."""
+
+    def __init__(self) -> None:
+        self.orders, self.able, self.ready, self.fixed, self.meanwhile = [], True, None, True, lambda: None
+
+    def known(self, order: dict, screen: dict):
+        assert set(screen) <= {"tall", "rim", "shade"}
+        return self.ready
+
+    def stage(self, order: dict, asked: str, screen: dict, draft=None):
+        self.orders.append((order["does"], asked))
+        if not self.able:
+            return None
+        first = Staged({**order, "poses": ["набросок"]}, None)
+        draft(first)
+        self.meanwhile()
+        return Staged({**order, "poses": ["чистовик"]}, None) if self.fixed else first
+
+
+@pytest.fixture
+def ballet(gallery):
+    """Рамка, у которой есть и художник, и хореограф."""
+    gallery.sheets, gallery.shows, gallery.dances = [BARYNYA], [], _Choreographer()
+    frame, wall = gallery.frame, gallery.wall
+    frame._director, frame._choreographer = lambda question: gallery.sheets.pop(0), gallery.dances
+    frame._run = lambda command, **how: (gallery.shows.append(_Show(wall, command, **how)), gallery.shows[-1])[1]
+    return gallery
+
+
+def _acts(ballet) -> list:
+    return [show.order["act"]["poses"][0] for show in ballet.shows]
+
+
+def test_movement_is_danced_and_not_painted(ballet):
+    """29.12: на рамке уже можно кино — и «как Дед Мороз пляшет» больше не картина с поднятой ногой."""
+    answer = ballet.frame.do(Order("draw", "как дед мороз пляшет барыню"))
+    assert answer.status == "pending" and ballet.artist.orders == [] and ballet.wall.hung == []
+    assert ballet.dances.orders == [("пляшет барыню", "как дед мороз пляшет барыню")]
+    assert _acts(ballet) == ["набросок", "чистовик"] and [show.over for show in ballet.shows] == ["молча", None]
+    order = ballet.shows[-1].order
+    assert (order["host"], order["place"], order["weather"]) == (HOME, "holiday", "snow") and order["seconds"] >= 60
+    assert len(ballet.told) == 1 and ballet.told[0] in [line.format("Барыня") for line in sf._DONE["draw"]]
+
+
+def test_dance_we_already_know_or_nothing_to_correct_is_started_once(ballet):
+    ballet.dances.ready = Staged({"poses": ["знакомый"]}, None)
+    ballet.frame.do(Order("draw", "как дед мороз пляшет барыню"))
+    assert _acts(ballet) == ["знакомый"] and ballet.dances.orders == []
+    ballet.dances.ready, ballet.dances.fixed, ballet.sheets = None, False, [BARYNYA]
+    ballet.frame.do(Order("draw", "как дед мороз пляшет барыню"))
+    assert _acts(ballet) == ["знакомый", "набросок"] and ballet.shows[1].over is None
+
+
+@pytest.mark.parametrize("sheets, able", [([STILL], True), (["Не знаю."], True), ([], True), ([BARYNYA], False)])
+def test_what_is_not_a_movement_or_did_not_come_out_is_painted(ballet, sheets, able):
+    ballet.sheets, ballet.dances.able = sheets, able
+    ballet.frame.do(Order("draw", "утюг на луне"))
+    assert ballet.shows == [] and ballet.artist.orders == ["утюг на луне"] and len(ballet.wall.hung) == 1
+    assert len(ballet.told) == 1 and "Кот на крыше" in ballet.told[0]
+
+
+def test_frame_that_takes_no_frames_from_the_network_gets_a_picture(ballet):
+    ballet.wall.old = True
+    ballet.dances.ready = Staged({"poses": ["знакомый"]}, None)
+    ballet.frame.do(Order("draw", "как дед мороз пляшет барыню"))
+    assert ballet.shows[0].over == "попрощалась" and ballet.artist.orders and "Кот на крыше" in ballet.told[0]
+
+
+@pytest.mark.parametrize("later", [Order("face"), Order("text", "Привет"), Order("mood", "happy")])
+def test_anything_asked_of_the_frame_ends_the_dance(ballet, later):
+    ballet.frame.do(Order("draw", "как дед мороз пляшет барыню"))
+    ballet.frame.do(later)
+    assert ballet.shows[-1].over == "попрощалась"
+
+
+@pytest.mark.parametrize("wall, its_own", [
+    ((2026, 12, 31, 23, 53, 59), False), ((2026, 12, 31, 23, 54, 0), True), ((2027, 1, 1, 0, 4, 59), True),
+    ((2027, 1, 1, 0, 5, 0), False), ((2026, 12, 30, 23, 57, 0), False)])
+def test_frame_meets_the_new_year_by_itself(ballet, wall, its_own):
+    """Поток кадров сильнее её отсчёта: попросят танец в 23:57 — и полночь на рамке пропадёт."""
+    ballet.frame._clock = lambda: time.mktime((*wall, 0, 0, -1))
+    answer = ballet.frame.do(Order("draw", "как дед мороз пляшет барыню"))
+    assert (answer.say in sf._ITS_NIGHT) == its_own and bool(ballet.shows) != its_own
+    assert ballet.frame.do(Order("text", "С Новым годом")).status == "done", "слова — можно: о них просили сейчас"
+
+
+@pytest.mark.parametrize("later", [Order("face"), Order("draw", "собаку")])
+def test_wish_that_came_during_the_rehearsal_is_stronger(ballet, later):
+    def changed_mind() -> None:
+        ballet.dances.meanwhile, ballet.sheets = lambda: None, [STILL]
+        ballet.frame.do(later)
+        ballet.told.append("—")
+
+    ballet.dances.meanwhile = changed_mind
+    ballet.frame.do(Order("draw", "как дед мороз пляшет барыню"))
+    assert _acts(ballet) == ["набросок"] and ballet.shows[0].over == "попрощалась" and ballet.told[-1] == "—"
+
+
+def test_what_was_chosen_on_the_frame_during_the_draft_stays(ballet):
+    ballet.dances.meanwhile = lambda: ballet.shows[0]._ended("сама: на рамке выбрали другое")
+    ballet.frame.do(Order("draw", "как дед мороз пляшет барыню"))
+    assert _acts(ballet) == ["набросок"] and ballet.told == ["На рамке уже выбрали другое. Танцевать не буду."]
+
+
+def test_figure_is_shown_when_there_is_nobody_to_paint(ballet):
+    ballet.frame._artist, ballet.sheets = None, [STILL]
+    ballet.frame.do(Order("draw", "кота"))
+    assert "picture" in ballet.wall.posted[-1] and "кошка" in ballet.told[0]
 
 
 # ------------------------------------------------------------------ где она

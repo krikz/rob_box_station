@@ -336,6 +336,36 @@ def wall(picture: Raster) -> str:
     return base64.b64encode(found.translate(_LIT)).decode()
 
 
+# ------------------------------------------------------------------ крупнее и глаже
+
+
+def epx(rows: list) -> list:
+    """EPX: точка делится на четыре; угол берёт цвет соседей, если они одинаковы."""
+    high, wide = len(rows), len(rows[0])
+
+    def at(y: int, x: int) -> str:
+        return rows[y][x] if 0 <= y < high and 0 <= x < wide else "."
+
+    doubled = []
+    for y in range(high):
+        upper, lower = [], []
+        for x in range(wide):
+            up, right, left, down = at(y - 1, x), at(y, x + 1), at(y, x - 1), at(y + 1, x)
+            corners = [rows[y][x]] * 4
+            if left == up and left != down and up != right:
+                corners[0] = up
+            if up == right and up != left and right != down:
+                corners[1] = right
+            if down == left and down != right and left != up:
+                corners[2] = left
+            if right == down and right != up and down != left:
+                corners[3] = down
+            upper += corners[:2]
+            lower += corners[2:]
+        doubled += ["".join(upper), "".join(lower)]
+    return doubled
+
+
 # ------------------------------------------------------------------ показать зрячей модели
 
 

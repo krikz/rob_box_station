@@ -422,20 +422,22 @@ class _Layers(NamedTuple):
     air: Page
 
 
-def _painted(act: Act, shot: _Shot, size: float, lift: float, zoom: int = 1, roof: int = 0) -> _Layers:
-    back, page, hands, air = layers = _Layers(*(Page(zoom) for _ in range(4)))
-    puppets = [Puppet(pose._replace(up=pose.up * lift), act.look, size, zoom, shot.wag, roof) for pose in shot.cast]
+def _painted(act: Act, shot: _Shot, size: float, lift: float, zoom: int = 1, roof: int = 0,
+             page: type = Page) -> _Layers:
+    back, cast, hands, air = layers = _Layers(*(page(zoom) for _ in range(4)))
+    puppets = [Puppet(pose._replace(up=pose.up * lift), act.look, size, zoom, shot.wag, roof, page)
+               for pose in shot.cast]
     stands = _stands(act, shot.cast)
     for puppet, (shift, sign) in zip(puppets, stands):
         for (x, y), paint in puppet.drawn().dots.items():
-            page.dots[(near(shift * zoom) + (x if sign > 0 else zoom - 1 - x), y)] = paint
+            cast.dots[(near(shift * zoom) + (x if sign > 0 else zoom - 1 - x), y)] = paint
     after = (shot.number + 1) % len(act.poses)
     for thing in act.things:
         now, then = thing.path[shot.number], thing.path[after]
         middle = [(len(thing.rows[0]) - 1) / 2, len(thing.rows) - 1]
         held = isinstance(now, str) and now == then
         for spot in _lying(thing, now, then if after else now, shot.share, puppets, stands):
-            (page if thing.carried else hands if held else back if thing.large else air).stamp(spot, thing.rows, middle)
+            (cast if thing.carried else hands if held else back if thing.large else air).stamp(spot, thing.rows, middle)
     return layers
 
 
@@ -497,20 +499,21 @@ def _measured(act: Act, shots: list, tall: int) -> tuple:
     return size, found
 
 
-def _middle(shown: list, crew: int) -> int:
+def _middle(shown: list, crew: int, zoom: int) -> int:
     """Столбец, где стоит кукла: чтобы и она, и то, что у неё в руках, и то, что летит, помещались."""
+    wide = WIDE * zoom
     if crew > 1:
-        return WIDE // 2
+        return wide // 2
     ours = [x for layers in shown for x, _ in layers.cast.dots]
     left, right = min(ours), max(ours)
     loose = [x for layers in shown for sheet in (layers.back, layers.held, layers.air) for x, _ in sheet.dots]
     if loose:
-        right = max(right, min(max(loose), left + WIDE - 2))
-        left = min(left, max(min(loose), right - WIDE + 2))
-    return min(WIDE - 2, max(1, near((WIDE - 1 - left - right) / 2)))
+        right = max(right, min(max(loose), left + wide - 2 * zoom))
+        left = min(left, max(min(loose), right - wide + 2 * zoom))
+    return min(wide - 2 * zoom, max(zoom, near((wide - 1 - left - right) / 2)))
 
 
-def _path(act: Act, shots: list, size: float) -> tuple:
+def _path(act: Act, shots: list, size: float, zoom: int) -> tuple:
     """На сколько точек кукла ушла к каждому кадру и за весь круг. Опорная нога стоит на полу, а тело движется над ней:
     из двух ног опорная та, от которой оно едет, куда сказано. Так пятится и лунная походка: ноги идут вперёд."""
     sign = -1 if act.poses[0].face == "left" else 1
@@ -530,18 +533,53 @@ def _path(act: Act, shots: list, size: float) -> tuple:
                 walked.append(gone + act.moves * max(0.0, (feet[first][foot] - feet[place][foot]) * act.moves))
             gone = walked.pop()
         own, lap = [one + two for one, two in zip(own, walked)], lap + gone
-    whole = near(lap)
-    share = whole / lap if lap else 1  # круг — целое число точек, иначе на стыке кукла дёрнется
+    whole = near(lap * zoom)
+    share = whole / lap if lap else zoom  # круг — целое число точек, иначе на стыке кукла дёрнется
     return [near(one * share) * sign for one in own], whole * sign
 
 
-def _fitted(sheet: Page, middle: int, tall: int) -> tuple:
+class Take(NamedTuple):
+    """Все кадры на листах, ещё без красок: в каком столбце стоит кукла, на сколько она ушла к каждому кадру и за круг,
+    сколько кадров в секунду."""
+
+    layers: list
+    middle: int
+    shifts: list
+    lap: int
+    pace: float
+
+    def placed(self, number: int, wide: int, floor: int) -> dict:
+        """Кадр по точкам экрана: ``floor`` — ряд, на котором стоят. Рука уходит за край — и выходит с другой стороны, а
+        то, что улетело, — нет."""
+        layers, dots = self.layers[number], {}
+        for sheet in layers:
+            aside, down = _fitted(sheet, self.middle, wide, floor) if sheet is layers.held else (0, 0)
+            for (x, y), paint in sheet.dots.items():
+                column, row = x + self.middle + aside, floor + y + down
+                if 0 <= row <= floor and (0 <= column < wide or sheet is layers.cast):
+                    dots[column, row] = paint
+        return dots
+
+
+def _fitted(sheet: Page, middle: int, wide: int, floor: int) -> tuple:
     """На сколько сдвинуть то, что в руках, чтобы оно не вышло за край: вправо и вниз."""
     if not sheet.dots:
         return 0, 0
     columns, rows = zip(*sheet.dots)
     left, right = min(columns) + middle, max(columns) + middle
-    return max(0, -left) - max(0, right - WIDE + 1), max(0, 1 - tall - min(rows))
+    return max(0, -left) - max(0, right - wide + 1), max(0, -floor - min(rows))
+
+
+def taken(act: Act, tall: int, pace: float, most: int, zoom: int = 1, page: type = Page) -> Take:
+    """Рост куклы, её место и ход у лампы и у рамки (:mod:`station_wall`) одни. ``tall`` — рядов до пола на лампе,
+    ``pace`` — кадров в секунду, ``most`` — сколько их всего, ``zoom`` и ``page`` — во сколько раз подробнее рисовать и
+    на чём."""
+    score = _Score(act)
+    count = max(2, min(most, round(score.total * pace)))
+    shots = _shots(act, score, count)
+    size, lift = _measured(act, shots, tall)
+    layers = [_painted(act, shot, size, lift, zoom, tall, page) for shot in shots]
+    return Take(layers, _middle(layers, act.crew, zoom), *_path(act, shots, size, zoom), count / score.total)
 
 
 def _shadow(cast: Page) -> range:
@@ -554,32 +592,22 @@ def _shadow(cast: Page) -> range:
 def shoot(act: Act, tall: int = TALL, rim: bool = False, shade: bool = False) -> Film:
     """Снять мультик, в котором ``tall`` рядов до пола. ``rim`` — с чёрной каймой: на пёстром фоне кукла без неё
     теряется; ``shade`` — под полом земля, и на ней видна тень."""
-    score = _Score(act)
-    count = max(2, min(_FRAMES, round(score.total * _PACE)))
-    shots = _shots(act, score, count)
-    size, lift = _measured(act, shots, tall)
-    shown = [_painted(act, shot, size, lift, roof=tall) for shot in shots]
-    middle, (shifts, lap) = _middle(shown, act.crew), _path(act, shots, size)
+    take = taken(act, tall, _PACE, _FRAMES)
     frames = []
-    for layers, shift in zip(shown, shifts):
+    for number, shift in enumerate(take.shifts):
         rows = [["."] * WIDE for _ in range(tall)]
-        for sheet in layers:
-            aside, down = _fitted(sheet, middle, tall) if sheet is layers.held else (0, 0)
-            for (x, y), paint in sheet.dots.items():
-                column, row = x + middle + aside, tall - 1 + y + down
-                # улетевшее за край не выходит с другой стороны, а рука — выходит
-                if 0 <= row < tall and (0 <= column < WIDE or sheet is layers.cast):
-                    rows[row][(column + shift) % WIDE] = paint
+        for (column, row), paint in take.placed(number, WIDE, tall - 1).items():
+            rows[row][(column + shift) % WIDE] = paint
         frames.append(["".join(row) for row in rows])
     paints = silhouette(act.look.paints) if act.look.black else dict(act.look.paints)
     frames = [_lit(frame, paints) for frame in frames]
     if rim:
         paints[_RIM], frames = (0, 0, 0), [_rimmed(frame) for frame in frames]
     ground = []
-    for layers, shift in zip(shown, shifts) if shade else ():
-        dark = {(column + middle + shift) % WIDE for column in _shadow(layers.cast)}
+    for layers, shift in zip(take.layers, take.shifts) if shade else ():
+        dark = {(column + take.middle + shift) % WIDE for column in _shadow(layers.cast)}
         ground.append("".join("#" if column in dark else "." for column in range(WIDE)))
-    return Film(frames, count / score.total, lap, paints, act.look.black, ground)
+    return Film(frames, take.pace, take.lap, paints, act.look.black, ground)
 
 
 # ------------------------------------------------------------------ объём
