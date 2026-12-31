@@ -629,10 +629,10 @@ def test_only_what_has_changed_is_downloaded(tmp_path, monkeypatch):
 def test_what_came_before_the_break_is_not_downloaded_again(tmp_path, monkeypatch):
     updater, github, _log = _on_old(tmp_path, monkeypatch)
     github.cut = "assets/d.bin"
-    assert updater.install("v0.2.0") == "" and updater.current() == "без версии"
+    assert updater.install("v0.2.0") == "" and updater.current() == "без версии" and updater.started
     assert (updater.base / "a.py").read_bytes() == b"a1"  # пока не скачано всё, ничего не тронуто
     github.cut, github.asked = None, []
-    assert updater.install("v0.2.0") and github.asked == ["список", "assets/d.bin"]
+    assert updater.install("v0.2.0") and github.asked == ["список", "assets/d.bin"] and not updater.started
 
 
 @pytest.mark.parametrize("trouble, at", [("refuse", "список"), ("refuse", "scripts/a.py"), ("cut", "список"),

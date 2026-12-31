@@ -309,6 +309,11 @@ class Updater:
             self.log(f"⬆ описание {tag} не прочитано: {type(exc).__name__}")
             return ""
 
+    @property
+    def started(self) -> bool:
+        """Часть выпуска уже скачана: следующая попытка продолжит с неё."""
+        return bool(self._pieces)
+
     def install(self, tag: str) -> str:
         """Скачать тег, отложить старое в ``prev/``, поставить новое. Сторожа отката взводит хост при перезапуске.
 

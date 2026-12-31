@@ -816,6 +816,9 @@ class _Live:
     def speak(self, text, key=""):
         self.said.append(text)
 
+    def say_offline(self, key):
+        self.said.append(f"[{key}]")
+
     async def drain(self):
         pass
 
@@ -867,6 +870,14 @@ def test_update_without_check_tells_news_first(monkeypatch):
     updater = _Updater()
     said = _update("обновись", updater, monkeypatch)
     assert "Что нового" in said[0] and updater.installed == ["v9.9.9"]
+
+
+@pytest.mark.parametrize("started, says", [(True, "[update_cut]"), (False, "Не смог скачать обновление, попробуй позже.")])
+def test_an_update_cut_by_the_road_says_it_will_go_on(monkeypatch, started, says):
+    """Связь оборвалась посреди выпуска: часть уже здесь, и повторить просьбу есть смысл. Озвучена фраза заранее."""
+    updater = _Updater()
+    updater.started = started
+    assert _update("обновись", updater, monkeypatch)[-1] == says
 
 
 def test_update_same_version_does_not_install(monkeypatch):
