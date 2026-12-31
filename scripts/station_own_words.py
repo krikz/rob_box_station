@@ -62,11 +62,11 @@ def asked(base: Path, pcm: bytes, own: dict, log: Callable[[str], None], skip: f
           hasty: bool = False, drowned: bool = False) -> tuple:
     """О чём просят во фразе — словами для ``code_command``; не разобрать — пусто. ``own`` — что в ней услышала модель
     имени, ``skip`` — слова, которым сейчас не верим, ``hasty`` — облако ещё может ответить, ``drowned`` — имя слышно
-    еле-еле."""
+    еле-еле, а буквами нет вовсе: фразу разбирать незачем, в гуле слышны только отдельные слова."""
     if len(pcm) > LONG_S * 2 * station_ear.WINDOW:
         return ()
     words = _BESIDE.submit(_listen, base, pcm, log)
-    whole = station_phrases.asked(base, pcm, log, bool(skip), hasty, drowned)
+    whole = () if drowned else station_phrases.asked(base, pcm, log, bool(skip), hasty)
     if whole and whole != station_phrases.ALONE:
         return whole
     heard = words.result()  # буквами слышно одно имя — может, слово разберёт эта модель: в гуле ей проще

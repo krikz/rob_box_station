@@ -12,7 +12,7 @@ import itertools
 import re
 import subprocess
 from pathlib import Path
-from typing import Callable, Iterable, NamedTuple
+from typing import Callable, Iterable, NamedTuple, Optional
 
 import station_name
 from station_clock import steady
@@ -253,27 +253,19 @@ class Heard(NamedTuple):
     price: float = 0.0
 
 
-def asked(base: Path, pcm: bytes, log: Callable[[str], None], at_home: bool = False, hasty: bool = False,
-          drowned: bool = False) -> tuple:
+def asked(base: Path, pcm: bytes, log: Callable[[str], None], at_home: bool = False, hasty: bool = False) -> tuple:
     """Просьба словами для ``code_command``: как сказали, а за ней — как код поймёт наверняка. Не разобрать — пусто.
     Назвали по имени и замолчали — ``ALONE``.
-    ``at_home`` — о машине сейчас не верим, ``hasty`` — облако ещё может ответить, ``drowned`` — имя другому уху слышно
-    еле-еле: верить, только если оно есть и в буквах."""
-    if not ((base / PROGRAM).is_file() and (base / MODEL).is_file()):
-        return ()
+    ``at_home`` — о машине сейчас не верим, ``hasty`` — облако ещё может ответить."""
     again = steady() - _ASKED_WHO[0] < WHO_S
-    try:
-        heard = _listen(base, pcm, ROWS)
-        book = _calls(tuple(people()), again) if _dials(heard.letters) or again and not sure(heard, SURE) else []
-        heard = _listen(base, pcm, book) if book else heard
-    except (OSError, ValueError, IndexError, subprocess.SubprocessError) as exc:
-        log(f"⚠ своё ухо, фразы: {type(exc).__name__}: {str(exc)[-120:]}")
+    heard = _listen(base, pcm, ROWS, log)
+    book = _calls(tuple(people()), again) if heard and (_dials(heard.letters) or again and not sure(heard, SURE)) else []
+    heard = _listen(base, pcm, book, log) if book else heard
+    if not heard:
         return ()
     log(f"👂 фраза «{heard.phrase}» {heard.worth:.2f}, отрыв {heard.lead:.2f}, буквами «{heard.letters}»")
     if named(heard.letters) and len(_after_name(heard.letters)) < SAID:
         return ALONE
-    if drowned and not named(heard.letters):
-        return ()
     if book:
         if heard.price >= CALL_SURE and heard.lead >= CALL_LEAD:
             _ASKED_WHO[0] = float("-inf")
@@ -289,13 +281,29 @@ def asked(base: Path, pcm: bytes, log: Callable[[str], None], at_home: bool = Fa
     return tuple(dict.fromkeys((heard.phrase, *SURELY[heard.do])))
 
 
-def _listen(base: Path, pcm: bytes, rows: list) -> Heard:
-    """Послушать фразу со списком ``rows``."""
-    program = base / PROGRAM
-    program.chmod(0o755)  # обновление кладёт файлы без права запуска
-    told = subprocess.run([str(program), str(base / MODEL), "40", str(WASTE)], input=listed(rows) + b"\0" + pcm,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=ANSWER_S, check=True).stdout
-    return understood(told.decode("utf-8"), rows)
+def called(base: Path, pcm: bytes, log: Callable[[str], None]) -> bool:
+    """Второе мнение об имени, когда первое ухо слышит его еле-еле: есть ли оно среди букв. Нет — о чём говорили, в журнал
+    не идёт: это чужой разговор."""
+    heard = _listen(base, pcm, [("", AROUND[0])], log)
+    if not (heard and named(heard.letters)):
+        return False
+    log(f"👂 имя слышно буквами: «{heard.letters}»")
+    return True
+
+
+def _listen(base: Path, pcm: bytes, rows: list, log: Callable[[str], None]) -> Optional[Heard]:
+    """Послушать фразу со списком ``rows``. Модели нет или она не ответила — ``None``."""
+    program, model = base / PROGRAM, base / MODEL
+    if not (program.is_file() and model.is_file()):
+        return None
+    try:
+        program.chmod(0o755)  # обновление кладёт файлы без права запуска
+        told = subprocess.run([str(program), str(model), "40", str(WASTE)], input=listed(rows) + b"\0" + pcm,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=ANSWER_S, check=True).stdout
+        return understood(told.decode("utf-8"), rows)
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError) as exc:
+        log(f"⚠ своё ухо, фразы: {type(exc).__name__}: {str(exc)[-120:]}")
+        return None
 
 
 def _dials(letters: str) -> bool:

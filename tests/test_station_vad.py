@@ -5,6 +5,7 @@
 тише, порог не заметил бы 13, а у четырёх из семи, которые облако не разобрало, начало записи срезано: «Чек», «Кошелёк».
 """
 import array
+import math
 import sys
 from pathlib import Path
 
@@ -128,8 +129,9 @@ def test_talk_in_the_room_is_not_asked_about_twice():
 
 def test_name_in_the_middle_of_a_talk_starts_the_phrase_anew():
     """Телевизор говорит шестую секунду — и тут звучит имя: просьба — то, что с имени, а не всё подряд."""
-    phrase, levels = _phrase(_Tape((LOUD, 6.0), (LOUD, 0.6, "имя"), (LOUD, 1.5), (ROOM, 2.0)))
-    assert phrase.named and levels.count(LOUD) * sh.FRAME_S == pytest.approx(1.2 + 1.5, abs=0.1)
+    talk = [(LOUD, 0.45), (60, 0.15)] * 10
+    phrase, levels = _phrase(_Tape(*talk, (LOUD, 0.6, "имя"), (LOUD, 1.5), (ROOM, 2.0)))
+    assert phrase.named and (levels.count(LOUD) + levels.count(60)) * sh.FRAME_S == pytest.approx(1.2 + 1.5, abs=0.1)
 
 
 def test_name_at_the_end_of_a_request_keeps_the_request():
@@ -182,6 +184,71 @@ def test_weak_voice_is_heard_to_the_end():
 def test_weak_answer_is_heard_when_the_station_waits_for_it():
     phrase, levels = _phrase(_far_away((25, 1.2), (3, 3.0)), expects=lambda: True)
     assert levels.count(25) == 40
+
+
+class _Ride(_Tape):
+    """Салон на ходу: гул в 60 Гц, а поверх — голос; куски — (громкость голоса, секунды, насколько слышно имя в конце)."""
+
+    HUM = 1200
+
+    def __init__(self, *parts) -> None:
+        super().__init__(*(part[:2] for part in parts), before=(0, 8.0))
+        self.name = {round((8.0 + sum(part[1] for part in parts[:number + 1])) / sh.FRAME_S): part[2]
+                     for number, part in enumerate(parts) if len(part) > 2}
+
+    def frame(self) -> bytes:
+        if self.at == len(self.frames):
+            raise _Over
+        voice, begin = self.frames[self.at], self.at * sh.FRAME_IN // 2
+        self.at += 1
+        return array.array("h", [round(2 ** 0.5 * (self.HUM * math.sin(at * 2 * math.pi * 60 / sh.RATE)
+                                                   + voice * math.sin(at * 2 * math.pi * 1000 / sh.RATE)))
+                                 for at in range(begin, begin + sh.FRAME_IN // 2)]).tobytes()
+
+    def hear(self, frame: bytes) -> dict:
+        return {"igorek": max((name for end, name in self.name.items() if 0 <= self.at - end < 10), default=0.01)}
+
+
+@pytest.mark.parametrize("ear", [True, False], ids=["с ухом", "без уха"])
+def test_voice_is_heard_over_the_hum_of_the_road(ear):
+    """Голос тише гула — порога «вчетверо громче шума» ему не взять. Но гул весь внизу, а голос выше (#311)."""
+    phrase, _ = _phrase(_Ride((1000, 2.0), (0, 3.0)), ear)
+    assert phrase.seconds == pytest.approx(2.0 + 0.8, abs=0.25) and not phrase.named
+
+
+def test_hum_itself_is_not_a_phrase():
+    with pytest.raises(_Over):
+        _phrase(_Ride((0, 10.0)))
+
+
+@pytest.mark.parametrize("levels, quiet, noise", [(station_hearing.RAW, ROOM, 600), (station_hearing.CLEAN, 3, 120)])
+def test_new_noise_is_a_phrase_only_once(levels, quiet, noise):
+    """Машина тронулась, включили вытяжку: шум вырос вчетверо. Прежде он так и оставался «фразой» — по двенадцать секунд
+    подряд, пока не кончится, и просьбу в нём колонка дослушивала столько же."""
+    tape = _Tape((noise, 60.0), (quiet, 2.0), before=(quiet, 15.0))
+    tape.levels = levels
+    vad = sh.Vad()
+    assert vad.utterance(tape).seconds < 5
+    with pytest.raises(_Over):
+        vad.utterance(tape)
+
+
+def test_long_speech_is_not_noise():
+    """В речи паузы есть всегда: рассказ на десять секунд — одна фраза, а не три."""
+    phrase, levels = _phrase(_Tape(*[(LOUD, 0.45), (60, 0.15)] * 16, (ROOM, 2.0)))
+    assert phrase.seconds == pytest.approx(9.6 + 0.8, abs=0.3)
+
+
+@pytest.mark.parametrize("name, heard", [(0.4, True), (0.2, False)])
+def test_weak_name_in_the_hum_starts_a_phrase(name, heard):
+    """Голоса не слышно и без низов, а имя — еле-еле: фразу не упускаем, звали ли — решат буквы."""
+    ride = _Ride((110, 0.9, name), (110, 1.5), (0, 3.0))
+    if not heard:
+        with pytest.raises(_Over):
+            _phrase(ride)
+        return
+    phrase, _ = _phrase(ride)
+    assert not phrase.named and phrase.heard["igorek"] == name
 
 
 def test_talk_behind_the_wall_does_not_prolong_a_request():
