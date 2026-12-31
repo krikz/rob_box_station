@@ -8,6 +8,9 @@
 ответ она скажет вслух. Кого так зовут и есть ли у него чат, решают на её странице. Туда же пишет и бригада, если дело
 не к тем, кто дома, а к хозяину.
 
+У чужой колонки писем бригаде не заберёт никто: она стоит не у нас, и в её Tailscale нас нет. Такое письмо отправит сам
+человек — со страницы колонки, готовой формой GitHub (:mod:`station_report`).
+
 Вслух чужое письмо звучит, только когда есть кому: днём, если с колонкой недавно говорили и она не занята. Иначе
 ждёт — и лежит карточкой на странице колонки. Письмо «до ответа» колонка повторяет и, прочитав, слушает: ответить
 можно сразу, без её имени."""
@@ -50,6 +53,9 @@ NEAR_S, REPLY_S = 600.0, 3600.0
 AGAIN_MOST_MIN, TIMES = 30, 6
 #: Спросили «что передать?» — столько ждём слов, вместе с самим вопросом. Записей голоса держим в памяти столько байт.
 DRAFT_S, SOUNDS_MOST = 25.0, 8 << 20
+#: Бригада писем не забирает: что сказать и сколько их ждёт на странице, самое большее. В каждом — ссылка на 4 КБ.
+BY_HAND = "Записал, но сам отправить не могу: на моей странице сверху готовое письмо, останется нажать кнопку."
+BY_HAND_MOST = 10
 #: С которого часа и до которого говорить вслух: в девять вечера дети уже засыпают.
 DAY = (8, 21)
 _ENDINGS = ("", "у", "а", "ом", "е", "ь", "ю", "я", "ем", "ы", "ой", "ам")
@@ -250,6 +256,8 @@ class Mail:
         #: Как зовут своих и читает ли этот человек чат с колонкой (:class:`station_telegram.Chat`).
         self.family: tuple = ()
         self.reached: Callable[[str], bool] = lambda name: True
+        #: Слова → ссылка, по которой их отправит сам человек (:meth:`station_report.Reporter.by_hand`).
+        self.by_hand: Callable[[str], str] = lambda text: ""
         #: Из дома и из чата: {id, at, to, text}; известно, кто пишет, — ещё {from}, а бригада хозяину — {from, told}.
         self._out: list = []
         #: В дом: {id, at, from, text, told, urgent}, а «до ответа» — ещё {again, times, answered}: через сколько минут
@@ -259,9 +267,12 @@ class Mail:
         self._sounds: dict = {}
         #: Спросили «что передать?»: кому, до какой секунды ждём и кого спросили; спросили только что и вслух.
         self._draft, self._asks_now = ("", 0.0, ""), False
+        #: Приходила ли бригада за письмами хоть раз. До 31.12 чужая колонка отвечала «передал» — в никуда.
+        self.tended = False
         try:
             book = json.loads(self._path.read_text(encoding="utf-8"))
             self._out, self._in = list(book["out"]), list(book["in"])
+            self.tended = bool(book.get("tended"))
         except (OSError, ValueError, KeyError, TypeError):
             pass
 
@@ -328,17 +339,24 @@ class Mail:
             return f"Что передать {_whom(order.to)}?"
         return self.write(order.to, order.text, who, sound)
 
-    def write(self, to: str, text: str, who: str = "", sound: bytes = b"") -> str:
-        """Письмо бригаде или своему. Своему — и голосом: ``sound``."""
+    def write(self, to: str, text: str, who: str = "", sound: bytes = b"", link: str = "") -> str:
+        """Письмо бригаде или своему. Своему — и голосом: ``sound``. Бригада их не забирает — на страницу, со ссылкой
+        ``link``."""
+        link = "" if to not in CREW_TO or self.tended else link or self.by_hand(text)
+        if link and any(row["text"] == text for row in self.unsent()):
+            return BY_HAND  # «пожалуйся» пять раз подряд — одно письмо
         with self._lock:
             for row in self._in:
                 if row["from"] == to and row.get("again") and row["told"] and not row["answered"]:
                     row["answered"] = int(self._clock())
-            row = self._add(self._out, {"to": to, "text": text[:LETTERS_MOST], **({"from": who} if who else {})})
+            row = self._add(self._out, {"to": to, "text": text[:LETTERS_MOST], **({"from": who} if who else {}),
+                                        **({"link": link} if link else {})})
             if to not in CREW_TO:
                 self._record(row["id"], sound)
         whom = _whom(to)
         self._log(f"✉ письмо {whom if to in CREW_TO else quoted(whom)}: {quoted(text)}")
+        if link:
+            return BY_HAND
         if not self.reached(to):
             return f"Записал. {to} прочтёт это, когда откроет чат со мной."
         return f"Спросил: {text[len(_ASKED):].rstrip('?. ')}?" if text.startswith(_ASKED) else f"Передал {whom}: {text}"
@@ -393,6 +411,20 @@ class Mail:
                 self._mark([row])
         return self.write(row["from"], answer) if answer else ""
 
+    def unsent(self) -> list:
+        """Письма разработчикам, которые отправит сам человек: что в них и ссылка на готовую форму."""
+        with self._lock:
+            rows = [row for row in self._out if row.get("link") and not self.tended]
+        return [{key: row[key] for key in ("id", "text", "link")} for row in rows[-BY_HAND_MOST:]]
+
+    def drop(self, number: int) -> None:
+        """Отправил сам — или передумал."""
+        with self._lock:
+            for row in self._out:
+                if row["id"] == number:
+                    row.pop("link", None)
+            self._keep()
+
     # ---------------------------------------------------------------- бригаде
 
     def arrive(self, sender: str, text: str, urgent: bool = False, again: int = 0, to: str = "",
@@ -426,6 +458,9 @@ class Mail:
         """Письма бригаде новее ``after`` и что стало с её собственными: ``told`` — когда прозвучало или дошло в чат,
         0 — ещё ждёт. Чужих писем — своим и от своих — бригада не видит."""
         with self._lock:
+            if not self.tended:
+                self.tended = True
+                self._keep()
             sent = [row for row in self._in + self._out if row.get("from") in CREW_TO]
             return {"letters": [row for row in self._out if row["id"] > after and row["to"] in CREW_TO],
                     "sent": sorted(sent, key=lambda row: row["id"])[-10:]}
@@ -476,7 +511,7 @@ class Mail:
 
     def _keep(self) -> None:
         """Письма — личное: файл только хозяину."""
-        keep_json(self._path, {"out": self._out, "in": self._in}, 0o600)
+        keep_json(self._path, {"out": self._out, "in": self._in, "tended": self.tended}, 0o600)
 
 
 CREW_TO = dict(CREW.values())

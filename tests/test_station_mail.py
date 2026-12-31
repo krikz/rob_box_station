@@ -12,8 +12,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_setup as ss  # noqa: E402
 import station_mail  # noqa: E402
-from station_mail import (DRAFT_S, LETTERS_MOST, MOST, NEAR_S, REPLY_S, TIMES, Mail, Order, asked,  # noqa: E402
-                          whom_of)
+from station_mail import (BY_HAND, BY_HAND_MOST, DRAFT_S, LETTERS_MOST, MOST, NEAR_S, REPLY_S, TIMES,  # noqa: E402
+                          Mail, Order, asked, whom_of)
 
 #: Кто живёт дома: их вписывают на странице «Телеграм».
 FAMILY = ("Папа", "Юля", "Андрей", "Ия")
@@ -513,6 +513,39 @@ def test_the_box_does_not_grow_forever(home):
 def test_a_broken_book_is_an_empty_one(tmp_path):
     (tmp_path / "mail.json").write_text(json.dumps(["чужое"]), encoding="utf-8")
     assert _Home(tmp_path).say("есть письма?") == "Писем нет."
+
+
+# ------------------------------------------------------------------ колонка, у которой бригады нет
+
+
+def test_a_letter_nobody_takes_is_left_for_the_person(home):
+    """31.12: «как другому человеку этим пользоваться?» Его письма не заберёт никто, а колонка говорила «передал»."""
+    home.mail.by_hand = lambda text: f"https://github.com/new?body={text}"
+    for _ in range(2):  # повторил — письмо всё равно одно
+        assert home.say("передай разработчикам, что лампа моргает") == BY_HAND
+    home.mail.family = FAMILY
+    assert home.say("передай папе, что я поел") == "Передал папе: я поел"
+    (letter,) = home.again().unsent()
+    assert letter == {"id": 1, "text": "лампа моргает", "link": "https://github.com/new?body=лампа моргает"}
+    home.mail.drop(letter["id"])
+    assert home.mail.unsent() == home.again().unsent() == []
+
+
+def test_the_page_keeps_only_the_last_letters(home):
+    home.mail.by_hand = lambda text: "https://github.com/new"
+    for number in range(BY_HAND_MOST + 3):
+        home.say(f"передай разработчикам число {number}")
+    assert [row["text"] for row in home.mail.unsent()] == [f"число {at}" for at in range(3, BY_HAND_MOST + 3)]
+
+
+def test_the_crew_came_and_takes_them_from_now_on(home):
+    home.mail.by_hand = lambda text: "https://github.com/new"
+    home.say("передай разработчикам, что лампа моргает")
+    assert home.mail.box()["letters"] and home.mail.unsent() == []
+    home.mail = home.again()
+    home.mail.by_hand = lambda text: "https://github.com/new"
+    assert home.say("передай разработчикам спасибо") == "Передал бригаде: спасибо" and home.mail.unsent() == []
+    assert [row["text"] for row in home.mail.box()["letters"]] == ["лампа моргает", "спасибо"]
 
 
 # ------------------------------------------------------------------ страница для бригады

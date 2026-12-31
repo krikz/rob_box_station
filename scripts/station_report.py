@@ -12,6 +12,9 @@
 
 Токен отдельный от обновлений: ``GH_ISSUE_TOKEN`` с правом ``Issues: Read and write`` только на ``REPO``.
 ``GITHUB_TOKEN`` (обновления, [station_update](station_update.py)) колонке не нужен вовсе.
+
+Токена нет — а взять его чужому человеку негде — жалоба становится письмом разработчикам (:mod:`station_mail`):
+готовая форма GitHub по ссылке (:func:`link`), отправляет её сам человек.
 """
 import hashlib
 import json
@@ -19,6 +22,7 @@ import os
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Callable, List, Optional, Sequence, Tuple
@@ -34,6 +38,9 @@ COOLDOWN_S = float(os.environ.get("RBX_REPORT_COOLDOWN_S", "600"))
 GAP_S = float(os.environ.get("RBX_REPORT_GAP_S", "45"))
 #: Сколько значимых строк лога кладём в issue и сколько символов всего (issue не должен быть свалкой).
 MAX_LINES, MAX_CHARS = 120, 12000
+#: Ссылку длиннее GitHub не проносит через свой вход: 4551 знак дошёл, а с 4731 после входа открывается не форма, а
+#: главная (замер 31.12). Русская буква в ней — шесть знаков, поэтому журнала туда влезает строк десять.
+LINK_MOST, LINE_MOST = 4400, 160
 MASK = "***"
 
 LOG = Path(os.environ.get("RBX_LOG", "/tmp/station.log"))
@@ -41,7 +48,9 @@ LOG = Path(os.environ.get("RBX_LOG", "/tmp/station.log"))
 LOG_PATHS = [LOG.with_name(LOG.name + ".1"), LOG]
 
 #: Строки лога, по которым видно, что случилось; остальное (анимации кольца, Improv) в issue не нужно.
-MARKERS = ("🎤", "ход ", "STT", "429", "Traceback", "Error", "Exception", "ошибк", "🔑", "🔊", "⬆", "🔘", "ядро:")
+MARKERS = ("⚠", "🎤", "ход ", "STT", "429", "Traceback", "Error", "Exception", "ошибк", "🔑", "🔊", "⬆", "🔘", "ядро:")
+#: А по этим — что сломалось: в ссылку они идут первыми.
+TROUBLE = ("⚠", "429", "Traceback", "Error", "Exception", "ошибк", "упал")
 
 #: Правила оформления issue — единственное место, где живёт это знание (ADR-0148: факты и решение в коде,
 #: формулировки — за моделью). Модель получает ФАКТЫ и возвращает строгий JSON, код его проверяет.
@@ -111,6 +120,25 @@ def report_command(text: str) -> Tuple[str, str]:
     rest = text[:match.start()] + " " + text[match.end():]
     rest = _WITH_LOG_RE.sub(" ", _NO_LOG_RE.sub(" ", rest))
     return action, " ".join(rest.split()).strip(" .,;:—–-!?")
+
+
+def link(title: str, body: str) -> str:
+    """Форма новой жалобы на GitHub, уже заполненная: прочтёт и отправит её человек, токен не нужен."""
+    return f"https://github.com/{REPO}/issues/new?" + urllib.parse.urlencode({"title": title, "body": body})
+
+
+def fitted(title: str, body: str, log: Sequence[str]) -> str:
+    """``body``, а под ним — сколько строк ``log`` влезет в ссылку: сперва о сбоях, потом последние."""
+    def whole(chosen: List[int]) -> str:
+        lines = [log[at][:LINE_MOST] for at in sorted(chosen)]
+        return body + "\n".join(["", "```", *lines, "```", ""]) * bool(lines)
+
+    chosen: List[int] = []
+    for at in sorted(range(len(log)), key=lambda at: (any(mark in log[at] for mark in TROUBLE), at), reverse=True):
+        if len(link(title, whole([*chosen, at]))) > LINK_MOST:
+            break
+        chosen.append(at)
+    return whole(chosen)
 
 
 def _post(url: str, token: str, payload: dict, timeout: float = 20) -> Tuple[int, dict]:
@@ -187,6 +215,9 @@ class Reporter:
         self.log_paths: List[Path] = list(log_paths or LOG_PATHS)
         #: Оформление моделью: получает ФАКТЫ, возвращает ответ (JSON). ``None`` — сразу шаблон кодом.
         self.format_with = format_with
+        #: Токена нет: жалоба и ссылка на готовую форму — письмом разработчикам; ответ — фраза колонке.
+        self.letter: Callable[[str, str], str] = lambda complaint, ready: (
+            "Жалобу отправлять нечем: впиши токен гитхаба на странице настроек.")
 
     def version(self) -> str:
         try:
@@ -230,6 +261,12 @@ class Reporter:
             parts += ["", "Значимые строки лога (хвост; время — по часам хоста):", "", "```",
                       self.excerpt() or "лог пуст", "```"]
         return "\n".join(parts) + "\n"
+
+    def by_hand(self, complaint: str, with_log: bool = True) -> str:
+        """Ссылка на готовую жалобу: слова человека, версия, настройки и строки журнала, какие влезли."""
+        title, settings = self.title(complaint), ", ".join(f"{name}: {value}" for name, value in self.context().items())
+        body = f"> {complaint}\n\nКолонка `{self.version()}`, {settings}\n"
+        return link(title, fitted(title, body, self.log_lines() if with_log else []))
 
     def facts(self, complaint: str, with_log: bool) -> str:
         """ФАКТЫ для модели: ровно то, что видно колонке, без ключей и без домыслов."""
@@ -283,15 +320,15 @@ class Reporter:
     def file(self, complaint: str, with_log: bool = True) -> str:
         """Завести issue по жалобе. Возвращает фразу колонке.
 
-        Без жалобы и без токена — говорит, чего не хватает; пауза ``COOLDOWN_S`` не даёт залить репозиторий
-        одинаковыми issue, а та же жалоба в это окно второй раз не уходит.
+        Без жалобы — спросит, на что жаловаться; без токена — письмо разработчикам. Пауза ``COOLDOWN_S`` не даёт
+        залить репозиторий одинаковыми issue, а та же жалоба в это окно второй раз не уходит.
         """
         token = self.token().strip()
         complaint = " ".join((complaint or "").split())
         if not complaint:
             return "Скажи, на что жаловаться: «Игорёк, пожалуйся, что не слышишь меня»."
         if not token:
-            return "Жалобу отправлять нечем: впиши токен гитхаба на странице настроек."
+            return self.letter(complaint, self.by_hand(complaint, with_log))
         busy = self.too_soon(complaint)
         if busy:
             return busy
@@ -321,7 +358,7 @@ class Reporter:
                     "say": "Скажи, на что жаловаться, — я заведу issue."}
         if not token:
             return {"status": "rejected", "reason": "no_token",
-                    "say": "Жалобу отправлять нечем: впиши токен гитхаба GH_ISSUE_TOKEN на странице настроек."}
+                    "say": self.letter(complaint, self.by_hand(complaint, with_log))}
         busy = self.too_soon(complaint)
         if busy:
             return {"status": "rejected", "reason": "cooldown", "say": busy}

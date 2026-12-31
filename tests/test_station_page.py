@@ -66,7 +66,9 @@ class _Room:
         self.tv = _Device({}, known=lambda: True, glance=lambda: {"on": True}, settle=lambda: self.did.append("видно"))
         self.glanced = 0
         self.mail = types.SimpleNamespace(shown=lambda: [{"id": 4, "from": "Гром"}],
-                                          seen=lambda letter, text: f"Передал: {text}." if text else "")
+                                          seen=lambda letter, text: f"Передал: {text}." if text else "",
+                                          unsent=lambda: [{"id": 7, "text": "лампа моргает", "link": "https://"}],
+                                          drop=lambda letter: self.did.append(f"убрать {letter}"))
         self.routines = _Device(None, rows=lambda: [{"words": "я ушёл", "deeds": ["погаси свет"]}])
         self.live = types.SimpleNamespace(player=self.player, light=self.light, vacuum=self.vacuum, alarms=_Alarms(),
                                           mail=self.mail, routines=self.routines, tv=self.tv, doing="off",
@@ -109,6 +111,7 @@ def test_everything_that_goes_on(room):
     assert seen["alarms"] == {"ringing": False, "rows": [("t1", "Таймер, ещё 8 минут")]}
     assert seen["vacuum"] == {"name": "Пылесос", "line": "На базе.", "places": ["Кухня"]}
     assert seen["mail"] == [{"id": 4, "from": "Гром"}] and seen["tv"] == {"on": True}
+    assert [letter["id"] for letter in seen["unsent"]] == [7]
     assert seen["routines"] == [{"words": "я ушёл", "deeds": ["погаси свет"]}] and "3 ₽" in seen["spent"]
     room.page.state()
     assert room.glanced == 1  # страница спрашивает чаще, чем стоит будить пылесос
@@ -122,7 +125,7 @@ def test_house_without_devices(room):
     room.live.routines = room.live.spent = None
     seen = room.page.state()
     assert seen["player"] == {} and not seen["lamp"] and not seen["alarms"] and room.page.frame() == b""
-    assert seen["mail"] == [] and seen["routines"] is seen["tv"] is None
+    assert seen["mail"] == seen["unsent"] == [] and seen["routines"] is seen["tv"] is None
     for wish in ({"what": "mail", "letter": 4}, {"what": "routine", "forget": "я ушёл"}):
         with pytest.raises(ValueError):
             room.do(**wish)
@@ -186,6 +189,7 @@ def test_the_tv_obeys_and_the_radio_makes_way(room, wish, order, hushed):
 def test_a_letter_is_read_and_answered_on_the_page(room):
     assert room.do(what="mail", letter=4) == ""
     assert room.do(what="mail", letter="4", text=" и \n так ") == "Передал: и так."
+    assert room.do(what="mail", drop=7) == "" and room.did[-1] == "убрать 7"
 
 
 def test_clean_means_clean(room):

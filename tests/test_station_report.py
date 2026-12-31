@@ -1,6 +1,7 @@
 """Жалоба в GitHub из колонки: разбор фразы, тело issue без секретов, пауза между жалобами (без сети)."""
 import json
 import sys
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -275,6 +276,42 @@ def test_no_token_speaks_about_settings_page(tmp_path, posted):
     phrase = _reporter(tmp_path, token="").file("не слышишь меня")
 
     assert "странице настроек" in phrase and posted == []
+
+
+def _form(ready: str) -> tuple:
+    """Что GitHub впишет в форму по ссылке: заголовок и текст."""
+    where = urllib.parse.urlsplit(ready)
+    assert (where.netloc, where.path) == ("github.com", "/krikz/rob_box_station/issues/new")
+    fields = urllib.parse.parse_qs(where.query)
+    return fields["title"][0], fields["body"][0]
+
+
+@pytest.mark.parametrize("ask", [
+    lambda reporter: reporter.file("не слышишь меня"),
+    lambda reporter: reporter.file_by_model("не слышишь меня", title="глухая")["say"]], ids=["код", "модель"])
+def test_without_a_token_the_complaint_is_a_letter(tmp_path, posted, ask):
+    """31.12: токен чужому человеку взять негде — жалобу он отправит сам, готовой формой."""
+    log, letters = tmp_path / "station.log", []
+    noise = [f"10:00:{at % 60:02} 🔊 говорю: «проверяю длинную строку журнала номер {at}»" for at in range(300)]
+    log.write_text("\n".join([*noise[:200], "09:59:00 ⚠ облако не ответило", *noise[200:],
+                              "10:09:00 🎤 «тайна» RBX_KEY=sk-1"]), "utf-8")
+    reporter = _reporter(tmp_path, token="", log_paths=[log])
+    reporter.letter = lambda complaint, ready: letters.append((complaint, ready)) or "Записал."
+
+    assert ask(reporter) == "Записал." and posted == []
+    ((complaint, ready),) = letters
+    title, body = _form(ready)
+    assert (complaint, title) == ("не слышишь меня", "колонка: не слышишь меня") and len(ready) <= sr.LINK_MOST
+    assert "> не слышишь меня" in body and "v0.1.9" in body and "проверяю" not in body and "тайна" not in body
+    lines = body.split("```\n")[1].splitlines()
+    assert lines[0] == "09:59:00 ⚠ облако не ответило" and lines[-1] == "10:09:00 🎤 «…» RBX_KEY=***"
+    assert len(lines) > 10  # о сбоях — все, а место, что осталось, — последним строкам
+    assert "```" not in _form(reporter.by_hand("не слышишь меня", with_log=False))[1]
+
+
+def test_the_longest_letter_still_fits_the_link(tmp_path):
+    ready = _reporter(tmp_path, token="").by_hand("щ" * 90 + " щука" * 102)
+    assert len(ready) <= sr.LINK_MOST and _form(ready)[1].count("щука") == 102
 
 
 def test_empty_complaint_asks_what_to_report(tmp_path, posted):

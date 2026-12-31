@@ -636,18 +636,21 @@ def bug_hold_reached(held_s: float, threshold_s: float = BUG_HOLD_S) -> bool:
 
 
 def bug_draft(path: Path, base: Path, everything: bool = False, reason: str = "",
-              repo: Optional[Path] = None, source: str = "page") -> Tuple[str, str]:
+              repo: Optional[Path] = None, source: str = "page", by_hand: bool = False) -> Tuple[str, str]:
     """(заголовок, тело) черновика issue: ровно то, что уйдёт после подтверждения.
 
     ``source="hold"`` — то же тело, но заведено удержанием кнопки колонки, а не кликом на странице.
-    Фильтр строк и маскировка те же: реплики и дамп ``[N] user:`` в issue не попадают.
+    Фильтр строк и маскировка те же: реплики и дамп ``[N] user:`` в issue не попадают. ``by_hand`` — отправит сам
+    человек, ссылкой: лога в ней столько, сколько GitHub проносит (:func:`station_report.fitted`).
     """
+    import station_report  # noqa: PLC0415
+
     head = " ".join(reason.split()) or ("удержание кнопки" if source == "hold" else "со страницы лога")
     if len(head) > 60:
         head = head[:60].rsplit(" ", 1)[0].rstrip(" ,.;:—-") or head[:60]
     title = f"Колонка: {head}"
     lines = bug_lines(path, everything)
-    excerpt = "\n".join(lines)
+    excerpt = "\n".join(lines) or "лог пуст"
     if len(excerpt) > BUG_MAX_CHARS:
         excerpt = "…\n" + excerpt[-BUG_MAX_CHARS:]
     kind = "все строки (после маскировки)" if everything else "только служебные строки"
@@ -661,9 +664,10 @@ def bug_draft(path: Path, base: Path, everything: bool = False, reason: str = ""
         f"- версия ядра: `{read_version(base)}`",
         f"- версия станции: `{station_version(repo)}`",
         f"- лог: {kind}, хвост, время — по часам хоста", "",
-        "```", excerpt or "лог пуст", "```", "",
     ])
-    return title, body
+    if by_hand:
+        return title, station_report.fitted(title, body, lines)
+    return title, body + f"\n```\n{excerpt}\n```\n"
 
 
 def file_bug_from_hold(path: Path, base: Path, token: str, post: Optional[Callable] = None,
@@ -683,7 +687,7 @@ def file_bug(token: str, title: str, body: str, post: Optional[Callable] = None)
 
     token = (token or "").strip()
     if not token:
-        return "не смог завести баг: нет токена (GH_ISSUE_TOKEN в окружении или в .env)", ""
+        return "не смог завести баг: нет токена GitHub. Нажми «Завести баг» коротко — там всё готово, отправишь сам", ""
     title, body = station_report.mask_secrets(mask_speech(title)), station_report.mask_secrets(mask_speech(body))
     send = post or station_report._post
     try:
@@ -743,12 +747,22 @@ monospace}}body{{max-width:900px}}
 </script></body></html>"""
 
 
-def render_bug(title: str, body: str, everything: bool, note: str = "", url: str = "") -> str:
+def render_bug(title: str, body: str, everything: bool, note: str = "", url: str = "", by_hand: bool = False) -> str:
     """Предпросмотр бага (#30): ровно тот текст, который уйдёт в issue. Сама страница ничего не публикует —
-    публикация только кнопкой «Завести» (POST). ``note`` — честный итог: номер и ссылка либо почему не вышло."""
+    публикация только кнопкой «Завести» (POST). ``note`` — честный итог: номер и ссылка либо почему не вышло.
+    ``by_hand`` — токена нет: кнопка открывает GitHub с этим же текстом."""
+    import station_report  # noqa: PLC0415
+
     link = f'<p><a href="{html.escape(url)}">{html.escape(url)}</a></p>' if url else ""
     banner = f'<p class="note"><b>{html.escape(note)}</b></p>{link}' if note else ""
     checked = " checked" if everything else ""
+    form, all_, button, what = (
+        '<form method="post" action="/bug">', f'<input type="hidden" name="all" value="{int(everything)}">', "Завести",
+        f"создаст issue в {station_report.REPO}")
+    if by_hand:
+        form, all_, button, what = (
+            f'<form method="get" action="https://github.com/{station_report.REPO}/issues/new" target="_blank">', "",
+            "Открыть на GitHub", "сам отправить не могу: войди там и отправь. Увидят это все")
     return f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Завести баг</title>
 <style>{STYLE}textarea{{font:12px ui-monospace,monospace}}body{{max-width:900px}}</style></head><body>
@@ -756,10 +770,9 @@ def render_bug(title: str, body: str, everything: bool, note: str = "", url: str
 Реплики и ключи вырезаны.</small></p>{banner}
 <form method="get" action="/bug"><label class="check"><input type="checkbox" name="all" value="1"{checked}
 onchange="this.form.submit()">полный лог (после маскировки)</label></form>
-<form method="post" action="/bug"><label>Заголовок<input name="title" value="{html.escape(title)}"></label>
-<label>Текст issue<textarea name="body" rows="18">{html.escape(body)}</textarea></label>
-<input type="hidden" name="all" value="{"1" if everything else "0"}">
-<button type="submit">Завести</button> <small>создаст issue в krikz/rob_box_station</small></form></body></html>"""
+{form}<label>Заголовок<input name="title" value="{html.escape(title)}"></label>
+<label>Текст issue<textarea name="body" rows="18">{html.escape(body)}</textarea></label>{all_}
+<button type="submit">{button}</button> <small>{what}</small></form></body></html>"""
 
 
 # ---------------------------------------------------------------- HTTP
@@ -998,8 +1011,9 @@ class SettingsServer:
         if method == "GET":
             query = urllib.parse.parse_qs(target.partition("?")[2])
             everything = query.get("all") == ["1"]
-            title, body = await asyncio.to_thread(bug_draft, self.log_path, self.base, everything)
-            return "200 OK", render_bug(title, body, everything)
+            by_hand = not self.token()
+            title, body = await asyncio.to_thread(bug_draft, self.log_path, self.base, everything, by_hand=by_hand)
+            return "200 OK", render_bug(title, body, everything, by_hand=by_hand)
         if method != "POST":
             return "404 Not Found", "not found"
         form = form_of(raw)

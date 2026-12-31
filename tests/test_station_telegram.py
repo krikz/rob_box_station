@@ -701,6 +701,9 @@ def test_a_smile_in_reply_is_said_as_a_word(home):
     ("Клод, спасибо!", "Бригада", "спасибо!", "бригаде")])
 def test_the_crew_is_called_by_name(home, words, to, text, whom):
     home.invite("Папа", 9)
+    assert home.writes(9, words) == [f"ответ на «{words}»"]  # чужая колонка: такой бригады у неё нет
+    home.asked.clear()
+    home.mail.box()
     assert home.writes(9, words) == [f"Передал {whom}."]
     (letter,) = home.mail.box()["letters"]
     assert (letter["to"], letter["from"], letter["text"]) == (to, "Папа", text) and home.asked == []
