@@ -232,6 +232,9 @@ class _Bt:
     async def handle(self, rest: str) -> str:
         return ""
 
+    async def give_way(self, on: bool) -> bool:
+        return False
+
 
 class _Room:
     """Комната с колонкой: кто что сказал, что из этого распознано и что дошло до хода.
