@@ -41,6 +41,42 @@ class Sensor(NamedTuple):
     value: Callable[[int], float]
 
 
+#: Какие самопроверки понятны: катализатор первого и второго ряда — и пропуски зажигания в цилиндрах, с первого по
+#: двенадцатый. Пропуски машина считает дважды: в среднем за десять поездок и за одну.
+CATALYST, CYLINDERS, MISSES = (0x21, 0x22), tuple(range(0xA2, 0xAE)), (0x0B, 0x0C)
+#: Такой верхний предел — «предела нет».
+_NO_LIMIT = (0x7FFF, 0xFFFF)
+
+
+class Proof(NamedTuple):
+    """Самопроверка двигателя: что машина мерила (``monitor``), каким опытом (``test``), что вышло и в каких пределах
+    это ещё хорошо. Числа — сырые: единиц у изготовителей сотня, а важно одно — далеко ли до порога."""
+
+    monitor: int
+    test: int
+    value: int
+    low: int
+    high: int
+
+    @property
+    def done(self) -> bool:
+        """Прошла ли хоть раз с тех пор, как ошибки стирали. Нет — машина отвечает одними нулями."""
+        return any(self[2:])
+
+    @property
+    def strain(self) -> float:
+        """Сколько дозволенного израсходовано: 1 — ровно порог, больше — проверка не пройдена, а бесконечность — и во
+        сколько раз, не сказать: бывают числа и меньше нуля."""
+        spent = [self.value / self.high] if self.high > 0 and self.high not in _NO_LIMIT else []
+        spent += [self.low / self.value] if self.low > 0 and self.value > 0 else []
+        worst = max(0.0, *spent) if spent else 0.0
+        return worst if (worst <= 1) == (self.low <= self.value <= self.high) else float("inf")
+
+
+def _percent(raw: int) -> float:
+    return raw * 100 / 255
+
+
 def _trim(raw: int) -> float:
     return raw * 100 / 128 - 100
 
@@ -49,13 +85,17 @@ def _oxygen(raw: int) -> float:
     return (raw >> 8) / 200
 
 
-#: Температуры — в градусах, ``air`` — воздух в двигатель, г/с, ``pressure`` — давление во впуске, кПа, ``burn`` —
-#: расход, л/ч, ``runs`` — секунды с запуска, ``lamp_km`` и ``clear_km`` — сколько проехали с лампой «чек» и с тех пор,
-#: как ошибки стёрли. ``…_trim`` — на сколько процентов машина льёт больше задуманного: сейчас и по привычке, ``_2`` —
-#: второй ряд цилиндров. ``before_cat`` и ``after_cat`` — датчики кислорода до и после катализатора, В, ``lambda`` —
-#: какой смеси она хочет: 1 — ровно столько воздуха, сколько нужно.
+#: Температуры — в градусах, ``air`` — воздух в двигатель, г/с, ``pressure`` — давление во впуске, ``around`` — снаружи,
+#: ``rail`` — топлива перед форсунками, кПа, ``burn`` — расход, л/ч, ``runs`` — секунды с запуска, ``lamp_km`` и
+#: ``clear_km`` — сколько проехали с лампой «чек» и с тех пор, как ошибки стёрли. ``…_trim`` — на сколько процентов
+#: машина льёт больше задуманного: сейчас и по привычке, ``_2`` — второй ряд цилиндров. ``before_cat`` и ``after_cat`` —
+#: датчики кислорода до и после катализатора, В, ``lambda`` — какой смеси она хочет: 1 — ровно столько воздуха, сколько
+#: нужно, а ``loop`` — держит ли её по датчику: 2 — да. ``fill`` — сколько воздуха в цилиндрах против полного,
+#: ``pedal`` — педаль, ``opens`` — какой заслонку велено держать, ``egr`` и ``purge`` — сколько пускают назад выхлопа и
+#: паров бензина, %.
 SENSORS = {
-    "load": Sensor(0x04, 1, lambda raw: raw * 100 / 255),
+    "loop": Sensor(0x03, 2, lambda raw: raw >> 8),
+    "load": Sensor(0x04, 1, _percent),
     "coolant": Sensor(0x05, 1, lambda raw: raw - 40),
     "short_trim": Sensor(0x06, 1, _trim),
     "long_trim": Sensor(0x07, 1, _trim),
@@ -67,16 +107,24 @@ SENSORS = {
     "timing": Sensor(0x0E, 1, lambda raw: raw / 2 - 64),
     "intake": Sensor(0x0F, 1, lambda raw: raw - 40),
     "air": Sensor(0x10, 2, lambda raw: raw / 100),
-    "throttle": Sensor(0x11, 1, lambda raw: raw * 100 / 255),
+    "throttle": Sensor(0x11, 1, _percent),
     "before_cat": Sensor(0x14, 2, _oxygen),
     "after_cat": Sensor(0x15, 2, _oxygen),
     "runs": Sensor(0x1F, 2, float),
     "lamp_km": Sensor(0x21, 2, float),
-    "fuel": Sensor(0x2F, 1, lambda raw: raw * 100 / 255),
+    "rail": Sensor(0x23, 2, lambda raw: raw * 10),
+    "egr": Sensor(0x2C, 1, _percent),
+    "purge": Sensor(0x2E, 1, _percent),
+    "fuel": Sensor(0x2F, 1, _percent),
     "clear_km": Sensor(0x31, 2, float),
+    "around": Sensor(0x33, 1, float),
+    "cat_heat": Sensor(0x3C, 2, lambda raw: raw / 10 - 40),
     "volts": Sensor(0x42, 2, lambda raw: raw / 1000),
+    "fill": Sensor(0x43, 2, _percent),
     "lambda": Sensor(0x44, 2, lambda raw: raw / 32768),
     "outside": Sensor(0x46, 1, lambda raw: raw - 40),
+    "pedal": Sensor(0x49, 1, _percent),
+    "opens": Sensor(0x4C, 1, _percent),
     "fuel_kind": Sensor(0x51, 1, float),
     "oil": Sensor(0x5C, 1, lambda raw: raw - 40),
     "burn": Sensor(0x5E, 2, lambda raw: raw / 20),
@@ -140,6 +188,8 @@ class Elm:
         #: Кем назвался и на каком языке говорит машина.
         self.name, self.protocol = "", ""
         self._rest, self._known, self._fixed = b"", set(), False
+        #: О каких самопроверках машина умеет рассказать; ``None`` — ещё не спрашивали.
+        self._monitors: Optional[set] = None
 
     # ---------------------------------------------------------------- адаптер
 
@@ -198,24 +248,31 @@ class Elm:
         """Отвечает ли машина и о чём её можно спросить."""
         lines = await self.ask("0100", SEARCH_S)
         self.protocol = (await self.ask("ATDPN") or ["0"])[-1][-1:].upper()
-        self._known, first = set(), 0x00
-        answers = frames(lines, self.protocol)
+        before, self._known = self._known, await self._numbers(0x01, lines)
+        if not self._known:
+            if self._fixed:  # адаптер переставили в другую машину: пусть поищет её язык сам
+                self._fixed = False
+                await self.ask("ATSP0")
+                return await self.wake()
+            raise CarError("asleep", " | ".join(lines) or "молчит")
+        if self._known != before:
+            self._log(f"🚗 машина на связи: язык {self.protocol}, вопросов понимает {len(self._known)}: "
+                      + bytes(sorted(self._known)).hex(" ").upper())
+
+    async def _numbers(self, mode: int, lines: list) -> set:
+        """О чём в этом режиме можно спросить: машина отвечает картами, по тридцать два номера в каждой. ``lines`` —
+        первая."""
+        known, first = set(), 0x00
         while True:
-            masks = [answer[2:6] for ecu in answers.values() for answer in ecu if answer[:2] == bytes([0x41, first])]
-            bits = [int.from_bytes(mask, "big") for mask in masks if len(mask) == 4]
+            answers = [answer for ecu in frames(lines, self.protocol).values() for answer in ecu]
+            bits = [int.from_bytes(answer[2:6], "big") for answer in answers
+                    if answer[:2] == bytes([mode + 0x40, first]) and len(answer) >= 6]
             here = {first + place for mask in bits for place in range(1, 33) if mask >> (32 - place) & 1}
-            self._known |= here
-            if first == 0x00 and not here:
-                if self._fixed:  # адаптер переставили в другую машину: пусть поищет её язык сам
-                    self._fixed = False
-                    await self.ask("ATSP0")
-                    return await self.wake()
-                raise CarError("asleep", " | ".join(lines) or "молчит")
+            known |= here
             first += 0x20
-            if first not in here or first > 0xC0:
-                break
-            answers = frames(await self.ask(f"01{first:02X}"), self.protocol)
-        self._log(f"🚗 машина на связи: язык {self.protocol}, вопросов понимает {len(self._known)}")
+            if first not in here or first > 0xE0:
+                return known
+            lines = await self.ask(f"{mode:02X}{first:02X}")
 
     # ---------------------------------------------------------------- машина
 
@@ -247,6 +304,24 @@ class Elm:
         stored, fresh = [codes(frames(await self.ask(f"{mode:02X}"), self.protocol), mode, self.protocol)
                          for mode in (0x03, 0x07)]
         return stored, [code for code in fresh if code not in stored]
+
+    async def proofs(self, *only: int) -> list:
+        """Самопроверки двигателя, :class:`Proof`: все или только ``only``. Бывают у CAN: на старых линиях каждый
+        изготовитель отвечал по-своему."""
+        if self.protocol not in "6789":
+            return []
+        if self._monitors is None:
+            self._monitors = await self._numbers(0x06, await self.ask("0600"))
+        found = []
+        for monitor in sorted(self._monitors.intersection(only) if only else self._monitors):
+            for rest in await self._said(f"06{monitor:02X}") if monitor % 0x20 else ():  # кратные — это сами карты
+                rows = bytes([monitor]) + rest
+                for start in range(0, len(rows) - 8, 9):  # опытов бывает и несколько, каждый — со своим номером
+                    row = rows[start:start + 9]
+                    signed = row[2] >= 0x80  # третий байт — единицы: от него и знак
+                    found.append(Proof(row[0], row[1], *(int.from_bytes(row[place:place + 2], "big", signed=signed)
+                                                         for place in (3, 5, 7))))
+        return found
 
     async def volts(self) -> Optional[float]:
         """Напряжение на разъёме. Его адаптер меряет сам — и когда зажигание выключено."""

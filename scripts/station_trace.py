@@ -61,11 +61,15 @@ COLUMNS = {
     "throttle": Column("Дроссель, %"), "burn": Column("Расход, л/ч", 2), "litres": Column("Расход, л/100 км", 1),
     "coolant": Column("Антифриз, °C"), "oil": Column("Масло, °C"), "intake": Column("Воздух на впуске, °C"),
     "outside": Column("За бортом, °C"), "volts": Column("Напряжение, В", 2), "fuel": Column("Топливо в баке, %", 1),
+    "pedal": Column("Педаль газа, %"), "opens": Column("Заслонке велено, %"), "fill": Column("Наполнение цилиндров, %"),
     "short_trim": Column("Поправка топлива, %", 1), "long_trim": Column("Поправка топлива долгая, %", 1),
     "short_trim_2": Column("Поправка топлива, ряд 2, %", 1),
     "long_trim_2": Column("Поправка топлива долгая, ряд 2, %", 1), "air": Column("Расход воздуха, г/с", 1),
-    "pressure": Column("Давление во впуске, кПа"), "timing": Column("Зажигание, °", 1), "lambda": Column("Смесь, λ", 3),
-    "before_cat": Column("Кислород до катализатора, В", 2), "after_cat": Column("Кислород после, В", 2),
+    "pressure": Column("Давление во впуске, кПа"), "around": Column("Давление снаружи, кПа"),
+    "rail": Column("Давление топлива, кПа"), "timing": Column("Зажигание, °", 1), "lambda": Column("Смесь, λ", 3),
+    "loop": Column("Смесь по датчику: 2 — да"), "before_cat": Column("Кислород до катализатора, В", 2),
+    "after_cat": Column("Кислород после, В", 2), "cat_heat": Column("Катализатор, °C"),
+    "purge": Column("Продувка паров бензина, %"), "egr": Column("Возврат выхлопа, %"),
     "mileage": Column("Пробег, км", 1),
 }
 #: Служебное: в таблице ни к чему.
@@ -86,6 +90,8 @@ class Trace:
     #: Отнести в Телеграм: слова и файлы (имя, байты) → кому понесла; пусто — некому. Сказать самой, не дожидаясь вопроса.
     deliver: Callable[[str, list], str] = staticmethod(lambda words, files: "")
     tell: Callable[[str], object] = staticmethod(lambda line: None)
+    #: Что приписать к графикам: ошибки и самопроверки двигателя.
+    more: Callable[[], str] = staticmethod(lambda: "")
 
     def __init__(self, base: Path, log: Callable[[str], None], *, clock: Callable[[], float] = time.time,
                  free: Optional[Callable[[], int]] = None, draw: Optional[Callable] = None) -> None:
@@ -215,6 +221,7 @@ class Trace:
         name = path.name.removesuffix(".csv.gz")
         body = table([[WHEN, *head], *(row for row in rows if moment(row) >= since)])
         self._log(f"🚗 запись {name}: картинок {len(shots)}, таблица {len(body) >> 10} КБ")
+        words = "\n\n".join(filter(None, (words, self.more())))
         self.deliver(words, [*((f"{name}_{place}.png", shot) for place, shot in enumerate(shots, 1)),
                              (f"{name}.csv", body)])
 
@@ -349,7 +356,8 @@ def panels(found: dict) -> list:
         Panel("Скорость, км/ч", [line("speed", _BLUE)], low=0, filled=True),
         Panel("Обороты в минуту", [line("rpm", _AMBER)], low=0),
         Panel("Расход, литров в час", [line("burn", _GREEN)], low=0, places=1, filled=True),
-        Panel("Нагрузка, %", [line("load", _PINK, "двигатель"), line("throttle", _VIOLET, "дроссель")], low=0, high=100),
+        Panel("Нагрузка, %", [line("load", _PINK, "двигатель"), line("throttle", _VIOLET, "дроссель"),
+                              line("pedal", _GREEN, "педаль")], low=0, high=100),
         Panel("Двигатель, °C", [line("coolant", _RED, "антифриз"), line("oil", _AMBER, "масло")]),
         Panel("Воздух, °C", [line("outside", _BLUE, "за бортом"), line("intake", _GREEN, "на впуске")]),
         Panel("Напряжение, В", [line("volts", _YELLOW)], low=12, high=15, places=1),
@@ -360,8 +368,10 @@ def panels(found: dict) -> list:
               low=-10, high=10, places=1),
         Panel("Кислород, В", [line("before_cat", _BLUE, "до катализатора"), line("after_cat", _PINK, "после")],
               low=0, high=1, places=2),
+        Panel("Клапаны, %", [line("purge", _BLUE, "пары бензина"), line("egr", _AMBER, "возврат выхлопа")], low=0,
+              high=100),
     ]
-    drawn_already |= {"mileage", "litres"}
+    drawn_already |= {"mileage", "litres", "opens", "fill", "loop", "around"}  # это — таблице
     return known + [Panel(_column(name).title, [line(name, _BLUE)], places=_column(name).places)
                     for name in found if name not in drawn_already]
 

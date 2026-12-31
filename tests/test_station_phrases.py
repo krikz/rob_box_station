@@ -52,8 +52,10 @@ def test_words_around_a_request_do_not_make_it_another_one():
 
 CAR = {"rashod": "burn", "oshibki": "errors", "sbros": "erase", "temperatura": "engine", "za_bortom": "outside",
        "maslo": "oil", "probeg": "mileage", "akkumulyator": "battery", "benzin": "fuel", "mashina": "check", "skorost": "speed",
-       "oboroty": "rpm", "diagnostika": "doctor", "podklyuchis": "join", "zapis": "record", "hvatit_zapis": "enough",
-       "grafiki": "charts", "poezdka": "trip"}
+       "oboroty": "rpm", "diagnostika": "doctor", "propuski": "misfire", "podklyuchis": "join", "zapis": "record",
+       "hvatit_zapis": "enough", "grafiki": "charts", "poezdka": "trip"}
+#: Дела одной семьи: катализатор — часть диагностики, лампа давления — тоже о масле.
+KIN = {"doctor": {"catalyst"}, "oil": {"oil_lamp"}}
 MEDIA = {"prodolzhai": "resume", "sleduyushchii": "next", "predydushchii": "previous", "nazad": "back", "vpered": "ahead",
          "snachala": "again", "pauza": "pause", "podkast": "start", "shum_dozhdya": "start", "shum_morya": "start",
          "shum_lesa": "start", "shum_kostra": "start", "shum_belyi": "start"}
@@ -67,7 +69,7 @@ def test_code_understands_requests_about_the_car(do):
     assert set(CAR) == sp.CAR
     assert station_car_ask.asked(sp.FIRST[do]).do == CAR[do]
     told = {phrase: station_car_ask.asked(phrase) for whose, phrase in sp.ROWS if whose == do}
-    assert {order.do for order in told.values() if order} == {CAR[do]}, told
+    assert {order.do for order in told.values() if order} == {CAR[do], *KIN.get(CAR[do], ())}, told
 
 
 @pytest.mark.parametrize("do", sorted(MEDIA))

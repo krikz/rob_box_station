@@ -317,6 +317,8 @@ def test_model_is_told_what_goes_on_by_itself(monkeypatch, about, lamp, doing):
     player = types.SimpleNamespace(about=lambda: about)
     light = types.SimpleNamespace(doing=lambda: lamp, known=lambda: True)
     assert sh.doing_now(player, light) == doing and sh.doing_now(None, None) == {}
+    car = types.SimpleNamespace(doing=lambda: {"joined": True, "rpm": 750})
+    assert sh.doing_now(None, None, car) == {"car": {"joined": True, "rpm": 750}}
 
 
 def test_model_is_told_that_midnight_is_arranged(monkeypatch):

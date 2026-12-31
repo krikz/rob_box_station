@@ -197,7 +197,10 @@ def _typed(name, signature):
 
 
 async def main(args):
-    machine = car_kit.Car("7" if args.kind == "le" else "6", errors={"7E8": ["P0302"], "18DAF110": ["P0302"]})
+    proofs = {monitor: [(test, 0x24, 412 * (monitor == 0xA3), 0, 0xFFFF) for test in (0x0B, 0x0C)]
+              for monitor in range(0xA2, 0xA6)}
+    machine = car_kit.Car("7" if args.kind == "le" else "6", errors={"7E8": ["P0302"], "18DAF110": ["P0302"]},
+                          proofs={0x01: [(test, 0x0A, 60, 0, 100) for test in range(1, 9)], **proofs})
     dongle, base, warned = Dongle(machine, args.pin), Path("/tmp/station"), []
     if args.kind == "le":
         manage(1, (POWER, 0), (BREDR, 0), (POWER, 1))
@@ -222,6 +225,9 @@ async def main(args):
     book = json.loads((base / "car.json").read_text(encoding="utf-8"))
     assert book["address"] == THERE and book["low_energy"] == (args.kind == "le") and book["make"] == "Lada"
     await ask("fuel", "В баке половина.")
+    await ask("misfire", "Пропуски зажигания во втором цилиндре.", "За поездку их четыреста двенадцать.")
+    await ask("doctor", "Есть ошибка.")  # ответ датчика кислорода — одиннадцать кусков подряд
+    assert car.facts()["self_tests"] == {"датчики кислорода": "passed, 60 % of the limit"}
     await ask("leave", told.FREE)
     await asyncio.sleep(3)
     await ask("engine", "Двигатель прогрет.", "Девяносто градусов.")  # отпустили — значит, пустит снова

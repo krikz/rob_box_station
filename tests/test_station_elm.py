@@ -66,6 +66,21 @@ def test_what_the_car_does_not_know_is_not_asked():
     assert _talk(car, look) == (90, None, False) and "012F" not in car.asked
 
 
+def test_what_the_car_knows_is_logged_by_numbers_and_once():
+    """Живая машина: «вопросов понимает 27», а каких — в журнале не было, и чего мы ещё не читаем, не узнать."""
+    lines = []
+
+    async def look():
+        elm = se.Elm(car_kit.Pipe(car_kit.Car(pids={0x05: "82", 0x0C: "23F0", 0x2E: "00"})), lines.append)
+        await elm.open()
+        await elm.wake()
+        await elm.wake()
+
+    asyncio.run(look())
+    assert [line for line in lines if "на связи" in line] == [
+        "🚗 машина на связи: язык 6, вопросов понимает 4: 05 0C 20 2E"]
+
+
 @pytest.mark.parametrize("protocol, engine, gearbox", [("6", "7E8", "7E9"), ("7", "18DAF110", "18DAF118"),
                                                        ("3", "486B10", "486B18")])
 def test_errors_of_the_engine_and_the_gearbox_are_told_apart_and_joined(protocol, engine, gearbox):
@@ -84,6 +99,50 @@ def test_no_errors_is_an_answer_too():
 def test_check_lamp_is_seen():
     assert not _talk(car_kit.Car(), lambda elm: elm.lamp())
     assert _talk(car_kit.Car(pids={0x01: "82076500"}), lambda elm: elm.lamp())
+
+
+#: Что двигатель намерил в себе сам: датчик кислорода, катализатор и пропуски зажигания в двух цилиндрах.
+PROOFS = {0x01: [(0x01, 0x0A, 3690, 0, 3690), (0x05, 0x10, 60, 0, 100)], 0x21: [(0x80, 0x20, 288, 0, 240)],
+          0xA2: [(0x0B, 0x24, 0, 0, 0xFFFF), (0x0C, 0x24, 0, 0, 0xFFFF)],
+          0xA3: [(0x0B, 0x24, 4, 0, 0xFFFF), (0x0C, 0x24, 131, 0, 0xFFFF)]}
+
+
+@pytest.mark.parametrize("protocol", ["6", "7"])
+def test_engine_tells_how_it_tested_itself(protocol):
+    car = car_kit.Car(protocol, proofs=PROOFS)
+    found = _talk(car, lambda elm: elm.proofs())
+    assert [tuple(proof) for proof in found] == [
+        (monitor, test, *numbers) for monitor, rows in PROOFS.items() for test, _units, *numbers in rows]
+    assert "0620" in car.asked and "06C0" not in car.asked  # дальше карт нет
+
+
+def test_only_the_asked_self_tests_are_read():
+    car = car_kit.Car(proofs=PROOFS)
+    found = _talk(car, lambda elm: elm.proofs(*se.CATALYST))
+    assert [proof.strain for proof in found] == [pytest.approx(1.2)]
+    assert "06A2" not in car.asked and "0622" not in car.asked
+
+
+def test_old_line_and_a_car_without_self_tests_say_nothing():
+    old = car_kit.Car("3", proofs=PROOFS)
+    assert _talk(old, lambda elm: elm.proofs()) == [] and "0600" not in old.asked
+    assert _talk(car_kit.Car(), lambda elm: elm.proofs()) == []
+
+
+@pytest.mark.parametrize("numbers, strain", [
+    ((60, 0, 100), 0.6), ((120, 0, 100), 1.2), ((50, 40, 0xFFFF), 0.8), ((30, 45, 0xFFFF), 1.5),  # порог снизу
+    ((90, 60, 100), 0.9), ((7, 0, 0xFFFF), 0), ((-20, -100, 100), 0),
+    ((-150, -100, 100), float("inf")), ((0, 10, 100), float("inf")),  # не прошла, а во сколько раз — не сказать
+])
+def test_how_close_to_the_limit(numbers, strain):
+    proof = se.Proof(0x21, 0x80, *numbers)
+    assert proof.done and proof.strain == pytest.approx(strain)
+
+
+def test_self_test_that_has_not_run_yet_is_all_zeros_and_units_may_be_signed():
+    car = car_kit.Car(proofs={0x21: [(0x80, 0x20, 0, 0, 0)], 0x35: [(0x81, 0x9C, -300, -500, 500)]})
+    waits, signed = _talk(car, lambda elm: elm.proofs())
+    assert not waits.done and (signed.value, signed.low, signed.high) == (-300, -500, 500)
 
 
 def test_a_long_answer_with_a_lost_piece_is_dropped_whole():

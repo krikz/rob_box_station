@@ -12,6 +12,7 @@ import zlib
 from pathlib import Path
 from typing import NamedTuple, Optional
 
+from station_elm import CATALYST, CYLINDERS, MISSES
 from station_trace import SAYS
 from station_trip import RUNS_RPM
 from station_words import numeral, plural, spelled
@@ -81,6 +82,18 @@ SIGNS = {
     "idle_high": ("Холостые обороты выше обычного.", "Пусть в сервисе проверят дроссельную заслонку."),
     "idle_rough": ("На холостых обороты плавают.", "Пусть в сервисе проверят свечи и дроссельную заслонку."),
 }
+#: Что двигатель проверяет в себе сам (:class:`station_elm.Proof`): номера с какого по какой — и что это. Пропуски
+#: зажигания — отдельно: у них не порог, а счёт.
+_PROOFS = ((0x01, 0x10, "датчики кислорода"), (0x21, 0x24, "катализатор"), (0x31, 0x34, "возврат выхлопа"),
+           (0x35, 0x38, "фазы распредвалов"), (0x39, 0x3D, "улавливание паров бензина"),
+           (0x41, 0x50, "подогрев датчиков кислорода"), (0x61, 0x64, "подогрев катализатора"),
+           (0x71, 0x74, "подача воздуха в выхлоп"), (0x81, 0x84, "подача топлива"), (0x85, 0x86, "наддув"),
+           (0x90, 0x99, "очистка от окислов азота"), (0xB0, 0xB1, "сажевый фильтр"))
+CAT_FINE, CAT_BAD, CAT_WAITS = ("Катализатор проверку прошёл.", "Катализатор проверку не прошёл.",
+                                "Катализатор машина ещё не проверяла.")
+#: Пропусков за поездку меньше этого — дело обычное: так считают диагносты, на живых машинах ещё не выверено.
+FEW = 100
+NO_MISS, FEW_MISS = "Пропусков зажигания машина не насчитала.", "Пропуски зажигания единичные, это не страшно."
 SENSORS_FINE, REST_FINE = "По датчикам всё в порядке: смесь, прогрев, холостой ход.", "По датчикам остальное в порядке."
 SENSORS_LATER = "Чтобы судить по датчикам, мне нужно минут пять дороги с прогретым двигателем."
 #: О чём скажет сама (:class:`station_trip.Guard`).
@@ -107,10 +120,15 @@ NOT_TOLD = {
     "speed": "Скорость эта машина не говорит.", "oil": "Температуру масла эта машина не говорит.",
     "outside": "Температуру за бортом эта машина не говорит.",
     "mileage": "Пробег эта машина не говорит, он на приборке.",
+    "catalyst": "Ошибок о катализаторе нет, а больше эта машина о нём не говорит.",
+    "misfire": "Ошибок о пропусках зажигания нет, а сама их эта машина не считает.",
     "burn": "Расход эта машина не считает. Скажи объём двигателя, например «двигатель один и шесть», и посчитаю я.",
     "diesel": "У дизеля расход не посчитать: машина его не говорит.",
 }
 DIPSTICK, EARLY = "Уровень масла машина не меряет: проверь щупом.", "Пока рано судить: едем недавно."
+#: Давления масла в разъёме нет ни у кого: о нём знает только лампа на панели, и она самая срочная из всех.
+OIL_LAMP = ("Горит красная маслёнка — остановись и заглуши двигатель. Мигает в поворотах — мало масла: проверь щупом "
+            "и долей.")
 NOTED, ONLINE_ONLY = "Запомнил, теперь посчитаю расход.", "Это скажу, когда появится интернет."
 STANDING, ENGINE_OFF = "Стоим.", "Двигатель не работает."
 #: «Около семидесяти километров в час», «около двух тысяч оборотов»: точное число заранее не озвучишь.
@@ -268,14 +286,101 @@ def check(seen: dict, faults: Faults, signs: list = ()) -> list:
             + [SIGNS[name][:1] for name in signs[:1]])
 
 
-def doctor(seen: dict, faults: Faults, signs: list, ready: bool) -> list:
-    """Диагностика: ошибки, а за ними — что видно по датчикам. Больше двух подозрений вслух не запомнить."""
+def doctor(seen: dict, faults: Faults, signs: list, ready: bool, proofs: list = ()) -> list:
+    """Диагностика: ошибки, а за ними — чего не прошла самопроверка, хотя ошибок нет, и что видно по датчикам. Больше
+    двух подозрений вслух не запомнить."""
     codes = [*seen.get("errors", []), *seen.get("maybe", [])]
     lines = errors(seen.get("errors", []), seen.get("maybe", []), faults)
+    failed = [name for name, strain in strains(proofs).items() if strain > 1 and not codes]
+    lines += [(f"Но проверку, которую машина делает сама, не прошли: {', '.join(failed[:3])}.",)] if failed else []
     lines += [(words,) for name in signs[:2] for words in SIGNS[name]]
     if not ready:
         return lines + [(SENSORS_LATER,)]
-    return lines + ([] if set(signs) - {"worn", "copes"} else [(REST_FINE if codes else SENSORS_FINE,)])
+    return lines + ([] if set(signs) - {"worn", "copes"} else [(REST_FINE if codes or failed else SENSORS_FINE,)])
+
+
+def strains(proofs: list) -> dict:
+    """Самопроверки: что проверяли → сколько дозволенного израсходовано (:attr:`station_elm.Proof.strain`), худшее из
+    опытов. Тех, что ещё не проходили, нет."""
+    found: dict = {}
+    for proof in proofs:
+        for first, last, name in _PROOFS:
+            if first <= proof.monitor <= last and proof.done:
+                found[name] = max(found.get(name, 0.0), proof.strain)
+    return found
+
+
+def misses(proofs: list) -> dict:
+    """Цилиндр → сколько за поездку пропусков зажигания: в среднем или в последней — где больше."""
+    found: dict = {}
+    for proof in proofs:
+        if proof.monitor in CYLINDERS and proof.test in MISSES:
+            place = CYLINDERS.index(proof.monitor) + 1
+            found[place] = max(found.get(place, 0), proof.value)
+    return found
+
+
+def missed(proofs: list) -> dict:
+    """То же для модели — и много ли это: судит код."""
+    counts = misses(proofs)
+    if not counts:
+        return {}
+    worst = max(counts.values())
+    verdict = "none" if not worst else "single ones, this is normal" if worst < FEW else "too many: see a mechanic"
+    return {"verdict": verdict, **{f"cylinder {place}": count for place, count in counts.items() if count}}
+
+
+def _margin(strain: float) -> str:
+    """«Запас до порога — сорок процентов.», «Хуже порога на двадцать процентов.»; на сколько, неизвестно — пусто."""
+    if strain > 2:
+        return "" if strain == float("inf") else "Хуже порога больше чем вдвое."
+    near = round(100 * abs(1 - strain))
+    return f"{'Запас до порога —' if strain <= 1 else 'Хуже порога на'} {numeral(near)} " \
+           f"{plural(near, 'процент', 'процента', 'процентов')}."
+
+
+def catalyst(codes: list, proofs: list, signs: list, faults: Faults) -> list:
+    """Катализатор: жалуется ли на него машина, что она намерила сама и что видно по датчикам (``signs``)."""
+    blamed = [faults.find(code) for code in codes if code in ("P0420", "P0430")][:1]
+    mine, spent = [proof for proof in proofs if proof.monitor in CATALYST], strains(proofs).get("катализатор")
+    lines = [(fault.what,) for fault in blamed]
+    if spent is not None:
+        lines += [(CAT_BAD if spent > 1 else CAT_FINE,)] + ([(_margin(spent),)] if _margin(spent) else [])
+    elif not blamed:
+        lines.append((CAT_WAITS if mine else NOT_TOLD["catalyst"],))
+    lines += [(words,) for name in signs for words in SIGNS[name]]
+    return lines + [(_ADVICE[fault.urgent],) for fault in blamed]
+
+
+def misfire(codes: list, proofs: list, faults: Faults) -> list:
+    """Пропуски зажигания: много ли их и в каком цилиндре."""
+    counts, blamed = misses(proofs), [code for code in codes if code.startswith(("P030", "P031"))]
+    worst = max(counts.values(), default=0)
+    guilty = [place for place, count in counts.items() if count >= max(FEW, worst / 2)]
+    if not guilty and not blamed:
+        if not worst:
+            return [(NO_MISS if counts else NOT_TOLD["misfire"],)]
+        place = _NTH["в"][max(counts, key=counts.get) - 1]
+        return [(FEW_MISS,), (f"Больше всего {'во' if place == 'втором' else 'в'} {place} цилиндре: "
+                              f"{numeral(worst)} за поездку.",)]
+    fault = faults.find(f"P03{guilty[0]:02d}" if len(guilty) == 1 else "P0300" if guilty else blamed[0])
+    lines = [(fault.what,)] + ([(f"За поездку их {numeral(worst)}.",)] if guilty else [])
+    return lines + [(line,) for line in (_ADVICE[fault.urgent], fault.hint) if line]
+
+
+def report(codes: list, road: dict, proofs: list, faults: Faults) -> str:
+    """То же письмом, к графикам: ошибки, самопроверки, пропуски зажигания. ``road`` — сколько проехали с лампой «чек» и
+    с тех пор, как ошибки стирали."""
+    lines = [f"Ошибки: {' '.join(f'{code} — {faults.find(code).what}' for code in codes)}" if codes else CLEAN]
+    for name, words in (("lamp_km", "С лампой «чек» проехали"), ("clear_km", "С тех пор как ошибки стирали, проехали")):
+        lines += [f"{words} {road[name]:.0f} км."] if road.get(name) else []
+    tested = [f"{name} — " + (f"в норме, запас {100 * (1 - spent):.0f} %" if spent <= 1 else "не в норме" + (
+        f", {100 * spent:.0f} % от порога" if spent < float("inf") else "")) for name, spent in strains(proofs).items()]
+    lines += ["Самопроверки двигателя:", *tested] if tested else []
+    counts = misses(proofs)
+    if counts:
+        lines.append("Пропуски зажигания по цилиндрам: " + ", ".join(map(str, counts.values())) + ".")
+    return "\n".join(lines)
 
 
 def rpm(seen: dict) -> list:
@@ -339,7 +444,8 @@ def trip(km: float, seconds: float) -> list:
 def phrases(faults: Faults, codes: list = ()) -> dict:
     """Всё, что озвучить заранее: ключ → фраза. ``codes`` — ошибки, которые у этой машины уже бывали."""
     said = [HELLO, KNOWN, FREE, FORGOT, CLEAN, OLD_ERROR, NEW_ERROR, _MANY, MAYBE, READ_ONLY, DIPSTICK, EARLY, NOTED,
-            ONLINE_ONLY, MEAN, LATELY, USUALLY, STANDING, ENGINE_OFF, *_SPEEDS.values(), *_TURNS.values(), *SAYS]
+            ONLINE_ONLY, MEAN, LATELY, USUALLY, STANDING, ENGINE_OFF, *_SPEEDS.values(), *_TURNS.values(), *SAYS,
+            CAT_FINE, CAT_BAD, CAT_WAITS, NO_MISS, FEW_MISS, OIL_LAMP]
     for table in (_ADVICE, HABITS, _USUAL, ALARMS, TROUBLE, _COUNTS):
         said += table.values()
     said += [words for rungs in (_ENGINE, _TANK, _CHARGING, _RESTING, _AREAS) for _, words in rungs]

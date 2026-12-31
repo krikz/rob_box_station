@@ -29,18 +29,23 @@ _SENSE = re.compile("|".join(f"(?P<{sense}>{words})" for sense, words in {
     "adapter": r"адаптер(?:а|у|е|ом)?|обд2?|одиби2?|обиди2?|о[бд]иби|би|ди|obd\w*|odb\w*|elm\w*|бортов\w+",
     "computer": "компьютер(?:а|у|ом)?",
     "error": r"ошибк\w*|ошибок|чек(?:а|у|ом)?|неисправност\w+|поломк\w+",
-    "light": r"горит|горел[аи]?|загорел(?:ся|ась|ось|ись)|мигает|замигал\w*|лампочк\w+|значок|панел\w+|приборк\w+",
+    "light": r"горит|горел[аи]?|загорел(?:ся|ась|ось|ись)|мигает|замигал\w*|моргает|ругается|сигналит|сигнализирует"
+             r"|лампочк\w+|лампа|значок|панел\w+|приборк\w+",
+    "sensor": "датчик(?:а|у|и|ом|ов)?",
     "check": "проверь(?:те)?|проверить|посмотри(?:те)?|посмотреть|глянь|погляди|узнай|опроси|считай|прочитай|прочти",
-    "exam": "диагностик(?:а|и|у|е|ой)|проверк[ау]|продиагностируй|диагноз",
+    "exam": "диагностик(?:а|и|у|е|ой)|(?:само)?проверк[ау]|самопровер(?:ки|ок|ках)|продиагностируй|диагноз",
     "trouble": r"проблем\w*|неполадк\w+|болит|барахлит|здоров(?:а|ый)?",
     "cat": "катализатор(?:а|у|ом|е)?",
+    "miss": r"пропуск(?:и|ов|ами|ах|ает|ают)?|тро(?:ит|ить|ил|ила|ение)",
+    "spark": "зажигани(?:е|я|ю|ем|и)",
+    "cylinder": r"цилиндр\w*",
     "tell": "расскажи(?:те)?|скажи(?:те)?|покажи(?:те)?|доложи",
     "how": "что|че|чо|как|чего|почему|отчего|зачем",
     "is": "есть|нет|нету|какие|какая|какой|каков[аы]?|какое|какую|сколько|много|мало",
     "za": "за",
     "not": "не",
-    "state": r"состояни\w+|дела|самочувствие|чувствует|порядке?|норме|нормально|жив[аы]?|случилось|происходит|творится"
-             r"|показывает|говорит|работает|исправн\w+",
+    "state": r"состояни\w+|дела|самочувствие|чувствует|порядке?|норме|нормально|жив(?:а|ы|ой|ая)?|случилось|происходит"
+             r"|творится|показывает|показал[аи]?|говорит|работает|исправн\w+",
     "data": r"показани\w+|данны[ех]",
     "temp": r"температур\w+|градус(?:ов|а)?|прогрел(?:ся|ась|ось)?|нагрел(?:ся|ась)|перегрел(?:ся|ась)|греется"
             r"|перегревается|прогрет\w?|горяч\w+|холодн\w+|теплы[йе]|теплая|остыл[аи]?",
@@ -61,6 +66,8 @@ _SENSE = re.compile("|".join(f"(?P<{sense}>{words})" for sense, words in {
                "|генератор(?:а|у|е|ом)?",
     "charges": "заряжен|заряжается|заряжает|заряда?|зарядк[аи]",
     "oil": "масл[ао]|маслом",
+    "press": "давлени(?:е|я|ю|ем)",
+    "oilcan": "масленк(?:а|и|у|ой)",
     "level": "уровень|уровня",
     "board": "бортом?|борту",
     "mileage": "пробег(?:а|е|ом)?|накатал[аи]?|намотал[аи]?",
@@ -98,6 +105,8 @@ _RULES = [(set(needed.split()), set(f"{needed} {beside}".split()), do) for neede
     ("join exam", "car", "join"),
     ("joined car", "adapter how is", "check"), ("joined adapter", "how is computer", "check"),
     ("oil", f"{_ASKS} temp level car engine state", "oil"),
+    *((lamp, f"{_ASKS} oil light press sensor error car engine state not", "oil_lamp")
+      for lamp in ("oil light", "oil press", "oilcan light", "oilcan how")),
     ("burn", f"{_ASKS} fuel car engine go save trip litres per km", "burn"),
     ("eats car", f"{_ASKS} fuel litres per km", "burn"), ("eats fuel", f"{_ASKS} engine litres per km", "burn"),
     ("save fuel", f"{_ASKS} car engine go", "burn"), ("litres per is", "car go eats km", "burn"),
@@ -109,8 +118,11 @@ _RULES = [(set(needed.split()), set(f"{needed} {beside}".split()), do) for neede
     ("trip", f"{_ASKS} go car state km", "trip"), ("go is", "", "trip"),
     ("battery", f"{_ASKS} charges state car engine", "battery"), ("charges car", _ASKS, "battery"),
     ("mileage", f"{_ASKS} car", "mileage"),
-    ("error", f"{_ASKS} light state data car engine", "errors"), ("cat", f"{_ASKS} car state error not", "doctor"),
-    ("exam", "check car engine", "doctor"), ("trouble car", f"{_ASKS} engine not", "doctor"),
+    ("error", f"{_ASKS} light state data car engine", "errors"), ("cat", f"{_ASKS} car state error not", "catalyst"),
+    *((f"miss {what}", f"{_ASKS} spark cylinder engine car not", "misfire")
+      for what in ("spark", "cylinder", "engine", "car")),
+    ("cylinder", f"{_ASKS} engine car state not", "misfire"),
+    ("exam", f"{_ASKS} car engine state", "doctor"), ("trouble car", f"{_ASKS} engine not", "doctor"),
     ("trouble engine", f"{_ASKS} not", "doctor"),
     ("car how", "tell state check", "check"), ("car check", "state", "check"), ("car state", "tell is", "check"),
     ("car data", _ASKS, "check"),
@@ -129,7 +141,7 @@ _RULES = [(set(needed.split()), set(f"{needed} {beside}".split()), do) for neede
 _NEAR = [(set(needed.split()), set(f"{needed} {beside}".split()), do) for needed, beside, do in (
     ("temp", _ASKS, "engine"), ("car", _ASKS, "check"), ("data", _ASKS, "check"), ("trouble", _ASKS, "doctor"),
     ("eats", f"{_ASKS} litres per km", "burn"), ("litres", f"{_ASKS} per km", "burn"), ("ride", "", "errors"),
-    ("join", "", "join"), ("chart", _BESIDE, "charts"), ("record", "begin", "record"),
+    ("join", "", "join"), ("chart", _BESIDE, "charts"), ("record", "begin", "record"), ("miss", _ASKS, "misfire"),
 )]
 #: «Попробуй ещё раз» — сразу после ответа о машине: спросить её снова.
 _AGAIN = set("а и ну ка давай попробуй проверь спроси скажи посмотри еще раз разок снова опять заново повтори".split())

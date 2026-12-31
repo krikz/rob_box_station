@@ -5,6 +5,7 @@ import re
 import car_kit
 import pytest
 import station_car_told as told
+from station_elm import Proof
 
 FAULTS = told.Faults(car_kit.Path(told.__file__).resolve().parents[1] / "assets" / "car" / "codes.txt")
 BOOK = set(told.phrases(FAULTS).values())
@@ -98,6 +99,68 @@ def test_check_up_joins_errors_and_what_the_sensors_show():
         f"похоже, отработал сам катализатор. {told.REST_FINE}")
     many = _line(told.doctor({"errors": [], "maybe": []}, FAULTS, ["lean", "thermostat", "idle_rough"], True))
     assert "не хватает топлива" in many and "термостат" in many and "плавают" not in many and "в порядке" not in many
+
+
+def _cylinders(*counts):
+    """Пропуски зажигания по цилиндрам: в этой поездке — столько, а в среднем за десять — вчетверо меньше."""
+    return [Proof(0xA2 + place, test, number, 0, 0xFFFF) for place, count in enumerate(counts)
+            for test, number in ((0x0B, count // 4), (0x0C, count))]
+
+
+@pytest.mark.parametrize("codes, value, signs, said", [
+    (["P0420"], 288, ["worn"], "Катализатор плохо чистит выхлоп. Катализатор проверку не прошёл. Хуже порога на "
+                               "двадцать процентов. Датчик за катализатором повторяет передний: похоже, отработал сам "
+                               "катализатор. Ехать можно, это не срочно."),
+    ([], 144, [], "Катализатор проверку прошёл. Запас до порога — сорок процентов."),
+    ([], 900, [], "Катализатор проверку не прошёл. Хуже порога больше чем вдвое."),
+    (["P0301"], -5, [], "Катализатор проверку не прошёл."),  # во сколько раз хуже, по таким числам не сказать
+])
+def test_catalyst_is_judged_by_the_test_of_the_car_itself(codes, value, signs, said):
+    assert _line(told.catalyst(codes, [Proof(0x21, 0x80, value, 0, 240)], signs, FAULTS)) == said
+
+
+def test_catalyst_the_car_has_not_tested_or_does_not_tell_about():
+    waits = [Proof(0x21, 0x80, 0, 0, 0)]
+    assert _line(told.catalyst([], waits, [], FAULTS)) == told.CAT_WAITS and told.strains(waits) == {}
+    assert _line(told.catalyst([], [], [], FAULTS)) == told.NOT_TOLD["catalyst"]
+    assert _line(told.catalyst(["P0430"], [], [], FAULTS)).endswith("Ехать можно, это не срочно.")
+
+
+@pytest.mark.parametrize("counts, said", [
+    ((0, 0, 0, 0), told.NO_MISS),
+    ((0, 7, 1, 0), f"{told.FEW_MISS} Больше всего во втором цилиндре: семь за поездку."),
+    ((3, 0, 0, 412), "Пропуски зажигания в четвёртом цилиндре. За поездку их четыреста двенадцать. "),
+    ((180, 0, 210, 0), "Пропуски зажигания в разных цилиндрах. За поездку их двести десять. "),
+])
+def test_misfires_are_counted_by_cylinder(counts, said):
+    line = _line(told.misfire([], _cylinders(*counts), FAULTS))
+    assert line == said or said.endswith(" ") and line.startswith(said) and "загляни в сервис" in line
+
+
+def test_misfires_the_car_does_not_count():
+    assert _line(told.misfire([], [], FAULTS)) == told.NOT_TOLD["misfire"]
+    assert _line(told.misfire(["P0302"], [], FAULTS)).startswith("Пропуски зажигания во втором цилиндре. Ехать можно")
+
+
+def test_check_up_names_what_the_car_found_in_itself():
+    proofs = [Proof(0x01, 0x05, 60, 0, 100), Proof(0x21, 0x80, 288, 0, 240), Proof(0x41, 0x81, 9, 20, 0xFFFF)]
+    fine = {"errors": [], "maybe": []}
+    assert _line(told.doctor(fine, FAULTS, [], True, proofs)) == (
+        "Ошибок нет. Но проверку, которую машина делает сама, не прошли: катализатор, подогрев датчиков кислорода. "
+        f"{told.REST_FINE}")
+    assert _line(told.doctor(fine, FAULTS, [], True, proofs[:1])) == f"Ошибок нет. {told.SENSORS_FINE}"
+    assert "проверку" not in _line(told.doctor({"errors": ["P0420"]}, FAULTS, [], True, proofs))  # о том же и ошибка
+
+
+def test_report_that_goes_with_the_charts():
+    proofs = [Proof(0x01, 0x05, 60, 0, 100), Proof(0x21, 0x80, 288, 0, 240), Proof(0x81, 0x80, -9, 0, 50),
+              *_cylinders(0, 3, 0, 12)]
+    assert told.report(["P0420"], {"lamp_km": 1240.0, "clear_km": 5300.0}, proofs, FAULTS).splitlines() == [
+        "Ошибки: P0420 — Катализатор плохо чистит выхлоп.", "С лампой «чек» проехали 1240 км.",
+        "С тех пор как ошибки стирали, проехали 5300 км.", "Самопроверки двигателя:",
+        "датчики кислорода — в норме, запас 40 %", "катализатор — не в норме, 120 % от порога",
+        "подача топлива — не в норме", "Пропуски зажигания по цилиндрам: 0, 3, 0, 12."]
+    assert told.report([], {}, [], FAULTS) == told.CLEAN
 
 
 def _offline(lines):
