@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import re
 import time
-from typing import Callable, Iterable
+from typing import Callable, Iterable, Optional
 
 import station_name
 from station_stand import SPEECH_CPS
@@ -75,6 +75,12 @@ class Unsaid:
         if told[0] == items[0]:
             told[0] = (left_of(told[0][0], seconds), *told[0][1:])
         self._items, self._hushed, self.at = told, hushed, self._clock()
+
+    def more(self, line: str, voice: Optional[str]) -> None:
+        """Прервали рассказ, который модель ещё дописывала: вот его продолжение."""
+        if not self.fresh():
+            self._items, self._hushed, self.at = [], False, self._clock()
+        self._items.append((line, voice, ""))
 
     def fresh(self, within: float = KEEP_S) -> bool:
         return bool(self._items) and self._clock() - self.at < within

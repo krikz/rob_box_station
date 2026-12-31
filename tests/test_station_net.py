@@ -61,6 +61,20 @@ def test_one_lost_packet_is_not_a_slow_net(pace):
     assert not pace.slow
 
 
+@pytest.mark.parametrize("road, waited, looks", [(False, 0.1, 0), (True, 0.3, 1)], ids=["дома", "в машине"])
+def test_silent_model_is_asked_again_later_on_the_road(monkeypatch, pace, road, waited, looks):
+    """В машине второй такой же вопрос, 85 КБ, задержит первый: ждём втрое дольше, а пока смотрим, на месте ли сеть."""
+    looked: list = []
+    pace.hurry = lambda: looked.append(1)
+    monkeypatch.setattr(net, "AGAIN_S", 0.1)
+    if road:
+        _on_the_road(pace)
+    began = time.monotonic()
+    asyncio.run(net.till_again())
+    assert waited <= time.monotonic() - began < waited + 0.15 and len(looked) == looks
+    assert net.silent_s() == net.SILENT_S * (3 if road else 1)
+
+
 def test_check_of_the_internet_is_the_pulse(monkeypatch, pace):
     """Отказ приходит сразу и о скорости не говорит, а не ответили вовсе — медленнее некуда."""
     plain = socket.socket.connect

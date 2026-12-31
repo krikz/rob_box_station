@@ -18,7 +18,18 @@ def test_consumption_is_what_the_car_says_and_otherwise_what_the_air_says():
     assert burning({"air": 16.0}) == pytest.approx(5.26, abs=0.01)
     assert burning({"air": 16.0, "fuel_kind": 4}) is None  # дизель берёт воздуха, сколько хочет
     assert burning({"rpm": 2000.0, "pressure": 40.0, "intake": 37.0}) is None
-    assert burning({"rpm": 2000.0, "pressure": 40.0, "intake": 37.0}, volume=1.6) == pytest.approx(3.23, abs=0.02)
+    assert burning({"rpm": 2000.0, "pressure": 40.0, "intake": 37.0}, volume=1.6) == pytest.approx(2.37, abs=0.02)
+
+
+@pytest.mark.parametrize("rpm, pressure, intake, load", [
+    (750.0, 32.0, 34.0, 20.0), (2400.0, 90.0, 14.0, 80.0), (3230.0, 61.0, 12.0, 45.5), (2450.0, 45.0, 14.0, 32.0)])
+def test_pressure_tells_the_same_as_the_car_itself(rpm, pressure, intake, load):
+    """Ровный ход живой машины, 30.12. Нагрузка по SAE J1979 — доля от воздуха, который берёт двигатель с газом в пол:
+    0,87 цилиндра, на морозе он плотнее."""
+    air = rpm / 120 * 1.587 * load / 100 * 0.87 * 1.184 * (298 / 270) ** 0.5
+    own = air * 3600 / (14.7 * 745)
+    assert burning({"rpm": rpm, "pressure": pressure, "intake": intake}, 1.587) == pytest.approx(own, rel=0.15)
+    assert burning({"rpm": 2300.0, "pressure": 10.0, "intake": 14.0}, 1.587) == 0.0
 
 
 def test_average_of_a_steady_road():
@@ -43,6 +54,12 @@ def test_too_early_to_judge():
 ])
 def test_where_fuel_is_wasted(habit, seconds, seen):
     assert _drive(_drive(Trip(), 1200), seconds, **seen).habits() == [habit]
+
+
+def test_on_the_highest_gear_there_is_nowhere_to_shift():
+    """30.12, живая машина: на пятой 105 км/ч — это 3230 оборотов, и «переключайся раньше» было бы ни к чему."""
+    assert _drive(Trip(), 1800, speed=105.0, rpm=3230.0).habits() == []
+    assert _drive(Trip(), 1800, speed=80.0, rpm=3150.0).habits() == ["revs"]  # а это четвёртая
 
 
 def test_jerks_are_counted_once_each():

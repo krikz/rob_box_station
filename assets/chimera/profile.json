@@ -1,6 +1,6 @@
 {
   "package": "chimera-calls",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "rate_hz": 16000,
   "channels": 1,
   "sample_width": 2,
@@ -536,6 +536,153 @@
       "sha256": "400919d3c97ee18fa6f099030daef301a02763802f547cf67087fa0ae17cb601",
       "frames": 31457,
       "duration_s": 1.966
+    },
+    {
+      "creature": "курица",
+      "call": "кудахтанье",
+      "words": [
+        "кудах",
+        "квох"
+      ],
+      "file": "hen_cluck.wav",
+      "sha256": "5a34633ff51e654a84d8b47bd378083d4f2fcaa727e6caede771fcbd5d2cdb65",
+      "frames": 19311,
+      "duration_s": 1.207
+    },
+    {
+      "creature": "курица",
+      "call": "короткое кудахтанье",
+      "words": [
+        "кудах",
+        "квох"
+      ],
+      "file": "hen_cluck_short.wav",
+      "sha256": "63571eb43e1dc5dca1294cfb3504df0bf34c38a107b6e0e08a2e86a72b59db9e",
+      "frames": 13065,
+      "duration_s": 0.817
+    },
+    {
+      "creature": "гусь",
+      "call": "гогот",
+      "words": [
+        "гогоч",
+        "гогот"
+      ],
+      "file": "goose_honk.wav",
+      "sha256": "82338ac820f475daa7ef763fd90a73a2d9fefd11f4926269327a69e9eab44091",
+      "frames": 10343,
+      "duration_s": 0.646
+    },
+    {
+      "creature": "гусь",
+      "call": "низкий гогот",
+      "words": [
+        "гогоч",
+        "гогот"
+      ],
+      "file": "goose_honk_low.wav",
+      "sha256": "556f79efa26bb3d4263ec5f22e0a7462a9ae805231f26e9ff0ade5f8ebada332",
+      "frames": 12022,
+      "duration_s": 0.751
+    },
+    {
+      "creature": "индюк",
+      "call": "кулдыканье",
+      "words": [
+        "кулды"
+      ],
+      "file": "turkey_gobble.wav",
+      "sha256": "5ac2aee8fd6081b1955cd1ca2a65387a0d8692f843ab77695f1d6888d991ec02",
+      "frames": 13014,
+      "duration_s": 0.813
+    },
+    {
+      "creature": "индюк",
+      "call": "короткое кулдыканье",
+      "words": [
+        "кулды"
+      ],
+      "file": "turkey_gobble_short.wav",
+      "sha256": "23cbe4d2e4d755996cc8f4ab97a850de2cd648b73007ee0855fd7abae9a78569",
+      "frames": 7877,
+      "duration_s": 0.492
+    },
+    {
+      "creature": "ослик",
+      "call": "крик",
+      "words": [
+        "крич",
+        "орет",
+        "рев"
+      ],
+      "file": "donkey_bray.wav",
+      "sha256": "7fd8a689d226e3aad92865e49801d8caed31f51699a7d6a7462181b65872cc98",
+      "frames": 20271,
+      "duration_s": 1.267
+    },
+    {
+      "creature": "ослик",
+      "call": "короткий крик",
+      "words": [
+        "крич",
+        "орет",
+        "рев"
+      ],
+      "file": "donkey_bray_short.wav",
+      "sha256": "f5eb93bfd00088b0920270ba58accc2b4a8f1c0e54e61087ef0b5ce4375808b9",
+      "frames": 15851,
+      "duration_s": 0.991
+    },
+    {
+      "creature": "обезьяна",
+      "call": "крик",
+      "words": [
+        "крич"
+      ],
+      "file": "monkey_screech.wav",
+      "sha256": "bd64b2e2a32bb48a4378053d16c22c72afd79127823a620982cea26a2fa2fba8",
+      "frames": 15179,
+      "duration_s": 0.949
+    },
+    {
+      "creature": "обезьяна",
+      "call": "визг",
+      "words": [
+        "крич",
+        "визж"
+      ],
+      "file": "monkey_squeal.wav",
+      "sha256": "a25d281c1d65236464db347566f3815cab0fd8798b5bd00b2bb40d97524fe047",
+      "frames": 18522,
+      "duration_s": 1.158
+    },
+    {
+      "creature": "сверчок",
+      "call": "стрекот",
+      "words": [
+        "стрек",
+        "звен",
+        "поет",
+        "треща"
+      ],
+      "file": "cricket_chirp.wav",
+      "sha256": "c4453a47e4669aea8c0ab0a0917e1022a16a9fb08d62bf96a7ca8b85a7a0f359",
+      "frames": 20681,
+      "duration_s": 1.293
+    },
+    {
+      "creature": "сверчок",
+      "call": "долгий стрекот",
+      "words": [
+        "стрек",
+        "звен",
+        "поет",
+        "треща"
+      ],
+      "file": "cricket_chirp_long.wav",
+      "sha256": "278d2f0bb98ab805d1d3e6d165ea09714f157bfbb7a523eb87e79b98c8c931c5",
+      "frames": 25683,
+      "duration_s": 1.605
     }
   ]
 }

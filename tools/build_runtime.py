@@ -33,10 +33,8 @@ PYTHON = ("https://github.com/astral-sh/python-build-standalone/releases/downloa
           "cpython-3.12.16%2B20261026-armv7-unknown-linux-gnueabihf-install_only_stripped.tar.gz",
           "8ebcbfd83290fe028acd4de8af54b973332895d5aab3cb6382610437e35896cd")
 #: Версии — как на 10.1.1.13 09.11 (``site/*.dist-info``): с ними ядро и хост проверены вживую.
-PINS = ["annotated-types==0.8.0", "anyio==4.16.0", "certifi==2026.10.23", "dbus-next==0.2.3", "h11==0.16.0",
-        "httpcore==1.0.9", "httpcore2==2.16.0", "httpx==0.28.1", "httpx2==2.16.0", "idna==3.20", "jiter==0.19.0",
-        "openai==3.46.0", "pydantic==2.14.3", "pydantic-core==2.50.4", "sniffio==1.3.1", "truststore==0.10.5",
-        "typing-extensions==4.16.0", "typing-inspection==0.4.5", "pyyaml==6.0.3"]
+PINS = ["anyio==4.16.0", "certifi==2026.10.23", "dbus-next==0.2.3", "h11==0.16.0", "httpcore==1.0.9", "httpx==0.28.1",
+        "idna==3.20", "sniffio==1.3.1", "typing-extensions==4.16.0", "pyyaml==6.0.3"]
 #: Колесо под колонку: CPython 3.12 armv7 (glibc колонки 2.30 — manylinux ≤ 2_30) или чистый Питон.
 ARM_TAGS = ("cp312-cp312-manylinux", "cp312-abi3-manylinux", "cp38-abi3-manylinux", "cp37-abi3-manylinux",
             "cp39-abi3-manylinux")

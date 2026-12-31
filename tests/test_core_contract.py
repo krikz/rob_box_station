@@ -6,8 +6,7 @@
 хост опирается. Ключи провайдеров — заглушки, сети нет. Ходы сухие: вместо модели заглушка по сценарию, а мост
 команд, срез тулов и исполнитель — настоящие; так видно, что тулы хоста модели отданы и вызов доходит до хоста.
 
-Запуск — когда задан чекаут ядра с тегом пина и стоят библиотеки ядра (``openai``, ``httpx``, ``pydantic``,
-``PyYAML``, ``certifi``)::
+Запуск — когда задан чекаут ядра с тегом пина и стоят библиотеки ядра (``httpx``, ``PyYAML``, ``certifi``)::
 
     RBX_CORE_REPO=../rob_box_dialog_core python -m pytest tests/test_core_contract.py -q
 
@@ -76,7 +75,7 @@ os.chdir(sh.CORE)  # как run_host
 # Модель — заглушка по сценарию, но за НАСТОЯЩИМ мостом команд ядра: цепочку провайдеров собирает оно само,
 # подменяется только провайдер.
 import rob_box_harness.core.assembly as assembly
-from rob_box_llm.provider import LLMResponse, ProviderCapabilities, ToolCall
+from rob_box_llm.provider import LLMMessage, LLMResponse, ProviderCapabilities, ToolCall
 from rob_box_llm.providers.fake import FakeLLMProvider
 
 asked, script, about_face, shown, schemas = [], [], [], [], {}
@@ -261,6 +260,7 @@ async def failure(key):
 
 async def turns():
     out = {}
+    out["yes_to_nothing"] = await turn("Игорёк, да", [])  # первым: сразу после своих слов колонка примет «да» за ответ
     out["clock"] = await turn("Игорёк, который час?", [])
     out["date"] = await turn("Игорёк, а что завтра за день?", [])
     out["time"] = await turn("Игорёк, который час в Токио?", [
@@ -325,7 +325,6 @@ async def turns():
         await turn("Игорёк, почему небо голубое?", list(more))
         out[name] = await turn(words, [ToolCall("c1", "command", {"speech": "Синие лучи короче."})])
         out[name]["shown"] = shown[-1]
-    out["yes_to_nothing"] = await turn("Игорёк, да", [])
     question = {"text": "На какое время?", "expects": "free"}
     for name, words in (("asked", {}), ("asked_aloud", {"speech": "Поставлю. На какое время?"})):
         out[name] = await turn("Игорёк, поставь будильник", [ToolCall("c1", "command", {**words, "ask": question})])
@@ -433,8 +432,6 @@ async def turns():
     out["aside_at_last"] = await turn("Который час в Риме", [], later + 400)
     stand.backlog.note_addressed(later + 403)  # после имени говорят дальше — host.name_alone
     out["name_before_request"] = await turn("Игорёк", [], later + 403)
-    mumbled = []
-    stand.mumbled = lambda: mumbled.append(1)
     label = "[ответ действием: perform tale — сделано]"
     tale = {"kind": "tale", "segments": ["Жила-была Маша.", "Хочу паспорт!"], "role_per_segment": ["", "Маша"],
             "cast": [{"name": "Маша", "gender": "female"}]}
@@ -446,7 +443,6 @@ async def turns():
     out["promised"] = await turn("Игорёк, давай", [ToolCall("c1", "command", {"speech": "Слушай."})], later + 740)
     out["promised"]["shown"] = list(shown)
     out["mumbled"] = await turn("Игорёк, ну как?", [ToolCall("c1", "command", {"speech": label})] * 2, later + 760)
-    out["mumbled"]["told"] = len(mumbled)
     out["came"] = await turn("Игорёк, ну всё, доехали наконец, Красная Поляна, ура", [
         ToolCall("c1", "home_city", {"do": "came", "town": "Красная Поляна"})], later + 900)
     out["where"] = await turn("Игорёк, а где мы?", [ToolCall("c1", "command", {"speech": "В горах."})], later + 960)
@@ -457,16 +453,72 @@ async def turns():
 
 from rob_box_core import tool_catalog as tc
 import yaml
-from openai import AsyncOpenAI
 from rob_box_harness.health import is_quota_exhausted
 from rob_box_llm.errors import ProviderError
+from rob_box_llm.errors import TimeoutError as TurnTimeout
 from rob_box_llm.providers.deepseek import DeepSeekProvider
 from rob_box_llm.providers.minimax_tts import MiniMaxTTSProvider
 
 owners = stand.session.snapshot.owners
 chain = assembly.AgentSpec(name="p", provider_chain=tuple(sh.llm_chain()))
 # настоящую цепочку подменила заглушка, а соединение замечают при её сборке
-brains = [assembly.build_provider(name).name for name in chain.provider_chain]
+brains = [assembly.build_provider(name) for name in chain.provider_chain]
+
+
+async def at_the_silent():
+    """Сервер модели берёт трубку и молчит: сколько раз спросили и быстро ли ушли к другой."""
+    asked, told = [], []
+
+    async def hold(reader, writer):
+        asked.append(1)
+        await reader.read()
+        writer.close()
+
+    server = await asyncio.start_server(hold, "127.0.0.1", 0)
+    sh.station_net.SILENT_S, sh.station_net.AGAIN_S = 0.8, 0.2
+    for brain in brains:
+        asked.clear()
+        brain._inner._client.base_url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+        began = time.monotonic()
+        try:
+            await brain.complete([LLMMessage(role="user", content="Ты где?")])
+        except TurnTimeout:
+            told.append([brain.name, len(asked), time.monotonic() - began < 3])
+    server.close()
+    return told
+
+
+silent = asyncio.run(at_the_silent())
+
+
+async def while_it_writes():
+    """Модель пишет рассказ: первый абзац колонка узнаёт раньше, чем та кончит."""
+    written, told = ('{"perform": {"kind": "tale", "cast": [], "segments": ["Жили-были.", ', '"Конец."]}}'), []
+    early = sh.station_early.Early(lambda line: told.append([line, time.monotonic()]) or line)
+    sh.station_early.listener = early.hear
+
+    async def tell(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
+        for part, end in zip(written, (None, "tool_calls")):
+            call = {"index": 0, "function": {"name": "" if end else "command", "arguments": part}}
+            event = {"id": "1", "choices": [{"index": 0, "delta": {"tool_calls": [call]}, "finish_reason": end}]}
+            writer.write(b"data: " + json.dumps(event).encode() + b"\n\n")
+            await writer.drain()
+            await asyncio.sleep(0.4)
+        writer.write(b"data: [DONE]\n\n")
+        writer.close()
+
+    server = await asyncio.start_server(tell, "127.0.0.1", 0)
+    sh.station_net.SILENT_S = sh.station_net.AGAIN_S = 5.0
+    brains[0]._inner._client.base_url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+    answer = await brains[0].complete([LLMMessage(role="user", content="Расскажи сказку")])
+    server.close()
+    call, = answer.tool_calls
+    return [line for line, _at in told], time.monotonic() - told[0][1] > 0.3, len(call.arguments["perform"]["segments"])
+
+
+tale = asyncio.run(while_it_writes())
 once = DeepSeekProvider(api_key="x", timeout=1)  # вопрос вне разговора: station_deepseek
 asyncio.run(once.aclose())
 offered = sorted(sh.offered_tools(owners))
@@ -495,8 +547,11 @@ report = {
         "wake": list(stand.wake) == list(sh.WAKE_WORDS),
         "соединение модели открывается заранее": [url.rstrip("/") for _client, url in stand.rbx_lines]
         == ["https://api.minimax.io/v1"],
-        "у каждого мозга своё имя": brains == ["deepseek-minimax", "deepseek", "minimax"],
-        "и живёт долго": AsyncOpenAI(api_key="x")._client._transport._pool._keepalive_expiry == sh.station_net.KEEP_S,
+        "у каждого мозга своё имя": [brain.name for brain in brains] == ["deepseek-minimax", "deepseek", "minimax"],
+        "рассказ начинают, пока модель пишет": tale == (["Жили-были."], True, 2),
+        "молчащего спрашивают дважды и уходят к другому":
+        silent == [[name, 2, True] for name in ("deepseek-minimax", "deepseek", "minimax")],
+        "и живёт долго": stand.rbx_lines[0][0]._transport._pool._keepalive_expiry == sh.station_net.KEEP_S,
         "спросил один раз — соединение закрыто": once._client.is_closed(),
         "голоса на странице зовутся как вслух": {
             "Russian_ReliableMan": "Надёжный мужчина", "English_Jovialman": "Весельчак (с акцентом)"}.items()
@@ -552,7 +607,7 @@ def contract(tmp_path_factory):
     core_repo = os.environ.get("RBX_CORE_REPO", "").strip()
     if not core_repo:
         _unavailable("нет RBX_CORE_REPO — чекаута krikz/rob_box_dialog_core с тегом пина")
-    libs = ("openai", "httpx", "pydantic", "yaml", "certifi")
+    libs = ("httpx", "yaml", "certifi")
     missing = [name for name in libs if importlib.util.find_spec(name) is None]
     if missing:
         _unavailable(f"нет библиотек ядра: {', '.join(missing)}")
@@ -840,11 +895,13 @@ def test_host_sees_that_the_model_has_asked(contract):
 
 def test_label_instead_of_a_tale_is_asked_again(contract):
     """30.12 на просьбу о сказке модель трижды ответила меткой прошлого хода — «[ответ действием: perform tale —
-    сделано]», — и колонка сказала «не расслышал». Теперь спрашивает ещё раз, а рассказанное видит сказкой, не меткой."""
+    сделано]», — и колонка сказала «не расслышал». Теперь ядро спрашивает её ещё раз (0.7.382), а рассказанное видит
+    сказкой, не меткой."""
     tale, after = _turn(contract, "tale_at_last"), _turn(contract, "after_tale")
     assert tale["model_calls"] == 2 and tale["said"] == ["Жила-была Маша.", "Хочу паспорт!"]
     assert "Жила-была Маша. Хочу паспорт!" in after["shown"] and "ответ действием" not in str(after["shown"])
-    assert _turn(contract, "mumbled")["model_calls"] == 2 and _turn(contract, "mumbled")["told"] == 1
+    mumbled = _turn(contract, "mumbled")
+    assert mumbled["model_calls"] == 2 and mumbled["said"] == ["Не понял, как это сделать. Скажи ещё раз?"]
 
 
 def test_go_ahead_after_a_promise_is_an_answer(contract):
