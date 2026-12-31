@@ -9,10 +9,12 @@
  *                                 а танцу — картинка на Lux: «dance 7 /tmp/кот.lux»
  *   fields - ИМЯ ЗЕРНО СЕКУНД     те же кадры в stdout, по 1536 байт: проверки и предпросмотр. Светомузыке звук — на stdin,
  *                                 отсчёту — ещё сколько до полуночи и год: «fields - newyear 7 20 15 2027», танцу — файл
+ *   fields both ИМЯ ЗЕРНО СЕКУНД  то же, но звука два, через отсчёт: что играет динамик и что слышно в комнате
  *   fields -                      имена
  *
- * Звук для светомузыки — то, что играет динамик самой колонки: s16le, 16 кГц, моно, пакетами на 127.0.0.1:4049. Шлют его
- * те, через кого идёт микрофон: tools/hearing и tools/echo.
+ * Звук для светомузыки — s16le, 16 кГц, моно, пакетами на эту же машину. На 4049 — то, что играет динамик самой колонки:
+ * шлют те, через кого идёт микрофон, tools/hearing и tools/echo. На 4050 — то, что слышно в комнате: шлёт хост, пока
+ * микрофон не выключен. Молчит колонка сама — лампа танцует под чужую музыку: телевизор, другую колонку, гостей.
  *
  * Лампа — цилиндр: столбец 31 соседствует с нулевым, и всё здесь замкнуто по кругу. Сборка — build.sh.
  */
@@ -867,15 +869,48 @@ static void nebula_step(float t) {
 /* ------------------------------------------------------------------ светомузыка */
 
 enum { HZ = 16000, HOP = HZ / FPS, LONG = 1024, BANDS = 16 };
-static float heard[LONG];               /* последние 64 мс звука */
+static float played[LONG], room[LONG];  /* последние 64 мс: что играет сама колонка и что слышно вокруг */
+static const float *heard = played;     /* под что танцуем сейчас */
 static float bands[BANDS], caps[BANDS], own[BANDS], usual[BANDS], loudest, bass_usual, kick, quiet;
 static float story[2 * H][BANDS], risen;    /* водопаду: что было слышно раньше */
 static long kicks;
 
-static void listen_to(const int16_t *sound, int count) {
+static void listen_to(float *where, const int16_t *sound, int count) {
     if (count > LONG) sound += count - LONG, count = LONG;
-    memmove(heard, heard + count, sizeof *heard * (size_t)(LONG - count));
-    for (int i = 0; i < count; i++) heard[LONG - count + i] = (float)sound[i] / 32768.0f;
+    memmove(where, where + count, sizeof *where * (size_t)(LONG - count));
+    for (int i = 0; i < count; i++) where[LONG - count + i] = (float)sound[i] / 32768.0f;
+}
+
+/* Колонка играет сама — под это и танцуем; молчит больше секунды — под то, что слышно вокруг. Громкость у них разная:
+ * к новому звуку привыкаем заново. */
+static void turn_the_ear(void) {
+    static float silent = 9;
+    float most = 0;
+    for (int i = LONG - HOP; i < LONG; i++) most = fmaxf(most, fabsf(played[i]));
+    silent = most > 0.0012f ? 0 : silent + 1.0f / FPS;
+    const float *wanted = silent > 1.2f ? room : played;
+    if (wanted == heard) return;
+    heard = wanted;
+    loudest = bass_usual = 0;
+    memset(own, 0, sizeof own);
+}
+
+/* Музыка ли это или просто шумит комната. Вентилятор, вытяжка и тишина ровные, а песня и речь всё время то громче, то
+ * тише. От нуля до единицы. */
+static float lively(const float *re, const float *im) {
+    static const int edges[] = {4, 16, 128, 416};           /* 60 Гц, 250 Гц, 2 кГц, 6,5 кГц */
+    static const float worth[] = {0.4f, 1, 1};              /* внизу полос мало: там и ровный шум прыгает сам */
+    static float level[3], stir;
+    float jump = 0;
+    for (int k = 0; k < 3; k++) {
+        float power = 1e-9f;
+        for (int i = edges[k]; i < edges[k + 1]; i++) power += re[i] * re[i] + im[i] * im[i];
+        float now = 10 * log10f(power);
+        jump = fmaxf(jump, worth[k] * fabsf(now - level[k]));
+        level[k] += 0.08f * (now - level[k]);
+    }
+    stir += (jump > stir ? 0.12f : 0.015f) * (jump - stir);
+    return clamp((stir - 1.5f) / 1.5f);
 }
 
 static void fourier(float *re, float *im) {
@@ -905,15 +940,16 @@ static void fourier(float *re, float *im) {
  * подстраивается сама: тихая песня танцует так же, как громкая, а тишина — не танцует. */
 static void attend(void) {
     static float re[LONG], im[LONG];
+    turn_the_ear();
     for (int i = 0; i < LONG; i++) re[i] = heard[i] * (0.5f - 0.5f * cosf((float)TURN * (float)i / LONG)), im[i] = 0;
     fourier(re, im);
-    float now[BANDS], most = 0;
+    float now[BANDS], most = 0, alive = heard == room ? lively(re, im) : 1;
     for (int b = 0; b < BANDS; b++) {
         float low = 60 * powf(6500.0f / 60, (float)b / BANDS), high = 60 * powf(6500.0f / 60, (float)(b + 1) / BANDS);
         int from = (int)(low * LONG / HZ), to = (int)(high * LONG / HZ) + 1;
         float power = 0;
         for (int i = from; i < to; i++) power = fmaxf(power, re[i] * re[i] + im[i] * im[i]);
-        now[b] = powf(sqrtf(power) * powf(low / 60, 0.45f), 0.65f);     /* верхи слабее, а глазу они так же важны */
+        now[b] = alive * powf(sqrtf(power) * powf(low / 60, 0.45f), 0.65f); /* верхи слабее, а глазу они так же важны */
         most = fmaxf(most, now[b]);
     }
     loudest = most > loudest ? loudest + 0.35f * (most - loudest) : loudest * 0.9965f;
@@ -1004,7 +1040,7 @@ static void scope_step(float t) {
     dim(0.62f);
     int start = LONG / 4;
     while (start < LONG / 2 && !(heard[start - 1] < 0 && heard[start] >= 0)) start++;   /* с одного места, чтобы не дрожала */
-    float most = 0.02f;
+    float most = heard == room ? 0.004f : 0.02f;    /* издалека слышно тише */
     for (int i = 0; i < LONG; i++) most = fmaxf(most, fabsf(heard[i]));
     float last = 0, bright = 1 - 0.8f * clamp(2 * quiet - 0.5f);    /* в тишине — бледная черта */
     for (int i = 0; i <= 4 * W; i++) {          /* туда и обратно: концы сходятся */
@@ -1656,9 +1692,9 @@ static double told_by(clockid_t clock) {
 }
 static double now(void) { return told_by(CLOCK_MONOTONIC); }
 
-/* Звук динамика: его шлют те, через кого идёт микрофон. Порт занят — светомузыка промолчит, остальное покажем. */
-static int open_ear(void) {
-    struct sockaddr_in here = {.sin_family = AF_INET, .sin_port = htons(4049), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+/* Порт занят — светомузыка промолчит, остальное покажем. */
+static int open_ear(int port) {
+    struct sockaddr_in here = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
     int ear = socket(AF_INET, SOCK_DGRAM, 0);
     if (ear >= 0 && bind(ear, (struct sockaddr *)&here, sizeof here)) close(ear), ear = -1;
     return ear;
@@ -1675,14 +1711,16 @@ static int perform(const char *host) {
     char line[120];
     size_t length = 0;
     double due = now(), moment = 0;
-    int ear = open_ear(), sent = 0;
+    int sent = 0;
+    struct pollfd ask[] = {{.fd = 0, .events = POLLIN}, {.fd = open_ear(4049), .events = POLLIN},
+                           {.fd = open_ear(4050), .events = POLLIN}};
     for (;;) {
         double idle = shown < 0 ? 1 : due - now();
-        struct pollfd ask[2] = {{.fd = 0, .events = POLLIN}, {.fd = ear, .events = POLLIN}};
-        int ready = poll(ask, 2, idle > 0 ? (int)(idle * 1000) + 1 : 0);
-        if (ready > 0 && ask[1].revents) {
-            ssize_t size = recv(ear, sound, sizeof sound, MSG_DONTWAIT);
-            if (size > 0) listen_to(sound, (int)(size / (ssize_t)sizeof *sound));
+        int ready = poll(ask, 3, idle > 0 ? (int)(idle * 1000) + 1 : 0);
+        for (int ear = 1; ear < 3 && ready > 0; ear++) {
+            if (!ask[ear].revents) continue;
+            ssize_t size = recv(ask[ear].fd, sound, sizeof sound, MSG_DONTWAIT);
+            if (size > 0) listen_to(ear == 1 ? played : room, sound, (int)(size / (ssize_t)sizeof *sound));
         }
         if (ready > 0 && ask[0].revents) {
             char letter;
@@ -1742,12 +1780,16 @@ int main(int count, char **words) {
     _setmode(1, _O_BINARY);
 #endif
     static uint8_t light[FRAME];
-    static int16_t sound[HOP];
+    static int16_t sound[2 * HOP], one[HOP];
+    const int ears = strcmp(words[1], "both") ? 1 : 2;
     for (long more = lround(atof(words[4]) * FPS); more > 0; more--) {
         if (shown >= FIELDS - HEARING) {
-            size_t got = fread(sound, sizeof *sound, HOP, stdin);
-            memset(sound + got, 0, (HOP - got) * sizeof *sound);
-            listen_to(sound, HOP);
+            size_t got = fread(sound, sizeof *sound, (size_t)ears * HOP, stdin);
+            memset(sound + got, 0, ((size_t)ears * HOP - got) * sizeof *sound);
+            for (int ear = 0; ear < ears; ear++) {
+                for (int i = 0; i < HOP; i++) one[i] = sound[ears * i + ear];
+                listen_to(ear ? room : played, one, HOP);
+            }
         }
         left = ahead_of - (double)frames / FPS;
         render(light);

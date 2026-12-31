@@ -36,9 +36,20 @@ def _song(seconds: int, loud: float) -> bytes:
     return samples.tobytes()
 
 
-def _frames(name: str, seed: int, seconds: float, sound: bytes = b"", about: tuple = ()) -> list:
-    """``about`` — отсчёту: сколько до полуночи и какой год."""
-    words = [PROGRAM, "-", name, *map(str, (seed, seconds, *about))]
+def _hum(seconds: int, loud: float) -> array:
+    """Вентилятор или просто тихая комната: шумит ровно."""
+    luck = random.Random(5)
+    return array("h", (int(luck.gauss(0, loud)) for _ in range(HZ * seconds)))
+
+
+def _frames(name: str, seed: int, seconds: float, sound: bytes = b"", about: tuple = (), room: bytes = b"") -> list:
+    """``sound`` — что играет сама колонка, ``room`` — что слышно вокруг. ``about`` — отсчёту: сколько до полуночи и
+    какой год."""
+    if room:
+        both = array("h", bytes(2 * max(len(sound), len(room))))
+        both[:len(sound):2], both[1:len(room) + 1:2] = array("h", sound), array("h", room)
+        sound = both.tobytes()
+    words = [PROGRAM, "both" if room else "-", name, *map(str, (seed, seconds, *about))]
     done = subprocess.run(words, input=sound, capture_output=True, check=True, timeout=120)
     assert len(done.stdout) == round(seconds * FPS) * FRAME
     return [done.stdout[at:at + FRAME] for at in range(0, len(done.stdout), FRAME)]
@@ -87,6 +98,37 @@ def test_lamp_dances_to_a_loud_song_and_to_a_soft_one(name, loud):
     assert sum(steps) / len(steps) > 1.0, "под музыку почти не движется"
     assert 0.004 < sum(after) / len(after) < 0.12, "в тишине — темно или слишком ярко"
     assert all(max(_lit(frame, half) for frame in dance) >= 12 for half in (0, 1))
+
+
+@pytest.mark.parametrize("name", DANCE)
+def test_lamp_dances_to_music_nearby_while_the_speaker_is_silent(name):
+    """31.12, хозяин: «чтоб светомузыка была от внешнего источника». Телевизор через комнату тихий, и слышно его вместе с
+    шумом комнаты."""
+    far = array("h", (spot // 100 + noise for spot, noise in zip(array("h", _song(20, 1.0)), _hum(20, 30))))
+    dance = _frames(name, 3, 20, room=far.tobytes())[6 * FPS:]
+    loads = [lux.load(frame) for frame in dance]
+    assert max(loads) <= lux.LOAD_MAX and sum(loads) / len(loads) > 0.03
+    steps = [_apart(frame, later) for frame, later in zip(dance, dance[3:])]
+    assert sum(steps) / len(steps) > 1.0, "под чужую музыку почти не движется"
+
+
+@pytest.mark.parametrize("loud", [10, 45, 300])
+@pytest.mark.parametrize("name", DANCE)
+def test_a_fan_is_not_music(name, loud):
+    """Тишина микрофону — тоже шум, а вытяжка — громкий. Лампа под него не мельтешит, а дышит, как всегда в тишине."""
+    calm = _frames(name, 3, 20, room=_hum(20, loud).tobytes())[8 * FPS:]
+    assert max(map(lux.load, calm)) < 0.12
+    assert max(_apart(frame, later) for frame, later in zip(calm, calm[3:])) < 1.5
+
+
+def test_own_music_comes_first(name="spectrum"):
+    """Играет сама — танцует под своё, кто бы ни шумел рядом; смолкла — под то, что рядом."""
+    song, other = _song(10, 1.0), array("h", (spot // 60 for spot in array("h", _song(20, 1.0)))).tobytes()
+    alone, both = _frames(name, 3, 10, song, room=bytes(2)), _frames(name, 3, 20, song, room=other)
+    assert both[:10 * FPS] == alone
+    after = both[13 * FPS:]
+    steps = [_apart(frame, later) for frame, later in zip(after, after[3:])]
+    assert sum(steps) / len(steps) > 1.0
 
 
 #: Столбик на полу, по одному с каждой стороны. Сам он не движется — всё движение от музыки.

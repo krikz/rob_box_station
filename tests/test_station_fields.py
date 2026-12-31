@@ -1,4 +1,5 @@
 """Кто рисует живые картинки (``station_fields``): программа одна, картинки — по очереди, прощается сама."""
+import socket
 import subprocess
 import sys
 import threading
@@ -118,6 +119,31 @@ def test_dancer_gets_the_picture_and_is_not_waited_for(studio):
     assert name == sf.DANCE and int(seed) > 0 and path == same
     assert Path(path).read_text(encoding="utf-8") == 'effect "Пёс"'
     assert studio.waited == [0.0] and len(studio.started) == 2
+
+
+def test_music_in_the_room_is_sent_only_to_those_who_dance(studio, monkeypatch):
+    """Лампа танцует и под чужую музыку, а остальным картинкам, что слышно в комнате, знать незачем."""
+    program = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    program.bind(("127.0.0.1", 0))
+    program.settimeout(2)
+    monkeypatch.setattr(sf, "ROOM", program.getsockname())
+    studio.overhear(b"early")
+    studio.show("http://10.1.1.50", "lorenz")
+    studio.overhear(b"not for lorenz")
+    studio.show("http://10.1.1.50", sf.MUSIC)
+    studio.overhear(b"song 1")
+    studio.dance("http://10.1.1.50", 'effect "Кот"')
+    studio.overhear(b"song 2")
+    studio.stop()
+    studio.overhear(b"late")
+    assert [program.recv(100), program.recv(100)] == [b"song 1", b"song 2"]
+    program.setblocking(False)
+    with pytest.raises(BlockingIOError):
+        program.recv(100)
+    program.close()
+    studio.show("http://10.1.1.50", "spectrum")
+    for _ in range(3):  # программы нет или она ещё не слушает: микрофон этого не замечает
+        studio.overhear(b"to nobody")
 
 
 def test_program_that_fell_or_hangs_is_not_a_trouble(studio):

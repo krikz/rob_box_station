@@ -271,6 +271,8 @@ class Mic:
     _media = False
     #: Лицо в рамке (``station_face.Together``): пока оно говорит, ему нужна громкость своего голоса в каждом кадре.
     face = None
+    #: Светомузыка (``station_fields.Fields.overhear``): молчит колонка — лампа танцует под то, что играет рядом.
+    room = None
     #: Выключен кнопкой (:attr:`cut`); не слушать велели со страницы; сколько кадров подряд с микрофона ни звука.
     _cut, hushed, _flat = False, False, 0
 
@@ -404,10 +406,13 @@ class Mic:
     def _take(self, block: bytes, at: float) -> None:
         """Кадр — куда ему сейчас: собеседнику по телефону, уху поверх своего голоса или в очередь."""
         channels, tap = self._channels(), self.tap
-        low, high = audioop.minmax(station_hearing.channel(block, channels - 1, channels), 2)
+        raw = station_hearing.channel(block, channels - 1, channels)  # последний: из других свой голос вычтен
+        low, high = audioop.minmax(raw, 2)
         self._flat = self._flat + 1 if high - low <= FLAT_MOST else 0
-        if self.face and self.face.speaks:  # последний канал — сырой: из других свой голос вычтен
-            self.face.voice(audioop.rms(station_hearing.channel(block, channels - 1, channels), 2))
+        if self.face and self.face.speaks:
+            self.face.voice(audioop.rms(raw, 2))
+        if self.room and tap is None and not self.user_muted:
+            self.room(raw)
         frame = station_hearing.channel(block, 0, channels)
         if tap is not None:
             tap(frame)
@@ -3115,6 +3120,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     if getattr(stand, "rbx_frame", None):
         mic.face = station_face.Together(stand.rbx_frame, station_mood.awake)
         ring.follower = mic.face.notice
+    if getattr(stand, "rbx_light", None):
+        mic.room = stand.rbx_light.fields.overhear
     ring.idle()
     loop = asyncio.get_running_loop()
     ready = station_net.Ready([*voice.lines(), *stand.rbx_lines])
