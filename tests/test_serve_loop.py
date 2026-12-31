@@ -9,8 +9,10 @@
 import array
 import asyncio
 import contextlib
+import json
 import queue
 import sys
+import threading
 import time
 import types
 from pathlib import Path
@@ -26,6 +28,7 @@ import station_hearing  # noqa: E402
 import station_host as sh  # noqa: E402
 import station_media_ask  # noqa: E402
 import station_netwatch  # noqa: E402
+import station_pending  # noqa: E402
 import station_stand  # noqa: E402
 import station_stt  # noqa: E402
 import station_unsaid  # noqa: E402
@@ -48,9 +51,10 @@ class _TapeMic(sh.Mic):
         self.q = queue.Queue()
         self.now = 1000.0
         self.heard_at = 0.0
-        self.user_muted = self._muted = self._released = False
+        self._muted = self._released = False
         self.tap, self.fronts = None, [station_hearing.Front("/echo", 1)]
         self.closed = False
+        self.waits = lambda: False  # лента кончилась, а в комнате ещё что-то будет: молча ждать
 
     def record(self, seconds: float, level: int) -> float:
         """Записать кусок ровной громкости; ответ — время, когда он кончился."""
@@ -82,6 +86,9 @@ class _TapeMic(sh.Mic):
         self.record(1.0, QUIET)
 
     def frame(self) -> bytes:
+        until = time.monotonic() + 5.0
+        while self.q.empty() and self.waits() and time.monotonic() < until:
+            time.sleep(0.002)
         if self.q.empty():
             raise _TapeOver
         return super().frame()
@@ -108,13 +115,15 @@ class _Live:
     """Динамик без звука: конец каждой фразы и сказанное — списками."""
 
     _ring = call = None
+    #: Какие офлайн-фразы уже озвучены; закрыло ли ядро ход словами «не ответил — повтори».
+    voiced, gave_up = (), False
 
     def __init__(self, stand, voice, mic, ring) -> None:
         self.alarms, self.player = stand.rbx_alarms, getattr(stand, "rbx_player", None)
         self.waiting = False
         self.begun: list = []
         self.said: list = []
-        self.unsaid = station_unsaid.Unsaid()
+        self.unsaid, self.pending = station_unsaid.Unsaid(), station_pending.Pending()
         self.tells = ""  # что звучит, когда прервут
         self.hushes = 0  # сколько раз просили замолчать
         self.letters: list = []  # отвечать ли на письма вслух
@@ -136,6 +145,9 @@ class _Live:
         return sh.ANSWER_S
 
     def hush(self, text: str) -> str:
+        return text
+
+    def dress(self, text: str) -> str:
         return text
 
     def busy(self) -> bool:
@@ -166,6 +178,9 @@ class _Live:
 
     async def trouble(self, key: str) -> None:
         self.said.append(key)
+
+    def ready(self, key: str) -> bool:
+        return key in self.voiced
 
     def refresh_offline(self, delay: float = 0.0) -> None:
         pass
@@ -217,6 +232,9 @@ class _Bt:
     async def handle(self, rest: str) -> str:
         return ""
 
+    async def give_way(self, on: bool) -> bool:
+        return False
+
 
 class _Room:
     """Комната с колонкой: кто что сказал, что из этого распознано и что дошло до хода.
@@ -239,7 +257,7 @@ class _Room:
         self.heard: list = []  # текст каждого хода
         self.times: list = []  # когда звучала фраза каждого хода: начало и конец
         self.forgotten: list = []  # до какого времени сказанное не колонке — уже не просьба
-        self.guard = types.SimpleNamespace(lost=False, run=_nothing)  # сторож связи
+        self.guard = types.SimpleNamespace(lost=False, run=_nothing, look=_nothing)  # сторож связи
 
     def hear(self, pcm: bytes, rush: bool) -> station_stt.Heard:
         self.phrases.append(len(pcm) / 2 / sh.RATE)
@@ -788,6 +806,372 @@ def test_without_the_internet_the_cloud_is_not_waited_for(room, monkeypatch, nam
     room.mic.phrase(0.6)
     _serve(room)
     assert len(room.phrases) == asked and room.live.said == said and len(checked) == (name > 0.5)
+
+
+@pytest.mark.parametrize("name, lost, asked, turns", [(0.97, False, 3, 1), (0.3, False, 1, 0), (0.97, True, 1, 0)],
+                         ids=["звали", "не звали", "интернета нет"])
+def test_phrase_that_got_lost_on_the_way_is_sent_again(room, monkeypatch, name, lost, asked, turns):
+    """30.12 в машине каждая вторая просьба не доходила до облака, и повторять её приходилось человеку."""
+    room.hears, room.error = {"igorek": name}, "offline"
+    monkeypatch.setattr(sh, "net_trouble", lambda: "no_internet" if lost else "")
+    room.recognise = [("", lambda: setattr(room.guard, "lost", lost)), ("", _nothing),
+                      ("Игорёк, как дела", lambda: setattr(room, "error", ""))]
+    room.turn = [(["Отлично."], _nothing)]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.5)
+    _serve(room)
+    assert len(room.phrases) == asked and len(room.heard) == turns
+    assert room.live.said == ["thinking"] * (asked > 1) + ["no_internet"] * lost
+
+
+def test_what_own_ear_has_understood_is_not_sent_again(room, monkeypatch):
+    """«Какой расход» не дошло до облака, а своё ухо разобрало: ответ сразу, без двадцати секунд попыток."""
+    done: list = []
+
+    async def deed(wishes, mute, *others) -> bool:
+        done.append((wishes, mute))
+        return True
+
+    room.hears, room.error, room.recognise = {"igorek": 0.97}, "offline", [("", _nothing)]
+    monkeypatch.setattr(sh, "net_trouble", lambda: "")
+    monkeypatch.setattr(sh.station_own_words, "asked", lambda base, pcm, own, log: ("какой расход",))
+    monkeypatch.setattr(sh, "own_deed", deed)
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.5)
+    _serve(room)
+    assert done == [(("какой расход",), False)] and not room.live.said and len(room.phrases) == 1
+
+
+@pytest.mark.parametrize("lost", [True, False], ids=["интернета нет", "связь медленная"])
+def test_request_after_a_pause_is_heard_without_the_cloud(room, monkeypatch, lost):
+    """«Игорёк!» — вдох — «какой расход?». С сетью колонка ждала просьбу, а без сети говорила «интернета нет» поверх неё."""
+    done, clicks, wishes = [], [], [sh.station_phrases.ALONE, ("какой расход",)]
+
+    async def deed(wish, mute, *others) -> bool:
+        if wish == sh.station_phrases.ALONE:
+            return await real_deed(wish, mute, *others)
+        done.append(wish)
+        return True
+
+    real_deed = sh.own_deed
+    monkeypatch.setattr(sh, "own_deed", deed)
+    monkeypatch.setattr(sh, "net_trouble", lambda: "no_internet")
+    monkeypatch.setattr(sh.station_net.Pace, "slow", True)
+    monkeypatch.setattr(sh.station_own_words, "asked", lambda *given, **more: wishes.pop(0))
+    monkeypatch.setattr(_Live, "earcon", lambda self: clicks.append(len(done)))
+    room.hears, room.guard.lost = {"igorek": 0.97}, lost
+    room.recognise = [("", lambda: time.sleep(0.2)), ("", lambda: time.sleep(0.2))]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(0.6)
+    room.mic.phrase(1.5)
+    _serve(room)
+    assert done == [("какой расход",)] and clicks == [0] and not wishes and room.live.said == []
+
+
+@pytest.mark.parametrize("slow_net", [False, True], ids=["облако молчит", "связь медленная"])
+@pytest.mark.parametrize("wish, able, asked, said", [
+    (("какой расход",), True, [("какой расход",)], []),  # облако ещё думает, а ответ уже прозвучал
+    (("следующий",), False, [("следующий",)], ["Отлично."]),  # без облака не сделать: ждём его, а второй раз не пробуем
+    ((), True, [], ["Отлично."]),
+], ids=["сделано", "не вышло", "не разобрать"])
+def test_own_ear_does_not_wait_for_a_slow_cloud(room, monkeypatch, wish, able, asked, said, slow_net):
+    """30.12 на трассе: «расход покажи» облако разбирало пятнадцать секунд. На медленной связи ухо спрашивают сразу."""
+    done, heard = [], threading.Event()
+
+    async def deed(wishes, mute, *others) -> bool:
+        done.append(wishes)
+        heard.set()
+        return able
+
+    def slow() -> None:
+        heard.wait(5.0 if wish else 0.1)
+        time.sleep(0.05 if able and wish else 0)
+
+    room.hears, room.recognise = {"igorek": 0.97}, [("Игорёк, как дела", slow)]
+    room.turn = [([], lambda: room.live.speak("Отлично."))]
+    monkeypatch.setattr(sh, "OWN_S", 60.0 if slow_net else 0.02)
+    monkeypatch.setattr(sh.station_net.Pace, "slow", slow_net)
+    monkeypatch.setattr(sh.station_own_words, "asked", lambda base, pcm, own, log, skip, hasty: hasty and wish)
+    monkeypatch.setattr(sh, "own_deed", deed)
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.5)
+    _serve(room)
+    assert done == asked and room.live.said == said and len(room.phrases) == 1
+    kept = [json.loads(line) for line in (sh.KWS_DIR / "index.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [(row["text"], row.get("own")) for row in kept] == ([("", wish[0])] if not said else [("Игорёк, как дела", None)])
+
+
+@pytest.mark.parametrize("here, skipped", [
+    (True, frozenset()), (False, sh.station_own_words.CAR), (None, sh.station_own_words.CAR)],
+    ids=["едем", "дома", "машины нет"])
+def test_words_about_the_car_wait_for_the_cloud_at_home(room, monkeypatch, here, skipped):
+    """«Какая температура на улице» дома, а облако задумалось: ответ о двигателе был бы невпопад."""
+    asked: list = []
+    car = None if here is None else types.SimpleNamespace(here=here, start=_nothing, asked=lambda _text: None)
+    monkeypatch.setattr(_Live, "car", car, raising=False)
+    monkeypatch.setattr(sh, "OWN_S", 0.0)
+    monkeypatch.setattr(sh.station_own_words, "asked", lambda base, pcm, own, log, skip, hasty: asked.append(skip) or ())
+    room.hears = {"igorek": 0.97}
+    room.recognise, room.turn = [("Игорёк, как дела", lambda: time.sleep(0.1))], [([], _nothing)]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.5)
+    _serve(room)
+    assert asked == [skipped] and len(room.heard) == 1
+
+
+def test_phrase_is_not_sent_again_forever(room, monkeypatch):
+    room.hears, room.error = {"igorek": 0.97}, "offline"
+    monkeypatch.setattr(sh, "net_trouble", lambda: "")
+    now = [0.0]
+    monkeypatch.setattr(sh, "steady", lambda: now[0])
+    room.recognise = [("", lambda: now.__setitem__(0, now[0] + 8)) for _ in range(9)]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.5)
+    _serve(room)
+    assert len(room.phrases) == 4 and room.live.said == ["thinking", "stt_fail"]
+
+
+@pytest.fixture
+def road(room, monkeypatch) -> _Room:
+    """Дорога: колонку позвали, а интернета как раз нет. Вернётся он, едва она об этом скажет."""
+
+    async def trouble(live, key: str) -> None:
+        live.said.append(key)
+        room.guard.lost = False
+
+    room.hears, room.guard.lost = {"igorek": 0.97}, True
+    monkeypatch.setattr(sh, "net_trouble", lambda: "no_internet")
+    monkeypatch.setattr(sh.station_own_words, "asked", lambda *given: ())
+    monkeypatch.setattr(station_pending, "LOOK_S", 0.0)
+    monkeypatch.setattr(station_pending, "AGAIN_S", 0.0)
+    monkeypatch.setattr(_Live, "trouble", trouble)
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.5)
+    return room
+
+
+@pytest.mark.parametrize("voiced, said", [(("will_answer",), "will_answer"), ((), "no_internet")],
+                         ids=["фраза готова", "ещё не озвучена"])
+def test_request_that_missed_the_net_is_answered_when_it_is_back(road, monkeypatch, voiced, said):
+    """30.12 в машине: пять просьб подряд пропали, а интернет каждый раз возвращался через несколько секунд."""
+    monkeypatch.setattr(_Live, "voiced", voiced)
+    road.recognise = [("Игорёк, какая погода", _nothing)]
+    road.turn = [(["Снег."], lambda: road.live.speak("Снег."))]
+    road.mic.waits = lambda: road.live.pending.wish or not road.heard
+    _serve(road)
+    assert road.heard == ["Игорёк, какая погода"] and road.live.said == [said, "answers_now", "Снег."]
+
+
+def test_answer_without_a_voice_is_told_when_the_net_is_back(road, monkeypatch):
+    """Ответ уже есть, пропала связь, пока его озвучивали: ни распознавать, ни думать второй раз не нужно."""
+    kept = station_pending.Wish(line="Снег.", voice="дед")
+
+    def speak_as(live, line: str, voice: str) -> None:
+        live.said.append((line, voice))
+        live.pending.told(line)
+
+    monkeypatch.setattr(_Live, "speak_as", speak_as, raising=False)
+    monkeypatch.setattr(sh, "unanswered", _done)
+    road.guard.lost = False
+    road.recognise = [("Игорёк, какая погода", _nothing)]
+    road.turn = [(["Снег."], lambda: road.live.pending.keep(kept))]
+    road.mic.waits = lambda: road.live.pending.wish or not road.heard
+    _serve(road)
+    assert road.live.said == ["answers_now", ("Снег.", "дед")] and len(road.heard) == len(road.phrases) == 1
+
+
+@pytest.mark.parametrize("text", ["", "а я ему и говорю", "Игорёк."], ids=["шум", "не ей", "одно имя"])
+def test_phrase_without_a_request_is_not_answered_later(road, text):
+    road.hears = {"igorek": 0.7}
+    road.recognise = [(text, _nothing)]
+    road.mic.waits = lambda: road.live.pending.wish or road.recognise
+    _serve(road)
+    assert not road.heard and road.live.said == ["no_internet"]
+
+
+def test_request_said_again_is_answered_once(road, monkeypatch):
+    """Не дождался и попросил ещё раз, а связь уже есть: отвечать на прежнюю просьбу незачем."""
+    repeated: list = []
+
+    def again() -> bool:
+        if not repeated:
+            repeated.append(road.mic.phrase(1.5))
+        return False
+
+    monkeypatch.setattr(station_pending, "LOOK_S", 60.0)
+    road.recognise, road.turn = [("Игорёк, какая погода", _nothing)], [(["Снег."], _nothing)]
+    road.mic.waits = again
+    _serve(road)
+    assert len(road.heard) == 1 and not road.live.pending.wish
+
+
+def test_request_waits_while_somebody_is_talking(road, monkeypatch):
+    """Связь вернулась, пока человек говорит: сперва выслушать его — может, просит о том же."""
+    asked: list = []
+    silent = property(lambda _vad: asked.append("смотрит") or len(asked) > 30, lambda _vad, _still: None)
+    monkeypatch.setattr(sh.Vad, "idle", silent, raising=False)
+    road.recognise = [("Игорёк, какая погода", lambda: asked.append("распознала"))]
+    road.turn = [(["Снег."], _nothing)]
+    road.mic.waits = lambda: road.live.pending.wish or not road.heard
+    _serve(road)
+    assert asked.index("распознала") >= 30 and len(road.heard) == 1
+
+
+def test_model_that_missed_the_net_is_asked_again_with_the_same_words(road, monkeypatch):
+    """Фразу распознали, а связь пропала посреди хода: второй раз распознавать нечего, и срок у просьбы прежний."""
+    past = types.SimpleNamespace(_turns={"7": None}, said=lambda *given, **more: None, window=lambda: [],
+                                 tokens=lambda: 0)
+    road.stand.engine.log = past
+    monkeypatch.setattr(_Live, "offline", types.SimpleNamespace(text=lambda key: key), raising=False)
+    monkeypatch.setattr(_Live, "voiced", ("will_answer",))
+    road.guard.lost, tries = False, []
+
+    def broken() -> None:
+        tries.append(1)
+        raise ConnectionError("связь оборвалась")
+
+    road.recognise = [("Игорёк, какая погода", _nothing)]
+    road.turn = [([], broken), ([], broken), (["Снег."], _nothing)]
+    road.mic.waits = lambda: road.live.pending.wish or len(road.heard) < 3
+    _serve(road)
+    assert road.heard == ["Игорёк, какая погода"] * 3 and len(road.phrases) == 1 and not road.live.pending.wish
+    assert road.live.said == ["will_answer", "answers_now"] * 2
+
+
+@pytest.mark.parametrize("name, wish, done", [
+    (0.4, ("какой расход",), [("какой расход",)]), (0.4, (), []), (0.2, ("какой расход",), [])],
+    ids=["слово ясное", "слова нет", "и имени нет"])
+@pytest.mark.parametrize("lost", [True, False], ids=["интернета нет", "облако молчит"])
+def test_name_drowned_by_the_road_is_believed_when_the_word_is_clear(room, monkeypatch, name, wish, done, lost):
+    """Гул в 6 дБ под голосом — и имя слышно в 58 фразах из 90, а хотя бы слабо — в 76. Слабому имени одному не верим:
+    им бывает и чужая речь, — но вместе с ясным «расходом» это просьба."""
+    did: list = []
+
+    async def deed(wishes, mute, *others) -> bool:
+        did.append(wishes)
+        return True
+
+    room.hears, room.guard.lost = {"igorek": name}, lost
+    monkeypatch.setattr(sh, "OWN_S", 0.0)
+    monkeypatch.setattr(sh.station_own_words, "asked",
+                        lambda base, pcm, own, log, *skip, hasty=True, drowned: hasty and drowned and wish)
+    monkeypatch.setattr(sh, "own_deed", deed)
+    room.recognise = [("да нет, не надо", lambda: time.sleep(0.2))]
+    room.turn = [(NOT_TO_US, _nothing)]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.5)
+    _serve(room)
+    assert did == done and not room.live.said
+
+
+@pytest.mark.parametrize("times, said", [
+    (1, ["thinking", "Снег."]), (2, ["thinking", "llm_fail"])], ids=["запнулась раз", "молчит"])
+def test_model_that_stumbled_is_asked_again_without_bothering_the_person(road, monkeypatch, times, said):
+    """Ядро закрывает такой ход словами «deepseek не ответил — повтори, пожалуйста»: повторяет теперь колонка."""
+    road.guard.lost = False
+    monkeypatch.setattr(sh, "net_trouble", lambda: "")
+
+    def stumbled() -> None:
+        road.live.gave_up = True
+
+    road.recognise = [("Игорёк, какая погода", _nothing)]
+    road.turn = [(["…"], stumbled)] * times + [(["Снег."], lambda: road.live.speak("Снег."))]
+    road.mic.waits = lambda: road.live.pending.wish or len(road.heard) < 2
+    _serve(road)
+    assert road.heard == ["Игорёк, какая погода"] * 2 and road.live.said == said and len(road.phrases) == 1
+
+
+GO_ON = sh.station_own_words.MEANT["prodolzhai"]
+
+
+@pytest.mark.parametrize("name, heard, wish, done, said", [
+    (0.97, "", GO_ON, [("resume", "", False)], ["Включаю."]),
+    (0.97, "", ("следующий",), [], ["no_internet"]),  # передачи нет — переключать нечего, а модель не спросить
+    (0.97, "", (), [], ["no_internet"]),
+    (0.3, "", GO_ON, [], []),  # колонку не звали
+    (0.97, "Игорёк, привет", GO_ON, [], ["Привет!"]),  # облако ответило: своё ухо не спрашивают
+])
+def test_own_ear_understands_a_request_without_the_cloud(room, monkeypatch, name, heard, wish, done, said):
+    """30.12, дорога без интернета: на «продолжай» колонка отвечала «интернет пропал», хотя подкаст был скачан."""
+    player = _Player()
+    player.playing = player.sounding = False
+    player.can_resume = lambda order: True
+    player.do = lambda order: player.done.append((order.do, order.what, not room.live.only_ready)) or "Включаю."
+    room.stand.rbx_player = player
+    room.hears, room.guard.lost = {"igorek": name}, not heard
+    monkeypatch.setattr(sh, "net_trouble", lambda: "" if heard else "no_internet")
+    monkeypatch.setattr(sh.station_own_words, "asked", lambda base, pcm, own, log: wish)
+    room.recognise, room.turn = [(heard, _nothing)], [(["Привет!"], lambda: room.live.speak("Привет!"))]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.2)
+    _serve(room)
+    assert [deed for deed in player.done if deed != "pause"] == done and room.live.said == said
+
+
+@pytest.mark.parametrize("word, step", [("louder", sh.VOL_STEP), ("quieter", -sh.VOL_STEP)])
+def test_volume_is_turned_without_the_cloud(room, monkeypatch, word, step):
+    turned: list = []
+    monkeypatch.setattr(sh.Buttons, "louder", lambda buttons, by: turned.append(by))
+    monkeypatch.setattr(sh, "net_trouble", lambda: "no_internet")
+    room.hears, room.guard.lost = {"igorek": 0.97, word: 0.9}, True
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.2)
+    _serve(room)
+    assert turned == [step] and room.live.said == []
+
+
+@pytest.mark.parametrize("wish, turned, said, waits", [
+    (("сделай погромче", "громче"), [sh.VOL_STEP], [], 0), (("слишком громко", "тише"), [-sh.VOL_STEP], [], 0),
+    (("ты тут", "ты здесь"), [], ["heard"], 1),  # «слушаю» — и ждать, что скажут
+    ((sh.station_phrases.WHO,), [], ["who_to_call"], 1), ((sh.station_phrases.NOBODY,), [], ["nobody_to_call"], 0),
+    (("молодец", "спасибо"), [], [], 0),  # дела в этом нет, но и «нет интернета» тут ни к чему
+])
+def test_words_for_which_there_is_no_deed_are_answered_too(room, monkeypatch, wish, turned, said, waits):
+    steps, armed = [], []
+    arm = sh.Buttons.arm
+    monkeypatch.setattr(sh.Buttons, "louder", lambda buttons, by: steps.append(by))
+    monkeypatch.setattr(sh.Buttons, "arm", lambda buttons, ring: armed.append(ring) or arm(buttons, ring))
+    monkeypatch.setattr(sh, "net_trouble", lambda: "no_internet")
+    monkeypatch.setattr(sh.station_own_words, "asked", lambda base, pcm, own, log: wish)
+    room.hears, room.guard.lost = {"igorek": 0.97}, True
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.2)
+    _serve(room)
+    assert steps == turned and room.live.said == said and len(armed) == waits
+
+
+@pytest.mark.parametrize("wish, voiced, said", [
+    (("засеки двадцать минут", "поставь таймер на двадцать минут"), False, ["timer_set"]),
+    (("поставь таймер на минуту",), True, []),  # ответ прозвучал сам
+    (("громкость на сорок", "громкость сорок"), False, ["done"]), (("какой расход",), False, [])])
+def test_deed_is_confirmed_though_its_answer_cannot_be_voiced(room, monkeypatch, wish, voiced, said):
+    """«Таймер на двадцать минут поставил» без интернета не озвучить, а молча поставленный таймер — всё равно что нет."""
+    async def done(text, live, *others) -> bool:
+        live.unvoiced = not voiced
+        return True
+
+    monkeypatch.setattr(sh, "code_command", done)
+    monkeypatch.setattr(sh, "net_trouble", lambda: "no_internet")
+    monkeypatch.setattr(sh.station_own_words, "asked", lambda base, pcm, own, log: wish)
+    room.hears, room.guard.lost = {"igorek": 0.97}, True
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.2)
+    _serve(room)
+    assert room.live.said == said
+
+
+def test_beast_cries_without_the_cloud(room, monkeypatch):
+    """Крики лежат на колонке, а просьбу о них узнаёт ядро, до которого без интернета дело не доходит."""
+    cried: list = []
+    tools = types.SimpleNamespace(_t_chimera_perform=cried.append)
+    monkeypatch.setattr(_Live, "_stand", types.SimpleNamespace(tools=tools), raising=False)
+    monkeypatch.setattr(sh, "net_trouble", lambda: "no_internet")
+    monkeypatch.setattr(sh.station_own_words, "asked", lambda base, pcm, own, log: ("как воет волк", "изобрази волка"))
+    room.hears, room.guard.lost = {"igorek": 0.97}, True
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(1.2)
+    _serve(room)
+    assert cried == [{"creature": "волк", "text": "как воет волк"}] and not room.live.said
 
 
 @pytest.mark.parametrize("name, turns", [(0.95, 1), (0.3, 0)])

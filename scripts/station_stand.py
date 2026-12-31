@@ -22,8 +22,10 @@ from typing import Any, Callable, Optional, Sequence, Tuple
 
 import station_whisper
 from station_alarm import YEAR
+from station_clock import steady
+from station_offline import PHRASES
 from station_when import date_words, hour_words
-from station_words import words_of
+from station_words import without_labels, words_of
 
 #: Агент ядра, которым говорит колонка: «Личность» (голос в динамик), а не оператор и не чат.
 AGENT = "personality"
@@ -35,8 +37,13 @@ HOME = "home"
 WRITES = tuple(f"in the Telegram chat under this `name` (a name asked for in the memory is somebody else's), {where}"
                for where in ("most likely away from home: reads your answer there, nobody at home hears it",
                              "away from home; your answer to this one is said aloud at home"))
-#: Согласие, которое ядро принимает за оклик, и сколько после вопроса колонки оно — ответ.
-AGREE, REPLY_S = frozenset(("да", "давай")), 60.0
+#: Согласие, которое ядро принимает за оклик, и сколько после слов колонки оно — ответ: «да» — на вопрос, а «давай» — и
+#: на обещание. 30.12 она пообещала сказку, не начала, и на «давай» дважды промолчала.
+YES, GO_AHEAD, REPLY_S = "да", "давай", 60.0
+#: Слова, пока модель думает или ищут: ответом не считаются.
+STALLING = frozenset(PHRASES["thinking"] + PHRASES["searching"])
+#: Сколько знаков рассказанного модель видит дальше: начало и конец.
+TOLD_HEAD, TOLD_TAIL = 600, 250
 #: Сколько свежих записей модель видит в каждом вопросе. Больше дому не набрать, а сотня — это полторы тысячи токенов.
 FACTS_SHOWN = 100
 #: Скорость речи, знаков в секунду: столько времени занял ответ.
@@ -248,7 +255,7 @@ class Ports:
             self._speech.say(turn_id, epoch, segment, voice or None)
             if spot in beasts:
                 self.cry(beasts[spot])
-        self.performed.append((turn_id, len(perf.segments)))
+        self.performed.append((turn_id, len(perf.segments), " ".join(perf.segments)))
         return {"status": "pending"}
 
     def stage(self, turn_id: str, epoch: int, stage: str, status: str, reason: str = "", cls: Optional[str] = None,
@@ -282,11 +289,21 @@ class Stand:
         self.wake, self.voice_provider = list(wake), voices.ROBOT_DEFAULT_PROVIDER
         self.journal, self.speech, self.backlog = Journal(), Speech(), Backlog()
         #: Часы беседы: когда звучала фраза, знает микрофон. Сами они не идут — между фразами спрашивать их некому.
-        self.now = time.time()
-        self._phrases, self._writes, self._asked = 0, "", float("-inf")  # ``_asked`` — когда кончился её вопрос
+        self.now = steady()
+        self._phrases, self._writes = 0, ""
+        #: Когда кончился её вопрос — и её слова, за которыми дела не было.
+        self._asked = self._promised = float("-inf")
+        #: Когда рассказала сказку сама, по ``time.monotonic``.
+        self.told_at = float("-inf")
+        #: Модель дважды ответила не словами: сказать об этом (ставит ``station_host.LiveOut``).
+        self.mumbled: Callable[[], None] = lambda: None
         # поиска по смыслу на колонке нет: порт закрыт, отказ мгновенный, ищет по словам
         self.memory = VoiceMemory(str(memory), ollama_base_url="http://127.0.0.1:9", ollama_timeout=0.2)
         self.session = Session(AGENT, clock=self._clock, wake_words=self.wake, owners=tuple(owners))
+        #: Что колонка делает сама, пока с ней говорят (``station_host.doing_now``): словарь, ничего — пустой.
+        self.doing: Callable[[], dict] = dict
+        #: Где она: город, а в поездке — и дом (``station_place.Place.position``).
+        self.where: Callable[[], dict] = dict
         self.tools = Tools(self)
         counter = CallCounter()
         llm, system = assemble_llm(providers, counter, prompt=personality_prompt(parse_persona(persona)),
@@ -329,11 +346,12 @@ class Stand:
         from rob_box_dialog.speaker_adapter import speaker_block  # noqa: PLC0415
         from rob_box_dialog_host import tts_voice_registry as voices  # noqa: PLC0415
 
-        now = datetime.now()
+        now, doing, where = datetime.now(), self.doing(), self.where()
         facts = [row["fact"] for row in self.memory.get_facts(limit=FACTS_SHOWN, speaker_id=HOME)]
         speaker = {**speaker_block(snapshot.speaker), **({"writes": self._writes} if self._writes else {})}
         return {"now": moment_told(now) if now.year >= YEAR else "", "speaker": speaker,
-                **({"speaker_memory": {"facts": facts}} if facts else {}),
+                **({"speaker_memory": {"facts": facts}} if facts else {}), **({"robot_tasks": doing} if doing else {}),
+                **({"position": where} if where else {}),
                 "tts_context": {"languages": voices.spoken_languages(self.voice_provider, self.voice_now()),
                                 **(station_whisper.TOLD if station_whisper.on() else {})}}
 
@@ -361,33 +379,65 @@ class Stand:
     def _agreed(self, heard):
         """«Рассказать подробнее?» — «Игорёк, да». Для ядра «да» и «давай» рядом с именем — не слова, а оклик
         (``ADDRESS_FILLER_WORDS``): 29.12 на пробе колонка на такое согласие молчала. Сразу после её вопроса это
-        ответ на него, без вопроса — по-прежнему оклик."""
+        ответ на него, «давай» — и после обещания; а больше отвечать не на что — по-прежнему оклик."""
         from rob_box_dialog.address import VOICE, Addressed, is_bare  # noqa: PLC0415
         from rob_box_dialog.words import strip_wake_word  # noqa: PLC0415
 
-        asked, self._asked = self._asked, float("-inf")
+        asked, promised = self._asked, self._promised
+        self._asked = self._promised = float("-inf")
         rest = (strip_wake_word(heard.text, self.wake) or "").strip(" ,.!?")
-        if heard.t - asked > REPLY_S or not is_bare(rest) or not AGREE & set(words_of(rest)):
+        words = set(words_of(rest))
+        since = max(asked, promised) if GO_AHEAD in words else asked if YES in words else float("-inf")
+        if heard.t - since > REPLY_S or not is_bare(rest):
             return None
         return Addressed(rest, VOICE, utterance_id=heard.utterance_id)
 
-    async def _turn(self, decision) -> Turn:
+    async def _turn(self, decision, again: bool = True) -> Turn:
         from rob_box_dialog.turn import settle  # noqa: PLC0415
 
         self.tools.calls.clear()
         self.speech.said, self.speech.sounding = [], {}
         await self.engine.run(decision)
         await settle(self.engine)  # несколько дел подряд идут уже после ответа
+        acted, performed = bool(self.tools.calls), list(self.ports.performed)
+        answer = [line for line in self.speech.said if line not in STALLING]
+        if answer and not acted and not performed and not any(map(without_labels, answer)):
+            if again:
+                self._unsay()
+                return await self._turn(decision, again=False)
+            self.mumbled()
         self.now += self.speech.heard_by(self.engine)
-        for turn_id, segments in self.ports.performed:
+        for turn_id, segments, told in performed:
             self.engine.log.performance_ended(turn_id, "done", segments)
+            self.engine.log.mark(turn_id, shortened(told))
+            self.told_at = time.monotonic()
         self.ports.performed.clear()
         if self.speech.said and "?" in self.speech.said[-1]:  # «Записать? Скажи да — запишу.» — тоже вопрос
             self._asked = self.now
-        return Turn(True, said=self.speech.said, acted=bool(self.tools.calls), log="\n".join(self.journal.lines))
+        elif self.speech.said and not acted and not performed:
+            self._promised = self.now
+        return Turn(True, said=self.speech.said, acted=acted, log="\n".join(self.journal.lines))
+
+    def _unsay(self) -> None:
+        """Модель ответила меткой из прошлых ходов («[ответ действием: perform tale — сделано]») — и ничего не сделала.
+        30.12 так вышло с каждой пятой сказкой. Ход — вон из окна: по нему она учится отвечать так же; и спросить
+        снова."""
+        self.journal(f"модель ответила меткой: {self.speech.said} — спрашиваю ещё раз")
+        turns = self.engine.log._turns  # noqa: SLF001
+        for speech_id in self.speech.sounding:
+            self.engine.log._speech.pop(speech_id, None)  # noqa: SLF001
+        turns.pop(next(reversed(turns)), None)
 
     def close(self) -> None:
         self.memory.close()
+
+
+def shortened(told: str) -> str:
+    """Рассказанное — модели, чтобы на «а что было дальше?» и «перескажи» она знала, о чём речь: длинное — начало и
+    конец. До 30.12 вместо сказки она видела метку «perform tale — сделано» — и ею же стала отвечать."""
+    if len(told) <= TOLD_HEAD + TOLD_TAIL:
+        return told
+    return f"{told[:TOLD_HEAD].rsplit(' ', 1)[0]} … {told[-TOLD_TAIL:].split(' ', 1)[-1]}"
 
 
 def _stamp(moment: float) -> SimpleNamespace:

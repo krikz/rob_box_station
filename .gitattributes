@@ -2,12 +2,14 @@
 *.tar.gz binary
 *.raw binary
 *.mp3 binary
+assets/chart/letters.bin binary
 assets/chimera/chimera-live binary
 assets/echo/echo binary
 assets/fields/fields binary
 assets/hearing/hearing binary
 assets/kws/* binary
 assets/noise/noise binary
+assets/phrases/* binary
 assets/player/player binary
 assets/voice/voice binary
 tests/data/tone.* binary

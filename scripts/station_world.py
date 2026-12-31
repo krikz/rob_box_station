@@ -11,6 +11,7 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Callable, NamedTuple, Optional
 
+from station_midnight import left_words
 from station_when import day_words, hour_words, span_words
 from station_words import alike, words_of
 
@@ -114,6 +115,11 @@ _PLACES = re.compile(
     rf"{_ASK}(?:где|в каких (?:странах|городах)|у кого|кто)(?: (?:сейчас|уже|там|следующим|следующий|первым|первыми"
     r"|раньше|всех|наступил|наступает|встретили?|встречает|встречают|празднуют|отмечают|самый|еще|не))* новый год"
     r"(?: (?:сейчас|уже|наступил|встретили?|встречают|первым|первыми|раньше|всех|следующим|еще|не))*")
+#: «Сколько времени ещё осталось до Нового года там, во Владивостоке?» — без слов, которые ничего не меняют.
+_IDLE = frozenset("а и ну же скажи подскажи посчитай интересно знаешь времени часов дней минут осталось остается еще там "
+                  "сейчас ждать им примерно".split())
+_LEFT = re.compile(rf"(?:сколько|скоро) до нового года {_WHERE}"
+                   rf"|{_WHERE.replace('where', 'there')} (?:сколько|скоро) до нового года")
 #: Не с большой буквы: «в Ростове-на-Дону», «в Рио-де-Жанейро».
 _LITTLE = frozenset("в во на де эш".split())
 #: Столько после ответа «а в Лондоне?» — ещё о времени.
@@ -163,11 +169,42 @@ def _is_summer(zone: Zone, moment: datetime) -> bool:
     return begin <= local < end if begin < end else not end <= local < begin
 
 
-def find(where: str) -> Optional[Zone]:
-    """Пояс города или страны в любом падеже: «во Владивостоке», «Нью-Йорком»."""
+def named(where: str) -> tuple:
+    """Город или страна в любом падеже: как записаны здесь и их пояс. Нет таких — ``("", None)``."""
     said = words_of(where)
     said = said[1:] if said[:1] and said[0] in ("в", "во", "на") else said
-    return next((zone for zone in ZONES if any(alike(words_of(name), said) for name in zone.names)), None)
+    return next(((name, zone) for zone in ZONES for name in zone.names if alike(words_of(name), said)), ("", None))
+
+
+def find(where: str) -> Optional[Zone]:
+    """Пояс города или страны в любом падеже: «во Владивостоке», «Нью-Йорком»."""
+    return named(where)[1]
+
+
+#: Как эти пояса зовут страница настроек и лампа: чьё у них лето и на сколько минут они впереди Гринвича.
+_POSIX = {("", 0): "UTC0", ("", 120): "EET-2", ("", 180): "MSK-3", ("", 240): "SAMT-4", ("", 300): "YEKT-5",
+          ("", 360): "OMST-6", ("", 420): "KRAT-7", ("", 480): "IRKT-8", ("", 540): "YAKT-9", ("", 600): "VLAT-10",
+          ("", 660): "MAGT-11", ("", 720): "PETT-12", ("eu", 60): "CET-1CEST,M3.5.0,M10.5.0/3",
+          ("eu", 120): "EET-2EEST,M3.5.0/3,M10.5.0/4", ("us", -300): "EST5EDT,M3.2.0/2,M11.1.0/2",
+          ("us", -480): "PST8PDT,M3.2.0/2,M11.1.0/2"}
+
+
+def _hours(minutes: int) -> str:
+    whole, rest = divmod(abs(minutes), 60)
+    return f"{'-' * (minutes < 0)}{whole}{f':{rest:02d}' * bool(rest)}"
+
+
+def posix(zone: Zone) -> str:
+    """Пояс строкой POSIX — часам колонки и лампы: базы поясов у них нет. Знак в ней обратный: ``MSK-3`` — это на три
+    часа впереди Гринвича."""
+    known, own = _POSIX.get((zone.summer, zone.minutes)), f"LMT{_hours(-zone.minutes)}"
+    if known or not zone.summer:
+        return known or own
+    # на лето часы переводят по зимнему времени места, обратно — уже по летнему; Европа вся разом — по Гринвичу
+    late = zone.minutes if zone.summer == "eu" else 0
+    turns = [f"M{month}.{which if which > 0 else 5}.{(weekday + 1) % 7}/{_hours(at + late + hour)}"
+             for (month, weekday, which, at), hour in zip(_SUMMER[zone.summer], (0, 60))]
+    return ",".join((f"{own}LST", *turns))
 
 
 def _spoken(where: str) -> str:
@@ -180,15 +217,19 @@ class World:
     """Вопросы о времени там, где колонки нет. ``home`` — на сколько минут дом впереди Гринвича."""
 
     def __init__(self, clock: Callable[[], float] = time.time, home: Optional[Callable[[], int]] = None) -> None:
-        self._clock, self._told = clock, float("-inf")
+        self._clock, self._told, self._counted = clock, float("-inf"), False
         self._home = home or (lambda: time.localtime(clock()).tm_gmtoff // 60)
 
-    def asked(self, text: str) -> str:
-        """Ответ — или пусто: спросили о другом или о месте, которого здесь нет."""
+    def asked(self, text: str, eve: bool = False) -> str:
+        """Ответ — или пусто: спросили о другом или о месте, которого здесь нет. ``eve`` — только что спрашивали,
+        сколько до Нового года дома: «а в Лондоне?» — о том же."""
         said, now = " ".join(words_of(text)), self._clock()
         near, self._told = now - self._told < NEAR_S, float("-inf")
         moment = datetime.fromtimestamp(now, timezone.utc).replace(tzinfo=None)
-        answer = self._time(text, said, near, moment) or self._apart(said, moment) or self._new_year(text, said, moment)
+        left = self._left(text, said, eve or near and self._counted, moment)
+        self._counted = bool(left)
+        answer = left or self._time(text, said, near, moment) or self._apart(said, moment) or self._new_year(
+            text, said, moment)
         if answer:
             self._told = now
         return answer
@@ -239,6 +280,22 @@ class World:
             zone = find(where)
             return self._midnight(_spoken(self._named(text, where)), zone, moment) if zone else ""
         return self._parade(moment) if _PLACES.fullmatch(said) else ""
+
+    def _left(self, text: str, said: str, near: bool, moment: datetime) -> str:
+        """Сколько там до Нового года. 30.12 модель решила, что во Владивостоке осталось двадцать минут, а было больше
+        суток."""
+        match = _LEFT.fullmatch(" ".join(word for word in said.split() if word not in _IDLE))
+        match = match or (_NEXT.fullmatch(said) if near else None)
+        where = match and (match["where"] or match.groupdict().get("there"))
+        zone = find(where) if where else None
+        if not zone:
+            return ""
+        eve, named = self._eve(zone, moment), _spoken(self._named(text, where))
+        if eve <= moment:
+            return f"{named} Новый год уже наступил!"
+        here, today = eve + timedelta(minutes=self._home()), moment + timedelta(minutes=self._home())
+        return (f"{named} до Нового года — {left_words(int((eve - moment).total_seconds()))}: наступит "
+                f"{day_words(here.date(), today.date())} в {hour_words(here.hour, here.minute)} по нашему времени.")
 
     def _eve(self, zone: Zone, moment: datetime) -> datetime:
         """Полночь первого января там, по Гринвичу: ближайшая к этому дню."""

@@ -79,7 +79,8 @@ def test_poem_is_said_line_by_line():
     ports = ss.Ports(types.SimpleNamespace(provider=lambda: "deepseek"), speech)
     poem = types.SimpleNamespace(segments=("Белеет парус", "одинокий"), voice_per_segment=None)
     assert ports.perform("t7", 0, poem, False) == {"status": "pending"}
-    assert speech.said == ["Белеет парус", "одинокий"] and ports.performed == [("t7", 2)]
+    assert speech.said == ["Белеет парус", "одинокий"]
+    assert ports.performed == [("t7", 2, "Белеет парус одинокий")]
     assert ports.provider() == "deepseek"  # чего здесь нет, спрашивают у ядра
 
 

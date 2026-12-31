@@ -1,0 +1,262 @@
+"""Адаптер ELM327 в разъёме OBD2: вопрос машине → её ответ числами. Только чтение: команд, которые что-то в машине
+меняют, здесь нет.
+
+Трубу по Bluetooth даёт :mod:`station_car_link`, словами отвечает :mod:`station_car`. Команды адаптера — из описания
+ELM327, вопросы машине — из SAE J1979.
+
+Спрашиваем с заголовками (``ATH1``): на один вопрос отвечают и двигатель, и коробка, а без заголовков их длинные ответы
+перемешаны."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from typing import Callable, NamedTuple, Optional
+
+#: Столько ждём ответа: на обычный вопрос, на сброс адаптера и на первый вопрос машине. Первый раз адаптер перебирает
+#: её языки по очереди, и на старых машинах это до двадцати секунд.
+ANSWER_S, RESET_S, SEARCH_S = 5.0, 4.0, 25.0
+#: Адаптер работает и от 12, и от 24 вольт. Чего в бортовой сети не бывает, то дешёвый адаптер выдумал.
+VOLTS = (6.0, 32.0)
+#: Языки машин по номерам ``ATSP``: 3–5 — старая линия, 6–9 — CAN. Его и называем: просьбу «начни с шестого, а нет —
+#: ищи» (``ATSPA6``) копия понимает как язык «A», грузовой (30.12).
+LANGUAGE = re.compile("[3-9]")
+_HEX = re.compile(r"(?:[0-9A-F]{2})+")
+
+
+class CarError(Exception):
+    """``kind``: ``absent`` — адаптера рядом нет, ``busy`` — он есть, но не соединяется, ``adapter`` — соединился и
+    молчит, ``asleep`` — сам он жив, а машина не отвечает: выключено зажигание, ``radio`` — подвёл Bluetooth колонки."""
+
+    def __init__(self, kind: str, why: str = "") -> None:
+        super().__init__(why or kind)
+        self.kind = kind
+
+
+class Sensor(NamedTuple):
+    """Что спросить у машины (``pid``), сколько в ответе байт и что они значат."""
+
+    pid: int
+    size: int
+    value: Callable[[int], float]
+
+
+def _trim(raw: int) -> float:
+    return raw * 100 / 128 - 100
+
+
+def _oxygen(raw: int) -> float:
+    return (raw >> 8) / 200
+
+
+#: Температуры — в градусах, ``air`` — воздух в двигатель, г/с, ``pressure`` — давление во впуске, кПа, ``burn`` —
+#: расход, л/ч, ``runs`` — секунды с запуска, ``lamp_km`` и ``clear_km`` — сколько проехали с лампой «чек» и с тех пор,
+#: как ошибки стёрли. ``…_trim`` — на сколько процентов машина льёт больше задуманного: сейчас и по привычке, ``_2`` —
+#: второй ряд цилиндров. ``before_cat`` и ``after_cat`` — датчики кислорода до и после катализатора, В, ``lambda`` —
+#: какой смеси она хочет: 1 — ровно столько воздуха, сколько нужно.
+SENSORS = {
+    "load": Sensor(0x04, 1, lambda raw: raw * 100 / 255),
+    "coolant": Sensor(0x05, 1, lambda raw: raw - 40),
+    "short_trim": Sensor(0x06, 1, _trim),
+    "long_trim": Sensor(0x07, 1, _trim),
+    "short_trim_2": Sensor(0x08, 1, _trim),
+    "long_trim_2": Sensor(0x09, 1, _trim),
+    "pressure": Sensor(0x0B, 1, float),
+    "rpm": Sensor(0x0C, 2, lambda raw: raw / 4),
+    "speed": Sensor(0x0D, 1, float),
+    "timing": Sensor(0x0E, 1, lambda raw: raw / 2 - 64),
+    "intake": Sensor(0x0F, 1, lambda raw: raw - 40),
+    "air": Sensor(0x10, 2, lambda raw: raw / 100),
+    "throttle": Sensor(0x11, 1, lambda raw: raw * 100 / 255),
+    "before_cat": Sensor(0x14, 2, _oxygen),
+    "after_cat": Sensor(0x15, 2, _oxygen),
+    "runs": Sensor(0x1F, 2, float),
+    "lamp_km": Sensor(0x21, 2, float),
+    "fuel": Sensor(0x2F, 1, lambda raw: raw * 100 / 255),
+    "clear_km": Sensor(0x31, 2, float),
+    "volts": Sensor(0x42, 2, lambda raw: raw / 1000),
+    "lambda": Sensor(0x44, 2, lambda raw: raw / 32768),
+    "outside": Sensor(0x46, 1, lambda raw: raw - 40),
+    "fuel_kind": Sensor(0x51, 1, float),
+    "oil": Sensor(0x5C, 1, lambda raw: raw - 40),
+    "burn": Sensor(0x5E, 2, lambda raw: raw / 20),
+    "mileage": Sensor(0xA6, 4, lambda raw: raw / 10),
+}
+
+
+def frames(lines: list, protocol: str) -> dict:
+    """Строки адаптера → что сказал каждый блок машины: ``{блок: [ответ, …]}``. Строки не из цифр («SEARCHING…», «NO
+    DATA») и ответы, от которых дошло не всё, пропадают.
+
+    ``protocol`` — номер языка из ``ATDPN``: с 6 по C — CAN, прочие старше, и длинный ответ они присылают порознь.
+    Короткий адрес блока в CAN — три цифры, но адаптер-копия печатает и четыре, «07E8»: 30.12 машина отвечала, а
+    колонка велела включить зажигание. Байты — всегда парами, поэтому лишний ноль виден по длине строки."""
+    can = protocol in "6789ABC"
+    digits = (8 if protocol in "79" else 3) if can else 6
+    said, long = {}, {}
+    for line in lines:
+        line = line.replace(" ", "").upper()
+        if digits == 3 and len(line) % 2 == 0:
+            line = line.removeprefix("0")
+        ecu, body = line[:digits], line[digits:]
+        if not re.fullmatch("[0-9A-F]+", ecu) or not _HEX.fullmatch(body):
+            continue
+        data = bytes.fromhex(body)
+        if not can:
+            said.setdefault(ecu[4:], []).append(data[:-1])  # последний байт — контрольная сумма
+            continue
+        kind, low = data[0] >> 4, data[0] & 15
+        if kind == 0:
+            said.setdefault(ecu, []).append(data[1:1 + low])
+        elif kind == 1 and len(data) > 2:
+            long[ecu] = [low << 8 | data[1], 1, data[2:]]
+        elif kind == 2 and ecu in long and long[ecu][1] % 16 == low:
+            long[ecu][1] += 1
+            long[ecu][2] += data[1:]
+            if len(long[ecu][2]) >= long[ecu][0]:
+                whole, _, parts = long.pop(ecu)
+                said.setdefault(ecu, []).append(parts[:whole])
+    return said
+
+
+def codes(said: dict, mode: int, protocol: str) -> list:
+    """Ответы на вопрос об ошибках (``03`` или ``07``) → «P0301»: по порядку и без повторов."""
+    found = []
+    for answer in (answer for ecu in sorted(said) for answer in said[ecu]):
+        if answer[:1] != bytes([mode + 0x40]):
+            continue
+        pairs = answer[2 if protocol in "6789ABC" else 1:]  # в CAN перед ошибками стоит их число
+        for high, low in zip(pairs[::2], pairs[1::2]):
+            if high or low:
+                found.append(f"{'PCBU'[high >> 6]}{high >> 4 & 3}{high & 15:X}{low:02X}")
+    return list(dict.fromkeys(found))
+
+
+class Elm:
+    """Разговор с одним адаптером. ``pipe`` — труба: ``write(байты)``, ``read()`` (пусто — оборвалась)."""
+
+    def __init__(self, pipe, log: Callable[[str], None]) -> None:
+        self.pipe, self._log = pipe, log
+        #: Кем назвался и на каком языке говорит машина.
+        self.name, self.protocol = "", ""
+        self._rest, self._known, self._fixed = b"", set(), False
+
+    # ---------------------------------------------------------------- адаптер
+
+    async def ask(self, command: str, wait: float = ANSWER_S) -> list:
+        """Строки ответа. Не договорил за ``wait`` — прерываем: любой знак обрывает поиск, и он снова слушает."""
+        await self.pipe.write(command.encode("ascii") + b"\r")
+        said = await self._heard(wait)
+        if said is None:
+            await self.pipe.write(b"\r")
+            if await self._heard(2.0) is None:
+                raise CarError("adapter", f"молчит на {command}")
+            return []
+        lines = [line.strip() for line in re.split(r"[\r\n]+", said)]
+        return [line for line in lines if line and line != command]
+
+    async def _heard(self, wait: float) -> Optional[str]:
+        """Всё, что он сказал до приглашения ``>``; ``None`` — не договорил."""
+        clock = asyncio.get_running_loop().time
+        until = clock() + wait
+        while b">" not in self._rest:
+            try:
+                chunk = await asyncio.wait_for(self.pipe.read(), max(until - clock(), 0.001))
+            except asyncio.TimeoutError:
+                return None
+            if not chunk:
+                raise CarError("adapter", "связь оборвалась")
+            self._rest += chunk
+        said, _, self._rest = self._rest.partition(b">")
+        return said.replace(b"\0", b"").decode("ascii", "replace")
+
+    async def hello(self) -> bool:
+        """Адаптер ли это: называет себя — да. Прежние недосказанные слова пропускаем."""
+        for command, wait in (("ATZ", RESET_S), ("ATI", 2.0)):
+            try:
+                lines = await self.ask(command, wait)
+            except CarError:
+                continue
+            name = next((line for line in lines if re.search(r"ELM|OBD|STN|\bv\d", line, re.I)), "")
+            if name:
+                self.name = name
+                return True
+        return False
+
+    async def open(self, language: str = "") -> None:
+        """Договориться, как отвечать, и спросить машину впервые. ``language`` — на чём она говорила в прошлый раз."""
+        if not self.name and not await self.hello():
+            raise CarError("adapter", "не назвался")
+        for command in ("ATE0", "ATL0", "ATS0", "ATH1", "ATAT1"):
+            await self.ask(command)
+        self._fixed = bool(LANGUAGE.fullmatch(language)) and "OK" in await self.ask(f"ATSP{language}")
+        if not self._fixed:
+            await self.ask("ATSP0")
+        self._log(f"🚗 адаптер {self.name}, спрашиваю машину")
+
+    async def wake(self) -> None:
+        """Отвечает ли машина и о чём её можно спросить."""
+        lines = await self.ask("0100", SEARCH_S)
+        self.protocol = (await self.ask("ATDPN") or ["0"])[-1][-1:].upper()
+        self._known, first = set(), 0x00
+        answers = frames(lines, self.protocol)
+        while True:
+            masks = [answer[2:6] for ecu in answers.values() for answer in ecu if answer[:2] == bytes([0x41, first])]
+            bits = [int.from_bytes(mask, "big") for mask in masks if len(mask) == 4]
+            here = {first + place for mask in bits for place in range(1, 33) if mask >> (32 - place) & 1}
+            self._known |= here
+            if first == 0x00 and not here:
+                if self._fixed:  # адаптер переставили в другую машину: пусть поищет её язык сам
+                    self._fixed = False
+                    await self.ask("ATSP0")
+                    return await self.wake()
+                raise CarError("asleep", " | ".join(lines) or "молчит")
+            first += 0x20
+            if first not in here or first > 0xC0:
+                break
+            answers = frames(await self.ask(f"01{first:02X}"), self.protocol)
+        self._log(f"🚗 машина на связи: язык {self.protocol}, вопросов понимает {len(self._known)}")
+
+    # ---------------------------------------------------------------- машина
+
+    async def _said(self, question: str) -> list:
+        """Ответы блоков на вопрос, начиная с двигателя: у него младший адрес."""
+        said = frames(await self.ask(question), self.protocol)
+        good, echo = bytes([int(question[:2], 16) + 0x40]), bytes.fromhex(question[2:])
+        return [answer[1 + len(echo):] for ecu in sorted(said) for answer in said[ecu]
+                if answer[:1 + len(echo)] == good + echo]
+
+    def can(self, name: str) -> bool:
+        """Говорит ли машина такое показание."""
+        return SENSORS[name].pid in self._known
+
+    async def read(self, name: str) -> Optional[float]:
+        """Показание из :data:`SENSORS`; ``None`` — этого машина не говорит."""
+        sensor = SENSORS[name]
+        if not self.can(name):
+            return None
+        answers = [answer for answer in await self._said(f"01{sensor.pid:02X}") if len(answer) >= sensor.size]
+        return sensor.value(int.from_bytes(answers[0][:sensor.size], "big")) if answers else None
+
+    async def lamp(self) -> bool:
+        """Горит ли на панели «проверьте двигатель»."""
+        return any(answer[0] & 0x80 for answer in await self._said("0101") if answer)
+
+    async def errors(self) -> tuple:
+        """Ошибки: записанные в память и те, что машина заметила, но ещё проверяет."""
+        stored, fresh = [codes(frames(await self.ask(f"{mode:02X}"), self.protocol), mode, self.protocol)
+                         for mode in (0x03, 0x07)]
+        return stored, [code for code in fresh if code not in stored]
+
+    async def volts(self) -> Optional[float]:
+        """Напряжение на разъёме. Его адаптер меряет сам — и когда зажигание выключено."""
+        found = re.search(r"\d+(?:\.\d+)?", " ".join(await self.ask("ATRV")))
+        value = float(found.group()) if found else 0.0
+        return value if VOLTS[0] <= value <= VOLTS[1] else None
+
+    async def maker(self) -> str:
+        """Три первых знака номера кузова: чья машина. Весь номер — личное, дальше этого места он не идёт."""
+        said = frames(await self.ask("0902"), self.protocol)
+        parts = [answer[3:] for ecu in sorted(said)[:1] for answer in said[ecu] if answer[:2] == b"\x49\x02"]
+        number = b"".join(parts).replace(b"\0", b"").decode("ascii", "replace")
+        return number[:3].upper() if len(number) == 17 else ""

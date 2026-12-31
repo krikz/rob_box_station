@@ -346,3 +346,22 @@ def test_nobody_answers_the_guest():
     asyncio.run(talk())
     assert [who for who, _ in live.heard] == ["Дед Мороз", "Дед Мороз", "звук"] and expected == [1]
     assert live.heard[0][1] in MOROZ.nudge and live.heard[1][1] in MOROZ.bye and not phone.on
+
+
+@pytest.mark.parametrize("text, who, bare", [
+    ("Игорёк, поздравь нас голосом Деда Мороза", "Дед Мороз", "Игорёк, поздравь нас"),
+    ("скажи голосом дедушки мороза тост", "Дед Мороз", "скажи тост"),
+    ("расскажи сказку про репку голосом Бабы-Яги", "Баба-Яга", "расскажи сказку про репку"),
+    ("загадай загадку от имени Снегурочки", "Снегурочка", "загадай загадку"),
+    ("скажи тост как Дед Мороз!", "Дед Мороз", "скажи тост!"),
+    ("расскажи, как Дед Мороз едет к нам", "", "расскажи, как Дед Мороз едет к нам"),
+    ("позвони Деду Морозу", "", "позвони Деду Морозу"), ("какой голос у Деда Мороза", "", "какой голос у Деда Мороза"),
+    ("расскажи, каким голосом Дед Мороз поёт", "", "расскажи, каким голосом Дед Мороз поёт")])
+def test_whose_voice_to_borrow(text, who, bare):
+    assert sg.borrowed(text) == (who, bare)
+
+
+def test_the_talk_is_told_whose_voice_it_is():
+    for guest in sg.GUESTS:
+        told = sg.speaks_as(guest.who)
+        assert told.startswith(guest.who) and "{" not in told and sg.manner(guest.who) == guest.voice

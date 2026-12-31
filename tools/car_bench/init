@@ -1,0 +1,24 @@
+#!/bin/bash
+# Первая программа виртуальной машины: поднять BlueZ с двумя виртуальными радио и прогнать стенд.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin PYTHONUNBUFFERED=1 PYTHONIOENCODING=utf-8 LANG=C.UTF-8
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+exec > /dev/ttyS0 2>&1 < /dev/null
+mkdir -p /dev/pts /var/lib/bluetooth /tmp
+mount -t tmpfs run /run
+mkdir -p /run/dbus
+for module in bluetooth rfcomm hci_vhci ecdh_generic cmac ecb; do modprobe "$module" 2>/dev/null; done
+ip link set lo up
+dbus-uuidgen --ensure
+dbus-daemon --system --fork
+/usr/libexec/bluetooth/bluetoothd -C -E -n -d > /tmp/bluetoothd.log 2>&1 &
+sleep 1
+btvirt -l2 > /dev/null 2>&1 &
+sleep 2
+echo "=== СТЕНД"
+timeout 240 python3 /bench/bench.py $(cat /bench/args)
+code=$?
+[ "$code" = 0 ] && echo "=== ГОДЕН" || { grep -vE 'Battery|Adv Monitor' /tmp/bluetoothd.log | tail -n 40; echo "=== НЕ ГОДЕН ($code)"; }
+echo o > /proc/sysrq-trigger
+sleep 5

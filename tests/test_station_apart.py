@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import station_net  # noqa: E402
 from station_apart import AGAIN_S, CALL_S, FAINT, Apart, Said  # noqa: E402
 
 IGOREK, FAR = ["игорёк", "игорек"], {"igorek": 0.05, "stop": 0.11}
@@ -35,6 +36,15 @@ def test_everything_else_goes_to_the_cloud_as_before(monkeypatch, own, wake_word
     monkeypatch.setenv("RBX_EAR_GATE", gate)
     apart = _apart()
     assert not apart.keeps(own, wake_words, _said(100.0)) and not apart.recall(0.0)
+
+
+def test_on_a_slow_net_only_a_clear_name_goes_to_the_cloud(monkeypatch):
+    pace = station_net.Pace()
+    monkeypatch.setattr(station_net, "PACE", pace)
+    for _ in range(4):
+        pace.note(1.0)
+    assert _apart().keeps({"igorek": 0.24}, IGOREK, _said(100.0))
+    assert not _apart().keeps({"igorek": 0.81}, IGOREK, _said(100.0))
 
 
 def test_called_twice_in_a_row_is_heard():

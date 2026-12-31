@@ -14,6 +14,86 @@ import station_net as net  # noqa: E402
 import station_stt as st  # noqa: E402
 
 
+#: Одна проверка интернета в машине 30.12: столько брали трубку два облака.
+ROAD = (0.47, 1.46)
+
+
+def _on_the_road(pace: "net.Pace") -> None:
+    for took in ROAD:
+        pace.note(took)
+
+
+def test_pace_of_home_and_of_the_road(pace):
+    told: list = []
+    pace.tell = told.append
+    for took in (0.03, 0.05, 0.02, 0.06):
+        pace.note(took)
+    assert not pace.slow and pace.patience_ms() == net.DEAD_MS and pace.wait(2.0) == 2.0 and not told
+    _on_the_road(pace)
+    assert pace.slow and pace.patience_ms() == 9400 and pace.wait(2.0) == 6.0
+    pace.note(1.5)
+    assert pace.patience_ms() == net.PATIENT_MS
+    for _ in range(4):
+        pace.note(0.03)
+    assert pace.slow and pace.usual < net.SLOW_S and pace.patience_ms() == net.PROVEN_MS  # хороша, но давно ли
+    for _ in range(9):  # две минуты без заминок
+        pace.note(0.03)
+    assert not pace.slow and len(told) == 2 and "за 0.5 с" in told[0] and "снова быстрая" in told[1]
+
+
+def test_net_where_a_phrase_did_not_get_through_is_narrow(monkeypatch):
+    """30.12, 16:34: трубку облака брали быстро, а три просьбы подряд до них не дошли."""
+    now, told = [100.0], []
+    pace = net.Pace(lambda: now[0])
+    pace.tell = told.append
+    pace.note(0.03)
+    pace.strained()
+    pace.strained()
+    assert pace.slow and pace.wait(2.0) == 6.0 and len(told) == 1 and "узкая" in told[0]
+    now[0] += net.NARROW_S
+    assert not pace.slow
+
+
+def test_one_lost_packet_is_not_a_slow_net(pace):
+    """Дома пакет теряется, и облако берёт трубку через секунду: это не дорога."""
+    for took in (0.03, 0.04, 0.03, 1.05):
+        pace.note(took)
+    assert not pace.slow
+
+
+def test_check_of_the_internet_is_the_pulse(monkeypatch, pace):
+    """Отказ приходит сразу и о скорости не говорит, а не ответили вовсе — медленнее некуда."""
+    plain = socket.socket.connect
+    with socket.create_server(("127.0.0.1", 0)) as cloud:
+        there, gone = ("127.0.0.1", cloud.getsockname()[1]), ("127.0.0.1", 9)
+
+        def connect(line, address) -> None:
+            if address[1] == 9:
+                raise ConnectionRefusedError
+            plain(line, address)
+
+        monkeypatch.setattr(socket.socket, "connect", connect, raising=False)
+        assert net.online([gone, there])
+        assert len(pace._took) == 1 and not pace.slow
+
+        def silence(line, address) -> None:
+            time.sleep(0.2)
+            raise TimeoutError
+
+        monkeypatch.setattr(socket.socket, "connect", silence, raising=False)
+        assert not net.online([there, there])
+        assert pace.slow
+
+
+def test_slow_cloud_is_waited_for_longer(monkeypatch, pace):
+    waited: list = []
+    monkeypatch.setattr(net, "_pick_up", lambda cloud, within: waited.append(within))
+    assert net.online([("cloud", 443)])
+    _on_the_road(pace)
+    assert net.online([("cloud", 443)]) and net.online([("cloud", 443)], within=1.0)
+    assert waited == [net.ONLINE_S, net.ONLINE_S * 3, 1.0]
+
+
 class _Cloud:
     """Клиент ``httpx``: помнит, сколько раз его спросили. ``dies`` — сколько первых соединений умрёт под грузом."""
 
@@ -65,6 +145,52 @@ def test_line_that_died_under_load_is_opened_again():
 
     asyncio.run(name())
     assert [cloud.asked for cloud in clouds] == [2, 2, 2], "а сети нет совсем — не долбимся"
+
+
+def test_on_the_road_lines_are_opened_without_the_load(pace):
+    """84 КБ проверки ушли бы по той же узкой дороге, что и вопрос, и прямо перед ним."""
+    _on_the_road(pace)
+    loads: list = []
+
+    class _Any:
+        async def head(self, url: str, headers: dict) -> None:
+            loads.append(headers)
+
+    async def name() -> None:
+        ready = net.Ready([(_Any(), "https://cloud")])
+        ready.open()
+        await asyncio.gather(*ready.tasks)
+
+    asyncio.run(name())
+    assert loads == [{}]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="ждать подтверждения не дольше умеет Linux, как на колонке")
+@pytest.mark.parametrize("kind", ["AsyncClient", "Client"])
+def test_proven_line_is_not_torn_by_a_hiccup(server, minded, kind):
+    """В машине связь замирает на секунду-другую: соединение, прошедшее под грузом, это переживёт."""
+    pytest.importorskip("httpx")
+    answers: list = []
+
+    async def name() -> None:
+        client = net.steady(kind, 5)
+        plain = client.head
+        if kind == "AsyncClient":
+            async def head(url, headers):
+                answers.append(await plain(url, headers=headers))
+                return answers[-1]
+        else:
+            def head(url, headers):
+                answers.append(plain(url, headers=headers))
+                return answers[-1]
+        client.head = head
+        ready = net.Ready([(client, f"http://127.0.0.1:{server[0].server_port}/v1")])
+        ready.open()
+        await asyncio.gather(*ready.tasks)
+        line = answers[0].extensions["network_stream"].get_extra_info("socket")
+        assert line.getsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT) == net.PROVEN_MS
+
+    asyncio.run(name())
 
 
 def test_proven_connection_is_the_one_the_question_goes_by(server):
@@ -145,7 +271,7 @@ def minded():
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="ждать подтверждения не дольше умеет Linux, как на колонке")
-def test_dead_line_is_noticed_in_seconds(server, minded):
+def test_dead_line_is_noticed_in_seconds(server, minded, pace):
     """Одно место на всех: и библиотеки, которые ждут, и те, что на asyncio, открывают соединения одинаково."""
     port = server[0].server_port
 
@@ -162,6 +288,77 @@ def test_dead_line_is_noticed_in_seconds(server, minded):
     with socket.create_connection(("127.0.0.1", port), 5) as line:
         assert patience(line) == net.DEAD_MS
     assert asyncio.run(opened()) == net.DEAD_MS
+    _on_the_road(pace)  # а в машине живое соединение молчит и дольше
+    assert asyncio.run(opened()) == pace.patience_ms() > 9000
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="соединения помнятся там, где за ними присматривают")
+def test_when_the_net_is_gone_nobody_waits(server, minded, pace, monkeypatch):
+    """Сервер молчит, а сторож сказал: интернета нет. Ждавший узнаёт об этом сейчас, новых соединений не начинаем."""
+    monkeypatch.setattr(net, "_cloud", lambda address: True)
+    with socket.create_server(("127.0.0.1", 0)) as cloud:
+        place, came = cloud.getsockname(), []
+
+        def wait() -> None:
+            with socket.create_connection(place, 30) as line:
+                try:
+                    came.append(line.recv(10))
+                except OSError as exc:
+                    came.append(exc)
+
+        async def also() -> None:
+            reader, writer = await asyncio.open_connection(*place)
+            came.append(await reader.read(10))
+            writer.close()
+
+        waiters = [threading.Thread(target=wait), threading.Thread(target=lambda: asyncio.run(also()))]
+        for waiter in waiters:
+            waiter.start()
+        assert _until(lambda: len(net._LINES) >= 2)
+        time.sleep(0.05)
+        began = time.monotonic()
+        pace.lost = True
+        assert net.hang_up() == 2
+        for waiter in waiters:
+            waiter.join(5)
+        assert time.monotonic() - began < 2 and came == [b"", b""] and not net._LINES
+        with pytest.raises(OSError) as refused:
+            socket.create_connection(place, 30)
+        assert refused.value.errno == net.errno.ENETUNREACH
+        assert net.online([place])  # а сторож проверяет и дальше
+        pace.lost = False
+        socket.create_connection(place, 5).close()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="соединения помнятся там, где за ними присматривают")
+def test_a_pipe_that_took_the_number_is_not_kept_open(monkeypatch):
+    """Соединение закрылось, а его номер достался трубе к динамику. 30.12 обрыв сети оставил её копию открытой: динамик
+    не узнал, что звук кончился, и радио больше не заиграло."""
+    heard, told = net.os.pipe()
+    monkeypatch.setattr(net, "_LINES", {told: ("142.250.74.78", 443)})
+    assert net.hang_up() == 0 and not net._LINES
+    net.os.close(told)
+    net.os.set_blocking(heard, False)
+    assert net.os.read(heard, 1) == b""  # осталась бы копия — «ещё не готово»
+    net.os.close(heard)
+
+
+@pytest.mark.parametrize("address, cloud", [
+    ("142.250.74.78", True), ("192.168.1.54", False), ("100.99.1.2", False), ("127.0.0.1", False), ("2a02:6b8::1", True),
+    ("дом", False)])
+def test_what_is_a_cloud(address, cloud):
+    """Лампа, телевизор и свои по Tailscale от интернета не зависят."""
+    assert net._cloud((address, 443)) is cloud
+
+
+def test_name_is_not_asked_for_when_there_is_nobody_to_ask(names, pace):
+    ask, router, _ = names
+    _address(ask)
+    pace.lost = True
+    assert _address(ask) == "1.1.1.1" and router.asked == 1
+    with pytest.raises(socket.gaierror):
+        ask("api.example.com", 443)
+    assert ask("192.168.1.54", 80) and ask("lamp.local", 80) and router.asked == 3
 
 
 def test_other_lines_work_as_before(server, minded):
@@ -230,6 +427,18 @@ def test_silent_router_is_waited_for_once(names):
     router.talks.set()
     assert _until(lambda: len(told) == 2)
     assert _address(ask) == "2.2.2.2"
+
+
+def test_on_the_road_the_known_address_is_taken_at_once(names, pace, monkeypatch):
+    monkeypatch.setattr(net, "ASK_S", 30)
+    ask, router, told = names
+    _address(ask)
+    _on_the_road(pace)
+    router.address = "2.2.2.2"
+    router.talks.clear()
+    assert _address(ask) == "1.1.1.1" and not told
+    router.talks.set()
+    assert _until(lambda: _address(ask) == "2.2.2.2")  # спросили всё равно, ответ — следующему
 
 
 def test_unknown_name_is_an_error_as_before(names):

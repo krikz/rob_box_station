@@ -158,6 +158,17 @@ def test_page_sees_how_it_is_and_does_not_fill_the_log(home):
     assert home.vacuum.glance().startswith("Не отвечает")
 
 
+def test_page_does_not_look_for_a_vacuum_that_is_far_away(home):
+    """30.12, в машине: страница открыта, а пылесос дома, — и его искали по всей сети каждые пять секунд."""
+    asked: list = []
+    home.vacuum._search = lambda ip: asked.append(home.now) or []
+    home.robot.close()
+    for _ in range(40):  # страница открыта двести секунд
+        assert home.vacuum.glance().startswith("Не отвечает")
+        home.now += 5
+    assert len(asked) == 2 and sum("по прежнему адресу" in line for line in home.lines) == 1
+
+
 def test_it_is_started_again_when_the_trouble_is_over(home):
     home.robot.props.update({STATE: HALTED, FAULT: 12})
     home.say("пропылесось")

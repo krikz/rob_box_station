@@ -301,10 +301,10 @@ class Lamp:
 
     # ---------------------------------------------------------------- часы
 
-    def adopt_timezone(self, zone: str) -> None:
-        """``/api/settings/time``: лампе, в которой пояс не выбрали, — ``zone``, строкой POSIX (``MSK-3``). Своих у
-        прошивки шесть, другого она не примет."""
-        if zone and zone != ZONE_DEFAULT == self._call("GET", "/api/settings/time").get("timezone"):
+    def adopt_timezone(self, zone: str, moved: bool = False) -> None:
+        """``/api/settings/time``: лампе, в которой пояс не выбрали, — ``zone``, строкой POSIX (``MSK-3``); ``moved`` —
+        переехали: тогда какой бы ни стоял. Их у прошивки шестнадцать, другого она не примет."""
+        if zone and (moved or zone != ZONE_DEFAULT == self._call("GET", "/api/settings/time").get("timezone")):
             self._call("POST", "/api/settings/time", _form({"timezone": zone}), FORM)
 
     # ---------------------------------------------------------------- что горит

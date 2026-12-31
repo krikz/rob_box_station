@@ -66,9 +66,12 @@ class _Telegram:
     def file(self, path: str) -> bytes:
         return path.encode()
 
-    def sendPhoto(self, chat_id: int, photo: bytes, caption: str) -> dict:  # noqa: N802
+    def sendPhoto(self, chat_id: int, photo: bytes, caption: str = "") -> dict:  # noqa: N802
         self.photos.append(photo)
         return self.sendMessage(chat_id, caption)
+
+    def sendDocument(self, chat_id: int, document: tuple, caption: str = "") -> dict:  # noqa: N802
+        return self.sendPhoto(chat_id, document, caption)
 
     def deleteMessage(self, chat_id: int, message_id: int) -> bool:  # noqa: N802
         self.erased = [*getattr(self, "erased", []), (chat_id, message_id)]
@@ -162,6 +165,48 @@ def test_answer_knocks_again_while_nothing_was_sent(home, trouble, times, reache
     home.telegram.sendMessage = send
     assert home.writes(7, "что играет?") == (["ответ на «что играет?»"] if reached else [])
     assert not failures and any("ответ не дошёл" in line for line in home.lines) != reached
+
+
+def test_files_are_carried_one_by_one_and_only_once(home):
+    """Графики поездки: связь в дороге рвётся на каждом файле, а дважды один и тот же не приходит."""
+    files = [("поездка_1.png", b"PNG 1"), ("поездка_2.png", b"PNG 2"), ("поездка.csv", b"table")]
+    assert home.chat.parcel("Поездка: 40 км.", files) == ""  # чат ещё никто не открыл
+    home.invite("Папа", 7)
+    home.invite("Мама", 8)
+    assert home.chat.parcel("", []) == "Папа" and home.chat.parcel("Поездка: 40 км.", files) == "Папа"
+    home.telegram.down = TelegramError(0, "ConnectTimeout")
+    with pytest.raises(TelegramError):
+        home.chat.carry()
+    home.telegram.down, plain = None, home.telegram.sendPhoto
+
+    def torn(chat_id: int, photo, caption: str = "") -> dict:
+        home.telegram.sendPhoto = plain
+        done = plain(chat_id, photo, caption)
+        home.telegram.down = TelegramError(0, "WriteTimeout")
+        return done
+
+    home.telegram.sendPhoto = torn
+    with pytest.raises(TelegramError):
+        home.chat.carry()
+    home.telegram.down = None
+    home.chat.carry()
+    assert home.telegram.photos == files and [to for to, _ in home.telegram.sent[-3:]] == [7, 7, 7]
+    assert [words for _, words in home.telegram.sent[-3:]] == ["Поездка: 40 км.", "", ""]
+    home.chat.carry()
+    assert len(home.telegram.photos) == 3
+
+
+def test_file_that_is_refused_does_not_stop_the_rest(home):
+    home.invite("Папа", 7)
+
+    def refuse(chat_id: int, photo, caption: str = "") -> dict:
+        raise TelegramError(400, "PHOTO_INVALID_DIMENSIONS")
+
+    home.telegram.sendPhoto, keep = refuse, home.telegram.sendMessage
+    home.telegram.sendDocument = lambda chat_id, document, caption="": keep(chat_id, document[0])
+    home.chat.parcel("Поездка.", [("1.png", b"?"), ("1.csv", b"table")])
+    home.chat.carry()
+    assert home.telegram.sent[-1] == (7, "1.csv") and any("файл не взяли" in line for line in home.lines)
 
 
 # ------------------------------------------------------------------ бот и приглашения

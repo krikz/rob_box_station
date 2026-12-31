@@ -45,10 +45,17 @@ class Book:
         except (OSError, ValueError):
             self._told = []
 
-    def pick(self, topic: str = "") -> Optional[Entry]:
-        """Любая на эту тему, которой ещё не было; были все — самая давняя. Нет такой темы — ``None``."""
+    def coming(self, count: int) -> list:
+        """Следующие: которых ещё не было, а кончились — самые давние. Порядок свой у каждой книжки и всегда один."""
+        turns = {key: place for place, key in enumerate(self._told)}
+        return sorted(self.entries, key=lambda entry: (turns.get(entry.key, -1), entry.key))[:count]
+
+    def pick(self, topic: str = "", ready: Callable[[str], bool] = lambda _text: True) -> Optional[Entry]:
+        """Любая на эту тему, которой ещё не было; были все — самая давняя. Нет такой темы — ``None``. ``ready`` — годится
+        ли она сейчас."""
         words = words_of(topic)
-        fits = [entry for entry in self.entries if all(any(same(word, one) for one in entry.about) for word in words)]
+        fits = [entry for entry in self.entries
+                if ready(entry.text) and all(any(same(word, one) for one in entry.about) for word in words)]
         fresh = [entry for entry in fits if entry.key not in self._told]
         chosen = random.choice(fresh) if fresh else min(
             fits, key=lambda entry: self._told.index(entry.key), default=None)
