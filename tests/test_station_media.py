@@ -530,6 +530,38 @@ def test_one_store_is_enough_and_none_is_no_net(served):
         media.songs("Другая песня")
 
 
+def _term(words: str) -> str:
+    """Начало адреса поиска по этим словам, в любом магазине."""
+    return f"{media.SEARCH}?{urllib.parse.urlencode({'term': words})}&"
+
+
+@pytest.mark.parametrize("said", [
+    "включи песню я тебя могну", "поставь трек «Я тебя могну», пожалуйста", "включи я тебя могну погромче",
+    "не включай ничего, ты чего, включи песню я тебя могну, м, о, г, н, у, могну"])
+def test_song_is_the_one_that_was_named_and_not_the_one_the_model_knows(served, said):
+    """31.12: «включи песню „Я тебя могну“» — и четыре раза подряд «Я тебя люблю»."""
+    served[_term("Я тебя люблю")] = _sold(("Я тебя люблю", "Кто-то", "Альбом", ""))
+    served[_term("я тебя могну")] = _sold(("Могну", "Другой", "Сингл", ""), ("Я ТЕБЯ МОГНУ (Live)", "Дуэт", "Сингл", ""))
+    assert [show.title for show in media.songs("Я тебя люблю", said)] == ["Я ТЕБЯ МОГНУ (Live)"]
+
+
+@pytest.mark.parametrize("words, said", [
+    ("Любэ Конь", "включи песню про коня"), ("Антошка", "включи песню для детей"),
+    ("Coffin Dance", "включи её ещё раз"), ("Coffin Dance", "включи песню"), ("Coffin Dance", "да, давай"),
+    ("Антошка", "включи любую песню"), ("Антошка", "поставь какую-нибудь новую песню погромче"),
+    ("SHAMAN Я русский", "включи песню Шамана «Я русский»"), ("Кино Группа крови", "поставь песню Кино группа крови")])
+def test_song_that_was_not_named_or_is_the_same_is_for_the_model(served, words, said):
+    served[_term(words)] = _sold(("Песня", "Кто-то", "Альбом", ""))
+    assert [show.title for show in media.songs(words, said)] == ["Песня"]
+    assert len(served["asked"]) == 2, "один вопрос двум магазинам"
+
+
+def test_misheard_song_is_looked_for_as_the_model_heard_it(served):
+    served[_term("коффин дернс")] = _sold(("Дернс", "Кто-то", "Альбом", ""))
+    served[_term("Coffin Dance")] = _sold(("Coffin Dance", "Tony Igy", "Single", ""))
+    assert [show.title for show in media.songs("Coffin Dance", "включи песню коффин дернс")] == ["Coffin Dance"]
+
+
 def test_song_without_sound_is_not_a_song(served):
     served[media.SEARCH] = json.dumps({"results": [{"trackName": "Тишина", "artistName": "Никто"}, {}]})
     assert media.songs("тишина") == []

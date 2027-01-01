@@ -361,7 +361,7 @@ class Player:
             return "Какую песню включить?"
         if not order.what and self._unfinished(kind):  # «включи подкаст» — тот, что не дослушан
             return self._go_on(kind)
-        found = self._found[1] if self._found[0] is order else self._find(kind, order.what, order.topic)
+        found = self._found[1] if self._found[0] is order else self._find(kind, order.what, order.topic, order.said)
         self._found = order, found  # ленты промолчат — в другой раз искать заново не придётся
         if self._late(order):
             return ""
@@ -397,7 +397,7 @@ class Player:
             return f"{_NONE[kind]} Мои — старая классика: «{two[0].title}», «{two[1].title}»."
         return _NONE[kind]
 
-    def _find(self, kind: str, what: str, topic: bool) -> list:
+    def _find(self, kind: str, what: str, topic: bool, said: str = "") -> list:
         """``[(передача, выпуск или None)]``, лучшая — первой."""
         look = self._catalogue
         if kind == NOISE:  # названный — первым, а за ним остальные: «другой»
@@ -414,7 +414,7 @@ class Player:
             if not found and self._finder and what:
                 found = self._finder(what)
         elif kind == SONG:
-            found = look.of_songs(self._folder, what) or look.songs(what)
+            found = look.of_songs(self._folder, what) or look.songs(what, said)
         else:
             found = look.books(self._folder, what)
             if not found:  # «книгу Винни-Пух» читают в детской передаче
@@ -1194,8 +1194,8 @@ def tool_row() -> tuple:
         "seconds": {"type": "integer", "description": "for `back`, `ahead`, `sleep`"}}}, "action.local", "say"
 
 
-def install_tool(stand, player: Player) -> None:
-    """Обработчик тула: отвечает человеку сама колонка (``say``), а не модель."""
+def install_tool(stand, player: Player, heard: Callable[[], str] = str) -> None:
+    """Обработчик тула: отвечает человеку сама колонка (``say``), а не модель. ``heard`` — что он сейчас сказал."""
 
     def play(args: dict) -> tuple:
         do, kind = str(args.get("do") or ""), str(args.get("kind") or "")
@@ -1205,7 +1205,8 @@ def install_tool(stand, player: Player) -> None:
             seconds = int(args.get("seconds") or 30)
         except (TypeError, ValueError):
             return False, {"status": "rejected", "detail": "seconds — целое число"}
-        order = Order(do, kind, str(args.get("what") or "").strip(), bool(args.get("about")), max(1, seconds))
+        order = Order(do, kind, str(args.get("what") or "").strip(), bool(args.get("about")), max(1, seconds),
+                      said=heard() if kind == SONG else "")
         return True, {"status": "done", "say": player.answer(order)}
 
     setattr(stand.tools, f"_t_{PLAY_TOOL}", play)
