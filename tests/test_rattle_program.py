@@ -127,6 +127,17 @@ def test_the_blinker_is_not_a_fault(told):
     assert told(*_record(standing, lambda t, engine, wheel: _hit(t, 1.5, 2200, 0.08, 1.0) + _hit(t + 0.33, 1.5, 1700, 0.06, 1.0))) == ear.CLEAN
 
 
+def _song(t: float, *_) -> float:
+    """Радио: бочка на каждую долю и аккорды, которые сменяются раз в две секунды."""
+    beat, chord = t % 0.5, ((0, 4, 7), (9, 12, 16), (5, 9, 12), (7, 11, 14))[int(t / 2) % 4]
+    notes = sum(math.sin(TURN * 220 * 2 ** (step / 12) * part * t) / part for step in chord for part in (1, 2, 3))
+    return 0.012 * notes * math.exp(-beat / 0.5) + 0.05 * math.sin(TURN * 55 * beat) * math.exp(-beat / 0.09)
+
+
+def test_the_radio_is_asked_to_be_quiet(told):
+    assert told(*_record(shifting, _song)) == ear.RADIO
+
+
 def test_without_the_adapter_it_listens_to_the_engine(told):
     sound, _ = _record(shifting, lambda t, engine, wheel: 0.01 * math.sin(TURN * 21.7 * engine))
     assert told(sound, []) == ear.BLIND

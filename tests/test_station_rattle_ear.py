@@ -63,6 +63,18 @@ def test_brakes_squeal_only_when_braking():
     assert _says(CAR, "brake 1866 7.8 -0.4") == ear.CLEAN
 
 
+def _steady(hz: float, height: float = 9.0) -> str:
+    return f"tone f {height} -1.0 0.8 {hz} {hz} {hz} 0 0"
+
+
+def test_the_radio_is_many_steady_tones_out_of_step():
+    """Песня — тоже ровные тона, но их много и они не кратны; вентилятор гудит одним, с гармониками."""
+    assert _says(CAR, _steady(1178), _steady(984), _steady(1316), _steady(883)) == ear.RADIO
+    assert _says(CAR, _steady(400), _steady(800), _steady(1200), _steady(2000)) == ear.STEADY
+    assert _says(CAR, _steady(1178), _steady(984)) == ear.STEADY
+    assert _says(CAR, _steady(1178), _steady(984), _steady(1316), _steady(883), "knock w 6.0 13.1") == ear.WHEEL_MANY
+
+
 def test_without_the_adapter_the_wheels_are_not_guessed():
     assert _says(BY_EAR, _tone("e", wheel=0)) == ear.BLIND
     assert _says(BY_EAR, _tone("ef", wheel=0)) == ear.IDLE
@@ -149,5 +161,5 @@ def test_garbage_instead_of_an_answer_is_a_failure_too(tmp_path, program):
 
 
 def test_phrases_are_ready_to_be_voiced_beforehand():
-    assert len(set(ear.SAYS)) == len(ear.SAYS) == 13
+    assert len(set(ear.SAYS)) == len(ear.SAYS) == 14
     assert all(40 < len(line) < 175 and line.endswith(".") and not any(sign.isdigit() for sign in line) for line in ear.SAYS)
