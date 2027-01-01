@@ -80,6 +80,23 @@ def test_half_a_minute_goes_to_the_owner_with_what_the_engine_did(tmp_path):
         assert (sound.getframerate(), sound.getnchannels()) == (16000, 1) and sound.readframes(-1) == HUM * 30
 
 
+def test_what_it_is_comes_first_and_the_numbers_go_under_the_recording(tmp_path, monkeypatch):
+    seen = {}
+
+    def heard(sound, rows, base, log, path):
+        seen.update(sound=sound, rows=rows, base=base, path=path)
+        return sr.ear.BRAKES, "свист на тормозах 2897 Гц"
+
+    monkeypatch.setattr(sr.ear, "heard", heard)
+    live = _Live(tmp_path)
+    assert live.asked() == [sr.BEGIN, sr.ear.BRAKES, sr.SHOWN]
+    assert live.parcels[0][0].split("\n")[1:] == [sr.ear.BRAKES, "свист на тормозах 2897 Гц"]
+    assert seen["sound"] == HUM * 30 and seen["rows"][0] == [-1.0, 1500, 60.0] and seen["path"].suffix == ".wav" and seen["path"].exists()
+    assert live.deeds[0][3] == f"{sr.ear.BRAKES} {sr.SHOWN}"  # модель знает, что сказано: «а что такое колодки?»
+    live = _Live(tmp_path, chat="")
+    assert live.asked() == [sr.BEGIN, sr.ear.BRAKES]  # нести некому — и обещать нечего
+
+
 def test_without_the_car_the_sound_is_sent_alone(tmp_path):
     live = _Live(tmp_path, here=False)
     assert live.asked("послушай, что шумит в машине") == [sr.BEGIN, sr.SOUND_ONLY, sr.LEARNS]

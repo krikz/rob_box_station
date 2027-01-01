@@ -9,6 +9,7 @@ assets/fields/fields binary
 assets/hearing/hearing binary
 assets/kws/* binary
 assets/noise/noise binary
+assets/rattle/rattle binary
 assets/phrases/* binary
 assets/player/player binary
 assets/tunnel/tunnel binary
