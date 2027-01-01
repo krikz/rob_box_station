@@ -20,11 +20,13 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
 import station_alarm  # noqa: E402
 import station_bell  # noqa: E402
 import station_bt  # noqa: E402
 import station_ear  # noqa: E402
+import station_games  # noqa: E402
 import station_hearing  # noqa: E402
 import station_host as sh  # noqa: E402
 import station_media_ask  # noqa: E402
@@ -35,6 +37,7 @@ import station_stand  # noqa: E402
 import station_stt  # noqa: E402
 import station_unsaid  # noqa: E402
 import station_update  # noqa: E402
+import station_zoo  # noqa: E402
 
 QUIET, LOUD = 20, 3000  # уровень кадра: комната и голос рядом с колонкой
 NOISE = 340  # шум, который VAD ещё берёт за фразу: медиана пика у 65 ложных «имён» на записях колонки 23.12 — 344
@@ -116,7 +119,8 @@ class _Ring:
 class _Live:
     """Динамик без звука: конец каждой фразы и сказанное — списками."""
 
-    _ring = call = None
+    _ring = call = games = None
+    only_ready = False
     #: Какие офлайн-фразы уже озвучены; закрыло ли ядро ход словами «не ответил — повтори».
     voiced, gave_up = (), False
 
@@ -132,6 +136,7 @@ class _Live:
         self.to_me = types.SimpleNamespace(wonder=lambda *asked: self.wondered.append(asked))
         self.letters: list = []  # отвечать ли на письма вслух
         self.lines: list = []  # что ответили на письмо
+        self.learnt: list = []  # сколько фраз просили озвучить впрок и как их зовут
 
     def begin(self, t1: float) -> None:
         self.begun.append(t1)
@@ -1127,6 +1132,76 @@ def test_own_ear_understands_a_request_without_the_cloud(room, monkeypatch, name
     room.mic.phrase(1.2)
     _serve(room)
     assert [deed for deed in player.done if deed != "pause"] == done and room.live.said == said
+
+
+@pytest.fixture
+def zoo(room, monkeypatch):
+    """«Загадал зверя, спрашивай» сказано без интернета. ``zoo(*ответы)`` — что своё ухо услышит дальше: фраза и насколько
+    ей верить; ``lost`` — вернулся ли интернет. Ответ — ходы игры: что сказали и говорить ли только озвученное впрок."""
+    moves: list = []
+    games = station_games.Games(_nothing_said, zoo=station_zoo.Zoo(ROOT, judged=lambda text: "", named=lambda text: ""))
+    answered = games.answered
+    monkeypatch.setattr(games, "answered", lambda text, called=False: (
+        moves.append((text, room.live.only_ready)) if games.on() else None) or answered(text, called))
+    monkeypatch.setattr(_Live, "games", games)
+    monkeypatch.setattr(_Live, "asking", lambda live: games.asking())
+    monkeypatch.setattr(_Live, "patience", lambda live: games.patience())
+    monkeypatch.setattr(_Live, "sayable", lambda live, text: True, raising=False)
+    monkeypatch.setattr(_Live, "learn", lambda live, lines, ahead: live.learnt.append((len(lines), ahead)), raising=False)
+    monkeypatch.setattr(_Live, "answer", lambda live, asked, said: live.said.append(said), raising=False)
+    monkeypatch.setattr(sh, "net_trouble", lambda: "no_internet")
+    begins = iter([("загадал зверя спрашивай", "угадай животное")])
+    monkeypatch.setattr(sh.station_own_words, "asked", lambda base, pcm, own, log: next(begins, ()))
+
+    def play(*heard, lost: bool = True) -> list:
+        answers = iter(heard)
+
+        def picked(base, pcm, rows, log):
+            phrase, worth = next(answers)
+            assert not phrase or phrase in {one for _meaning, one in rows}
+            return sh.station_phrases.Heard(phrase and "да", phrase, worth, 9.0, phrase) if phrase else None
+
+        monkeypatch.setattr(sh.station_phrases, "picked", picked)
+        room.hears, room.guard.lost = {"igorek": 0.97}, True
+        room.mic.record(1.0, QUIET)
+        room.mic.phrase(1.2)
+        _then_say(room, *["…"] * len(heard))
+        ended = room.mic.flush
+
+        def unnamed() -> None:
+            room.hears, room.guard.lost = {"igorek": 0.03}, lost  # дальше колонку по имени не зовут
+            ended()
+
+        room.mic.flush = unnamed
+        _serve(room)
+        return moves
+
+    return play
+
+
+def test_game_goes_on_without_the_internet(room, zoo):
+    """1.01, машина: четыре просьбы поиграть — и на каждую «интернета нет»."""
+    assert zoo(("да", -0.3), ("не знаю", -2.0)) == [("да", True), ("не знаю", True)]
+    assert len(room.live.said) == 3 and room.live.said[0].startswith("Отвечай: да, нет или не знаю.")
+    assert room.phrases == [] and room.heard == [], "ни облака, ни модели"
+    (many, ahead), = room.live.learnt
+    assert many > 300 and ahead == station_zoo.AHEAD
+
+
+def test_answer_that_was_not_heard_is_asked_for_once(room, zoo):
+    """В машине шумит: «не расслышал» на каждый шорох хуже молчания, а «отвечу, когда вернётся связь» — не об игре."""
+    assert zoo(("", 0.0), ("да", -2.5), ("да", -0.2), ("", 0.0)) == [("да", True)]
+    assert [said for said in room.live.said if said == "not_heard"] == ["not_heard"] * 2
+    assert room.live.said[1] == "not_heard" != room.live.said[2] and not room.live.pending.wish
+
+
+@pytest.mark.parametrize("worth, cloud, moves", [
+    (-0.3, "дача", "да"), (-1.9, "нет, конечно", "нет, конечно"), (-1.9, "", "да")],
+    ids=["ухо уверено", "ухо сомневается", "и облако молчит"])
+def test_own_ear_answers_before_the_cloud(room, zoo, worth, cloud, moves):
+    """С интернетом «да» и «нет» тоже узнаёт своё ухо: ждать облака незачем. Сомневается — решит облако."""
+    room.recognise, room.error = [(cloud, _nothing)], "" if cloud else "offline"
+    assert zoo(("да", worth), lost=False) == [(moves, False)]
 
 
 @pytest.mark.parametrize("word, step", [("louder", sh.VOL_STEP), ("quieter", -sh.VOL_STEP)])

@@ -8,7 +8,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_games as sg  # noqa: E402
 import station_zoo as sz  # noqa: E402
-from station_offline import PHRASES  # noqa: E402
+from station_offline import PHRASES, sentences  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 ZOO = sz.Zoo(ROOT, judged=lambda text: "", named=lambda text: "")
@@ -80,7 +80,7 @@ def test_table_is_whole():
 
 @pytest.mark.parametrize("text", [
     "угадай животное", "отгадай моё животное", "угадывай зверя", "давай я загадаю животное, а ты отгадаешь",
-    "мы будем загадывать зверей, а ты угадывай", "давай поиграем в угадай животное"])
+    "мы будем загадывать зверей, а ты угадывай", "давай поиграем в угадай животное", "давай сыграем в угадай животное"])
 def test_child_will_think_of_one(text):
     assert sz.asked(text) is sz.Seek
 
@@ -166,6 +166,70 @@ def test_mistaken_answer_is_taken_back(table):
     games.say("нет")
     told = {games.zoo.questions[number][0]: mark for number, mark in games._game._told.items()}
     assert told == {first: "-"}
+
+
+def _spoken(reply, lines) -> list:
+    """Что прозвучит без сети: всё по предложениям — или короткое, если чего-то впрок не озвучено."""
+    whole = sentences(reply.say)
+    return whole if set(whole) <= lines else sentences(reply.brief)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_it_is_played_without_the_internet(table, seed):
+    """Отвечают только тем, что узнаёт своё ухо, — и всё, что колонка скажет, озвучено впрок. Модель молчит."""
+    luck = random.Random(seed)
+    games, lines = table(random.Random(seed)), set(ZOO.lines().values())
+    reply, moves = games.say(luck.choice(["угадай животное", "загадал зверя, спрашивай"])), 0
+    while reply.asks and moves < 300:
+        assert _spoken(reply, lines) and set(_spoken(reply, lines)) <= lines, reply
+        meaning, phrase = luck.choice(sorted(games.expects()))
+        if meaning in ("stop", "give", "no") and luck.random() < 0.7:  # а то и до догадки не дойдёт
+            continue
+        reply, moves = games.say(phrase), moves + 1
+        assert reply, phrase
+    assert set(_spoken(reply, lines)) <= lines
+
+
+@pytest.mark.parametrize("before, state", [
+    ([], sz._ON_READY), (["готово"], sz._ON_QUESTION), (["готово", "сдавайся"], sz._SECRETS),
+    (["готово", "сдавайся", "секрет"], sz._ON_MORE)])
+def test_every_answer_the_ear_knows_is_understood(table, before, state):
+    for meaning, phrase in state:
+        games = table()
+        for said in ("угадай животное", *before):
+            asked = games.say(said).say
+        assert (meaning, phrase) in games.expects()
+        told = games.say(phrase)
+        assert told and (told.say == asked) is (meaning == "again"), phrase
+        assert sz._SAY_IT not in told.say or meaning == "back", phrase  # возвращаться ещё некуда
+        if meaning in ("yes", "no", "half") and state is sz._ON_QUESTION:
+            assert [*games._game._told.values()] == [{"yes": "+", "no": "-", "half": "~"}[meaning]], phrase
+
+
+def test_guess_is_judged_by_ear(table):
+    for meaning, phrase in sz._ON_GUESS:
+        games = table()
+        reply = games.say("загадал зверя, спрашивай")
+        while games.expects() is not sz._ON_GUESS:
+            reply = games.say(_answer(games.zoo, "жираф", reply.say))
+        told = games.say(phrase).say
+        assert ("Ура" in told) is (meaning == "yes") and ("Хорошо" in told) is (meaning == "stop"), phrase
+
+
+def test_beast_is_named_by_ear(table):
+    games = table()
+    for said in ("угадай животное", "готово", "сдавайся"):
+        games.say(said)
+    names = dict(games.expects())
+    assert set(names) == {*games.zoo.names, "secret"} and ("кошка", "котенок") in games.expects()
+    assert all(games.zoo.find(phrase.split()) == name for name, phrase in games.zoo.called())
+
+
+def test_what_is_voiced_ahead():
+    lines = ZOO.lines()
+    assert 300 < len(lines) < 400 and len(set(lines.values())) == len(lines)
+    assert all(key.startswith(sz.AHEAD) and len(line) < 70 for key, line in lines.items())
+    assert {"Это белый медведь?", "Мимо!", "Вопросов — двенадцать.", "Загадал?"} <= set(lines.values())
 
 
 def test_gives_up_and_knows_it(table):
