@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Iterator, NamedTuple, Optional
 
+import station_company as company
 import station_deepseek
 import station_dice
 import station_fields
@@ -27,7 +28,7 @@ from station_artist import Artist
 from station_keep import keep_json
 from station_lamp import BRIGHTNESS_MAX, DARK, SLEEP_MAX_MIN, Lamp, LampError, find_lamp, is_lamp, lan_transport
 from station_lamp_ask import (Order, amends, as_it_is, asked, complains, drawn_here, pictured, redraws,
-                              warmth_said)
+                              under_picture, warmth_said)
 from station_moves import Choreographer, Staged
 from station_offline import PHRASES
 from station_sight import Seen, Sitter
@@ -96,6 +97,8 @@ _MOVES = "Такого я ещё не ставил. Дай полминуты, �
 _MOVES_ANEW = "Переставлю движения, с полминуты.", "Дай с полминуты, разучу по-другому."
 _PENCIL = {"who": "карандаш", "does": "shake", "gives": "sparks"}
 _HINT = " Если опять не то, скажи, что поправить."
+#: На снимке их несколько, посмотрел ещё раз — и увидел то же самое.
+_SAME = "Посмотрел ещё раз — вижу их так же. Скажи, что поправить: у кого какая шапка, волосы или куртка."
 #: Рассвет к будильнику: картинка из комплекта и её ход — сама по себе она светает и темнеет по кругу.
 _SUNRISE, _PACE = "Рассвет", "(0.5 - 0.5 * cos(t * 2 * pi / 120))"
 #: Картинка из комплекта: тёмная ёлка, по которой снизу вверх бегут огни. О ней — своими словами.
@@ -1196,8 +1199,38 @@ class Light:
         """Попросили уже другое."""
         return job.ticket != self._ticket
 
+    def _gathered(self, job: _Job) -> bool:
+        """Присланный снимок, где их несколько: каждый — рядом, во всю лампу, по приметам. Попросили о чём-то в подписи —
+        режиссёр впишет это в готовый лист, а не сумел — покажем и так."""
+        sheet, wish = company.sheet(pictured(job.what), list(job.sitter.people)), under_picture(job.what)
+        if wish:
+            ready = {"name": sheet["name"], "asked": pictured(job.what), "sheet": sheet, "posed": True}
+            try:
+                if self._stage(job._replace(what=wish, before=ready)):
+                    return True
+            except LampError:
+                raise
+            except Exception as exc:  # noqa: BLE001 — как и в _paint: у провайдера модели их десяток
+                self.log(f"💡 о просьбе под снимком: {type(exc).__name__}: {exc}")
+        return not self._try_on(job, _painted(job.wish, scene.compose(sheet, self._figures), sheet))
+
+    def _looked_again(self, job: _Job) -> bool:
+        """«Не похоже» — о тех, кто на снимке: посмотреть на него ещё раз. Увидел то же — пусть скажут, что поправить."""
+        sheet = job.before["sheet"]
+        people = self._artist.people(job.sitter)
+        if not people or people == sheet["people"]:
+            self.tell(_SAME)
+            return True
+        sheet = {**sheet, "people": people}
+        return not self._try_on(job, _painted(job.wish, scene.compose(sheet, self._figures), sheet))
+
     def _stage(self, job: _Job) -> bool:
         """Сценка: модель придумывает лист, ставит её код."""
+        if job.sitter and job.sitter.people:
+            if pictured(job.what):
+                return self._gathered(job)
+            if job.again and (job.before.get("sheet") or {}).get("people"):
+                return self._looked_again(job)
         if job.again and self._thinker and len(job.wish["tried"]) % 2 == 0 and not (
                 self._artist and job.wish["tried"][-1].get("draw") or self._choreographer and scene.ordered(
                     job.wish["tried"][-1])):  # второй раз не то: пусть рисует другой
@@ -1350,7 +1383,7 @@ class Light:
             self.shown(shown.get("name", ""))
         # Имя скажет, что модель поняла: просьбу могли расслышать не так
         named = lux.title_in(shown["source"])
-        said = random.choice(_DONE).format(named) if named else self._phrase("lamp_drawn")
+        said = random.choice(_DONE).format(named.rstrip(".! ")) if named else self._phrase("lamp_drawn")
         self.tell(said + _HINT * (len(job.wish.get("tried", ())) > 1))
         return ""
 
