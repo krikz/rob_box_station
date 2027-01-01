@@ -55,8 +55,9 @@ _ITUNES = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
 _TOPICS = {"искусственный интеллект": "ИИ", "искусственном интеллекте": "ИИ", "нейросетях": "ИИ", "нейросети": "ИИ",
            "айти": "IT", "машины": "автомобили"}
 #: Переделки чужих песен. Просили песню — нужна она сама, а таких в магазине бывает больше, чем её.
-_REMAKE = re.compile(r"karaoke|караоке|remix|ремикс|cover|кавер|tribute|instrumental|минусовк|originally performed"
-                     r"|made famous|in the style of|8.?bit|lullab|ringtone|рингтон|sped up|slowed|nightcore", re.I)
+_REMAKE = re.compile(r"karaoke|караоке|remix|ремикс|cover|кавер|tribute|трибьют|instrumental|минусовк"
+                     r"|originally performed|made famous|in the style of|8.?bit|lullab|ringtone|рингтон|sped up|slowed"
+                     r"|nightcore", re.I)
 #: Что спросить у модели о найденных передачах, если просят не одну из них по имени. 28.12 на «рукоделие» Apple отдал
 #: три, и колонка взяла ту, что ещё выходит, — тру-крайм с выпуском «Коробка для рукоделия».
 ABOUT = """Человек попросил умную колонку включить подкаст. Каталог нашёл передачи, но ищет он по словам — и в описании
@@ -554,7 +555,48 @@ def _latin(words: str) -> list:
     return words_of("".join(_LETTERS.get(letter, letter) for letter in words.lower()).replace("_", ""))
 
 
-def songs(words: str) -> list:
+#: После этих слов — имя песни. Одного глагола довольно, когда за ним не одно слово: «включи её» — не песня «Её».
+_ASKS_SONG = re.compile(r".*\b(?:песн[юя]|песенк[ау]|трек|композици[юя])\b ?"
+                        r"|.*?\b(?:(?:включи|поставь|вруби|запусти|найди|проиграй)(?:те|ть)?|послушать)\b (?=\w+ \w)")
+#: А после этих — уже не имя; и чем песню не называют, а описывают: «про коня», «для детей», «ту, что вчера».
+_SONG_ENDS = re.compile(r"(?: |^)(?:(?:пожалуйста|еще раз|снова|опять|сейчас|(?:по)?(?:громче|тише)) ?)+$")
+_DESCRIBED = frozenset("про о об обо для из с со без на в где как что чтобы типа вроде эту ту ее его мою нашу свою "
+                       "которую которая".split())
+
+
+def _song_said(said: str) -> str:
+    """Имя песни, как его сказали; пусто — её не назвали."""
+    line = " ".join(words_of(said))
+    asked = _ASKS_SONG.match(line)
+    name = _SONG_ENDS.sub("", line[asked.end():]) if asked else ""
+    spelt = re.sub(r"\b(?:\w ){2,}\w\b",  # «м о г н у» — то же слово по буквам
+                   lambda run: run[0].replace(" ", "") if set(run[0]) - set(" авикосуя") else run[0], name)
+    name = name if spelt == name else " ".join(dict.fromkeys(spelt.split()))
+    return name if taste(name) and name.split()[0] not in _DESCRIBED and len(name.split()) < 9 else ""
+
+
+def _says(words: str, name: str) -> bool:
+    """Есть ли в запросе модели каждое сказанное слово: «SHAMAN Я русский» на «Шамана, я русский»."""
+    there = [*words_of(words), *_latin(words)]
+    return all(any(same(one, other) or len(other) > 2 and "".join(_latin(one)).startswith(other) for other in there)
+               for one in words_of(name))
+
+
+def _called_so(show: Show, name: str) -> bool:
+    """Сказано ли имя песни целиком и ничего, кроме него и исполнителя."""
+    title, said = set(_latin(re.sub(r"[(\[].*", "", show.title))), set(_latin(name))
+    return bool(title) and title <= said <= title | set(_latin(show.by))
+
+
+def songs(words: str, said: str = "") -> list:
+    """Песня по запросу модели ``words`` — или та, которую назвали в просьбе ``said`` буква в букву, если модель её имя
+    поправила: 31.12 на «включи песню „Я тебя могну“» четыре раза подряд играла «Я тебя люблю»."""
+    name = _song_said(said)
+    exact = [] if not name or _says(words, name) else [show for show in _sold(name) if _called_so(show, name)]
+    return exact or _sold(words)
+
+
+def _sold(words: str) -> list:
     """Песня по названию, с исполнителем или без: ``link`` — отрывок, ``by`` — чья. Впереди — та, где есть каждое слово
     просьбы, буква в букву; переделки и то, что магазин пометил как не для детей, — в конце."""
     asked, wanted, rows = words_of(words), _latin(words), {}

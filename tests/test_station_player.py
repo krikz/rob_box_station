@@ -68,7 +68,8 @@ class _Catalogue:
             return []
         return [(TALES, self.shows[TALES.link][1])] if words else [(TALES, None)]
 
-    def songs(self, words):
+    def songs(self, words, said=""):
+        self.said = said
         return [FIRE, LIVE] if "Firestarter" in words else []
 
     def of_songs(self, folder, words):
@@ -1137,6 +1138,15 @@ def test_tool_of_the_model(stand):
     assert "«Firestarter»" in play({"do": "start", "kind": "song", "what": "The Prodigy Firestarter"})[1]["say"]
     for nonsense in ({}, {"do": "dance"}, {"do": "start", "kind": "video"}, {"do": "back", "seconds": "много"}):
         assert play(nonsense)[0] is False
+
+
+@pytest.mark.parametrize("kind, heard", [("song", "включи песню файерстартер"), ("radio", None)])
+def test_song_is_looked_for_by_the_words_of_the_person_too(stand, kind, heard):
+    """Имя песни модель, случается, поправляет: искать — и тем, что сказал человек."""
+    table = types.SimpleNamespace(tools=types.SimpleNamespace())
+    station_player.install_tool(table, stand.player, lambda: "включи песню файерстартер")
+    getattr(table.tools, f"_t_{station_player.PLAY_TOOL}")({"do": "start", "kind": kind, "what": "джаз"})
+    assert getattr(stand.catalogue, "said", None) == heard
 
 
 def test_spoiled_book_is_a_new_book(stand):

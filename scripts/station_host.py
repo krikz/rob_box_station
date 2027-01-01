@@ -2071,7 +2071,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     stand.rbx_player = player
     stand.doing = lambda: doing_now(player, light, car)
     if player:
-        station_player.install_tool(stand, player)
+        station_player.install_tool(stand, player, lambda: (recently_heard() or [""])[-1])
         player.screen = tv.here
         if singer:
             singer.plays = True
