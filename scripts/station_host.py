@@ -2408,20 +2408,24 @@ def rouse() -> bool:
     return asleep
 
 
-async def fall_asleep(live: "LiveOut", asked: str, order: "station_nap.Order", bt) -> None:
-    """Заснуть: что звучит и что обещано — прекратить. Час назвали — сказать, каким его поняли."""
+async def fall_asleep(live: "LiveOut", asked: str, order: "station_nap.Order", bt, before=None) -> None:
+    """Заснуть: что звучит и что обещано — прекратить. Час назвали — сказать, каким его поняли. ``before`` — что просили
+    сделать сперва: «расскажи сказку и усни», «включи шум дождя и усни». После этого — ни слова: под это и засыпают."""
     live.stop()
+    live.earcon()
     live.pending.drop()
     if getattr(live, "player", None):
         live.player.pause()
     with contextlib.suppress(Exception):  # телефона с музыкой может и не быть
         await bt.give_way(True)
+    if before:
+        await before()
+        await live.drain()  # сказка досказана
     save_setting(station_nap.SETTING, station_nap.lie_down(order.until))
     log(f"😴 сплю до {station_nap.clock()}")
-    live.earcon()
-    if order.told:
+    if order.told and not before:
         live.answer(asked, f"Хорошо, сплю. Проснусь {order.told}. Раньше — позови и скажи «проснись».")
-    else:
+    elif not before:
         live.say_offline("nap")
     await live.drain()
 
@@ -2435,16 +2439,15 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
     rest = without_wake(text)
     if rest is None:
         return False
-    more = station_nap.roused(rest) if station_nap.on() else None
-    if more is not None:  # «проснись и включи радио» — радио; просто «проснись» — только проснуться
-        rouse()
+    more = station_nap.roused(rest)  # «проснись и включи радио» — радио; просто «проснись» — только проснуться
+    if more is not None and rouse():
         log("😴 разбудили")
         if not more:
             live.earcon()
             live.say_offline("nap_over")
             await live.drain()
             return True
-        rest = more
+    rest = more or rest
     light = getattr(live, "light", None)
     if light and station_lamp_ask.pictured(rest):  # картинка из чата: дальше — что на ней, и других просьб здесь нет
         return await ask_lamp(live, rest, light.asked(rest))
@@ -2486,9 +2489,10 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
             live.answer(rest, routines.do(routine))
         await live.drain()
         return True
-    sleep = None if getattr(alarms, "ringing", ()) else station_nap.asked(rest, datetime.now())
+    first, sleep = ("", None) if getattr(alarms, "ringing", ()) else station_nap.parted(rest, datetime.now())
     if sleep:
-        await fall_asleep(live, rest, sleep, bt)
+        deed = functools.partial(follow, (first,), live, updater, reporter, bt, mic, hfp) if first else None
+        await fall_asleep(live, rest, sleep, bt, deed)
         return True
     mail = getattr(live, "mail", None)
     writer = getattr(live, "writer", "")
@@ -3440,6 +3444,9 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         решает облако, как и всегда."""
         nonlocal called_asleep
         began, just_called = steady(), ended - seconds - called_asleep <= ANSWER_S
+        over = buttons.doubted  # звали поверх шума дождя — или поверх «я сплю»
+        if over:
+            buttons.doubted = buttons.armed_until = 0.0
         if not (named or just_called) and own and station_name.learnt(WAKE_WORDS):
             return
         live.begin(ended)
@@ -3448,6 +3455,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         if text and just_called and not called:
             text = f"{WAKE_WORDS[0]}, {text}"
         said = without_wake(text)
+        if over and station_nap.roused(said or "") is None:  # не разбудили — пусть звучит дальше
+            speak_on("сплю", over, mistaken=False)
         if said is None:  # не ей
             return
         if station_nap.roused(said) is not None:
@@ -3498,7 +3507,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 station_phrases.called, BASE, pcm[: int(station_name.HEAD_S * RATE) * 2], log)
             early, ours = early or spelled, ours or spelled
             sounds = station_name.SURE if spelled else name
-            if station_nap.on() and not (ringing or buttons.armed()):
+            if station_nap.on() and not ringing and (buttons.doubted or not buttons.armed()):
                 await disturbed(t1, seconds, pcm, own, sounds, ours)
                 continue
             if not ours and apart.keeps(own, WAKE_WORDS, station_apart.Said(t1, seconds, pcm)):

@@ -1570,3 +1570,21 @@ def test_letter_is_answered_by_the_sleeper(asleep, monkeypatch):
     asleep.mic.waits = lambda: len(answers) < 2
     _serve(asleep)
     assert asleep.heard == ["Игорёк, который час"] and answers == ["Полдень.", "Готово."] and not station_nap.on()
+
+
+def test_noise_goes_on_while_it_sleeps(asleep):
+    """«Включи шум дождя и усни». Имя поверх шума — он замолкает, чтобы расслышать; не будят — звучит дальше."""
+    asleep.stand.rbx_player = player = _Player()
+
+    def over() -> None:
+        asleep.mic.media = True
+        asleep.mic.over_voice(0.6, LOUD)
+        asleep.mic.media = False
+        asleep.mic.phrase(1.0)
+
+    asleep.recognise = [("а я ему и говорю", over), ("Игорёк, который час", _nothing)]
+    asleep.mic.record(1.0, QUIET)
+    asleep.mic.phrase(1.5)
+    _serve(asleep)
+    assert player.done == ["hold", "pause"] and station_nap.on()  # пауза — уже при выключении
+    assert asleep.live.said == ["замолчала", "nap_hint"] and asleep.heard == []
