@@ -25,7 +25,7 @@ import station_melody_game
 import station_riddles
 import station_story
 import station_zoo
-from station_offline import ahead
+from station_offline import PHRASES, ahead
 from station_phrases import QUITS, ways
 from station_when import Phrase
 from station_words import numeral, words_of
@@ -411,7 +411,24 @@ class Games:
         return self._told(reply)
 
     def asked(self, text: str) -> Optional[Reply]:
-        """Начать игру или бросить. ``None`` — просят не об этом."""
+        """Начать игру или бросить. ``None`` — просят не об этом. Интернета нет, а слова этой игры ещё не озвучены — так и
+        сказать: замолчать посреди неё хуже."""
+        if self._zoo:
+            self._zoo.ready = self.ready
+        move = self._asked(text)
+        if move is None or self.ready("") or self._voiced():
+            return move
+        self.drop()
+        return Reply(self._luck.choice(PHRASES["not_learnt"]))
+
+    def _voiced(self) -> bool:
+        """Озвучена ли начатая игра впрок: слова ложатся по порядку, и хватает последнего."""
+        if isinstance(self._game, station_zoo.Seek):
+            return self._zoo.voiced()
+        lines = station_riddles.spoken(self._riddles) if isinstance(self._game, station_riddles.Riddles) else ahead("", _spoken())
+        return self.ready([*lines.values()][-1])
+
+    def _asked(self, text: str) -> Optional[Reply]:
         said, near = re.sub(r"\bцифр[ауы]\b", "число от 0 до 9", " ".join(words_of(text))), self._near()
         again, self._again = self._again, self._game and self._again
         if near and again and self._game is None and _AGAIN.fullmatch(said):
