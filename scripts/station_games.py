@@ -290,6 +290,10 @@ class Games:
         asks, self._asks = self._asks, False
         return asks
 
+    def on(self) -> bool:
+        """Идёт ли партия: о ней вспоминали недавно."""
+        return bool(self._game) and not self._game.over and self._near()
+
     def patience(self) -> float:
         """Сколько в этой игре ждать слов без имени, с: над сказкой и над «Контактом» думают дольше. 0 — как обычно."""
         return 0.0 if self._game is None or self._game.over else getattr(self._game, "patience", 0.0)

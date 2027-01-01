@@ -790,9 +790,16 @@ def test_phone_tool_without_phone_link_refuses(monkeypatch):
 
 
 class _Updater:
-    def __init__(self, current: str = "v0.1.13") -> None:
-        self.installed = []
+    def __init__(self, current: str = "v0.1.13", ends: str = "") -> None:
+        """``ends`` — чем кончится установка; пусто — связь оборвалась."""
+        self.installed, self.owed, self.ends, self.come = [], "", ends, 0
         self._current = current
+
+    def owe(self, tag):
+        self.owed = tag
+
+    def arm_watchdog(self):
+        self.installed.append("сторож")
 
     def current(self):
         return self._current
@@ -802,7 +809,7 @@ class _Updater:
 
     def install(self, tag):
         self.installed.append(tag)
-        return ""  # «не смог скачать» — без перезапуска хоста в тесте
+        return self.ends  # пусто — «не скачалось»: без перезапуска хоста в тесте
 
 
 class _Live:
@@ -836,7 +843,7 @@ def _update(text, updater, monkeypatch):
     fake.newer_than, fake.asks_news = real_update.newer_than, real_update.asks_news
     fake.offer_suffix = real_update.offer_suffix
     fake.install_phrase = real_update.install_phrase
-    fake.should_restart = real_update.should_restart
+    fake.should_restart, fake.told_not_to = real_update.should_restart, real_update.told_not_to
     monkeypatch.setitem(sys.modules, "station_update", fake)
     report = types.ModuleType("station_report")
     report.report_command = lambda rest: ("", "")
@@ -877,12 +884,97 @@ def test_update_without_check_tells_news_first(monkeypatch):
     assert "Что нового" in said[0] and updater.installed == ["v9.9.9"]
 
 
-@pytest.mark.parametrize("started, says", [(True, "[update_cut]"), (False, "Не смог скачать обновление, попробуй позже.")])
-def test_an_update_cut_by_the_road_says_it_will_go_on(monkeypatch, started, says):
-    """Связь оборвалась посреди выпуска: часть уже здесь, и повторить просьбу есть смысл. Озвучена фраза заранее."""
+def test_an_update_cut_by_the_road_goes_on_by_itself(monkeypatch):
+    """Связь оборвалась посреди выпуска: он за колонкой, и повторять просьбу не нужно. Озвучена фраза заранее."""
     updater = _Updater()
-    updater.started = started
-    assert _update("обновись", updater, monkeypatch)[-1] == says
+    assert _update("обновись", updater, monkeypatch)[-1] == "[update_cut]" and updater.owed == "v9.9.9"
+
+
+def test_changed_their_mind_about_the_update(monkeypatch):
+    updater = _Updater()
+    updater.owe("v9.9.9")
+    assert _update("не надо обновляться", updater, monkeypatch) == ["Хорошо, обновляться не буду."] and not updater.owed
+
+
+def test_slow_line_is_for_the_files_and_not_for_the_story(monkeypatch):
+    """1.01 в машине рассказ «что нового» шёл по той же связи две минуты, и на файлы её не осталось. Качает она в стороне:
+    тем временем с ней говорят."""
+    monkeypatch.setattr(sh.station_net, "PACE", types.SimpleNamespace(slow=True))
+    updater = _Updater()
+    assert _update("обновись", updater, monkeypatch) == ["[update_slow]"]
+    assert updater.owed == "v9.9.9" and not updater.installed
+    assert _update("проверь обновление", _Updater(), monkeypatch)[0].startswith("Есть новая версия"), "спросили — расскажет"
+
+
+@pytest.fixture
+def owing(monkeypatch, tmp_path):
+    """Колонка, за которой выпуск: прокрутить ``finish_update`` столько шагов. ``free`` — не занята ли она."""
+    restarts = []
+    monkeypatch.setattr(sh, "restart_self", lambda _mic, why, announce: restarts.append((why, announce)))
+    monkeypatch.setattr(sh, "UNTOLD", tmp_path / "news_untold")
+
+    def run(updater, steps, *, lost=(), free=lambda: True):
+        rests, live = [], _Live()
+        live.ready = lambda key: key == "update_go"
+        guard = types.SimpleNamespace(lost=False)
+
+        async def pause(seconds):
+            rests.append(seconds)
+            guard.lost = len(rests) in lost
+            if len(rests) > steps:
+                raise asyncio.CancelledError
+
+        async def idle():
+            return free()
+
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(sh.finish_update(updater, live, guard, None, idle, pause))
+        return live.said, rests, restarts
+
+    return run
+
+
+def test_it_brings_the_release_when_the_line_is_back(owing):
+    """Связи нет — ждёт. Не выходит — пробует всё реже. Скачала — ставит и перезапускается, а о новом предложит спросить."""
+    updater = _Updater(ends="Обновляюсь до v9.9.9, через минуту вернусь.")
+    updater.owe("v9.9.9")
+    answers = iter([False, False, True])
+    updater.bring = lambda tag: tag == "v9.9.9" and next(answers)
+    said, rests, restarts = owing(updater, 4, lost=(1,))
+    assert said == ["[update_go]"] and updater.installed == ["v9.9.9", "сторож"] and restarts == [("обновление", False)]
+    import station_update
+
+    soon = station_update.SOON_S
+    assert rests[:4] == [soon, soon, 2 * soon, 4 * soon] and sh.UNTOLD.exists()
+
+
+def test_while_something_comes_it_does_not_wait_longer(owing):
+    """Связь живёт по полминуты: каждый раз приходит кусок, и следующий просить сразу."""
+    import station_update
+
+    updater = _Updater()
+    updater.owe("v9.9.9")
+
+    def bring(_tag):
+        updater.come += 1000
+        return False
+
+    updater.bring = bring
+    assert owing(updater, 5)[1] == [station_update.SOON_S] * 6
+
+
+def test_it_waits_till_nobody_listens(owing):
+    """Скачано, а колонка рассказывает сказку: перезапуск посреди неё хуже старой версии."""
+    updater = _Updater(ends="Обновляюсь до v9.9.9, через минуту вернусь.")
+    updater.owe("v9.9.9")
+    updater.bring = lambda _tag: True
+    assert owing(updater, 5, free=lambda: False)[0] == [] and not updater.installed
+
+
+def test_it_owes_nothing(owing):
+    updater = _Updater()
+    updater.bring = lambda _tag: pytest.fail("никто не просил")
+    assert owing(updater, 3)[0] == []
 
 
 def test_update_same_version_does_not_install(monkeypatch):
@@ -2863,6 +2955,21 @@ def test_nobody_is_woken_by_a_start_nobody_asked_for(monkeypatch, tmp_path, hour
     sh.announce_start(types.SimpleNamespace(begin=lambda t1: None, speak=spoken.append), "v2")
     assert spoken == said and (tmp_path / "announced_version").read_text(encoding="utf-8") == "v2"
     assert not {sh.AWAITED, sh.HUSH} & set(os.environ)  # следующий запуск — уже не по этой просьбе
+
+
+def test_untold_news_are_offered_after_the_update(monkeypatch, tmp_path):
+    """На плохой связи «что нового» не рассказывали: после обновления — предложить спросить. Один раз."""
+    spoken = []
+    monkeypatch.setattr(sh, "BASE", tmp_path)
+    monkeypatch.setattr(sh, "UNTOLD", tmp_path / "news_untold")
+    monkeypatch.setattr(sh, "nobody_waits", lambda: False)
+    monkeypatch.setattr(sh.station_nap, "on", lambda: False)
+    (tmp_path / "announced_version").write_text("v1", encoding="utf-8")
+    sh.UNTOLD.touch()
+    live = types.SimpleNamespace(begin=lambda t1: None, speak=spoken.append, say_offline=spoken.append)
+    for version in ("v2", "v2", "v3"):
+        sh.announce_start(live, version)
+    assert spoken == ["Обновился до версии v2. Спроси, чему я научился.", "started", "Обновился до версии v3. Слушаю."]
 
 
 def test_what_had_no_room_is_voiced_when_the_version_has_settled():

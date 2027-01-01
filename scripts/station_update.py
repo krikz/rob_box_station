@@ -9,7 +9,9 @@
 ядро (с нынешними колонка уже прожила), а ради нового ядра — и кеши Питона, и только потом отказ словами. Прежнее ядро
 уходит и само, когда новая версия прожила десять минут.
 Качаются только изменившиеся файлы (:meth:`Updater._new_only`): в дороге связь рвётся раз в минуту, а выпуск одним
-куском — пять мегабайт сначала. Не вышло — архив целиком, как раньше.
+куском — пять мегабайт сначала. Не вышло — архив целиком, как раньше. Оборвавшийся файл продолжается с того же места
+(``_HALF``), а оборвалось всё — колонка докачает сама, когда связь вернётся (:meth:`Updater.owe`): 1.01 в машине она
+дважды попросила повторить просьбу, а ядро, полтора мегабайта одним куском, каждый раз начинала сначала.
 Порядок: старые файлы → ``prev/``, новые — на место, ``VERSION`` = тег, перезапуск хоста. Сторож (отдельный процесс,
 ``setsid``) взводится хостом **в момент перезапуска** (``arm_watchdog``) и через ``WATCH_S`` проверяет метку
 ``/tmp/rbx_update_ok`` (хост ставит её, когда слушает и прожил 30 с); нет метки — возвращает ``prev/`` и
@@ -28,6 +30,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -54,6 +57,12 @@ UPDATED = ("scripts/", "assets/")  # что берётся из релиза (sc
 #: Файлы выпуска по одному — мимо API: у того шестьдесят запросов в час на адрес, а адрес у мобильной связи один на
 #: многих. Столько качаем разом.
 RAW, AT_ONCE = "https://raw.githubusercontent.com", 4
+#: Что пришло до обрыва: адрес → (метка файла у сервера, начало файла). Читаем по стольку байт.
+_HALF: dict = {}
+CHUNK = 32 * 2**10
+#: Просили обновиться, а связь оборвалась: столько секунд это за колонкой. Пробует она раз в ``SOON_S``, а не приходит
+#: ни байта — всё реже, до ``RARELY_S``.
+OWED_S, SOON_S, RARELY_S = 3 * 3600.0, 15.0, 240.0
 #: Сколько оставить свободным после установки: колонке ещё писать журнал, память и фразы. Сколько нужно ядру с этим
 #: запасом и какая доля от его файлов ложится на диск: он сжимает сам, 8,1 МБ занимают 5,0 (замер 28.12).
 SPARE, CORE_ROOM, PACKED = 1 * 2**20, 7 * 2**20, 0.65
@@ -97,16 +106,42 @@ def _read(url: str, headers: dict) -> bytes:
 
 
 def _fetch(url: str, headers: dict) -> bytes:
+    """Один запрос. Файл, который в прошлый раз оборвался, — с того же места, если он у сервера всё тот же. Сверяем метку
+    сами: на ``If-Range`` со слабой меткой, а сжатому GitHub даёт такую, он отвечает файлом с начала."""
     import ssl  # noqa: PLC0415
 
     import certifi  # noqa: PLC0415
 
-    req = urllib.request.Request(url, headers={k: v for k, v in headers.items() if k != "Authorization"})
+    mark, begun = _HALF.pop(url, ("", b""))
+    rest = {"Range": f"bytes={len(begun)}-"} if begun else {}
+    req = urllib.request.Request(url, headers={**{k: v for k, v in headers.items() if k != "Authorization"}, **rest})
     if "Authorization" in headers:
         req.add_unredirected_header("Authorization", headers["Authorization"])
-    with urllib.request.urlopen(req, timeout=30, context=ssl.create_default_context(cafile=certifi.where())) as r:
-        data = r.read()
-        return gzip.decompress(data) if r.headers.get("Content-Encoding") == "gzip" else data
+    try:
+        answer = urllib.request.urlopen(req, timeout=30, context=ssl.create_default_context(cafile=certifi.where()))
+    except urllib.error.HTTPError as exc:
+        if begun and exc.code == 416:  # такого места в файле уже нет
+            raise ConnectionError("остатка нет, файл сменился") from exc
+        raise
+    except (OSError, http.client.HTTPException):
+        if begun:
+            _HALF[url] = (mark, begun)
+        raise
+    with answer as r:
+        if r.status == 206 and r.headers.get("ETag") != mark:
+            raise ConnectionError("файл на сервере сменился")
+        data, left = bytearray(begun if r.status == 206 else b""), r.length  # длины сервер мог и не назвать — None
+        try:
+            while left != 0 and (piece := r.read1(CHUNK if left is None else min(CHUNK, left))):
+                data += piece
+                left = None if left is None else left - len(piece)
+            if left:
+                raise http.client.IncompleteRead(b"", left)
+        except (OSError, http.client.HTTPException):
+            if r.headers.get("ETag") and data:
+                _HALF[url] = (r.headers["ETag"], bytes(data))
+            raise
+        return gzip.decompress(data) if r.headers.get("Content-Encoding") == "gzip" else bytes(data)
 
 
 def _blob_sha(data: bytes) -> str:
@@ -165,6 +200,11 @@ class Updater:
     def __init__(self, base: Path, token: Callable[[], str], log: Callable[[str], None]) -> None:
         self.base, self.token, self.log = base, token, log
         self._pieces: dict = {}  # отпечаток → файл выпуска, который уже скачался
+        self._raw: Tuple[str, bytes] = ("", b"")  # выпуск, который скачался целиком
+        self._about: Tuple[str, dict] = ("", {})  # что GitHub рассказал о релизе
+        self._staged = ""  # его ядро: лежит в ``core.next``
+        self._owed: Tuple[str, float] = ("", 0.0)  # что просили поставить — и до какого часа это за колонкой
+        self._one = threading.Lock()  # качает кто-то один: по просьбе или сама
 
     def current(self) -> str:
         try:
@@ -206,13 +246,17 @@ class Updater:
         tag = urllib.parse.quote(version, safe="")
         root = f"https://api.github.com/repos/{REPO}/releases"
         token = self.token()
-        release = json.loads(_get(f"{root}/tags/{tag}", token))
+        if self._about[0] != tag:
+            self._about = (tag, json.loads(_get(f"{root}/tags/{tag}", token)))
+        release = self._about[1]
         asset = next((asset for asset in release["assets"] if asset["name"] == CORE_ASSET), None)
         if asset is None:
             raise ValueError(f"в релизе {tag} нет {CORE_ASSET}")
         self._room(CORE_ROOM, "core.prev")  # не prev/: на первом старте им откатывает сторож
         self._forget_compiled(CORE_ROOM)
-        raw = _get(f"{root}/assets/{int(asset['id'])}", token, "application/octet-stream")
+        # прямая ссылка мимо API: в дороге попыток бывает и двадцать, а запросов у API — шестьдесят в час
+        raw = _get((not token and asset.get("browser_download_url")) or f"{root}/assets/{int(asset['id'])}", token,
+                   "application/octet-stream")
         if asset.get("digest") != "sha256:" + hashlib.sha256(raw).hexdigest():
             raise ValueError("SHA-256 архива ядра не совпадает с релизом")
         _extract_core(raw, target, ref)
@@ -221,16 +265,19 @@ class Updater:
         """Ядро нового выпуска — рядом, в ``core.next``: на перезапуск сеть уже не нужна. То же ядро, что стоит или
         стояло до него, скачивать незачем."""
         ready = self.base / "core.next"
-        shutil.rmtree(ready, ignore_errors=True)
         with tarfile.open(fileobj=io.BytesIO(raw), mode="r:*") as tar:
             pins = [tar.extractfile(m).read() for m in tar.getmembers() if m.name.endswith("/scripts/core_ref.txt")]
         ref = pins[0].decode("utf-8").strip() if pins else ""
+        if ref and ref == self._staged == _core_ref(ready):  # скачано заранее (:meth:`bring`)
+            return
+        shutil.rmtree(ready, ignore_errors=True)
         if ref and ref not in (_core_ref(self.base / "core"), _core_ref(self.base / "core.prev")):
             try:
                 self._download_core(tag, ref, ready)
             except BaseException:
                 shutil.rmtree(ready, ignore_errors=True)
                 raise
+            self._staged = ref
 
     def restore_core(self) -> bool:
         previous = self.base / "core.prev"
@@ -306,6 +353,8 @@ class Updater:
         current = self.current()
         if not current.startswith("v"):
             return "Номера версии у меня нет: ставили вручную."
+        if self.owed:
+            return f"У меня версия {current}, докачиваю {self.owed}."
         notes = self.notes(current)
         return f"У меня версия {current}." + (f" Что нового: {notes}" if notes else "")
 
@@ -321,20 +370,60 @@ class Updater:
             self.log(f"⬆ описание {tag} не прочитано: {type(exc).__name__}")
             return ""
 
+    def owe(self, tag: str) -> None:
+        """Просили поставить, а связь оборвалась: докачать, когда она вернётся. Пусто — ничего не должна."""
+        self._owed = (tag, monotonic() + OWED_S)
+
     @property
-    def started(self) -> bool:
-        """Часть выпуска уже скачана: следующая попытка продолжит с неё."""
-        return bool(self._pieces)
+    def owed(self) -> str:
+        """Какой выпуск за колонкой; просили давно — уже никакой."""
+        tag, until = self._owed
+        return tag if monotonic() < until else ""
+
+    def bring(self, tag: str) -> bool:
+        """Скачать выпуск и его ядро, не тронув ни одного файла: поставить его потом — дело секунд, и сеть не нужна. По
+        одному файлу за раз: по узкой связи тем временем и разговаривают. Виновата не связь — качать больше нечего, а
+        почему не ставится, скажет :meth:`install`."""
+        with self._one:
+            try:
+                self._stage_core(tag, self._release(tag, at_once=1))
+            except (NoRoom, tarfile.TarError):
+                pass
+            except Exception as exc:  # noqa: BLE001 — сеть: не вышло сейчас — позже
+                self.log(f"⬆ {tag} ещё не здесь, пришло {self.come // 1024} КБ: {type(exc).__name__}: {exc}")
+                return False
+            return True
+
+    @property
+    def come(self) -> int:
+        """Сколько байт уже пришло: прибавилось — связь живая, и ждать дольше незачем."""
+        return (sum(map(len, self._pieces.values())) + sum(len(begun) for _mark, begun in _HALF.values())
+                + len(self._raw[1]))
+
+    def _release(self, tag: str, at_once: int = 0) -> bytes:
+        """Архив выпуска — один раз: между «скачано» и «поставлено» пройдёт и час."""
+        if self._raw[0] != tag:
+            self._raw = (tag, self._new_only(tag, at_once or AT_ONCE) or _get(
+                f"https://api.github.com/repos/{REPO}/tarball/{tag}", self.token(), "application/vnd.github.tar"))
+        return self._raw[1]
 
     def install(self, tag: str) -> str:
+        """:meth:`_install`, а поставила или отказала совсем — больше ничего не должна, и скачанное не нужно."""
+        with self._one:
+            said = self._install(tag)
+            if said:  # пусто — виновата связь
+                self._pieces.clear()
+                self._raw, self._staged, self._owed = ("", b""), "", ("", 0.0)
+            return said
+
+    def _install(self, tag: str) -> str:
         """Скачать тег, отложить старое в ``prev/``, поставить новое. Сторожа отката взводит хост при перезапуске.
 
         Файлы пишутся по одному поверх старых. Сбой посреди (битый архив, запись не прошла) — всё, что успели
         тронуть, возвращается (:meth:`_undo`), ``VERSION`` прежняя, фраза — отказ: до 07.12 исключение уходило
         наружу, хост падал со смесью версий на диске, а сторож отката не взводился вовсе."""
         try:
-            raw = self._new_only(tag) or _get(
-                f"https://api.github.com/repos/{REPO}/tarball/{tag}", self.token(), "application/vnd.github.tar")
+            raw = self._release(tag)
         except Exception as exc:  # noqa: BLE001 — сеть не роняет хост (07.11: тайм-аут codeload уронил хост)
             self.log(f"⬆ {tag} не скачана: {type(exc).__name__}: {exc}")
             return ""
@@ -375,7 +464,7 @@ class Updater:
         self.log(f"⬆ поставлена {tag}: {count} файлов, старое — в prev/")
         return f"Обновляюсь до {tag}, через минуту вернусь."
 
-    def _new_only(self, tag: str) -> Optional[bytes]:
+    def _new_only(self, tag: str, at_once: int) -> Optional[bytes]:
         """Архив из одних изменившихся файлов выпуска: какие они, видно по списку с отпечатками. Скачанное до обрыва не
         пропадает — следующая попытка продолжит. Не дали списка или самих файлов — ``None``: возьмём архив целиком."""
         try:
@@ -385,7 +474,7 @@ class Updater:
             if listing.get("truncated") or not rows:
                 return None
             new = [row for row in rows if self._own_sha(row["path"]) != row["sha"]]
-            with ThreadPoolExecutor(AT_ONCE) as crowd:
+            with ThreadPoolExecutor(at_once) as crowd:
                 try:
                     pieces = list(crowd.map(lambda row: self._piece(tag, row["path"], row["sha"]), new))
                 except BaseException:
@@ -400,7 +489,6 @@ class Updater:
                 raise
             self.log(f"⬆ по одному файлу не вышло: {type(exc).__name__} — беру архив целиком")
             return None
-        self._pieces.clear()
         self.log(f"⬆ {tag}: новых файлов {len(new)} из {len(rows)}, {sum(map(len, pieces)) / 1024:.0f} КБ")
         out = io.BytesIO()
         with tarfile.open(fileobj=out, mode="w") as tar:
@@ -552,6 +640,19 @@ def asks_news(text: str) -> bool:
 #: Что стоит рядом с «обновись» и ничего к нему не прибавляет.
 _NEAR = frozenset("а ну и да же уже теперь сейчас давай давайте пожалуйста быстро быстренько ты тебе нам пора надо нужно "
                   "можешь можно будем срочно сам еще раз снова".split())
+
+
+#: Передумали: «не обновляйся», «отмени обновление».
+_NOT_NOW = re.compile(r"(?:(?:а|и|ну|нет|всё|все|лучше|пока|давай|пожалуйста|уже|сейчас|потом) )*"
+                      r"(?:не (?:надо |нужно |стоит )?обновля(?:йся|ться|й|ть)(?: обновление)?"
+                      r"|(?:отмени|останови|отложи|прекрати|брось) обновлени\w+"
+                      r"|обновлени\w+ (?:не (?:надо|нужно)|отмени|отложи))"
+                      r"(?: (?:пока|сейчас|пожалуйста|лучше|потом|уже|сегодня))*")
+
+
+def told_not_to(text: str) -> bool:
+    """Просят не обновляться: та, что должна докачать выпуск сама (:meth:`Updater.owe`), бросает."""
+    return bool(_NOT_NOW.fullmatch(" ".join(words_of(text))))
 
 
 def update_command(text: str) -> str:

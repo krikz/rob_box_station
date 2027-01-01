@@ -2,6 +2,7 @@
 import contextlib
 import gzip
 import hashlib
+import http.server
 import io
 import json
 import os
@@ -9,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import threading
 import types
 import urllib.error
 from pathlib import Path
@@ -683,10 +685,158 @@ def test_only_what_has_changed_is_downloaded(tmp_path, monkeypatch):
 def test_what_came_before_the_break_is_not_downloaded_again(tmp_path, monkeypatch):
     updater, github, _log = _on_old(tmp_path, monkeypatch)
     github.cut = "assets/d.bin"
-    assert updater.install("v0.2.0") == "" and updater.current() == "без версии" and updater.started
+    assert updater.install("v0.2.0") == "" and updater.current() == "без версии"
     assert (updater.base / "a.py").read_bytes() == b"a1"  # пока не скачано всё, ничего не тронуто
     github.cut, github.asked = None, []
-    assert updater.install("v0.2.0") and github.asked == ["список", "assets/d.bin"] and not updater.started
+    assert updater.install("v0.2.0") and github.asked == ["список", "assets/d.bin"] and not updater._pieces
+
+
+def test_brought_beforehand_it_is_installed_without_the_network(tmp_path, monkeypatch):
+    """Докачала сама, а поставит, когда с ней перестанут говорить: сети к тому времени может и не быть."""
+    updater, github, _log = _on_old(tmp_path, monkeypatch)
+    updater.owe("v0.2.0")
+    github.cut = "assets/d.bin"
+    assert not updater.bring("v0.2.0") and updater.owed == "v0.2.0"
+    github.cut, github.asked = None, []
+    assert updater.bring("v0.2.0") and github.asked == ["список", "assets/d.bin"]
+    assert updater.bring("v0.2.0") and len(github.asked) == 2  # спросить ещё раз ничего не стоит
+    assert (updater.base / "a.py").read_bytes() == b"a1" and updater.current() == "без версии"
+    monkeypatch.setattr(su, "_get", lambda *_: pytest.fail("всё уже здесь"))
+    assert updater.install("v0.2.0").startswith("Обновляюсь до v0.2.0") and updater.current() == "v0.2.0"
+    assert not updater.owed and not updater._pieces and updater._raw == ("", b"")
+
+
+def test_core_comes_by_the_direct_link(tmp_path, monkeypatch):
+    """Запросов у API шестьдесят в час, а попыток в дороге бывает и двадцать. О релизе спросить — один раз."""
+    up, _requests = _release_with_core(tmp_path, monkeypatch)
+    up.token = lambda: ""  # репозиторий открытый; закрытому ссылка не поможет
+    get, asked, cuts = su._get, [], [TimeoutError("связь пропала")] * 2
+
+    def with_link(url, token, accept=""):
+        asked.append(url)
+        if url.startswith("https://github.com/"):
+            if cuts:
+                raise cuts.pop()
+            return get("https://api.github.com/repos/x/releases/assets/123", token, accept)
+        answer = get(url, token, accept)
+        if "/releases/tags/" in url:
+            about = json.loads(answer)
+            for asset in about["assets"]:
+                asset["browser_download_url"] = "https://github.com/x/core"
+            return json.dumps(about).encode()
+        return answer
+
+    monkeypatch.setattr(su, "_get", with_link)
+    while not up.bring("v0.2.4"):
+        pass
+    assert asked.count("https://github.com/x/core") == 3 and sum("/releases/tags/" in url for url in asked) == 1
+
+
+def test_refusal_is_told_once(tmp_path, monkeypatch):
+    """Места нет — качать больше нечего: сказать об этом один раз, а не каждые четверть минуты."""
+    up, _requests = _release_with_core(tmp_path, monkeypatch)
+    monkeypatch.setattr(su.Updater, "_download_core", lambda *_args: (_ for _ in ()).throw(su.NoRoom("тесно")))
+    up.owe("v0.2.4")
+    assert up.bring("v0.2.4") and up.owed
+    assert up.install("v0.2.4").startswith("Не хватает места") and not up.owed
+
+
+def test_core_is_brought_once(tmp_path, monkeypatch):
+    up, requests = _release_with_core(tmp_path, monkeypatch)
+    assert up.bring("v0.2.4") and len(requests) > 1
+    assert (tmp_path / "core/SOURCE").read_text(encoding="utf-8") == "ref v0.7.2\n"
+    monkeypatch.setattr(su, "_get", lambda *_: pytest.fail("всё уже здесь"))
+    assert up.install("v0.2.4").startswith("Обновляюсь") and up.sync_core()
+    assert (tmp_path / "core/SOURCE").read_text(encoding="utf-8") == "ref v0.7.8\n"
+
+
+def test_debt_has_its_term(tmp_path, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(su, "monotonic", lambda: now[0])
+    updater = su.Updater(tmp_path, lambda: "", lambda _line: None)
+    assert not updater.owed
+    updater.owe("v0.2.0")
+    now[0] += su.OWED_S - 1
+    assert updater.owed == "v0.2.0"
+    (tmp_path / "VERSION").write_text("v0.1.9", encoding="utf-8")
+    assert updater.news() == "У меня версия v0.1.9, докачиваю v0.2.0."
+    now[0] += 2
+    assert not updater.owed
+    updater.owe("v0.2.0")
+    updater.owe("")
+    assert not updater.owed
+
+
+@pytest.mark.parametrize("text, told", [
+    ("не обновляйся", True), ("нет, не надо обновляться", True), ("отмени обновление", True), ("отложи обновление пока", True),
+    ("обновление не нужно", True), ("обновись", False), ("не обновляй прогноз погоды", False), ("проверь обновление", False),
+    ("не надо", False)])
+def test_told_not_to(text, told):
+    assert su.told_not_to(text) is told
+    assert not (told and su.update_command(text) == "install")
+
+
+class _Cutting(http.server.BaseHTTPRequestHandler):
+    """Сервер на дороге: отдаёт по ``step`` байт и рвёт связь, а остаток — с того места, с какого просят."""
+
+    body, step, mark, asked = bytes(range(256)) * 400, 40_000, '"abc"', []
+
+    def do_GET(self) -> None:  # noqa: N802
+        begin = int(self.headers.get("Range", "bytes=0-")[6:-1])
+        type(self).asked.append(begin)
+        if begin >= len(self.body):
+            self.send_error(416)
+            return
+        self.send_response(206 if begin else 200)
+        self.send_header("Content-Length", str(len(self.body) - begin))
+        self.send_header("ETag", self.mark)
+        self.end_headers()
+        self.wfile.write(self.body[begin:begin + self.step])
+
+    def log_message(self, *_args) -> None:
+        pass
+
+
+@pytest.fixture
+def road(monkeypatch):
+    """Адрес файла на таком сервере; обращения к нему — в ``_Cutting.asked``."""
+    monkeypatch.setitem(sys.modules, "certifi", types.SimpleNamespace(where=lambda: None))
+    monkeypatch.setattr(su, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(_Cutting, "asked", [])
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Cutting)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/core"
+    yield url
+    server.shutdown()
+    server.server_close()
+    su._HALF.pop(url, None)
+
+
+@pytest.mark.parametrize("mark", ['"abc"', 'W/"abc"'])
+def test_cut_file_goes_on_from_the_same_place(monkeypatch, road, mark):
+    """Ядро — полтора мегабайта одним куском: через связь, что живёт по полминуты, оно иначе не пролезет. Сжатым файлам
+    GitHub даёт слабую метку."""
+    monkeypatch.setattr(_Cutting, "mark", mark)
+    assert su._read(road, {}) == _Cutting.body
+    assert _Cutting.asked == [0, 40_000, 80_000] and road not in su._HALF
+
+
+def test_what_has_come_waits_for_the_next_request(monkeypatch, road):
+    """Не вышло за пять попыток — через четверть часа продолжит с того же места."""
+    monkeypatch.setattr(_Cutting, "step", 10_000)
+    with pytest.raises(su.http.client.IncompleteRead):
+        su._read(road, {})
+    assert su._HALF[road] == ('"abc"', _Cutting.body[:50_000])
+    monkeypatch.setattr(_Cutting, "step", 10**9)
+    assert su._read(road, {}) == _Cutting.body and _Cutting.asked[-1] == 50_000
+
+
+@pytest.mark.parametrize("old", [b"prefix", bytes(200_000)])
+def test_changed_file_is_taken_anew(monkeypatch, road, old):
+    """Пока связи не было, файл на сервере сменился — и, может быть, стал короче: его начало уже ни к чему."""
+    monkeypatch.setattr(_Cutting, "step", 10**9)
+    su._HALF[road] = ('"old"', old)
+    assert su._read(road, {}) == _Cutting.body and _Cutting.asked == [len(old), 0]
 
 
 @pytest.mark.parametrize("trouble, at", [("refuse", "список"), ("refuse", "scripts/a.py"), ("cut", "список"),
@@ -717,7 +867,8 @@ def test_file_is_known_by_its_git_name():
 
 @pytest.mark.parametrize("packed", [True, False])
 def test_packed_answer_is_unpacked(monkeypatch, packed):
-    answer = types.SimpleNamespace(read=lambda: gzip.compress(b"text") if packed else b"text",
+    sound = io.BytesIO(gzip.compress(b"text") if packed else b"text")
+    answer = types.SimpleNamespace(read1=sound.read1, status=200, length=None,
                                    headers={"Content-Encoding": "gzip"} if packed else {})
     monkeypatch.setitem(sys.modules, "certifi", types.SimpleNamespace(where=lambda: None))
     monkeypatch.setattr(su.urllib.request, "urlopen", lambda *_args, **_more: contextlib.nullcontext(answer))
