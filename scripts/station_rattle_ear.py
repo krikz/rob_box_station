@@ -45,9 +45,10 @@ WHEEL_ONCE = ("Стучит раз за оборот колеса. Остано�
 WHEEL_MANY = "Стучит несколько раз за оборот колеса. Громче в повороте под газом — шрус, при торможении — диск."
 VALVES = "Похоже, стучат клапаны: раз за два оборота мотора. Проверь уровень масла."
 PULLEY = "Стучит раз за оборот мотора: шкив, ремень или маховик. Заглуши и посмотри, цел ли ремень."
+RADIO = "Слышу музыку, и за ней ничего не разобрать. Выключи радио и спроси ещё раз."
 CLEAN = "Лишнего не разобрал: слышу мотор и дорогу. Зашумит сильнее — спроси ещё раз."
 #: Всё, что она говорит: озвучить заранее.
-SAYS = (ENGINE, WHEELS, EITHER, STEADY, IDLE, CRUISE, BLIND, BRAKES, WHEEL_ONCE, WHEEL_MANY, VALVES, PULLEY, CLEAN)
+SAYS = (ENGINE, WHEELS, EITHER, STEADY, IDLE, CRUISE, BLIND, BRAKES, WHEEL_ONCE, WHEEL_MANY, VALVES, PULLEY, RADIO, CLEAN)
 #: За чем ходит: буквы программы — словами, для подписи под записью.
 _WALKS = {"e": "мотор", "w": "колёса", "f": "ни за чем"}
 
@@ -117,8 +118,17 @@ def _knock(told: Told) -> Optional[tuple]:
     return best
 
 
+def _sings(tones: list) -> bool:
+    """Играет ли радио: ровных тонов хоть три, и они не кратны самому низкому. Вентилятор и зарядка гудят одним тоном — с
+    гармониками."""
+    steady = sorted(tone.hz for tone in tones if "f" in tone.follows and tone.height >= TONE_DB)
+    return sum(abs(hz / steady[0] - round(hz / steady[0])) > 0.04 for hz in steady) >= 2
+
+
 def judge(told: Told, before: Optional[dict] = None) -> tuple:
     """Что сказать — одна фраза из ``SAYS`` — и о чём помнить до следующей записи."""
+    if _sings(told.tones) and not _knock(told):  # частый стук тоже виден многими тонами
+        return RADIO, {}
     if told.brake and told.brake[1] >= BRAKE_DB and told.brake[2] < BRAKE_LEFT:
         return BRAKES, {}
     knock, tones = _knock(told), [tone for tone in told.tones if _extra(tone)]
