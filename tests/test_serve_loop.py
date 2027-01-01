@@ -1157,9 +1157,9 @@ def zoo(room, monkeypatch):
         answers = iter(heard)
 
         def picked(base, pcm, rows, log):
-            phrase, worth = next(answers)
+            phrase, worth, *letters = next(answers)
             assert not phrase or phrase in {one for _meaning, one in rows}
-            return sh.station_phrases.Heard(phrase and "да", phrase, worth, 9.0, phrase) if phrase else None
+            return sh.station_phrases.Heard(phrase and "да", phrase, worth, 9.0, *(letters or [phrase])) if phrase else None
 
         monkeypatch.setattr(sh.station_phrases, "picked", picked)
         room.hears, room.guard.lost = {"igorek": 0.97}, True
@@ -1193,6 +1193,18 @@ def test_answer_that_was_not_heard_is_asked_for_once(room, zoo):
     assert zoo(("", 0.0), ("да", -3.5), ("да", -0.2), ("", 0.0)) == [("да", True)]
     assert [said for said in room.live.said if said == "not_heard"] == ["not_heard"] * 2
     assert room.live.said[1] == "not_heard" != room.live.said[2] and not room.live.pending.wish
+
+
+@pytest.mark.parametrize("lost", [True, False], ids=["интернета нет", "облако не отвечает"])
+@pytest.mark.parametrize("level", [LOUD, NOISE])
+def test_bump_on_the_road_is_not_an_answer(room, zoo, monkeypatch, level, lost):
+    """Гул машины и сам начинает «фразу». Ни буквы в ней нет — и «не расслышал» говорить не о чем: ребёнок ещё думает."""
+    monkeypatch.setattr(sh, "INSIST_S", 0.0)
+    room.recognise, room.error = [("", lambda: monkeypatch.setattr(sh, "net_trouble", lambda: ""))], "offline"
+    levels, phrase = iter([LOUD, level, LOUD]), room.mic.phrase
+    monkeypatch.setattr(room.mic, "phrase", lambda seconds: phrase(seconds, next(levels)))
+    assert zoo(("да", -150.0, ""), ("да", -0.3), lost=lost) == [("да", lost)]
+    assert len(room.live.said) == 2 and "not_heard" not in room.live.said and not room.live.pending.wish
 
 
 def test_answer_said_again_is_trusted_more(room, zoo):
@@ -1374,6 +1386,46 @@ def test_answer_to_a_question_needs_no_name(room, who_asks):
     assert room.heard == ["Игорёк, поставь будильник", "Игорёк, На семь утра", "Пойдём ужинать"]
     assert room.rushed == [False, True, False]  # ответа колонка ждёт — и облако спрашивает сразу второе
     assert not list(sh.KWS_DIR.glob("miss/*.wav"))  # имя подставил код: ответ — не промах распознавания имени
+
+
+@pytest.mark.parametrize("pause, cloud, taken", [(10.0, 0.0, True), (3.0, 15.0, True), (12.5, 0.0, False)],
+                         ids=["заговорил вовремя, а договорил позже", "облако слушало долго", "заговорил позже"])
+def test_answer_is_taken_if_it_was_begun_in_time(room, monkeypatch, pause, cloud, taken):
+    """Ответа без имени колонка ждёт двенадцать секунд, а облако в машине слушает и по пятнадцать (30.12): ответ, сказанный
+    вовремя, приходил уже после срока и считался чужим разговором."""
+    arm, left = sh.Buttons.arm, ["На семь утра"]
+
+    def asked(buttons, ring=None, seconds: float = sh.ARM_S) -> None:
+        arm(buttons, ring, seconds)
+        if left:
+            room.recognise.append((left.pop(), lambda: room.mic.record(cloud, QUIET)))
+            room.mic.record(pause, QUIET)
+            room.mic.phrase(3.0)
+
+    monkeypatch.setattr(sh, "steady", lambda: room.mic.now)
+    monkeypatch.setattr(sh.Buttons, "arm", asked)
+    room.turn = [(["На какое время?"], lambda: setattr(room.stand, "rbx_asked", True)), (["Поставил."], _nothing)]
+    _say(room, "Игорёк, поставь будильник")
+    _serve(room)
+    assert room.heard[1:] == ["Игорёк, На семь утра" if taken else "На семь утра"]
+
+
+@pytest.mark.parametrize("talking, state", [(True, "listen"), (False, "off")])
+def test_ring_does_not_go_out_in_the_middle_of_an_answer(monkeypatch, talking, state):
+    """Кольцо говорит «слушаю», пока колонка ждёт ответа. Срок вышел, а человек ещё говорит — она слушает."""
+    now = [100.0]
+    monkeypatch.setattr(sh, "steady", lambda: now[0])
+
+    async def wait() -> str:
+        ring = _Ring(None)
+        buttons = sh.Buttons(types.SimpleNamespace(), ring, types.SimpleNamespace())
+        buttons.talking = lambda: talking
+        buttons.arm(seconds=0.01)
+        now[0] += 1.0
+        await asyncio.sleep(0.05)
+        return ring.state
+
+    assert asyncio.run(wait()) == state
 
 
 def test_judge_is_asked_when_words_are_taken_without_the_name(room):
