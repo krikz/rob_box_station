@@ -1,5 +1,6 @@
-"""Игры голосом: загадки (``station_riddles``), города (``station_cities``), угадай флаг (``station_flag_game``), сказка, где
-выбирают, что дальше (``station_story``), угадай число (и наоборот), камень-ножницы-бумага, кубик и монетка.
+"""Игры голосом: загадки (``station_riddles``), города (``station_cities``), контакт (``station_contact``), данетки
+(``station_danetki``), угадай флаг (``station_flag_game``), сказка, где выбирают, что дальше (``station_story``), угадай
+число (и наоборот), камень-ножницы-бумага, кубик и монетка.
 
 Правила держит код (ADR-0148): модель, загадав число, тут же называла его вслух («Пусть будет сорок семь. Загадал!»,
 29.12), а «случайное» у неё всякий раз одно и то же. Ответа колонка ждёт без имени, а к броску и к победе на лампе —
@@ -13,6 +14,8 @@ from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
 import station_cities
+import station_contact
+import station_danetki
 import station_flag_game
 import station_riddles
 import station_story
@@ -63,11 +66,12 @@ _ENDS = {0: "нуля", 1: "одного", 5: "пяти", 9: "девяти", 10:
 #: Что об играх знает модель: в слова играет она, а где тайна или случай — код.
 GAME_FACTS = (
     "- GAMES: words, quizzes and riddles the person sets you play yourself, gladly and by the rules. Those with a "
-    "secret, a chance or a judge in them are your code's: «давай играть в города», «загадай загадку», «загадай число» "
-    "(they guess), «угадай моё число» (you guess), «камень, ножницы, бумага», «брось кубик», «подбрось монетку», "
-    "«расскажи сказку с выбором» (they choose what happens next). Asked for one of these eight in other words, tell the "
-    "person these exact words, and never make up a riddle, think of a number or throw a die yourself: all you say is "
-    "heard.\n")
+    "secret, a chance or a judge in them are your code's: «давай играть в города», «играем в контакт» (for two and "
+    "more: they explain words to each other, you open your secret word letter by letter), «загадай данетку» (you tell "
+    "a strange story, they find out by yes-or-no questions what happened), «загадай загадку», «загадай число» (they "
+    "guess), «угадай моё число» (you guess), «камень, ножницы, бумага», «брось кубик», «подбрось монетку», «расскажи "
+    "сказку с выбором» (they choose what happens next). Asked for one of these ten in other words, tell the person "
+    "these exact words, and never make up a riddle, think of a number or throw a die yourself: all you say is heard.\n")
 #: А это — только с лампой.
 FLAG_FACTS = (
     "- One more game is your code's, with the lamp: «угадай флаг» — the lamp shows a flag, the person names the "
@@ -76,21 +80,25 @@ FLAG_FACTS = (
 
 class Reply(NamedTuple):
     """Что сказать, что показать на лампе (``dice 3 5``, ``coin 1``, ``won``, ``figure заяц``, ``letter А``,
-    ``flag jp``) и ждать ли ответа без имени. ``scene`` — слов ещё нет: сцену сказки (:mod:`station_story`) пишут, и ждать
-    её — в своём потоке."""
+    ``flag jp``) и ждать ли ответа без имени. Пусто — сказать нечего: играют между собой, слушаем дальше. ``scene`` —
+    слов ещё нет: сцену сказки (:mod:`station_story`) пишут; ``later`` — ход ещё думают, он вернёт :class:`Reply`. И то
+    и другое ждать — в своём потоке. ``hot`` — ответят вплотную: «раз, два, три!»."""
 
     say: str
     show: str = ""
     asks: bool = False
     scene: Optional[Callable] = None
+    later: Optional[Callable] = None
+    hot: bool = False
 
 
 class Said:
     """Ход игрока: слова и числа в нём, и нет ли лишних — «поставь таймер на пять минут» — не ход."""
 
-    def __init__(self, text: str, aside: bool = False) -> None:
-        """``aside`` — после прошлого хода говорили о другом."""
+    def __init__(self, text: str, aside: bool = False, called: bool = False) -> None:
+        """``aside`` — после прошлого хода говорили о другом, ``called`` — сначала назвали колонку по имени."""
         self.text, self.words, self.numbers, self.aside = text, set(words_of(text)), numbers_in(text), aside
+        self.called = called
         self.beside = {word.said for word in Phrase(text).words if not word.said.isdigit()}
 
     def only(self, *known: frozenset) -> bool:
@@ -217,8 +225,9 @@ class Menu:
 
     def begin(self) -> Reply:
         shown = ", показать флаг на лампе" * self._lamp
-        return Reply(f"Давай! Могу загадать число или загадку{shown}, рассказать сказку, где выбираешь ты, сыграть в города "
-                     "или в камень-ножницы-бумагу, бросить кубик или монетку. Во что?", asks=True)
+        return Reply(f"Давай! Могу загадать число, загадку или данетку{shown}, рассказать сказку, где выбираешь ты, "
+                     "сыграть в города, в контакт или в камень-ножницы-бумагу, бросить кубик или монетку. Во что?",
+                     asks=True)
 
     def take(self, said: Said) -> Optional[Reply]:
         return None
@@ -227,7 +236,8 @@ class Menu:
 #: Чем отвечают на «во что?».
 _CHOSEN = (("мое", "я загадал число"), ("твое", "загадай число"), ("числ", "загадай число"), ("угад", "загадай число"),
            ("камен", "камень ножницы бумага"), ("ножниц", "камень ножницы бумага"), ("кубик", "брось кубик"),
-           ("монет", "брось монетку"), ("загадк", "загадай загадку"), ("город", "играем в города"))
+           ("монет", "брось монетку"), ("загадк", "загадай загадку"), ("город", "играем в города"),
+           ("контакт", "играем в контакт"), ("данетк", "загадай данетку"))
 #: «Сказку» — тоже на это, но не про загадки: её начинают раньше прочих просьб (:meth:`Games.tale`).
 _TALE_CHOSEN = re.compile(rf"{_FILL}(?:(?:расскажи|рассказать) )?сказк[ауи](?: где .*| с выбором)?")
 #: А «флаг Бразилии» после «во что?» — не игра, а просьба к лампе.
@@ -241,13 +251,20 @@ class Games:
 
     def __init__(self, log: Callable[[str], None], clock: Callable[[], float] = time.monotonic,
                  luck: Optional[random.Random] = None, riddles=None, cities: Optional[Path] = None,
+                 contact: Optional[Path] = None, guess: Callable[..., str] = lambda clue, letters, heard="": "",
+                 danetki=None, judge: Callable[..., str] = lambda case, before, question: "",
                  flags: Optional[Path] = None, lamp: Callable[[], bool] = lambda: False,
                  story: Optional[Callable] = None) -> None:
-        """``riddles`` — книжка загадок (``station_book.Book``), ``cities`` — список городов; нет их — играет модель.
-        ``flags`` — флаги лампы, ``lamp`` — есть ли она дома. ``story`` — начать сказку с выбором: про кого и
-        :class:`Reply` → :class:`station_story.Story`."""
+        """``riddles`` — книжка загадок (``station_book.Book``), ``cities`` — список городов, ``contact`` — слова для
+        «Контакта», а ``guess`` — :func:`station_contact.guesser`, ``danetki`` — книжка данеток, а ``judge`` —
+        :func:`station_danetki.judge`; нет их — играет модель. ``flags`` — флаги лампы, ``lamp`` — есть ли она дома.
+        ``story`` — начать сказку с выбором: про кого и :class:`Reply` → :class:`station_story.Story`."""
         self._log, self._clock, self._luck, self._riddles = log, clock, luck or random.SystemRandom(), riddles
         self._cities = cities if cities and cities.exists() else None
+        self._contact, self._guess = contact if contact and contact.exists() else None, guess
+        self._danetki, self._judge = danetki, judge
+        #: Правила «Контакта» уже рассказаны.
+        self._knows_contact = False
         self._flags, self._lamp, self._story = flags if flags and flags.exists() else None, lamp, story
         #: Началась игра: во что — в дневник (``station_diary``).
         self.played: Callable[[str], object] = lambda name: None
@@ -260,9 +277,9 @@ class Games:
         asks, self._asks = self._asks, False
         return asks
 
-    def telling(self) -> bool:
-        """Идёт ли сказка с выбором: над ответом в ней думают дольше."""
-        return isinstance(self._game, station_story.Story) and not self._game.over
+    def patience(self) -> float:
+        """Сколько в этой игре ждать слов без имени, с: над сказкой и над «Контактом» думают дольше. 0 — как обычно."""
+        return 0.0 if self._game is None or self._game.over else getattr(self._game, "patience", 0.0)
 
     def tale(self, text: str) -> Optional[Reply]:
         """Начать сказку с выбором. ``None`` — просят не её или придумывать некому."""
@@ -273,13 +290,14 @@ class Games:
             return None
         return self._start(lambda: self._deal(self._story(topic, Reply)))
 
-    def answered(self, text: str) -> Optional[Reply]:
-        """Ход в начатой игре или ``None``: фраза не о ней. Поговорили о другом — «хватит» уже о том."""
+    def answered(self, text: str, called: bool = False) -> Optional[Reply]:
+        """Ход в начатой игре или ``None``: фраза не о ней. Поговорили о другом — «хватит» уже о том. ``called`` —
+        сначала назвали колонку по имени."""
         if self._game and self._game.over:  # сказка кончилась, когда прозвучала, а не когда ответили
             self._game = None
         if self._game is None or not self._near():
             return None
-        said = Said(text, self._aside)
+        said = Said(text, self._aside, called)
         reply = None if self._aside and said.words & _STOP else self._game.take(said)
         self._aside = reply is None
         if reply is None:
@@ -316,6 +334,11 @@ class Games:
             return self._start(lambda: self._deal(Hands(self._luck.choice)))
         if self._cities and station_cities.asked(said):
             return self._start(lambda: self._deal(station_cities.Cities(self._cities, Reply, self._luck.choice)))
+        if self._contact and station_contact.asked(said):
+            return self._start(self._in_contact)
+        if self._danetki and self._danetki.entries and station_danetki.asked(said):
+            return self._start(lambda: self._deal(
+                station_danetki.Danetki(self._danetki, Reply, self._judge, self._luck)))
         if self._flags and station_flag_game.asked(said):
             return self._start(lambda: self._deal(station_flag_game.Flags(self._flags, Reply, self._luck.choice)))
         topic = station_riddles.topic_of(said) if self._riddles and self._riddles.entries else None
@@ -344,9 +367,17 @@ class Games:
         return game.begin()
 
     def _told(self, reply: Reply) -> Reply:
+        if reply.later:
+            think = reply.later
+            reply = reply._replace(later=lambda: self._told(think()))
         self._at, self._asks, self._aside = self._clock(), reply.asks, False
-        self._log(f"🎲 {reply.say or 'сцена сказки'}")
+        quiet = "сцена сказки" if reply.scene else "думаю над ходом" if reply.later else "играют — слушаю дальше"
+        self._log(f"🎲 {reply.say or quiet}")
         return reply
+
+    def _in_contact(self) -> Reply:
+        brief, self._knows_contact = self._knows_contact, True
+        return self._deal(station_contact.Contact(self._contact, Reply, self._guess, self._luck, brief))
 
     def _dice(self, many: int, sides: int) -> Reply:
         thrown = [self._luck.randint(1, sides) for _ in range(many)]

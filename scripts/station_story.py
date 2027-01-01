@@ -142,7 +142,7 @@ def sheet_of(answer: str, last: bool) -> dict:
 class Story:
     """Одна сказка. Живёт в памяти, пока её рассказывают."""
 
-    over, called = False, "в сказку с выбором"
+    over, called, patience = False, "в сказку с выбором", PATIENCE_S
 
     def __init__(self, topic: str, reply, think: Callable[[str], str], voices: Callable[[], list],
                  choose=random.choice) -> None:

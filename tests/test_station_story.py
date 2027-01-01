@@ -84,7 +84,7 @@ def test_child_leads_the_tale_to_its_end(table):
     """Путь называют словами, по счёту или свой. Сцена выбранного готова раньше, чем спросили."""
     games = table()
     first = games.say("расскажи сказку с выбором")
-    assert first.asks and not first.scene and "Про кого" in first.say + "Про кого" and games.asking() and games.telling()
+    assert first.asks and not first.scene and "Про кого" in first.say + "Про кого" and games.asking() and games.patience()
     scene = games.say("про лису").scene()
     assert _lines(scene) == ["Сцена 1, начало.", "Кто здесь?", "Это я, ёж.", "И я, сурок.",
                              "Куда пойдёт Лиса: в пещеру или к реке?"]
@@ -97,7 +97,7 @@ def test_child_leads_the_tale_to_its_end(table):
         assert reply.asks == (number < story.SCENES)
         scene = reply.scene()
         assert _lines(scene)[0] == f"Сцена {number}, {chosen}." and scene.told[1][1] == "тётя"  # голос у героя один
-    assert "сказке конец" in _lines(scene)[-1] and not scene.options and not games.telling()
+    assert "сказке конец" in _lines(scene)[-1] and not scene.options and not games.patience()
     assert games.answered("в пещеру") is None and games.asked("ещё раз").say == first.say
 
 
@@ -139,7 +139,7 @@ def test_deed_with_a_thing_from_the_tale_is_a_move(table):
 def test_enough(table):
     games = table()
     games.say("сказку с выбором про лису").scene()
-    assert games.say("хватит").say == "Хорошо, доскажем в другой раз." and not games.telling()
+    assert games.say("хватит").say == "Хорошо, доскажем в другой раз." and not games.patience()
     assert games.answered("в пещеру") is None
 
 
@@ -159,7 +159,7 @@ def test_model_wrote_nonsense_or_kept_silent(table):
     games = table(TimeoutError("связь"))
     with pytest.raises(story.Lost):
         games.say("сказку с выбором про лису").scene()
-    assert games.telling() and _lines(games.say("в пещеру").scene())[0] == "Сцена 1, в пещеру."
+    assert games.patience() and _lines(games.say("в пещеру").scene())[0] == "Сцена 1, в пещеру."
 
 
 def test_way_that_was_not_written_ahead_is_asked_again(table):
@@ -185,7 +185,7 @@ def test_whose_line(line, heroes, told):
 def test_menu_offers_it(table):
     games = table()
     games.asked("давай поиграем")
-    assert games.say("сказку").asks and games.telling()
+    assert games.say("сказку").asks and games.patience()
 
 
 def test_without_a_model_there_is_no_such_tale():

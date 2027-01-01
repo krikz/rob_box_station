@@ -83,6 +83,8 @@ import station_car  # noqa: E402  (машина через адаптер OBD2)
 import station_chimera  # noqa: E402  (крики зверей)
 import station_choice  # noqa: E402  (подкаст или радио на выбор)
 import station_clock  # noqa: E402  (время — у интернета, сроки — по часам, которые не прыгают)
+import station_contact  # noqa: E402  (игра «Контакт»)
+import station_danetki  # noqa: E402  (данетки)
 import station_diary  # noqa: E402  («что ты тут делал без меня?»)
 import station_door  # noqa: E402  (порт отладки — не для соседей по вайфаю)
 import station_duck  # noqa: E402  (сводки из DuckSidian: голосом и в личный чат)
@@ -804,6 +806,8 @@ class Voice:
     torn = False
     #: Чем разбирать сжатую речь; без него она идёт несжатой.
     mp3: "station_mp3.Mp3 | None" = None
+    #: Ответят сразу, как она договорит: после «раз, два, три!» кричат вплотную.
+    hot = False
 
     def __init__(self) -> None:
         from rob_box_llm.providers.minimax_tts import MiniMaxTTSProvider  # noqa: PLC0415
@@ -866,10 +870,20 @@ class Voice:
             self.proc = subprocess.Popen(aplay_cmd(), stdin=subprocess.PIPE)
             await wait_player(self.proc, pcm, len(pcm) / (2 * TTS_RATE) + PLAY_SLACK_S, "готовый звук")
         finally:
-            if mic:
-                await asyncio.sleep(0.3)
-                mic.flush()
-                mic.muted = False
+            await self._listen_again(mic)
+
+    async def _listen_again(self, mic: Mic | None) -> None:
+        """Договорила — слушать. Обычно через 0,3 с: пока не стихло эхо комнаты. ``hot`` — сразу, и ждущих фразу не
+        чистить: эхо своего «три» рядом с ответом распознаванию не мешает, а без начала ответа слова не узнать."""
+        hot, self.hot = self.hot, False
+        if mic is None:
+            return
+        if hot:
+            mic.caught = True
+        else:
+            await asyncio.sleep(0.3)
+            mic.flush()
+        mic.muted = False
 
     async def play_render(self, render: "station_song.Render", mic: Mic | None = None, on_sound=None) -> None:
         """Песня CHIMERA: первый кусок звука значит, что остальное поспеет, — дальше прямо из программы в ``aplay``."""
@@ -965,10 +979,7 @@ class Voice:
                     log(f"поток TTS не дал звука ({exc.__cause__!r}) — синтез целым куском")
             return await self._say_whole(text, on_sound, voice)
         finally:
-            if mic:
-                await asyncio.sleep(0.3)  # хвост эха комнаты
-                mic.flush()
-                mic.muted = False
+            await self._listen_again(mic)
 
     async def _say_whole(self, text: str, on_sound, voice: str | None = None) -> float:
         t0 = steady()
@@ -2062,6 +2073,10 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     stand.rbx_jokes, stand.rbx_tales = station_jokes.Jokes(BASE, log), station_tales.Tales(BASE, log)
     stand.rbx_games = station_games.Games(log, riddles=station_book.Book(BASE, "riddles", log),
                                           cities=BASE / "assets" / "cities.txt",
+                                          contact=BASE / "assets" / "contact.txt",
+                                          guess=station_contact.guesser(),
+                                          danetki=station_book.Book(BASE, "danetki", log),
+                                          judge=station_danetki.judge(),
                                           flags=BASE / "assets" / "lamp" / "flags.txt",
                                           lamp=lambda: bool(light and light.known()),
                                           story=station_story.teller(stand.roles))
@@ -2294,9 +2309,18 @@ NO_FLAGS = ("Флаги я показываю на лампе, а она сей�
 
 async def play_move(live: "LiveOut", asked: str, move: "station_games.Reply") -> bool:
     """Ход игры: слова — сразу, а кубик, монетка или салют — на лампу, если она есть. Флаг — только на ней: не
-    отвечает лампа — нет и игры."""
+    отвечает лампа — нет и игры. Ход без слов — люди играют между собой: ни щелчка, ни ответа, слушаем дальше."""
     if move.scene:
         return await tell_scene(live, asked, move.scene)
+    if move.later:
+        if live._ring:  # noqa: SLF001
+            live._ring.set("think")  # noqa: SLF001
+        move = await asyncio.to_thread(move.later)
+    if not move.say:
+        live.silent = True
+        return True
+    if move.hot:
+        live.closely()
     live.earcon()
     light, flag = getattr(live, "light", None), move.show.startswith("flag ")
     if flag and not (light and await asyncio.to_thread(light.near)):
@@ -2521,7 +2545,7 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         await station_guest.answer(live, rest)
         return True
     games = getattr(live, "games", None)
-    move = games.answered(rest) if games and not getattr(alarms, "ringing", ()) else None
+    move = None if not games or getattr(alarms, "ringing", ()) else games.answered(rest, getattr(live, "called", True))
     if not (move or getattr(alarms, "ringing", ()) or getattr(live, "only_ready", False)) and games:
         move = games.tale(rest)  # «сказку про пиратов с выбором» — не сказка с полки плеера
     if move:  # «пятьдесят», «меньше», «камень» — ход в игре: ни лампе, ни громкости они сейчас не о том
@@ -3676,8 +3700,10 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 if tries:
                     log(f"🔑 вейк с {tries + 1}-й попытки: до этого {tries} фраз(ы) без имени — в kws_real/miss")
             text = agreed(live, live.dress(live.hush(buttons.address(text))))
+            live.silent = False
             if await safe_code_command(answer_to_bell(live, text), live, updater, reporter, bt, mic, hfp):
-                mic.flush()
+                if not live.silent:  # молчала или ждала ответа вплотную — в очереди только люди, и слово уже могло начаться
+                    mic.flush()
                 if live.asking():
                     expect_answer(buttons, ring, live.patience())
                 continue
@@ -3781,6 +3807,8 @@ class LiveOut:
     #: Интернета нет и у голоса: говорить только озвученное заранее (:func:`own_deed`). Когда подсказали, какие слова
     #: колонка понимает и так. ``unvoiced`` — ответ был, но прозвучать не смог.
     only_ready, unvoiced, _hinted = False, False, float("-inf")
+    #: Своего голоса в микрофоне нет: игроки говорят между собой или ответят вплотную (:func:`play_move`).
+    silent = False
     #: Сколько раз просили замолчать — и праздник ли сейчас (``station_midnight``): он идёт и в паузах между криками.
     hushes, partying = 0, False
     #: Ядро закрыло ход словами «не ответил — повтори»: что делать дальше, решает :func:`gave_up`.
@@ -4301,11 +4329,15 @@ class LiveOut:
         return any([one.asking() for one in (self.alarms, self.vacuum, self.memory, self.mail, self.offer, self.games,
                                              self.lists, self.call, self.place, self.car, choice) if one])
 
+    def closely(self) -> None:
+        """На эту фразу ответят вплотную: слушать сразу, как она договорена."""
+        self.silent = self._voice.hot = True
+
     def patience(self) -> float:
         """Сколько ждать ответа без имени: гость у трубки терпеливее, чем колонка с вопросом, а над сказкой думают дольше."""
         if self.call.on:
             return station_guest.PATIENCE_S
-        return station_story.PATIENCE_S if self.games and self.games.telling() else ANSWER_S
+        return self.games and self.games.patience() or ANSWER_S
 
     @property
     def doing(self) -> str:
