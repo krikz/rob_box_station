@@ -2853,6 +2853,16 @@ def trim_log(path: Path, limit_bytes: int, fd: int = 1) -> bool:
         return False
 
 
+async def settle_in_peace(updater, live: "LiveOut", pause=asyncio.sleep) -> None:
+    """Версия прижилась — убрать прежнее и озвучить, на что не хватало места: 1.01 после v0.23.0 на тесной флешке без
+    голоса остались двести фраз, а звучат они как раз без интернета."""
+    import station_update  # noqa: PLC0415
+
+    await pause(station_update.SETTLED_S)
+    await asyncio.to_thread(updater.settle)
+    live.refresh_offline()
+
+
 async def log_keeper(path: Path, every: float = LOG_CHECK_S) -> None:
     """Сторож размера лога (:func:`trim_log`); копирование — в потоке, цикл событий не стоит."""
     while True:
@@ -3335,7 +3345,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     reporter = stand.rbx_reporter
     kws = station_kws.KwsCollector(KWS_DIR, log, peak=mic.levels.peak, pack=station_opus.Opus(BASE, log).pack)
     loop.call_later(30, station_update.OK_MARK.touch)  # «здоров» — сторож отката не нужен
-    loop.call_later(station_update.SETTLED_S, lambda: loop.run_in_executor(None, updater.settle))
+    asyncio.ensure_future(settle_in_peace(updater, live))
     choice = getattr(live.player, "choice", None)
     if choice:  # на полку подкастов уходит секунда-другая: пусть не из ожидания человека
         loop.call_later(60, lambda: loop.run_in_executor(None, choice.shelf.load))

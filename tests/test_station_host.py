@@ -23,6 +23,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_host as sh  # noqa: E402
 import station_unsaid  # noqa: E402
+import station_update  # noqa: E402
 
 
 class _Ring:
@@ -2862,6 +2863,18 @@ def test_nobody_is_woken_by_a_start_nobody_asked_for(monkeypatch, tmp_path, hour
     sh.announce_start(types.SimpleNamespace(begin=lambda t1: None, speak=spoken.append), "v2")
     assert spoken == said and (tmp_path / "announced_version").read_text(encoding="utf-8") == "v2"
     assert not {sh.AWAITED, sh.HUSH} & set(os.environ)  # следующий запуск — уже не по этой просьбе
+
+
+def test_what_had_no_room_is_voiced_when_the_version_has_settled():
+    """1.01: «на флешке тесно» — и двести фраз без голоса, хотя через десять минут места стало пятнадцать мегабайт."""
+    done = []
+
+    async def pause(seconds: float) -> None:
+        done.append(seconds)
+
+    asyncio.run(sh.settle_in_peace(types.SimpleNamespace(settle=lambda: done.append("убрано")),
+                                   types.SimpleNamespace(refresh_offline=lambda: done.append("озвучено")), pause))
+    assert done == [station_update.SETTLED_S, "убрано", "озвучено"]
 
 
 @pytest.mark.parametrize("ip, online, trouble", [
