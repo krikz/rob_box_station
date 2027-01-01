@@ -94,6 +94,17 @@ _SENSE = re.compile("|".join(f"(?P<{sense}>{words})" for sense, words in {
     "gear": r"передач\w*|коробк\w+",
     "shift": r"переключ\w+",
     "enough": "перестань(?:те)?|хорош",
+    "noise": r"шум(?:ит|ел[аио]?|ы|а|у|ом)?|звук(?:и|а|ов|ом|у|ами)?|стук(?:и|а|ом)?|стуч(?:ит|ало?|ат)|гул(?:а|ом)?"
+             r"|гуд(?:ит|ел[аио]?|ят)|грем(?:ит|ел[аио]?)|грохо(?:чет|т|та|том)|скрип(?:ит|а|ом|ел[аио]?|ят)?|свист(?:а|ом)?"
+             r"|свист(?:ит|ел[аио]?)|во(?:ет|й|ем)|дребезж(?:ит|ало?|ание|ат)|трещ(?:ит|ало?|ат)|треск(?:а|ом)?"
+             r"|пищ(?:ит|ало?|ат)|писк(?:а|ом)?|скрежещет|скрежет(?:а|ом)?|шурш(?:ит|ало?)|шипит|шипело?|шипение"
+             r"|жужжит|жужжало?|жужжание|бряка(?:ет|ло?)|бренч(?:ит|ало?)|тарахт(?:ит|ело?)|цока(?:ет|ло?)"
+             r"|щелка(?:ет|ло?)|щелчки?|хруст(?:ит|а)?",
+    "listen": "послушай(?:те)?|послушать|прислушайся|слышишь|определи(?:те)?|разберись|выясни",
+    "odd": r"странн\w+|непонятн\w+|посторонн\w+|лишн\w+",
+    "part": r"капот\w*|колес\w*|подвеск\w*|багажник\w*",
+    "spot": r"салон\w*|впереди|сзади|спереди|справа|слева|снизу|сверху|ходу",
+    "under": "под|откуда",
 }.items()))
 _FILLERS = set("а и ну ка же да ли то на в во по у к ко с со от из до о об про мне нам меня тебя мой моя моей мою "
                "моего моему моем нас наш наша нашей нашу нашего нашему себя там тут он она его ее ей ему ты сейчас "
@@ -143,6 +154,10 @@ _RULES = [(set(needed.split()), set(f"{needed} {beside}".split()), do) for neede
     ("engine how", "tell state check", "check"), ("engine check", "state", "check"),
     ("engine state", "tell is", "check"),
     ("adapter how", "state check car", "check"), ("adapter check", "car", "check"),
+    # «послушай, что шумит», «что это за стук под капотом», «послушай машину»
+    *((what, f"{_ASKS} car engine part noise listen odd spot under not", "noise")
+      for what in ("noise listen", "noise write", "noise car", "noise engine", "noise part", "noise how", "noise za",
+                   "noise under", "listen car", "listen engine")),
     # чёрный ящик: «запиши показания», «сделай запись поездки», «хватит записывать», «пришли графики в телегу»
     *(("write " + what, _BESIDE, "record") for what in ("data", "trip")),
     *((f"{enough} {what}", _BESIDE, "enough") for enough in ("stop", "left") for what in ("write", "record")),
@@ -167,7 +182,7 @@ _AGAIN = set("а и ну ка давай попробуй проверь спр�
 _VOLUME = re.compile(r"(?:(?:у меня|об[ъь]?ем|в машине|стоит|машина|машины|двигател[ья]|мотора?) ?)+"
                      r"(?P<whole>\w+)(?: (?:и )?(?P<tenth>\w+))?(?: литр\w*)?")
 #: Машину назвали — или то, что бывает только у неё.
-_NAMED = {"car", "engine", "adapter"}
+_NAMED = {"car", "engine", "adapter", "part"}
 
 
 def asked(text: str, near: bool = False, volumes: bool = False) -> Optional[Order]:
@@ -193,7 +208,8 @@ def asked(text: str, near: bool = False, volumes: bool = False) -> Optional[Orde
         return None  # «бензин» или «ошибка» сами по себе — ещё не вопрос
     do = next((do for needed, allowed, do in _RULES + _NEAR * near if needed <= senses <= allowed), "")
     now = do == "burn" and bool(_NOW & set(words_of(text)))
-    return Order(do, guess=not near and not senses & _NAMED, now=now) if do else None
+    named = senses & _NAMED and (do != "noise" or senses & {"listen", "write"})  # «что стучит под капотом» — и за чаем
+    return Order(do, guess=not near and not named, now=now) if do else None
 
 
 def again(text: str) -> bool:

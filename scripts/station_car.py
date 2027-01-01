@@ -21,9 +21,11 @@ from typing import Callable, Optional
 
 import station_car_sheet as sheet
 import station_car_told as told
+import station_rattle
 import station_vin
 from station_car_ask import Order, again, asked
 from station_car_link import Air, Link, is_adapter
+from station_clock import steady
 from station_doctor import Doctor
 from station_elm import CATALYST, CYLINDERS, LANGUAGE, SENSORS, CarError, Elm, Proof
 from station_gears import Coach, Gears
@@ -120,6 +122,10 @@ class Car:
 
     # ---------------------------------------------------------------- просьба
 
+    @property
+    def base(self) -> Path:
+        return self._base
+
     def known(self) -> bool:
         return bool(self._book.get("address"))
 
@@ -143,8 +149,9 @@ class Car:
         """Фраза человека → вопрос или ``None``: решит модель. В машине вопрос — и одно слово: «расход», «ошибки»
         (30.12 с ними она ходила к модели, в облако)."""
         order = asked(text, near=self._clock() < self._until or self.here, volumes=self._clock() < self._wonders)
-        if order and (order.guess and not self.known() or order.do == "hush" and not self._book.get("coach")):
-            order = None  # «не подсказывай» — это и об игре в загадки
+        if order and (order.guess and not (self.here if order.do == "noise" else self.known())
+                      or order.do == "hush" and not self._book.get("coach")):
+            order = None  # «не подсказывай» — это и об игре в загадки, а «что это шумит» дома — не о машине
         if order is None and self._clock() < self._until and again(text):
             order = self._last
         self._until, self._last, self._words = self._clock() + NEAR_S if order else 0.0, order, words_of(text)
@@ -175,6 +182,25 @@ class Car:
         said = self._said(lines) or [told.ONLINE_ONLY]
         self.log(f"🚗 {order.do}: {quoted(' '.join(said))}")
         return said
+
+    def watch(self, seconds: float, enough: Callable[[], bool] = lambda: False) -> list:
+        """Обороты и скорость так часто, как успевает адаптер: ``[(когда, об/мин, км/ч), …]`` по :func:`station_clock.steady`.
+        Машина не отвечает — что успели. Звать не из цикла событий."""
+        rows: list = []
+        job = self._work(self._watch(rows, steady() + seconds, enough))
+        try:
+            job.result(seconds + 10.0)
+        except Exception as exc:  # noqa: BLE001 — звук уже записан, и без показаний он тоже нужен
+            job.cancel()
+            self.log(f"🚗 обороты рядом со звуком: {type(exc).__name__}: {exc}")
+        return rows
+
+    async def _watch(self, rows: list, until: float, enough: Callable[[], bool]) -> None:
+        async with self._lock:
+            while self._elm is not None and steady() < until and not enough():
+                asked, rpm = steady(), await self._elm.read("rpm")
+                speed = await self._elm.read("speed")
+                rows.append(((asked + steady()) / 2, rpm, speed))
 
     def start(self) -> None:
         """Искать машину и смотреть за ней: зовёт хост, когда поднялся."""
@@ -684,7 +710,9 @@ CAR_FACTS = (
     "numbers; `joined` false — they are of the last trip, say so. `rpm` is what the crankshaft sensor measures. You "
     "only read: you cannot start, stop, lock or heat the car, nor erase its errors — say so if asked. Your code greets "
     "the driver and warns about overheating, new errors, a dying battery and low fuel by itself. To join a car the "
-    "person sits in it with the ignition on and says «Игорёк, подключись к машине».\n")
+    "person sits in it with the ignition on and says «Игорёк, подключись к машине». Something in the car makes a strange "
+    "noise — ask them to say, while it does, «Игорёк, послушай, что шумит в машине»: your code will record half a minute "
+    "of it beside the rpm and the speed.\n")
 _DEEDS = ("check", "doctor", "inspect", "catalyst", "misfire", "errors", "engine", "fuel", "burn", "battery", "rpm",
           "speed", "oil", "outside", "mileage", "trip", "everything", "join", "leave", "record", "enough", "charts",
           "coach", "hush")
@@ -733,6 +761,8 @@ def install_tool(stand, car: Car) -> None:
 
 async def answer(live, rest: str, order: Order) -> None:
     """Вопрос, понятный без модели: ответить самой и рассказать модели, что было."""
+    if order.do == "noise":
+        return await station_rattle.listen(live, rest)
     live.earcon()
     if live._ring:  # noqa: SLF001
         live._ring.set("think")  # noqa: SLF001

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import NamedTuple, Optional
 
 from station_elm import CATALYST, CYLINDERS, MISSES
+from station_rattle import SAYS as RATTLE_SAYS
 from station_trace import SAYS
 from station_trip import RUNS_RPM
 from station_words import numeral, plural, spelled
@@ -507,7 +508,7 @@ def trip(km: float, seconds: float) -> list:
 def phrases(faults: Faults, codes: list = ()) -> dict:
     """Всё, что озвучить заранее: ключ → фраза. ``codes`` — ошибки, которые у этой машины уже бывали."""
     said = [HELLO, KNOWN, FREE, FORGOT, CLEAN, OLD_ERROR, NEW_ERROR, _MANY, MAYBE, READ_ONLY, DIPSTICK, EARLY, NOTED,
-            ONLINE_ONLY, MEAN, LATELY, USUALLY, STANDING, ENGINE_OFF, *_SPEEDS.values(), *_TURNS.values(), *SAYS,
+            ONLINE_ONLY, MEAN, LATELY, USUALLY, STANDING, ENGINE_OFF, *_SPEEDS.values(), *_TURNS.values(), *SAYS, *RATTLE_SAYS,
             CAT_FINE, CAT_BAD, CAT_WAITS, NO_MISS, FEW_MISS, OIL_LAMP, INSPECTING, SHEET, NO_SHEET, WIPED, LASTS,
             WORSENED, BETTER]
     for table in (_ADVICE, HABITS, _USUAL, ALARMS, TROUBLE, _COUNTS, HINTS):
