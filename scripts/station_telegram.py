@@ -30,6 +30,7 @@ import zlib
 from pathlib import Path
 from typing import Callable, Iterable, NamedTuple, Optional
 
+import station_nap
 import station_net
 import station_smiles
 import station_tunnel
@@ -449,17 +450,21 @@ class Chat:
         if _ITSELF.match(words):
             sound = b""
         aloud = words or "голосовое сообщение" if sound or replied.startswith(HOME) else spoken(words)
-        night = not DAY[0] <= time.localtime(self._clock()).tm_hour < DAY[1]
+        resting = station_nap.clock()
+        night = bool(resting) or not DAY[0] <= time.localtime(self._clock()).tm_hour < DAY[1]
         if not aloud:
             loud = bool(_LOUD.search(words))
             said = self._asked(words, loud and not night, who["name"])
-            quiet = "Ночью вслух не говорю: дома, может быть, спят. " * (loud and night)
-            return self._say(chat, quiet + said, lamp=bool(_LAMP.search(words)))
+            why = f"Мне велели спать до {resting}, вслух не говорю. " if resting else (
+                "Ночью вслух не говорю: дома, может быть, спят. ")
+            return self._say(chat, why * (loud and night) + said, lamp=bool(_LAMP.search(words)))
         if len(aloud) > LETTERS_MOST and not sound:
             return self._say(chat, f"Вслух длинное не слушают: уложись в {LETTERS_MOST} букв.")
         letter = self._mail.arrive(who["name"], station_smiles.aloud(aloud)[:LETTERS_MOST], urgent=True, sound=sound)
         self._spoken[letter["id"]] = (chat, message["message_id"])
-        if night:
+        if resting:
+            self._say(chat, f"Скажу, когда проснусь: мне велели спать до {resting}.")
+        elif night:
             self._say(chat, f"Скажу в {DAY[0]} утра: сейчас дома, может быть, спят.")
 
     def _listened(self, voice: dict) -> tuple:

@@ -3251,9 +3251,12 @@ def test_question_to_a_deaf_speaker_is_not_waited_for_in_silence():
 
 
 @pytest.mark.parametrize("how, done", [("целиком", "spoken"), ("оборвали", "failed"), ("не дождались", "busy"),
-                                       ("ночью сама", "busy"), ("ночью спросили", "spoken"), ("звонок", "busy")])
+                                       ("ночью сама", "busy"), ("ночью спросили", "spoken"), ("звонок", "busy"),
+                                       ("спит", "busy")])
 def test_a_private_summary_tells_how_it_ended(monkeypatch, how, done):
     """Сводка из DuckSidian: квитанция — о том, что на самом деле прозвучало."""
+    monkeypatch.setenv(sh.station_nap.SETTING, f"{time.time() + 60:.0f}" if how == "спит" else "")
+
     class Voice:
         proc, hushed, cut = None, False, False
 
@@ -3315,3 +3318,137 @@ def test_a_question_about_money_goes_to_ducksidian_first(answer, handled):
     done = asyncio.run(sh.code_command("Игорёк, сколько мы потратили в прошлом месяце", live, None, None, phone, None))
     assert bool(done) is handled and asked == [("сколько мы потратили в прошлом месяце", "Папа")]
     assert live.said == ([answer] if answer else [])
+
+
+# ------------------------------------------------------------------ сон
+
+@pytest.fixture
+def napping(monkeypatch, tmp_path):
+    """Спит ещё час; настройки — в своей папке."""
+    monkeypatch.setattr(sh, "SETTINGS", tmp_path / "settings.json")
+    monkeypatch.setenv(sh.station_nap.SETTING, f"{time.time() + 3600:.0f}")
+
+
+def _bluetooth(done: list) -> types.SimpleNamespace:
+    async def give_way(on: bool) -> bool:
+        done.append("телефон")
+        return True
+
+    async def handle(_rest: str) -> str:
+        return ""
+
+    return types.SimpleNamespace(give_way=give_way, handle=handle)
+
+
+@pytest.mark.parametrize("words, told", [("усни", "[nap]"), ("усни на час", "Хорошо, сплю. Проснусь через час.")])
+def test_it_falls_asleep_when_told(monkeypatch, tmp_path, words, told):
+    """Обещанное и звучащее кончаются, а сон переживает перезапуск. Час назвали — слышно, каким его поняли."""
+    monkeypatch.setattr(sh, "SETTINGS", tmp_path / "settings.json")
+    monkeypatch.setenv(sh.station_nap.SETTING, "")  # и после теста его не останется
+    live, done = _Live(), []
+    live.pending, live.stop = types.SimpleNamespace(drop=lambda: done.append("просьба")), lambda: done.append("речь")
+    live.player = types.SimpleNamespace(playing=True, asked=lambda _rest: None, pause=lambda: done.append("передача"))
+    assert asyncio.run(sh.code_command(f"Игорёк, {words}", live, None, None, _bluetooth(done), None))
+    assert done == ["речь", "просьба", "передача", "телефон"] and live.said[0].startswith(told) and len(live.said) == 1
+    kept = json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))[sh.station_nap.SETTING]
+    assert sh.station_nap.on() and float(kept) > time.time()
+
+
+def test_bell_that_rings_is_not_put_to_sleep(monkeypatch, tmp_path):
+    """Спросонья на звонок бормочут всякое: «спи» ему — не просьба уснуть до вечера."""
+    monkeypatch.setenv(sh.station_nap.SETTING, "")
+    live, done = _Live(), []
+    live.alarms, live.stop = _Alarms(), lambda: None
+    live.alarms.ringing = ("подъём",)
+    live.alarms.asked = lambda _rest: None
+    asyncio.run(sh.code_command("Игорёк, спи", live, None, None, _bluetooth(done), None))
+    assert not sh.station_nap.on() and "телефон" not in done
+
+
+def test_the_sleeper_does_not_begin_a_talk(monkeypatch, napping):
+    """Письмо, «интернет вернулся», «мы в Казани?», дело по часам и «рисунок готов» ждут или уходят на страницу."""
+    monkeypatch.setattr(sh.time, "localtime", lambda *_at: time.struct_time((2027, 1, 1, 12, 0, 0, 4, 1, 0)))
+    assert sh.asleep(sh.steady())
+    said, notes, busy, ways, pauses = [], [], [], [], []
+
+    async def write(_text: str, aloud: bool) -> str:
+        ways.append(aloud)
+        return "Включаю."
+
+    live = types.SimpleNamespace(page=types.SimpleNamespace(note=notes.append, say=write), speak=said.append, _paged=0.0,
+                                 _called=sh.steady(), vacuum=None, waiting=True, busy=lambda: False, alarms=None,
+                                 player=None, place=types.SimpleNamespace(seen=lambda *_net: busy.append("место")))
+    live.mail = types.SimpleNamespace(due=lambda _hour, held, _playing: busy.append(held) or [])
+    sh.LiveOut.later(live, "Готово: кот.")
+    asyncio.run(sh.on_time("включи радио", live))
+
+    async def wait(seconds: float) -> None:
+        pauses.append(seconds)
+        live.place = live.place if len(pauses) < 3 else None
+
+    async def both() -> None:
+        carrier = asyncio.ensure_future(sh.mail_carrier(live, lambda: False, 0.01))
+        while not busy:
+            await asyncio.sleep(0.01)
+        carrier.cancel()
+        await sh.place_keeper(live, True, pause=wait)
+
+    asyncio.run(both())
+    assert notes == ["Готово: кот."] and said == [] and ways == [False] and set(busy) == {True}
+
+
+@pytest.mark.parametrize("uptime, said, still", [(9000.0, [], True), (90.0, ["started"], False)],
+                         ids=["перезапустилась", "включили в розетку"])
+def test_restart_does_not_wake_it_and_the_socket_does(monkeypatch, tmp_path, napping, uptime, said, still):
+    """Упала и поднялась — спит дальше. А вставили вилку — значит, нужна, и «слушаю» должно быть правдой."""
+    spoken, clock = [], tmp_path / "uptime"
+    clock.write_text(f"{uptime} 1.0\n", encoding="utf-8")
+    monkeypatch.setattr(sh, "BASE", tmp_path)
+    monkeypatch.setattr(sh.nobody_waits, "__defaults__", (clock,))
+    monkeypatch.setattr(sh.plugged_in, "__defaults__", (clock,))
+    sh.announce_start(types.SimpleNamespace(begin=lambda t1: None, say_offline=spoken.append), "v2")
+    assert spoken == said and sh.station_nap.on() is still
+
+
+@pytest.mark.parametrize("how", ["кнопка сверху", "микрофон", "страница"])
+def test_it_is_woken_by_hand(monkeypatch, napping, how):
+    monkeypatch.setattr(sh, "click", lambda: None)
+    told = []
+
+    async def press() -> bool:
+        mic = _mic_key()
+        mic.hushed = False
+        ring = types.SimpleNamespace(set=told.append, idle=lambda: None, state="nap")
+        buttons = sh.Buttons(mic, ring, types.SimpleNamespace(busy=lambda: False, say_offline=told.append))
+        if how == "страница":
+            buttons.mute(False)
+        for _ in range({"кнопка сверху": 1, "микрофон": 2}.get(how, 0)):
+            buttons.on_key(sh.KEY_ACTION if how == "кнопка сверху" else sh.KEY_MUTE)
+        return buttons.armed()
+
+    armed = asyncio.run(press())
+    assert not sh.station_nap.on() and armed is (how == "кнопка сверху")
+    assert told == {"кнопка сверху": ["listen"], "микрофон": ["mic_off", "mic_on"], "страница": []}[how]
+
+
+def test_ring_is_dark_and_the_face_sleeps_until_it_wakes(monkeypatch, napping):
+    states = []
+
+    async def night() -> None:
+        ring = sh.Ring(None)
+        ring.follower = states.append
+        ring.idle()
+        await asyncio.sleep(0.05)
+        monkeypatch.setenv(sh.station_nap.SETTING, "")  # утро
+        await asyncio.sleep(0.5)
+        ring._task.cancel()
+
+    asyncio.run(night())
+    assert states == ["nap", "off"] and sh.station_face.MIEN["nap"][0] == "asleep"
+
+
+def test_model_knows_that_it_can_sleep_and_how_it_is_woken():
+    """31.12 на «усни» она пообещала «слушать буду тихо»."""
+    facts = sh.device_facts({"search_web"})
+    assert "«Игорёк, усни»" in facts and "«Игорёк, проснись»" in facts
+    assert all(len(sh.station_offline.PHRASES[key]) > 1 for key in ("nap", "nap_hint", "nap_over"))

@@ -452,6 +452,16 @@ def test_asked_to_the_speaker_tells_when_to_change_gear(station):
     assert _gears_told(station) == [told.HINTS["up"]]
 
 
+def test_the_sleeper_is_told_only_of_trouble(station):
+    """Велели спать, и в машине дремлют: ни «здравствуй», ни советов. А о перегреве — и сквозь сон."""
+    machine = car_kit.Car(pids={**car_kit.CRUISE, **FOURTH})
+    car = station(machine, {**KNOWN, "gears": BOX, "coach": True},
+                  clock=Clock(until=300, at={200: lambda: machine.pids.update({0x05: "A5"})}))
+    car.resting = lambda: True
+    _drive(car)
+    assert station.said == [told.ALARMS["over"]]
+
+
 def test_nobody_asked_and_the_speaker_keeps_silent_about_gears(station):
     car = station(car_kit.Car(pids={**car_kit.CRUISE, **FOURTH}), {**KNOWN, "gears": BOX}, clock=Clock(until=300))
     assert car.asked("не подсказывай") is None  # это и об игре в загадки

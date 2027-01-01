@@ -15,6 +15,7 @@ from urllib.parse import quote
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import station_nap  # noqa: E402
 import station_setup as ss  # noqa: E402
 import station_telegram as st  # noqa: E402
 import station_tunnel  # noqa: E402
@@ -387,6 +388,17 @@ def test_at_night_it_waits_for_the_morning(home):
     assert home.aloud() == ""
     home.now += 10 * 3600
     assert home.aloud() == "Папа передаёт: я приехал."
+
+
+def test_while_it_sleeps_the_writer_is_told_so(home, monkeypatch):
+    """Ей велели спать, а маме в чат — «передаю»? Нет: скажет, когда проснётся, и до которого часа она спит."""
+    until = time.time() + 3600
+    monkeypatch.setenv(station_nap.SETTING, f"{until:.0f}")
+    hour = time.strftime("%H:%M", time.localtime(round(until)))
+    home.invite("Папа", 9)
+    assert home.writes(9, "скажи всем: я приехал") == [f"Скажу, когда проснусь: мне велели спать до {hour}."]
+    said = home.writes(9, "Расскажи вслух сказку")[0]
+    assert home.heard == (False, "Папа") and said.startswith(f"Мне велели спать до {hour}, вслух не говорю.")
 
 
 def test_what_cannot_be_said_is_answered(home):
