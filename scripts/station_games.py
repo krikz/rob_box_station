@@ -5,7 +5,10 @@
 
 Правила держит код (ADR-0148): модель, загадав число, тут же называла его вслух («Пусть будет сорок семь. Загадал!»,
 29.12), а «случайное» у неё всякий раз одно и то же. Ответа колонка ждёт без имени, а к броску и к победе на лампе —
-картинка (``station_dice``)."""
+картинка (``station_dice``).
+
+Животное, число, загадка, камень-ножницы-бумага, кубик и монетка идут и без интернета: ответы узнаёт своё ухо
+(:meth:`Games.expects`), а слова озвучены впрок (:meth:`Games.lines`, :meth:`Games.stock`)."""
 from __future__ import annotations
 
 import random
@@ -22,6 +25,8 @@ import station_melody_game
 import station_riddles
 import station_story
 import station_zoo
+from station_offline import ahead
+from station_phrases import QUITS, ways
 from station_when import Phrase
 from station_words import numeral, words_of
 
@@ -51,7 +56,8 @@ _PLAY = r"(?:сыгра\w+|поигра\w+|игра\w+)(?: со мной| с н�
 _GUESS = re.compile(rf"{_FILL}(?:загада(?:й|йте|ешь)(?: мне| нам)?(?: любое| какое нибудь)? число(?P<range> .+)?"
                     rf"|{_PLAY}(?: в)? (?:угад\w+|отгад\w+|числа)(?: число)?"
                     r"|я буду (?:угадывать|отгадывать)(?: число)?)")
-_THINK = re.compile(rf"(?!.*загадк){_FILL}(?:я (?:загадала?|загадаю|задумала?|задумаю)(?: число)?(?P<range> .+)?"
+_THINK = re.compile(rf"(?!.*загадк){_FILL}(?:(?:я )?(?:загадала?|загадаю|задумала?|задумаю) число(?P<range> .+)?"
+                    r"|я (?:загадала?|загадаю|задумала?|задумаю)(?: (?:а )?(?:ты )?(?:у|от)гад\w+)?"
                     r"|(?:угадай|отгадай)(?: мое| какое)? число(?: я загадала?| которое я загадала?)?"
                     r"|(?:ты )?(?:угадывай|отгадывай)(?: ты| число)*)")
 _RPS = re.compile(rf"{_FILL}(?:{_PLAY} )?(?:в )?(?:камень ножницы(?: и)? бумаг[ау]|цуефа|цу е фа)")
@@ -65,6 +71,26 @@ _HANDS = {"камень": ("ножницы", "Камень тупит ножни
           "бумага": ("камень", "Бумага накрывает камень")}
 _ENDS = {0: "нуля", 1: "одного", 5: "пяти", 9: "девяти", 10: "десяти", 20: "двадцати", 50: "пятидесяти", 100: "ста",
          1000: "тысячи"}
+#: Что говорят эти игры. Без интернета число звучит отдельно, «Это сорок два», — и одна запись годится всем.
+_THOUGHT = ("Загадал число {}. Угадывай!", "Есть! Оно {}. Какое?")
+_UP, _DOWN = ("Больше.", "Моё больше.", "Нет, бери выше."), ("Меньше.", "Моё меньше.", "Нет, бери ниже.")
+_HOT_UP, _HOT_DOWN = "Горячо! Чуть больше.", "Горячо! Чуть меньше."
+_EVEN, _ODD, _OPEN, _SHARP = "Оно чётное.", "Оно нечётное.", "Открываю секрет.", "Вот это чутьё!"
+_HOW, _WHERE, _MINE = "Отвечай «больше», «меньше» или «да».", "Больше или меньше?", "Угадал?"
+_GIVEN_UP = "Хорошо, сдаюсь: не угадал."
+_ODDLY = "Так не бывает: ответы не сходятся. Признавайся, какое оно!"
+_SHOW, _WHICH, _CHOSE = "Раз, два, три! Я уже выбрал. А у тебя что?", "Камень, ножницы или бумага?", "Ещё раз? Я уже выбрал."
+_FELL, _SIDE_UP = ("Выпало {}.", "На кубике — {}."), ("Решка!", "Орёл!")
+_SHORT_MENU = ("Без интернета могу отгадать твоё животное, загадать число или загадку, сыграть в камень-ножницы-бумагу, бросить "
+               "кубик или монетку. Во что?")
+#: И чего ждут в ответ.
+_ON_GUESS = ways(hint="подскажи|подсказку", stop=f"сдаюсь|не знаю|{QUITS}")
+_ON_THINK = ways(more="(/мое/бери) (больше/выше)|побольше|мало|маловато",
+                 less="(/мое/бери) (меньше/ниже)|поменьше|много|многовато",
+                 yes="да|ага|(/да) угадал|верно|точно|правильно", no="нет|не угадал", stop=QUITS)
+_ON_HANDS = (*((hand, hand) for hand in _HANDS), *ways(again="еще раз|давай", no="нет|не хочу", stop=QUITS))
+_ON_MENU = ways(beast="(/угадай) животное|зверя", number="(/загадай/угадай) число", riddle="(/загадай) загадку|загадки",
+                hands="(/в) камень ножницы (/бумага)", dice="(/брось) кубик", coin="(/брось) монетку", stop=QUITS)
 
 #: Что об играх знает модель: в слова играет она, а где тайна или случай — код.
 GAME_FACTS = (
@@ -128,27 +154,32 @@ class Guess:
         self.low, self.high, self.secret, self.tries = low, high, secret, 0
 
     def begin(self) -> Reply:
-        span = f"от {_ENDS.get(self.low, self.low)} до {_ENDS.get(self.high, self.high)}"
-        return Reply(random.choice((f"Загадал число {span}. Угадывай!", f"Есть! Оно {span}. Какое?")), asks=True)
+        return Reply(random.choice(_THOUGHT).format(_span(self.low, self.high)), asks=True)
+
+    def expects(self) -> tuple:
+        """Числа, которые могут назвать, — если их не тысяча."""
+        if self.high - self.low > HIGH:
+            return ()
+        return (*((str(number), numeral(number)) for number in range(self.low, self.high + 1)), *_ON_GUESS)
 
     def take(self, said: Said) -> Optional[Reply]:
         if said.words & _STOP or said.words >= {"не", "знаю"}:
             self.over = True
-            return Reply(f"Это было {numeral(self.secret)}.")
+            return Reply(f"Это было {numeral(self.secret)}.", brief=f"{_OPEN} Это {numeral(self.secret)}.")
         if said.words & {"подскажи", "подсказку", "подсказка"}:
-            return Reply("Оно чётное." if self.secret % 2 == 0 else "Оно нечётное.", asks=True)
+            return Reply(_EVEN if self.secret % 2 == 0 else _ODD, asks=True)
         if len(said.numbers) != 1 or not said.only():
             return None
         number, self.tries = said.numbers[0], self.tries + 1
         if number == self.secret:
             self.over = True
-            praise = "Вот это чутьё! " if self.tries < 5 else ""
-            return Reply(f"Верно! Это {numeral(number)}. {praise}Попыток — {numeral(self.tries)}.", "won")
+            praise = f"{_SHARP} " if self.tries < 5 else ""
+            right = f"Верно! Это {numeral(number)}."
+            return Reply(f"{right} {praise}Попыток — {numeral(self.tries)}.", "won", brief=right)
         more = number < self.secret
         if abs(number - self.secret) <= HOT:
-            return Reply(f"Горячо! Чуть {'больше' if more else 'меньше'}.", asks=True)
-        return Reply(random.choice(("Больше.", "Моё больше.", "Нет, бери выше.") if more else (
-            "Меньше.", "Моё меньше.", "Нет, бери ниже.")), asks=True)
+            return Reply(_HOT_UP if more else _HOT_DOWN, asks=True)
+        return Reply(random.choice(_UP if more else _DOWN), asks=True)
 
 
 class Think:
@@ -160,22 +191,26 @@ class Think:
         self.low, self.high, self.tries = low, high, 0
 
     def begin(self) -> Reply:
-        return Reply(f"Отвечай «больше», «меньше» или «да». {self._next()}", asks=True)
+        return self._next(f"{_HOW} ")
 
-    def _next(self) -> str:
+    def expects(self) -> tuple:
+        return _ON_THINK
+
+    def _next(self, before: str = "") -> Reply:
         self.tries, self.number = self.tries + 1, (self.low + self.high) // 2
-        return f"{numeral(self.number).capitalize()}?"
+        told = numeral(self.number)
+        return Reply(f"{before}{told.capitalize()}?", asks=True, brief=f"{before}Это {told}. {_MINE}")
 
     def take(self, said: Said) -> Optional[Reply]:
         if said.words & _STOP:
             self.over = True
-            return Reply("Хорошо, сдаюсь: не угадал.")
+            return Reply(_GIVEN_UP)
         if not said.only(_MORE, _LESS, _YES):
             return None
         more, less = bool(said.words & (_MORE - _LESS)), bool(said.words & (_LESS - _MORE))
         if more == less:
             if "не" in said.words or not said.words & _YES:
-                return Reply("Больше или меньше?", asks=True)
+                return Reply(_WHERE, asks=True)
             return self._won(self.number)
         if more:
             self.low = self.number + 1
@@ -183,15 +218,16 @@ class Think:
             self.high = self.number - 1
         if self.low > self.high:
             self.over = True
-            return Reply("Так не бывает: ответы не сходятся. Признавайся, какое оно!")
+            return Reply(_ODDLY)
         if self.low == self.high:  # остаётся одно — спрашивать не о чем
             self.tries += 1
             return self._won(self.low)
-        return Reply(self._next(), asks=True)
+        return self._next()
 
     def _won(self, number: int) -> Reply:
         self.over = True
-        return Reply(f"Ура, угадал: это {numeral(number)}! Попыток — {numeral(self.tries)}.", "won")
+        count = f"Попыток — {numeral(self.tries)}."
+        return Reply(f"Ура, угадал: это {numeral(number)}! {count}", "won", brief=f"Ура, угадал! {count}")
 
 
 class Hands:
@@ -204,24 +240,26 @@ class Hands:
         self.hand = choose(list(_HANDS))
 
     def begin(self) -> Reply:
-        return Reply("Раз, два, три! Я уже выбрал. А у тебя что?", asks=True)
+        return Reply(_SHOW, asks=True)
+
+    def expects(self) -> tuple:
+        return _ON_HANDS
 
     def take(self, said: Said) -> Optional[Reply]:
         if said.words & _STOP or said.words and said.words <= {"нет", "не", "хочу", "буду", "больше", "спасибо"}:
             self.over = True
-            return Reply(self._score(), "won" if self.theirs > self.mine else "")
+            return Reply(self._score(), "won" if self.theirs > self.mine else "", brief=station_zoo.BYE)
         named = [hand for hand in _HANDS if any(word.startswith(hand[:5]) for word in said.words)]
         if len(named) != 1 or not said.only(frozenset(word for word in said.words if word.startswith(named[0][:5]))):
             again = said.words and said.words <= {"да", "давай", "еще", "раз", "ну"}
-            return Reply("Камень, ножницы или бумага?", asks=True) if again else None
+            return Reply(_WHICH, asks=True) if again else None
         their, mine, self.hand = named[0], self.hand, self._choose(list(_HANDS))
         if their == mine:
-            return Reply(f"И у меня {mine}. Ничья! Ещё раз? Я уже выбрал.", asks=True)
+            return Reply(f"И у меня {mine}. Ничья! {_CHOSE}", asks=True)
         won = _HANDS[their][0] == mine
         self.theirs, self.mine = self.theirs + won, self.mine + (not won)
-        why = _HANDS[their if won else mine][1]
-        return Reply(f"У меня {mine}. {why} — очко {'твоё' if won else 'моё'}. {self._score()} Ещё раз? Я уже выбрал.",
-                     asks=True)
+        told = f"У меня {mine}. {_point(their if won else mine, won)}"
+        return Reply(f"{told} {self._score()} {_CHOSE}", asks=True, brief=f"{told} {_CHOSE}")
 
     def _score(self) -> str:
         ahead = "" if self.mine == self.theirs else ", впереди я" if self.mine > self.theirs else ", впереди ты"
@@ -241,7 +279,10 @@ class Menu:
         shown = ", показать флаг на лампе" * self._lamp
         return Reply(f"Давай! Могу угадать твоё животное, загадать своё, а ещё — число, загадку, мелодию или данетку{shown}, "
                      "рассказать сказку, где выбираешь ты, сыграть в города, в контакт или в камень-ножницы-бумагу, "
-                     "бросить кубик или монетку. Во что?", asks=True)
+                     "бросить кубик или монетку. Во что?", asks=True, brief=_SHORT_MENU)
+
+    def expects(self) -> tuple:
+        return _ON_MENU
 
     def take(self, said: Said) -> Optional[Reply]:
         return None
@@ -292,6 +333,9 @@ class Games:
         self._asks = self._aside = False
         #: Просила ли колонка повторить ответ: следующие слова — почти наверняка он, и верить им можно больше.
         self.repeated = False
+        #: Прозвучит ли эта загадка сейчас: без интернета — только озвученная. И что делать, когда загадана ещё одна.
+        self.ready: Callable[[str], bool] = lambda text: True
+        self.riddled: Callable[[], None] = lambda: None
 
     def asking(self) -> bool:
         """Ждут ли ответа без имени. Второй раз — уже нет."""
@@ -329,7 +373,16 @@ class Games:
 
     def lines(self) -> dict:
         """Слова игр, которым интернет не нужен, — озвучить впрок: ключ → предложение."""
-        return self._zoo.lines() if self._zoo else {}
+        return {**(self._zoo.lines() if self._zoo else {}), **ahead(station_zoo.AHEAD, _spoken())}
+
+    def stock(self) -> dict:
+        """Загадки впрок; загадали одну — запас другой."""
+        return station_riddles.stock(self._riddles) if self._riddles and self._riddles.entries else {}
+
+    def unknown(self, meant: str) -> Optional[Reply]:
+        """Ответили ясно, но такого ответа колонка не ждала: в загадке это мимо. ``None`` — для этой игры оно ничего не значит."""
+        told = self._game.unknown(meant) if self.on() and hasattr(self._game, "unknown") else None
+        return told and self._told(told)
 
     def tale(self, text: str) -> Optional[Reply]:
         """Начать сказку с выбором. ``None`` — просят не её или придумывать некому."""
@@ -400,7 +453,7 @@ class Games:
         topic = station_riddles.topic_of(said) if self._riddles and self._riddles.entries else None
         if topic is not None:
             self._again = None
-            return self._told(self._deal(station_riddles.Riddles(self._riddles, topic, Reply)))
+            return self._told(self._deal(station_riddles.Riddles(self._riddles, topic, Reply, self.ready, self.riddled)))
         flags = bool(self._flags and self._lamp())
         return self._start(lambda: self._deal(Menu(flags))) if _MENU.fullmatch(said) else None
 
@@ -439,12 +492,36 @@ class Games:
         thrown = [self._luck.randint(1, sides) for _ in range(many)]
         show = " ".join(map(str, ("dice", *thrown))) if sides == 6 else ""
         if many == 1:
-            return Reply(random.choice(("Выпало {}.", "На кубике — {}.")).format(numeral(thrown[0])), show)
-        return Reply(f"{numeral(thrown[0]).capitalize()} и {numeral(thrown[1])}. Всего — {numeral(sum(thrown))}.", show)
+            return Reply(random.choice(_FELL).format(numeral(thrown[0])), show)
+        both = f"Всего — {numeral(sum(thrown))}."
+        return Reply(f"{numeral(thrown[0]).capitalize()} и {numeral(thrown[1])}. {both}", show, brief=both)
 
     def _coin(self) -> Reply:
         eagle = self._luck.random() < 0.5
-        return Reply("Орёл!" if eagle else "Решка!", f"coin {int(eagle)}")
+        return Reply(_SIDE_UP[eagle], f"coin {int(eagle)}")
+
+
+def _span(low: int, high: int) -> str:
+    return f"от {_ENDS.get(low, low)} до {_ENDS.get(high, high)}"
+
+
+def _point(hand: str, yours: bool) -> str:
+    """Чьё очко и почему: победила ``hand``."""
+    return f"{_HANDS[hand][1]} — очко {'твоё' if yours else 'моё'}."
+
+
+def _spoken() -> list:
+    """Всё, что говорят число, камень-ножницы-бумага, кубик, монетка и «во что поиграем» без интернета."""
+    return [
+        *(form.format(_span(LOW, high)) for form in _THOUGHT for high in (10, HIGH)),
+        *(f"Это {numeral(number)}." for number in range(LOW, HIGH + 1)),
+        *(f"Попыток — {numeral(tries)}." for tries in range(1, 21)),
+        *_UP, *_DOWN, _HOT_UP, _HOT_DOWN, _EVEN, _ODD, _OPEN, _SHARP, "Верно!",
+        _HOW, _WHERE, _MINE, _GIVEN_UP, _ODDLY, "Ура, угадал!",
+        _SHOW, _WHICH, _CHOSE, "Ничья!", station_zoo.BYE, *(f"{who} меня {hand}." for who in ("У", "И у") for hand in _HANDS),
+        *(_point(hand, yours) for hand in _HANDS for yours in (True, False)),
+        *(form.format(numeral(side)) for form in _FELL for side in range(1, 7)),
+        *(f"Всего — {numeral(both)}." for both in range(2, 13)), *_SIDE_UP, _SHORT_MENU]
 
 
 def numbers_in(text: str) -> list:

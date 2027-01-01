@@ -11,7 +11,6 @@
 узнаёт своё ухо (:meth:`Seek.expects`), а всё, что она скажет сама, озвучено впрок (:meth:`Zoo.lines`)."""
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import random
@@ -22,7 +21,8 @@ from typing import TYPE_CHECKING, Callable, Optional
 
 import station_deepseek
 from station_keep import keep_json
-from station_offline import PHRASES, sentences
+from station_offline import PHRASES, ahead
+from station_phrases import QUITS, ways
 from station_words import ORDERS, alike, numeral, words_of
 
 if TYPE_CHECKING:
@@ -126,7 +126,7 @@ class Zoo:
         """Всё, что колонка говорит в игре сама, по предложениям: ключ → текст. Озвучено — играет и без интернета."""
         told = [*_TOLD, *_MORE, *_MISSED, *(f"Вопросов — {numeral(number)}." for number in range(1, ROUNDS + 1)),
                 *(question for question, _marks in self.questions), *(f"Это {name}?" for name in self.names)]
-        return {f"{AHEAD}{hashlib.sha1(one.encode('utf-8')).hexdigest()[:8]}": one for text in told for one in sentences(text)}
+        return ahead(AHEAD, told)
 
     def called(self) -> tuple:
         """Как зверей называют вслух: ``((имя, слово), …)``."""
@@ -241,29 +241,23 @@ _ALOUD, _WAITS = "Ой, ты сказал вслух! Загадай друго�
 _WARM, _BACK_TO, _SAY_IT = "Кажется, догадываюсь.", "Хорошо, ещё раз.", "Можно ответить: да, нет или не знаю."
 _WON, _GAVE_UP, _MISSED_ALL, _WHO = "Ура, угадал!", "Сдаюсь!", "Мимо. Сдаюсь!", "Кто это был?"
 _SECRET, _KNEW, _NOT_A_BEAST = "Хорошо, пусть будет секрет.", "Знаю такого, а не догадался.", "Такого зверя я не знаю."
-_WHO_AGAIN, _BYE = "Связь подвела. Скажи ещё раз: кто это был?", "Хорошо, в другой раз."
+_WHO_AGAIN, BYE = "Связь подвела. Скажи ещё раз: кто это был?", "Хорошо, в другой раз."
 _TOLD = (_BEGIN, _RULE, _NEXT_ONE, _ALOUD, _WAITS, _WARM, _BACK_TO, _SAY_IT, _WON, _GAVE_UP, _MISSED_ALL, _WHO, _SECRET, _KNEW,
-         _NOT_A_BEAST, _WHO_AGAIN, _BYE)
+         _NOT_A_BEAST, _WHO_AGAIN, BYE)
 
 
-def _ways(**meant: str) -> tuple:
-    """Смысл → как это говорят: строки для своего уха. Их слова понимает и сама игра."""
-    return tuple((meaning, one) for meaning, said in meant.items() for one in said.split("|"))
-
-
-_ENOUGH = "хватит|стоп|надоело"
 #: Чего ждут: загадали ли, ответа на вопрос, угадала ли, играть ли ещё.
-_ON_READY = _ways(go="да|ага|готово|загадал|загадала|загадали|придумал|придумала|спрашивай|поехали",
-                  wait="подожди|погоди|сейчас|нет|еще думаю", stop=_ENOUGH)
-_ON_QUESTION = _ways(yes="да|ага|угу|да да|конечно|да конечно|есть|да есть|умеет|да умеет|точно|правильно|вроде да",
-                     no="нет|неа|нет нет|не умеет|нет конечно|никогда|вроде нет",
-                     half="иногда|бывает|редко|немножко|чуть чуть|наверное|может быть|не совсем|не очень",
-                     unknown="не знаю|я не знаю|не помню|мы не знаем", again="повтори",
-                     back="ошибся|я ошибся|я ошиблась|перепутал", give="сдавайся", stop=_ENOUGH)
-_ON_GUESS = _ways(yes="да|ага|да да|угадал|правильно|верно|да это он|да это она|точно|конечно|молодец",
-                  no="нет|неа|нет нет|не угадал|неправильно|нет не он|мимо", stop=_ENOUGH)
-_ON_MORE = _ways(yes="да|ага|давай|еще|еще раз|давай еще|хочу|конечно", no=f"нет|не хочу|потом|{_ENOUGH}")
-_SECRETS = _ways(secret="секрет|это секрет|не скажу")
+_ON_READY = ways(go="да|ага|готово|загадал|загадала|загадали|придумал|придумала|спрашивай|поехали",
+                 wait="подожди|погоди|сейчас|нет|еще думаю", stop=QUITS)
+_ON_QUESTION = ways(yes="да|ага|угу|да да|конечно|да конечно|есть|да есть|умеет|да умеет|точно|правильно|вроде да",
+                    no="нет|неа|нет нет|не умеет|нет конечно|никогда|вроде нет",
+                    half="иногда|бывает|редко|немножко|чуть чуть|наверное|может быть|не совсем|не очень",
+                    unknown="не знаю|я не знаю|не помню|мы не знаем", again="повтори",
+                    back="ошибся|я ошибся|я ошиблась|перепутал", give="сдавайся", stop=QUITS)
+_ON_GUESS = ways(yes="да|ага|да да|угадал|правильно|верно|да это он|да это она|точно|конечно|молодец",
+                 no="нет|неа|нет нет|не угадал|неправильно|нет не он|мимо", stop=QUITS)
+_ON_MORE = ways(yes="да|ага|давай|еще|еще раз|давай еще|хочу|конечно", no=f"нет|не хочу|потом|{QUITS}")
+_SECRETS = ways(secret="секрет|это секрет|не скажу")
 
 _MORE = ("Ещё раз?", "Сыграем ещё?")
 _MISSED = ("Мимо! ", "Эх, не угадал. ", "Хм, нет так нет. ")
@@ -344,7 +338,7 @@ class _Party:
     def _end(self):
         self.over = True
         score = f"Зверей было {numeral(self.given)}, угадано — {numeral(self.solved)}." if self.given > 1 else ""
-        return self._reply(score or _BYE, "won" * (self.solved > 1), brief=_BYE)
+        return self._reply(score or BYE, "won" * (self.solved > 1), brief=BYE)
 
     def _say(self, words: str):
         return self._reply(words, asks=True)

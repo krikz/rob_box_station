@@ -52,14 +52,25 @@ class Book:
 
     def last(self) -> Optional[Entry]:
         """Рассказанная последней."""
-        return next((entry for entry in self.entries if self._told and entry.key == self._told[-1]), None)
+        return next(iter(self.lately(1)), None)
+
+    def lately(self, count: int) -> list:
+        """Рассказанные только что, последняя — первой."""
+        named = {entry.key: entry for entry in self.entries}
+        return [named[key] for key in reversed(self._told[-count:]) if key in named]
+
+    def knows(self, topic: str) -> bool:
+        """Есть ли хоть одна на эту тему."""
+        return bool(self._about(topic))
+
+    def _about(self, topic: str) -> list:
+        words = words_of(topic)
+        return [entry for entry in self.entries if all(any(same(word, one) for one in entry.about) for word in words)]
 
     def pick(self, topic: str = "", ready: Callable[[str], bool] = lambda _text: True) -> Optional[Entry]:
         """Любая на эту тему, которой ещё не было; были все — самая давняя. Нет такой темы — ``None``. ``ready`` — годится
         ли она сейчас."""
-        words = words_of(topic)
-        fits = [entry for entry in self.entries
-                if ready(entry.text) and all(any(same(word, one) for one in entry.about) for word in words)]
+        fits = [entry for entry in self._about(topic) if ready(entry.text)]
         fresh = [entry for entry in fits if entry.key not in self._told]
         chosen = random.choice(fresh) if fresh else min(
             fits, key=lambda entry: self._told.index(entry.key), default=None)

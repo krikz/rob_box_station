@@ -1,5 +1,6 @@
 """Загадки из книжки: просьба, отгадка в любом виде, подсказки, счёт — и чтобы другие просьбы ходом не считались."""
 import json
+import random
 import re
 import sys
 from pathlib import Path
@@ -12,6 +13,7 @@ import station_book  # noqa: E402
 import station_games as sg  # noqa: E402
 import station_lux as lux  # noqa: E402
 import station_riddles as sr  # noqa: E402
+from station_offline import sentences  # noqa: E402
 from station_words import words_of  # noqa: E402
 
 BOOK = station_book.load(ROOT / "assets" / "riddles.txt")
@@ -121,6 +123,9 @@ def test_every_riddle_takes_each_of_its_answers():
         def pick(self, _topic):
             return self.entry
 
+        def knows(self, _topic):
+            return True
+
     for entry, (_text, answers) in zip(BOOK, PAIRS):
         for answer in answers:
             game = sr.Riddles(Shelf(entry), "", sg.Reply)
@@ -199,7 +204,7 @@ def test_one_after_another_and_the_score(table):
             reply = table.say("давай ещё")
     assert len(seen) == 5
     last = table.say("нет, хватит")
-    assert last == sg.Reply("Отгадано загадок — три из пяти.", "won") and not table.asking()
+    assert last[:2] == ("Отгадано загадок — три из пяти.", "won") and not table.asking()
     assert table.answered("заяц") is None
 
 
@@ -249,3 +254,78 @@ def test_many_answers_have_a_picture():
     figures = ROOT / "assets" / "lamp" / "figures.txt"
     shown = [answers[0] for _text, answers in PAIRS if lux.figure_called(figures, answers[0])]
     assert len(shown) > len(PAIRS) * 0.4, len(shown)
+
+
+# ------------------------------------------------------------------ без интернета
+
+
+@pytest.fixture
+def road(table):
+    """В дороге: прозвучит только то, что успели озвучить, а новых загадок впрок не взять."""
+    voiced = dict(table.stock())
+    table.voiced = lambda: set(voiced.values())
+    table.ready = lambda text: bool(text) and set(sentences(text)) <= table.voiced()
+
+    def riddled() -> None:
+        kept = table.stock()
+        for key in [key for key in voiced if key not in kept]:
+            del voiced[key]
+
+    table.riddled = riddled
+    return table
+
+
+def _spoken(reply, lines) -> list:
+    whole = sentences(reply.say)
+    return whole if set(whole) <= lines else sentences(reply.brief)
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_riddles_need_no_internet(road, seed):
+    """Отвечают тем, что узнаёт своё ухо. Озвученные кончатся — скажет и об этом; невысказанной загадки не потратит."""
+    luck, given = random.Random(seed), 0
+    reply = road.asked("загадай загадку")
+    while reply.asks:
+        assert _spoken(reply, road.voiced()) and set(_spoken(reply, road.voiced())) <= road.voiced(), reply
+        meaning, phrase = luck.choice(road.expects())
+        if meaning in ("stop", "no"):
+            continue
+        if meaning not in (sr.RIGHT, "yes", "hint", "give", "again", "next") and luck.random() < 0.7:
+            phrase = next(one for meaning, one in road.expects() if meaning == sr.RIGHT)
+        given = max(given, road._game.given)
+        reply = road.answered(phrase)
+        assert reply, phrase
+    assert reply.say == sr._DRY and given == sr.STOCK
+    assert set(_spoken(reply, road.voiced())) <= road.voiced()
+
+
+def test_topic_that_is_not_voiced_gives_way_to_any(road):
+    """Просили про космос, а впрок озвучено другое: какая-нибудь загадка лучше, чем «вернётся интернет»."""
+    for _ in range(sr.STOCK):
+        assert road.asked("загадай загадку про космос").asks
+    assert road.asked("загадай загадку про космос").say == sr._DRY
+
+
+def test_every_riddle_is_voiced_whole():
+    for text, answers in PAIRS:
+        assert "".join(sentences(text)).replace(" ", "") == text.replace(" ", "").replace("\n", ""), text
+        assert answers[0][0].upper() in {line[-3] for line in sr.spoken(station_book.Book(ROOT, "riddles", print)).values() if "букву" in line}
+
+
+def test_answers_to_other_riddles_are_wrong(table):
+    """Ответов в книжке полтысячи, и каждый — или верный, или мимо: «снежок» годится и снегу, и снежинке."""
+    table.say("загадай загадку про зиму")
+    meant = dict((phrase, meaning) for meaning, phrase in table.expects())
+    assert len(meant) == len(table.expects()) > 300
+    assert {phrase for phrase, meaning in meant.items() if meaning == sr.RIGHT} == {
+        " ".join(words_of(answer)) for answer in table._game._answers}
+
+
+def test_clear_word_out_of_the_book_is_a_miss(table):
+    table.say("загадай загадку")
+    assert table.unknown(sr.RIGHT) is None, "похоже на верный ответ — переспросить"
+    assert table.unknown("курица").say in sr._WRONG and table._game._misses == 1
+    table.say(table.answer())
+    assert table.unknown("курица") is None, "загадка разгадана: спрашивают, загадать ли ещё"
+    table.say("загадай число")
+    assert table.unknown("курица") is None

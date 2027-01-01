@@ -1184,8 +1184,8 @@ def test_game_goes_on_without_the_internet(room, zoo):
     assert zoo(("да", -0.3), ("не знаю", -2.0)) == [("да", True), ("не знаю", True)]
     assert len(room.live.said) == 3 and room.live.said[0].startswith("Отвечай: да, нет или не знаю.")
     assert room.phrases == [] and room.heard == [], "ни облака, ни модели"
-    (many, ahead), = room.live.learnt
-    assert many > 300 and ahead == station_zoo.AHEAD
+    (many, ahead), riddles = room.live.learnt
+    assert many > 500 and ahead == station_zoo.AHEAD and riddles == (0, sh.station_riddles.AHEAD)
 
 
 def test_answer_that_was_not_heard_is_asked_for_once(room, zoo):
@@ -1208,6 +1208,22 @@ def test_beast_it_does_not_know_ends_the_party(room, zoo):
     assert room.live.said[1:3] == ["Сдаюсь! Кто это был?", "not_heard"]
     assert room.live.said[3].startswith("Такого зверя я не знаю. ")
     assert room.live.said[4] == "Загадывай нового зверя. Готово?"
+
+
+@pytest.mark.parametrize("word, said", [
+    (("курица", -0.1), ["Мимо!"]), (("right", -0.1), ["not_heard"]), (("курица", -0.9), ["not_heard"]), (None, ["not_heard"])],
+    ids=["ясно, но мимо", "похоже на верный", "невнятно", "ничего"])
+def test_clear_word_in_a_riddle_is_an_answer(monkeypatch, word, said):
+    """«Трактор» ухо услышало ясно, а среди ответов его нет: это мимо, а не «не расслышал»."""
+    told: list = []
+    games = types.SimpleNamespace(unknown=lambda meant: None if meant == "right" else station_games.Reply("Мимо!", asks=True),
+                                  puzzled=lambda: True, stumped=lambda: None)
+    live = types.SimpleNamespace(games=games, speak=told.append, say_offline=told.append, sayable=lambda text: True, drain=_done,
+                                 patience=lambda: 30.0, _ring=None)
+    monkeypatch.setattr(sh, "expect_answer", lambda buttons, ring, wait: told.append(wait))
+    heard = word and sh.station_phrases.Heard(word[0], "курица", -2.5 + 1.5 * word[1], 0.3, "трактор", -2.5)
+    asyncio.run(sh.asked_again(live, None, heard))
+    assert told == [*said, 30.0]
 
 
 @pytest.mark.parametrize("worth, cloud, moves", [

@@ -1,6 +1,7 @@
 """Просьбы целиком без облака: своя модель слышит буквы, программа выбирает строку списка, а код её понимает."""
 import json
 import os
+import re
 import shutil
 import sys
 from datetime import datetime
@@ -11,7 +12,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import station_alarm_ask  # noqa: E402
+import station_book  # noqa: E402
 import station_car_ask  # noqa: E402
+import station_games  # noqa: E402
 import station_hearing  # noqa: E402
 import station_hfp  # noqa: E402
 import station_jokes  # noqa: E402
@@ -107,8 +110,24 @@ def test_code_understands_everything_else():
     assert all(station_zoo.asked(phrase) not in (None, station_zoo.Hide) for do, phrase in sp.ROWS if do == "zveri")
     numbered = {do for do in sp.WISHES if " " in do}
     known = {*CAR, *MEDIA, *LAMP, *PHONE, *night, "chas", "den", "prazdnik", "bez_taimera", "stop", "gromche", "tishe", "anekdot",
-             "skazka", "pesnya", "zveri", "son", "podyom", *sp.IDLE, *numbered, ""}
+             "skazka", "pesnya", "zveri", *GAMES, "son", "podyom", *sp.IDLE, *numbered, ""}
     assert known == set(sp.WISHES)
+
+
+#: Игра и с чего она начинается: на каждую просьбу — она, а не соседняя.
+GAMES = {"igra": ("Давай! ",), "kubik": ("Выпало ", "На кубике "), "monetka": ("Орёл!", "Решка!"), "kamen": ("Раз, два, три!",),
+         "chislo": ("Загадал число ", "Есть! Оно "), "moe_chislo": ("Отвечай «больше»",),
+         "zagadka": ("Слушай загадку. ", "Загадываю. ", "Угадай-ка. ")}
+
+
+@pytest.mark.parametrize("do, begins", GAMES.items(), ids=GAMES)
+def test_every_way_to_ask_for_a_game_begins_it(tmp_path, do, begins):
+    (tmp_path / "assets").mkdir()
+    shutil.copyfile(ROOT / "assets" / "riddles.txt", tmp_path / "assets" / "riddles.txt")
+    games = station_games.Games(lambda _line: None, riddles=station_book.Book(tmp_path, "riddles", print))
+    for phrase in (phrase for whose, phrase in sp.ROWS if whose == do):
+        two = do == "kubik" and re.search("кубики|кости|два", phrase)
+        assert games.asked(phrase).say.startswith(begins) or two and "Всего — " in games.asked(phrase).say, phrase
 
 
 def test_short_answers_are_among_the_voiced_ones():
@@ -308,6 +327,14 @@ def test_bare_name_is_not_a_request_yet(base, letters, alone):
 
 def test_silence_is_not_a_request():
     assert not sp.sure(sp.understood(_answer(("ответь", -3.9), ("стоп", -4.2), certain=-99, letters="")), sp.SURE)
+
+
+@pytest.mark.parametrize("letters, certain, clear", [
+    ("чебурашка", -0.2, True), ("чебурашка", -0.7, False), ("чи", -0.1, False), ("", -99, False),
+    ("мама дай мне попить воды", -0.1, False)])  # слово, невнятица, обрывок, тишина и разговор рядом
+def test_clear_word_is_clear_whatever_it_looks_like(letters, certain, clear):
+    assert sp.clear(sp.understood(_answer(("машина", -2.5), ("стоп", -3.0), certain=certain, letters=letters))) is clear
+    assert not sp.clear(None)
 
 
 @pytest.mark.parametrize("program", ["#!/bin/sh\nexit 1\n", "#!/bin/sh\ncat >/dev/null; echo не то\n", "#!/bin/sh\nsleep 60\n",
