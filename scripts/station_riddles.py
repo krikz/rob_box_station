@@ -11,7 +11,7 @@ import random
 import re
 from typing import TYPE_CHECKING, Callable, Optional
 
-from station_book import Book, Entry
+from station_book import Book
 from station_offline import ahead
 from station_phrases import QUITS, ways
 from station_words import ORDERS, alike, numeral, words_of
@@ -67,9 +67,9 @@ def topic_of(text: str) -> Optional[str]:
     return (_KINDS.get(asked["kind"] or "") or asked["about"] or "") if asked else None
 
 
-def _split(entry: Entry) -> tuple:
+def _split(entry: str) -> tuple:
     """Загадка и ответы на неё, первый — тот, что колонка скажет сама."""
-    text, _, answers = entry.text.partition("\n= ")
+    text, _, answers = entry.partition("\n= ")
     return text, tuple(answer.strip() for answer in answers.split(","))
 
 
@@ -86,14 +86,14 @@ def _counts(line: list) -> bool:
 
 def spoken(book: Book) -> dict:
     """Всё, что колонка говорит за загадками, кроме самих загадок, — озвучить впрок: ключ → предложение."""
-    letters = sorted({_split(entry)[1][0][0].upper() for entry in book.entries})
+    letters = sorted({_split(entry.text)[1][0][0].upper() for entry in book.entries})
     return ahead(AHEAD, [*(form.format("") for form in _BEGIN), *_WRONG, *_MORE, "Верно!", "Нет.", *map(_TIP.format, letters),
                          _GIVE, _BYE, _DRY, *_NONE])
 
 
 def stock(book: Book) -> dict:
     """И сами загадки: следующие, та, что загадана, и прошлая — вопрос и ответ. Загадали одну — в запас встаёт новая."""
-    told = [_split(entry) for entry in (*book.coming(STOCK), *book.lately(2))]
+    told = [_split(entry.text) for entry in (*book.coming(STOCK), *book.lately(2))]
     return {**spoken(book), **ahead(AHEAD, [line for text, answers in told for line in (text, f"Это {answers[0]}.")])}
 
 
@@ -120,7 +120,7 @@ class Riddles:
         if self._offered:
             return _ON_MORE
         meant = {_bare(answer): RIGHT for answer in self._answers}
-        for answers in (_split(entry)[1] for entry in self._book.entries):
+        for answers in (_split(entry.text)[1] for entry in self._book.entries):
             for answer in filter(_counts, map(words_of, answers)):
                 meant.setdefault(" ".join(answer), _bare(answers[0]))
         return (*((whose, answer) for answer, whose in meant.items()), *_ON_RIDDLE)
@@ -137,13 +137,14 @@ class Riddles:
         if entry is None:  # всё озвученное загадано
             self.over = True
             return self._reply(_DRY)
-        self._text, self._answers = _split(entry)
+        self._text, self._answers = _split(entry.text)
         self._offered, self._misses, self._hints, self.given = False, 0, 0, self.given + 1
         self._taken()
         return self._reply(before + random.choice(_BEGIN).format(self._text), asks=True)
 
     def _voiced(self, text: str) -> bool:
-        return text not in self._past and self._ready(text.partition("\n= ")[0])
+        riddle, answers = _split(text)
+        return text not in self._past and self._ready(riddle) and self._ready(f"Это {answers[0]}.")
 
     def unknown(self, meant: str):
         """Сказали ясно, а такого ответа в книжке нет — мимо. ``meant`` — на что это похоже больше всего: на верный — лучше

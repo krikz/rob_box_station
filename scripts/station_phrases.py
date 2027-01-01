@@ -391,6 +391,12 @@ def clear(heard: Optional[Heard]) -> bool:
     return heard is not None and heard.worth - heard.price >= DOUBT * CLEAR and 3 <= len(heard.letters.replace(" ", "")) <= 14
 
 
+def odd(text: str, rows: tuple) -> bool:
+    """Облако услышало слово-другое, которых игра не ждёт: «Йош» вместо «ёж». Тогда своему уху, если уверено, верим больше."""
+    said = words_of(text)
+    return 0 < len(said) < 3 and " ".join(said) not in {phrase for _do, phrase in rows}
+
+
 def sure(heard: Optional[Heard], mark: float) -> bool:
     """Верим ли: похоже, другое дело похоже меньше, слышно не обрывок, и без облака это можно сделать."""
     if heard is None:

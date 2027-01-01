@@ -3814,7 +3814,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                             continue
                     wishes = () if wish else None  # второй раз не пробуем: без облака этого не сделать
                 heard = await cloud
-                if heard.error and station_phrases.sure(reply, station_phrases.SURE):
+                if (heard.error or station_phrases.odd(heard.text, game)) and station_phrases.sure(reply, station_phrases.SURE):
                     by_ear, heard = True, station_stt.Heard(text=reply.phrase, provider="своё ухо")
             if heard.error == "offline" and to_us and not guard.lost:
                 wishes = await own_words() if wishes is None else wishes

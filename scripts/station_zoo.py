@@ -75,11 +75,13 @@ class Zoo:
         self.known: list = []  # кого загадывают чаще: первая часть таблицы
         self.questions: list = []  # вопрос, имя → знак; «-» не записан
         self._asks: list = []  # те же вопросы, как их задают дети: слова и знаки
+        #: Прозвучит ли это сейчас: без интернета — только озвученное впрок.
+        self.ready: Callable[[str], bool] = lambda text: True
         try:
             self._load((base / "assets" / "zoo.txt").read_text(encoding="utf-8"))
         except OSError as exc:  # выпуск постарше: играет модель
             log(f"🐾 зверей нет: {exc}")
-        self.often = set(self.known)
+        self.often, self._table = set(self.known), dict.fromkeys(self.names)
         try:
             self._learned = {str(name): dict(told) for name, told in
                              json.loads(self._path.read_text(encoding="utf-8")).items()}
@@ -128,6 +130,10 @@ class Zoo:
                 *(question for question, _marks in self.questions), *(f"Это {name}?" for name in self.names)]
         return ahead(AHEAD, told)
 
+    def voiced(self) -> bool:
+        """Озвучена ли игра впрок: слова ложатся по порядку, и хватает последнего."""
+        return self.ready(f"Это {next(reversed(self._table))}?")
+
     def called(self) -> tuple:
         """Как зверей называют вслух: ``((имя, слово), …)``."""
         return tuple((name, " ".join(words_of(one))) for name, others in self.names.items() for one in (name, *others))
@@ -141,7 +147,7 @@ class Zoo:
         """Кто насколько вероятен, если ответили так: номер вопроса → знак. ``out`` — названные мимо."""
         found = {}
         for name in self.names:
-            if name not in out:
+            if name not in out and (name in self._table or self.ready(f"Это {name}?")):  # кого назвали дети, может ещё не звучать
                 found[name] = OFTEN if name in self.often else 1.0
                 for number, mark in told.items():
                     found[name] *= _ODDS[self.questions[number][1].get(name, "-")][mark]

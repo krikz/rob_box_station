@@ -351,3 +351,38 @@ def test_words_of_the_games_are_voiced_once():
     assert 170 < len(lines) < 230 and len(set(lines.values())) == len(lines)
     assert all(key.startswith(station_zoo.AHEAD) for key in lines)
     assert {"Это сорок два.", "Орёл!", "На кубике — шесть.", "Моё больше.", "Бумага накрывает камень — очко твоё."} <= set(lines.values())
+
+
+@pytest.mark.parametrize("text", ["загадай число", "брось кубик", "камень ножницы бумага", "загадай загадку", "угадай животное",
+                                  "давай поиграем"])
+def test_game_that_is_not_voiced_yet_says_so(tmp_path, text):
+    """Обновилась за завтраком и через десять минут уехала: слова легли не все, а молчать посреди игры хуже, чем не начинать."""
+    (tmp_path / "assets").mkdir()
+    for name in ("riddles.txt", "zoo.txt"):
+        (tmp_path / "assets" / name).write_bytes((Path(__file__).resolve().parents[1] / "assets" / name).read_bytes())
+    games = sg.Games(lambda line: None, riddles=station_book.Book(tmp_path, "riddles", pytest.fail),
+                     zoo=station_zoo.Zoo(tmp_path, pytest.fail, lambda text: "", lambda text: ""))
+    lines = [*games.lines().values(), *games.stock().values()]
+    voiced: set = set()
+    voiced.update(sentences(sg.PHRASES["not_learnt"][1]))  # и говорит об этом тем, что уже звучит
+    games.ready = lambda said: bool(said) and set(sentences(said)) <= voiced
+    assert games.asked(text).say == sg.PHRASES["not_learnt"][1]
+    begun = []
+    for share in range(11):
+        voiced.update(lines[:len(lines) * share // 10])
+        reply = games.asked(text)
+        begun.append(reply.say not in sg.PHRASES["not_learnt"])
+        assert begun[-1] or not games.on(), "не началась — и хода не ждёт"
+    assert begun == sorted(begun) and begun[-1] and not begun[0]
+    games.ready = lambda said: True
+    assert games.asked(text).say not in sg.PHRASES["not_learnt"], "с интернетом впрок озвучивать не обязательно"
+
+
+def test_beast_named_by_children_is_guessed_when_it_is_voiced(tmp_path):
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "zoo.txt").write_bytes((Path(__file__).resolve().parents[1] / "assets" / "zoo.txt").read_bytes())
+    zoo = station_zoo.Zoo(tmp_path, pytest.fail, lambda text: "", lambda text: "")
+    zoo.learn("вомбат", {})
+    assert "вомбат" in zoo.odds({}, set()) and zoo.voiced()
+    zoo.ready = lambda text: "вомбат" not in text
+    assert "вомбат" not in zoo.odds({}, set()) and "слон" in zoo.odds({}, set()) and zoo.voiced()
