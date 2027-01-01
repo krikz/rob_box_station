@@ -2345,7 +2345,8 @@ async def play_move(live: "LiveOut", asked: str, move: "station_games.Reply") ->
         live.answer(asked, random.choice(NO_FLAGS))
         await live.drain()
         return True
-    live.answer(asked, move.say)
+    short = move.brief and getattr(live, "only_ready", False) and not live.sayable(move.say)
+    live.answer(asked, move.brief if short else move.say)
     if move.show and light and light.known():
         threading.Thread(target=light.glimpse, args=(move.show, flag or station_mood.awake()), daemon=True).start()
     await live.drain()
@@ -2941,11 +2942,22 @@ async def own_deed(wishes: tuple, mute: bool, live: "LiveOut", buttons: "Buttons
                     live.say_offline(briefly)
                     await live.drain()
                 live.pending.drop()
+                if live.asking():  # «угадай животное» началась — ответа ждём без имени
+                    expect_answer(buttons, live._ring, live.patience())  # noqa: SLF001
                 return True
     finally:
         live.only_ready = False
     buttons.armed_until = armed  # не вышло: просьбу могут повторить и без имени, как раньше
     return False
+
+
+async def asked_again(live: "LiveOut", buttons: "Buttons") -> None:
+    """Игра идёт без интернета, а ответа своё ухо не разобрало. Переспросить — на один вопрос один раз — и слушать дальше:
+    обещать «вернётся связь — отвечу» здесь не о чем."""
+    if live.games.puzzled():
+        live.say_offline("not_heard")
+        await live.drain()
+    expect_answer(buttons, live._ring, live.patience())  # noqa: SLF001
 
 
 #: Лог хоста лежит в ``/tmp`` — это ОЗУ, и между перезапусками он только растёт: в шумной комнате около мегабайта в
@@ -3588,6 +3600,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     if getattr(live, "jokes", None):
         live.learn(live.jokes.stock(), station_jokes.AHEAD)
         live.learn(station_hours.pieces())
+    if getattr(live, "games", None):
+        live.learn(live.games.lines(), station_zoo.AHEAD)
     if getattr(live, "tales", None):
         live.learn_tales()
     asyncio.ensure_future(place_keeper(live, greeted, lambda: mic.flush() or expect_answer(buttons, ring)))
@@ -3717,9 +3731,14 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             # гул дороги глушит и имя: слышно оно еле-еле — просьбе верим, если ясно слышно и слово
             faint = loud and name >= station_apart.FAINT_SLOW and not to_us and not ringing
             own_words = functools.partial(own_words, drowned=True) if faint else own_words
-            if guard.lost:  # облака не дождаться: 27.12 его ждал каждый шум, 15–20 с, и колонка «висла»
+            game = live.games.expects() if loud and to_us and not buttons.doubted and live.games else ()
+            reply = await asyncio.to_thread(station_phrases.picked, BASE, pcm, game, log) if game else None
+            by_ear = station_phrases.sure(reply, station_phrases.SURE if guard.lost else station_phrases.HASTY)
+            if guard.lost and not by_ear:  # облака не дождаться: 27.12 его ждал каждый шум, 15–20 с, и колонка «висла»
                 trouble = await asyncio.to_thread(net_trouble) if early or buttons.armed() else "no_internet"
-            if trouble:
+            if by_ear:  # «да», «нет», «не знаю» в игре: без облака и быстрее, и в дороге
+                heard = station_stt.Heard(text=reply.phrase, provider="своё ухо")
+            elif trouble:
                 heard = station_stt.Heard(error=trouble)
             else:
                 cloud = asyncio.ensure_future(asyncio.wrap_future(ahead) if ahead else asyncio.to_thread(
@@ -3742,6 +3761,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                             continue
                     wishes = () if wish else None  # второй раз не пробуем: без облака этого не сделать
                 heard = await cloud
+                if heard.error and station_phrases.sure(reply, station_phrases.SURE):
+                    by_ear, heard = True, station_stt.Heard(text=reply.phrase, provider="своё ухо")
             if heard.error == "offline" and to_us and not guard.lost:
                 wishes = await own_words() if wishes is None else wishes
                 if not wishes:  # своим ухом не разобрать
@@ -3766,7 +3787,11 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                     if early:
                         kws.unheard(pcm, name, wishes[0] if wishes else "")
                     mute = why in ("no_net", "no_internet")
-                    if not wishes or not await own_deed(wishes, mute, live, buttons, updater, reporter, bt, mic, hfp):
+                    if wishes and await own_deed(wishes, mute, live, buttons, updater, reporter, bt, mic, hfp):
+                        pass
+                    elif game and mute:
+                        await asked_again(live, buttons)
+                    else:
                         await unanswered(live, why, station_pending.Wish(pcm, name, armed))
                 elif faint:
                     wishes = await own_words(hasty=True) if wishes is None else wishes
@@ -3794,7 +3819,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                     ring.idle()
                 continue  # очередь не чистим: после своего «Слушаю» её очистила озвучка, после шума в ней — человек
             text = station_name.called(text, WAKE_WORDS, sounds, log, awaited=armed)
-            if station_name.in_text(heard.text, WAKE_WORDS) == "none" and (armed or text != heard.text):
+            if station_name.in_text(heard.text, WAKE_WORDS) == "none" and (armed or text != heard.text) and not by_ear:
                 live.to_me.wonder(heard.text, armed)
             live.called = station_name.in_text(text, WAKE_WORDS) == "start"  # назвал человек, а не код — ниже
             if live.called or armed:
@@ -3804,8 +3829,10 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 if tries:
                     log(f"🔑 вейк с {tries + 1}-й попытки: до этого {tries} фраз(ы) без имени — в kws_real/miss")
             text = agreed(live, live.dress(live.hush(buttons.address(text))))
-            live.silent = False
-            if await safe_code_command(answer_to_bell(live, text), live, updater, reporter, bt, mic, hfp):
+            live.silent, live.only_ready = False, by_ear and guard.lost
+            done = await safe_code_command(answer_to_bell(live, text), live, updater, reporter, bt, mic, hfp)
+            live.only_ready = False
+            if done:
                 if not live.silent:  # молчала или ждала ответа вплотную — в очереди только люди, и слово уже могло начаться
                     mic.flush()
                 if live.asking():
@@ -4259,8 +4286,10 @@ class LiveOut:
 
     def speak(self, text: str, key: str = "", who: str = "") -> None:
         """Фраза кода (не хода модели) — в ту же очередь динамика; ``key`` — офлайн-фраза, если она уже есть, ``who`` —
-        герой сказки, если говорит он."""
-        self._put(text, who or self.voice(), key)
+        герой сказки, если говорит он. Озвучено впрок каждое её предложение — прозвучит сразу, из них."""
+        whole = key or who or self.guise or self._letter is not None
+        for one in not whole and self.offline.pieces(text) or [text]:
+            self._put(one, who or self.voice(), key)
 
     def _put(self, line: str, voice: str | None, key: str) -> None:
         """Слова — в очередь динамика. Отвечаем на письмо — они уходят и на страницу, а вслух — только если просили.
@@ -4348,6 +4377,10 @@ class LiveOut:
     def ready(self, key: str) -> bool:
         """Озвучена ли эта офлайн-фраза: без сети иначе не прозвучит."""
         return self.offline.pcm(key) is not None
+
+    def sayable(self, text: str) -> bool:
+        """Прозвучит ли это без сети: озвучено целиком или каждое предложение."""
+        return self.offline.ready(text) or bool(self.offline.pieces(text))
 
     def tone(self, kind: str) -> None:
         if self._letter is None or self._aloud:

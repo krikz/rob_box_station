@@ -124,6 +124,14 @@ def test_hundreds_of_phrases_take_even_less_room(tmp_path):
     assert asyncio.run(cache.refresh(_synth(calls), "V")) == 0 and len(calls) == 2
 
 
+def test_phrase_is_put_together_of_voiced_sentences(tmp_path):
+    cache = so.OfflinePhrases(tmp_path, print, {"a": "Мимо!", "b": "Это белый медведь?", "c": "Вопросов — шесть."})
+    asyncio.run(cache.refresh(_synth([], fail_after=2), "V1"))  # сеть оборвалась на третьей
+    assert cache.pieces("Мимо!  Это белый медведь?") == ["Мимо!", "Это белый медведь?"]
+    assert cache.pieces("Мимо! Вопросов — шесть.") == [] == cache.pieces("Мимо! Это кот?")
+    assert cache.pieces("Мимо!") == [] and cache.ready("Мимо!"), "одно предложение — готово и так"
+
+
 def test_told_joke_leaves_and_the_next_one_takes_its_place(tmp_path):
     calls: list = []
     cache = so.OfflinePhrases(tmp_path, print, {"a": "Раз."}, opus=_Opus())

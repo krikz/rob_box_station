@@ -88,7 +88,8 @@ class Reply(NamedTuple):
     ``flag jp``) и ждать ли ответа без имени. Пусто — сказать нечего: играют между собой, слушаем дальше. ``scene`` —
     слов ещё нет: сцену сказки (:mod:`station_story`) пишут; ``later`` — ход ещё думают, он вернёт :class:`Reply`;
     ``plays`` — что сыграть после слов: звук ещё качается, а за ним — вопрос ``then``. Всё это ждать — в своём потоке.
-    ``hot`` — ответят вплотную: «раз, два, три!»."""
+    ``hot`` — ответят вплотную: «раз, два, три!». ``brief`` — то же словами, озвученными впрок: на случай, когда сети
+    нет."""
 
     say: str
     show: str = ""
@@ -98,6 +99,7 @@ class Reply(NamedTuple):
     plays: Optional[Callable] = None
     then: str = ""
     hot: bool = False
+    brief: str = ""
 
 
 class Said:
@@ -283,7 +285,7 @@ class Games:
         self.played: Callable[[str], object] = lambda name: None
         #: Идёт ли игра и как начать такую же — «ещё раз»: после партии или броска.
         self._game, self._again, self._at = None, None, float("-inf")
-        self._asks = self._aside = False
+        self._asks = self._aside = self._repeated = False
 
     def asking(self) -> bool:
         """Ждут ли ответа без имени. Второй раз — уже нет."""
@@ -297,6 +299,21 @@ class Games:
     def patience(self) -> float:
         """Сколько в этой игре ждать слов без имени, с: над сказкой и над «Контактом» думают дольше. 0 — как обычно."""
         return 0.0 if self._game is None or self._game.over else getattr(self._game, "patience", 0.0)
+
+    def expects(self) -> tuple:
+        """Что сейчас могут ответить, если это известно заранее: ``((смысл, фраза), …)`` — «да», «нет», «не знаю». Такое
+        колонка узнаёт на слух сама (:func:`station_phrases.picked`): и без интернета, и быстрее."""
+        return self._game.expects() if self.on() and hasattr(self._game, "expects") else ()
+
+    def puzzled(self) -> bool:
+        """Ответа не разобрать: переспросить ли. После каждого хода — один раз: в машине шумит, и «не расслышал» на каждый
+        шорох хуже молчания."""
+        first, self._repeated = not self._repeated, True
+        return first
+
+    def lines(self) -> dict:
+        """Слова игр, которым интернет не нужен, — озвучить впрок: ключ → предложение."""
+        return self._zoo.lines() if self._zoo else {}
 
     def tale(self, text: str) -> Optional[Reply]:
         """Начать сказку с выбором. ``None`` — просят не её или придумывать некому."""
@@ -393,7 +410,7 @@ class Games:
         if reply.later:
             think = reply.later
             reply = reply._replace(later=lambda: self._told(think()))
-        self._at, self._asks, self._aside = self._clock(), reply.asks, False
+        self._at, self._asks, self._aside, self._repeated = self._clock(), reply.asks, False, False
         quiet = "сцена сказки" if reply.scene else "думаю над ходом" if reply.later else "играют — слушаю дальше"
         self._log(f"🎲 {reply.say or quiet}")
         return reply

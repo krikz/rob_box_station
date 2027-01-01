@@ -5,9 +5,13 @@
 двадцать вопросов не нашла пингвина, а думала над каждым по две-три секунды. В таблице (``assets/zoo.txt``) звери,
 вопросы и у кого как. Дети отвечают по-своему — «кит это рыба», — поэтому ответ никого не вычёркивает, а только меняет,
 кто вероятнее. Не угадала — спросит, кто это был, и нового зверя запомнит. Загадав сама, она помнит, кого, а на вопросы
-отвечает словами судьи — модели, которой сказано, кто это."""
+отвечает словами судьи — модели, которой сказано, кто это.
+
+Первого января из машины четыре раза просили поиграть, а связи не было. Отгадывать колонка умеет и без неё: «да» и «нет»
+узнаёт своё ухо (:meth:`Seek.expects`), а всё, что она скажет сама, озвучено впрок (:meth:`Zoo.lines`)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import random
@@ -18,7 +22,7 @@ from typing import TYPE_CHECKING, Callable, Optional
 
 import station_deepseek
 from station_keep import keep_json
-from station_offline import PHRASES
+from station_offline import PHRASES, sentences
 from station_words import ORDERS, alike, numeral, words_of
 
 if TYPE_CHECKING:
@@ -118,6 +122,16 @@ class Zoo:
         except OSError as exc:  # не записалось — помнит до перезапуска
             self._log(f"🐾 {self._path.name} не записан: {exc}")
 
+    def lines(self) -> dict:
+        """Всё, что колонка говорит в игре сама, по предложениям: ключ → текст. Озвучено — играет и без интернета."""
+        told = [*_TOLD, *_MORE, *_MISSED, *(f"Вопросов — {numeral(number)}." for number in range(1, ROUNDS + 1)),
+                *(question for question, _marks in self.questions), *(f"Это {name}?" for name in self.names)]
+        return {f"{AHEAD}{hashlib.sha1(one.encode('utf-8')).hexdigest()[:8]}": one for text in told for one in sentences(text)}
+
+    def called(self) -> tuple:
+        """Как зверей называют вслух: ``((имя, слово), …)``."""
+        return tuple((name, " ".join(words_of(one))) for name, others in self.names.items() for one in (name, *others))
+
     def find(self, line: list) -> str:
         """Кого назвали, в любом падеже: «бегемотика», «белого медведя». Никого — пусто."""
         return next((name for name, others in self.names.items()
@@ -176,7 +190,7 @@ class Zoo:
 
 
 _FILL = (r"(?:(?:а|и|ну|ка|же|давай|давайте|хочу|хотим|может|можем|теперь|лучше|тогда|еще|раз|снова|пожалуйста|мне|нам|ты"
-         r"|со мной|с нами|с тобой|игра|(?:по|сы)?игра(?:ем|й|йте|ть)|в|во|игру) )*")
+         r"|со мной|с нами|с тобой|игра|(?:(?:по)?игра|сыгра)(?:ем|й|йте|ть)|в|во|игру) )*")
 _BEAST = (r"(?:(?:мое|моего|любое|любого|как(?:ое|ого) (?:нибудь|то)|одно|одного|новое|нового|другое|другого|свое) )*"
           r"(?:животн(?:ое|ых|ого)|звер(?:я|ей|ька|ушку|юшку))")
 _ITS_TURN = r"(?: (?:а |и |теперь )?(?:ты )?(?:(?:у|от)гад\w+|спрашива\w+|задавай вопросы))"
@@ -203,9 +217,10 @@ _BACK = frozenset("ошибся ошиблась ошиблись перепут
 _READY = frozenset("да ага угу загадал загадала загадали готов готова готовы готово все есть придумал придумала давай "
                    "спрашивай начинай поехали уже конечно можно".split())
 _WAIT = frozenset("подожди подождите погоди погодите сейчас минутку секунду думаю нет не щас".split())
-_TRUE = frozenset("да ага угу ого конечно точно верно правильно есть умеет может угадал угадала всегда именно ура".split())
+_TRUE = frozenset("да ага угу ого конечно точно верно правильно есть умеет может угадал угадала всегда именно ура "
+                  "молодец".split())
 #: Одинокое «нет» и «неа» детским голосом облако слышит и так: «нэт», «нэ а», «мя».
-_FALSE = frozenset("нет не неа никогда нету мимо нэт нэ нэа нат нить нач анет ме мя".split())
+_FALSE = frozenset("нет не неа никогда нету мимо неправильно неверно нэт нэ нэа нат нить нач анет ме мя".split())
 _HALF = frozenset("иногда бывает бывают редко немного немножко чуть почти когда смотря наверное наверно вроде быть".split())
 _MORE_YES = frozenset("да ага угу давай еще конечно хочу хотим загадывай загадай следующее другое новое одно дальше ладно "
                       "можно ну а и раз загадал загадала готов готова готово".split())
@@ -217,6 +232,37 @@ _BESIDE = frozenset("а и ну или же это этот эта был был
 #: На такое «да» и «нет» не ответишь.
 _OPEN = re.compile(r"(?:(?:а|и|ну|так|но|это) )*(?:кто|что|чем|чего|где|куда|откуда|когда|почему|зачем|как|сколько|какой"
                    r"|какая|какое|какие|какого)(?! (?:то|нибудь|либо|бы|будто|раз)\b)")
+
+#: Так зовутся слова игры, озвученные впрок.
+AHEAD = "zoo-"
+_BEGIN = "Загадай животное, только вслух не говори! Я буду спрашивать, а ты отвечай: да, нет или не знаю. Загадал?"
+_RULE, _NEXT_ONE = "Отвечай: да, нет или не знаю.", "Загадывай нового зверя. Готово?"
+_ALOUD, _WAITS = "Ой, ты сказал вслух! Загадай другого, потихоньку. Готово?", "Жду. Загадаешь — скажи «готово»."
+_WARM, _BACK_TO, _SAY_IT = "Кажется, догадываюсь.", "Хорошо, ещё раз.", "Скажи «да», «нет» или «не знаю»."
+_WON, _GAVE_UP, _MISSED_ALL, _WHO = "Ура, угадал!", "Сдаюсь!", "Мимо. Сдаюсь!", "Кто это был?"
+_SECRET, _KNEW, _NOT_A_BEAST = "Хорошо, пусть будет секрет.", "Знаю такого, а не догадался.", "Такого зверя я не знаю."
+_WHO_AGAIN, _BYE = "Связь подвела. Скажи ещё раз: кто это был?", "Хорошо, в другой раз."
+_TOLD = (_BEGIN, _RULE, _NEXT_ONE, _ALOUD, _WAITS, _WARM, _BACK_TO, _SAY_IT, _WON, _GAVE_UP, _MISSED_ALL, _WHO, _SECRET, _KNEW,
+         _NOT_A_BEAST, _WHO_AGAIN, _BYE)
+
+
+def _ways(**meant: str) -> tuple:
+    """Смысл → как это говорят: строки для своего уха. Их слова понимает и сама игра."""
+    return tuple((meaning, one) for meaning, said in meant.items() for one in said.split("|"))
+
+
+_ENOUGH = "хватит|стоп|надоело"
+#: Чего ждут: загадали ли, ответа на вопрос, угадала ли, играть ли ещё.
+_ON_READY = _ways(go="да|ага|готово|загадал|загадала|загадали|придумал|придумала|спрашивай|поехали",
+                  wait="подожди|погоди|сейчас|нет|еще думаю", stop=_ENOUGH)
+_ON_QUESTION = _ways(yes="да|ага|да да|конечно|да конечно|есть|да есть|умеет|да умеет|точно",
+                     no="нет|неа|нет нет|не умеет|нет конечно|никогда", half="иногда|бывает|редко|немножко|наверное|может быть",
+                     unknown="не знаю|я не знаю|не помню|мы не знаем", again="повтори",
+                     back="ошибся|я ошибся|я ошиблась|перепутал", give="сдавайся", stop=_ENOUGH)
+_ON_GUESS = _ways(yes="да|ага|да да|угадал|правильно|верно|да это он|да это она|точно|конечно|молодец",
+                  no="нет|неа|нет нет|не угадал|неправильно|нет не он|мимо", stop=_ENOUGH)
+_ON_MORE = _ways(yes="да|ага|давай|еще|еще раз|давай еще|хочу|конечно", no=f"нет|не хочу|потом|{_ENOUGH}")
+_SECRETS = _ways(secret="секрет|это секрет|не скажу")
 
 _MORE = ("Ещё раз?", "Сыграем ещё?")
 _MISSED = ("Мимо! ", "Эх, не угадал. ", "Хм, нет так нет. ")
@@ -277,14 +323,23 @@ class _Party:
             return self._end()
         return self._turn(line, [word for word in line if word not in _BESIDE], said)
 
-    def _more(self, told: str, name: str = ""):
+    def expects(self) -> tuple:
+        """Что сейчас могут ответить: ``((смысл, фраза), …)``."""
+        return _ON_MORE if self._offered else self._answers()
+
+    def _answers(self) -> tuple:
+        return ()
+
+    def _more(self, told: str, name: str = "", brief: str = ""):
+        """``brief`` — то же без имён: их впрок не озвучивают."""
         self._offered = True
-        return self._reply(f"{told} {self._luck.choice(_MORE)}", f"figure {name}" if name else "", asks=True)
+        more = self._luck.choice(_MORE)
+        return self._reply(f"{told} {more}", f"figure {name}" if name else "", asks=True, brief=f"{brief} {more}" if brief else "")
 
     def _end(self):
         self.over = True
         score = f"Зверей было {numeral(self.given)}, угадано — {numeral(self.solved)}." if self.given > 1 else ""
-        return self._reply(score or "Хорошо, в другой раз.", "won" * (self.solved > 1))
+        return self._reply(score or _BYE, "won" * (self.solved > 1), brief=_BYE)
 
     def _say(self, words: str):
         return self._reply(words, asks=True)
@@ -298,28 +353,32 @@ class Seek(_Party):
         super().__init__(zoo, reply, luck)
         self._has_one = ready
 
+    def _answers(self) -> tuple:
+        if self._next == self._heard_who:
+            return (*self._zoo.called(), *_SECRETS)
+        return {self._ready: _ON_READY, self._judged: _ON_GUESS}.get(self._next, _ON_QUESTION)
+
     def _start(self, first: bool):
         self._told: dict = {}  # номер вопроса → знак
         self._past: list = []  # о чём уже спросили
         self._out: set = set()
         self._rounds, self._guess, self._warm, self._next = 0, "", False, self._ready
         if first and self._has_one:
-            return self._ask("Отвечай: да, нет или не знаю. ")
-        return self._say("Загадай животное, только вслух не говори! Я буду спрашивать, а ты отвечай: да, нет или не знаю. "
-                         "Загадал?" if first else "Загадывай нового зверя. Готово?")
+            return self._ask(f"{_RULE} ")
+        return self._say(_BEGIN if first else _NEXT_ONE)
 
     def _turn(self, line: list, bare: list, said: "Said"):
         if said.words & _GIVE_UP:
-            return self._give_up("Сдаюсь!")
+            return self._give_up(_GAVE_UP)
         named = self._zoo.find(bare)
         if named and self._next == self._ready:
-            return self._say("Ой, ты сказал вслух! Загадай другого, потихоньку. Готово?")
+            return self._say(_ALOUD)
         return self._confessed(named) if named and named != self._guess else self._next(line, bare, said)
 
     def _ready(self, line: list, bare: list, said: "Said"):
         """Ждали, пока загадают."""
         if said.words & _WAIT:
-            return self._say("Жду. Загадаешь — скажи «готово».")
+            return self._say(_WAITS)
         return self._ask() if said.words & _READY or len(line) < 3 else None  # «загадал» слышится и как «захадал»
 
     def _ask(self, before: str = ""):
@@ -331,7 +390,7 @@ class Seek(_Party):
             self._guess, self._next = name, self._judged
             return self._say(f"{before}Это {name}?")
         if not (before or self._warm) and odds[name] > SURE / 2 and self._rounds > 4:
-            before, self._warm = "Кажется, догадываюсь. ", True
+            before, self._warm = f"{_WARM} ", True
         self._past.append(number)
         self._guess, self._next = "", self._answered
         return self._say(before + self._question())
@@ -346,10 +405,10 @@ class Seek(_Party):
         if said.words & _BACK and len(self._past) > 1:
             self._past.pop()
             self._told.pop(self._past[-1], None)
-            return self._say(f"Хорошо, ещё раз. {self._question()}")
+            return self._say(f"{_BACK_TO} {self._question()}")
         mark = answer_of(line, self._question())
         if not mark:
-            return self._say(f"Скажи «да», «нет» или «не знаю». {self._question()}") if len(line) < 6 else None
+            return self._say(f"{_SAY_IT} {self._question()}") if len(line) < 6 else None
         if mark != "?":
             self._told[self._past[-1]] = mark
         return self._ask()
@@ -360,34 +419,35 @@ class Seek(_Party):
         mark = answer_of(line, question)
         if mark == "+":
             self.solved += 1
-            return self._more(f"Ура, угадал! Это {self._guess}. Вопросов — {numeral(self._rounds)}.", self._guess)
+            count = f"Вопросов — {numeral(self._rounds)}."
+            return self._more(f"{_WON} Это {self._guess}. {count}", self._guess, f"{_WON} {count}")
         if not mark:
             return self._say(question) if len(line) < 6 else None
         self._out.add(self._guess)
         if len(self._out) >= MISSES or self._rounds >= ROUNDS:
-            return self._give_up("Мимо. Сдаюсь!")
+            return self._give_up(_MISSED_ALL)
         return self._ask(self._luck.choice(_MISSED))
 
     def _give_up(self, before: str):
         self._guess, self._next = "", self._heard_who
-        return self._say(f"{before} Кто это был?")
+        return self._say(f"{before} {_WHO}")
 
     def _heard_who(self, line: list, bare: list, said: "Said"):
         """Ждали, кто это был. Такого в таблице нет."""
         if not bare or said.words & {"скажу", "секрет"}:
-            return self._more("Хорошо, пусть будет секрет.")
+            return self._more(_SECRET, brief=_SECRET)
         heard = " ".join(bare)
         return self._reply("", asks=True, later=lambda: self._new(self._zoo.call(heard))) if len(bare) < 5 else None
 
     def _new(self, name: str):
         """Имя, как его поняла модель: знакомый, новый или вовсе не зверь."""
         if not name:
-            return self._say("Связь подвела. Скажи ещё раз: кто это был?")
+            return self._say(_WHO_AGAIN)
         known = self._zoo.find(words_of(name))
         if known:
             return self._confessed(known)
         if name == NO:
-            return self._more("Такого зверя я не знаю.")
+            return self._more(_NOT_A_BEAST, brief=_NOT_A_BEAST)
         self._zoo.learn(name, {self._zoo.questions[number][0]: mark for number, mark in self._told.items()})
         return self._more(f"{name.capitalize()}! Такого я не знал. Запомню, в другой раз угадаю.", name)
 
@@ -396,7 +456,7 @@ class Seek(_Party):
         denied = (self._zoo.questions[number] for number, mark in self._told.items() if mark == "-")
         odd = next((question for question, marks in denied if marks.get(name) == "+"), "")
         thought = f" А я думал: {odd[0].lower()}{odd[1:-1]}." if odd else ""
-        return self._more(f"{name.capitalize()}! Знаю такого, а не догадался.{thought}", name)
+        return self._more(f"{name.capitalize()}! {_KNEW}{thought}", name, _KNEW)
 
 
 class Hide(_Party):

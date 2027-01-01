@@ -142,6 +142,11 @@ WISHES = {
         |(/расскажи/давай) (еще одну/другую/следующую/новую) сказку|расскажи еще одну
         |(повтори/расскажи эту же/расскажи ту же) сказку|расскажи (ее/эту сказку) еще раз""",
     "pesnya": "спой песню|спой (/что нибудь/песенку/новогоднюю/колыбельную/веселую/детскую/еще)|спой хором|спой еще одну",
+    # слова этой игры озвучены впрок, а ответы в ней узнаёт :func:`picked`
+    "zveri": """угадай животное|(/давай/сыграем в/поиграем в/давай поиграем в) (угадай/отгадай) (животное/зверя)
+        |(угадай/отгадай) (/мое) (животное/зверя)|(угадай/отгадай) кого я (загадал/загадала)|угадай кого мы загадали
+        |(/я )(загадал/загадала) (животное/зверя)|(загадал/загадала) зверя (спрашивай/угадывай/отгадывай)
+        |(загадал/загадала) животное (спрашивай/угадывай)""",
 }
 #: Песни песенника (``assets/songs.json``) и крики зверей (``assets/chimera``): поёт и кричит колонка сама.
 WISHES |= {f"pesnya {song}": f"спой {song}|спой хором {song}|спой {song} хором" for song in (
@@ -251,9 +256,9 @@ BRIEFLY = {phrase: key for do, phrase in FIRST.items() for kind, key in (
     ("hvatit_zapis", "done"), ("novyi_god", "done"), ("ne_krichi", "done"), ("son", "nap")) if do.partition(" ")[0] == kind}
 
 
-def listed(rows: list) -> bytes:
+def listed(rows: Iterable, around: tuple = ()) -> bytes:
     """Список для программы: строка на фразу, а слова, которые вокруг неё ничего не значат, — с плюсом."""
-    return "\n".join([*(phrase for _do, phrase in rows), *(f"+{word}" for word in AROUND)]).encode("cp1251")
+    return "\n".join([*(phrase for _do, phrase in rows), *(f"+{word}" for word in (*AROUND, *around))]).encode("cp1251")
 
 
 LISTED = listed(ROWS)
@@ -312,6 +317,18 @@ def asked(base: Path, pcm: bytes, log: Callable[[str], None], at_home: bool = Fa
     return tuple(dict.fromkeys((heard.phrase, *SURELY[heard.do])))
 
 
+#: Вокруг ответа в игре: «это был бегемот», «ну нет же».
+IN_GAME = ("это", "был", "была", "было", "он", "она", "оно", "а", "и", "ой", "же", "вот", "там")
+
+
+def picked(base: Path, pcm: bytes, rows: tuple, log: Callable[[str], None]) -> Optional[Heard]:
+    """Какой из ожидаемых ответов ``rows`` — ``((смысл, фраза), …)`` — сказали в игре. Верить ли, решает :func:`sure`."""
+    heard = _listen(base, pcm, list(rows), log, IN_GAME)
+    if heard:
+        log(f"👂 в игре «{heard.phrase}» {heard.worth:.2f}, отрыв {heard.lead:.2f}, буквами «{heard.letters}»")
+    return heard
+
+
 def called(base: Path, pcm: bytes, log: Callable[[str], None]) -> bool:
     """Второе мнение об имени, когда первое ухо слышит его еле-еле: есть ли оно среди букв. Нет — о чём говорили, в журнал
     не идёт: это чужой разговор."""
@@ -322,14 +339,14 @@ def called(base: Path, pcm: bytes, log: Callable[[str], None]) -> bool:
     return True
 
 
-def _listen(base: Path, pcm: bytes, rows: list, log: Callable[[str], None]) -> Optional[Heard]:
+def _listen(base: Path, pcm: bytes, rows: list, log: Callable[[str], None], around: tuple = ()) -> Optional[Heard]:
     """Послушать фразу со списком ``rows``. Модели нет или она не ответила — ``None``."""
     program, model = base / PROGRAM, base / MODEL
     if not (program.is_file() and model.is_file()):
         return None
     try:
         program.chmod(0o755)  # обновление кладёт файлы без права запуска
-        told = subprocess.run([str(program), str(model), "40", str(WASTE)], input=listed(rows) + b"\0" + pcm,
+        told = subprocess.run([str(program), str(model), "40", str(WASTE)], input=listed(rows, around) + b"\0" + pcm,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=ANSWER_S, check=True).stdout
         return understood(told.decode("utf-8"), rows)
     except (OSError, ValueError, IndexError, subprocess.SubprocessError) as exc:
@@ -342,8 +359,10 @@ def _dials(letters: str) -> bool:
     return any(station_name.distance(word, dial) <= 2 for word in letters.split()[:4] for dial in _DIALS)
 
 
-def sure(heard: Heard, mark: float) -> bool:
+def sure(heard: Optional[Heard], mark: float) -> bool:
     """Верим ли: похоже, другое дело похоже меньше, слышно не обрывок, и без облака это можно сделать."""
+    if heard is None:
+        return False
     enough = len(_after_name(heard.letters)) >= ENOUGH * len(heard.phrase.replace(" ", ""))
     return bool(heard.do) and heard.worth >= mark and heard.lead >= LEAD and enough
 

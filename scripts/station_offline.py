@@ -17,6 +17,7 @@ import hashlib
 import json
 import math
 import random
+import re
 import shutil
 import struct
 from pathlib import Path
@@ -194,6 +195,11 @@ def _variant_id(key: str, i: int) -> str:
     return key if i == 0 else f"{key}.{i}"
 
 
+def sentences(text: str) -> List[str]:
+    """Фраза по предложениям: «Мимо! Это жираф?» — два."""
+    return re.findall(r"[^\s.!?][^.!?]*[.!?]+", text)
+
+
 def packed(pcm: bytes) -> bytes:
     """Речь вчетверо меньше: четыре бита на отсчёт. Шум на 29–34 дБ тише голоса (замер 26.12 на фразах MiniMax)."""
     return audioop.lin2adpcm(pcm[:len(pcm) // 4 * 4], 2, None)[0]
@@ -284,6 +290,11 @@ class OfflinePhrases:
         """Прозвучит ли эта фраза без сети."""
         vid = self.key_for(text)
         return bool(vid) and self.voiced(vid)
+
+    def pieces(self, text: str) -> List[str]:
+        """Фраза по предложениям, если озвучено каждое: слов у игры сотни, а сочетаний — тысячи. Нет — пусто."""
+        parts = sentences(text)
+        return parts if len(parts) > 1 and all(map(self.ready, parts)) else []
 
     def voiced(self, vid: str) -> bool:
         """Озвучен ли этот вариант."""

@@ -25,6 +25,7 @@ import station_over  # noqa: E402
 import station_phrases as sp  # noqa: E402
 import station_song  # noqa: E402
 import station_tune  # noqa: E402
+import station_zoo  # noqa: E402
 from test_station_own_words import CLIPS, SECOND, _wav  # noqa: E402
 
 #: Подставная программа: дослушивает и отвечает заготовленным, а что ей дали — в файл рядом.
@@ -103,9 +104,10 @@ def test_code_understands_everything_else():
     assert {(do, station_midnight.asked(phrase)) for do, phrase in sp.ROWS if do in night} == set(night.items())
     assert all(station_nap.asked(phrase, datetime(2026, 12, 31, 12)) for do, phrase in sp.ROWS if do == "son")
     assert {station_nap.roused(phrase) for do, phrase in sp.ROWS if do == "podyom"} == {""}
+    assert all(station_zoo.asked(phrase) not in (None, station_zoo.Hide) for do, phrase in sp.ROWS if do == "zveri")
     numbered = {do for do in sp.WISHES if " " in do}
     known = {*CAR, *MEDIA, *LAMP, *PHONE, *night, "chas", "den", "prazdnik", "bez_taimera", "stop", "gromche", "tishe", "anekdot",
-             "skazka", "pesnya", "son", "podyom", *sp.IDLE, *numbered, ""}
+             "skazka", "pesnya", "zveri", "son", "podyom", *sp.IDLE, *numbered, ""}
     assert known == set(sp.WISHES)
 
 

@@ -3053,6 +3053,34 @@ def test_without_the_internet_only_ready_words_are_spoken(monkeypatch, known, hi
     assert asyncio.run(drive()) == hints and told[0] == phrases["lamp_on"][0]
 
 
+def test_line_is_put_together_of_voiced_sentences():
+    """«Мимо! Это кит?» впрок не озвучено, а каждое предложение — да. Чужим голосом и в письме фраза остаётся целой."""
+    live, put = sh.LiveOut.__new__(sh.LiveOut), []
+    live.voice, live._put = lambda: "свой", lambda *item: put.append(item)
+    live.offline = types.SimpleNamespace(pieces=lambda text: ["Мимо!", "Это кит?"] * (text == "Мимо! Это кит?"))
+    live._letter, live.guise = None, ""
+    for text, who in (("Мимо! Это кит?", ""), ("Эх! Это кит?", ""), ("Мимо! Это кит?", "лиса")):
+        live.speak(text, who=who)
+    live._letter = []
+    live.speak("Мимо! Это кит?")
+    assert put == [("Мимо!", "свой", ""), ("Это кит?", "свой", ""), ("Эх! Это кит?", "свой", ""),
+                   ("Мимо! Это кит?", "лиса", ""), ("Мимо! Это кит?", "свой", "")]
+
+
+@pytest.mark.parametrize("mute, sayable, said", [
+    (True, False, "Ура! Ещё раз?"), (True, True, "Ура! Это кит. Ещё раз?"), (False, False, "Ура! Это кит. Ещё раз?")])
+def test_game_says_what_is_voiced_when_there_is_no_net(mute, sayable, said):
+    told = []
+
+    async def drain():
+        pass
+
+    live = types.SimpleNamespace(only_ready=mute, sayable=lambda text: sayable, earcon=lambda: None, drain=drain,
+                                 answer=lambda asked, line: told.append(line))
+    move = sh.station_games.Reply("Ура! Это кит. Ещё раз?", brief="Ура! Ещё раз?", asks=True)
+    assert asyncio.run(sh.play_move(live, "да", move)) and told == [said]
+
+
 @pytest.mark.parametrize("aloud", [False, True])
 def test_letter_is_answered_with_letters(monkeypatch, aloud):
     """На письмо со страницы ответ — текстом, а вслух — только если просили. Песню не прочитать: она звучит всегда."""
