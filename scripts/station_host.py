@@ -129,6 +129,7 @@ import station_routine  # noqa: E402  (сценарии: «спокойной н
 import station_song  # noqa: E402  (пение CHIMERA — тоже без сети)
 import station_spent  # noqa: E402  (сколько ушло на Яндекс)
 import station_stand  # noqa: E402  (разговор на ядре: память, тулы, речь)
+import station_story  # noqa: E402  (сказка, где выбирает ребёнок)
 import station_stt  # noqa: E402  (STT: MiniMax → Яндекс, хедж)
 import station_tales  # noqa: E402  (сказки впрок — для дороги без интернета)
 import station_telegram  # noqa: E402  (чат с колонкой для тех, кто не дома)
@@ -2049,7 +2050,8 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
     stand.rbx_games = station_games.Games(log, riddles=station_book.Book(BASE, "riddles", log),
                                           cities=BASE / "assets" / "cities.txt",
                                           flags=BASE / "assets" / "lamp" / "flags.txt",
-                                          lamp=lambda: bool(light and light.known()))
+                                          lamp=lambda: bool(light and light.known()),
+                                          story=station_story.teller(stand.roles))
     stand.rbx_diary = station_diary.Diary(BASE, log)
     stand.rbx_games.played = lambda name: stand.rbx_diary.note("game", name)
     if light:
@@ -2280,6 +2282,8 @@ NO_FLAGS = ("Флаги я показываю на лампе, а она сей�
 async def play_move(live: "LiveOut", asked: str, move: "station_games.Reply") -> bool:
     """Ход игры: слова — сразу, а кубик, монетка или салют — на лампу, если она есть. Флаг — только на ней: не
     отвечает лампа — нет и игры."""
+    if move.scene:
+        return await tell_scene(live, asked, move.scene)
     live.earcon()
     light, flag = getattr(live, "light", None), move.show.startswith("flag ")
     if flag and not (light and await asyncio.to_thread(light.near)):
@@ -2296,6 +2300,41 @@ async def play_move(live: "LiveOut", asked: str, move: "station_games.Reply") ->
 
 #: Ищется дольше — сказать, что ищем: тишина похожа на «не расслышал».
 SEARCH_S = 1.5
+#: Продолжения сказки нет: модель не ответила. Сказка ждёт на том же месте.
+NO_SCENE = ("Дальше пока не придумалось. Скажи ещё раз, что выбираешь.", "Связь подвела, сказка запнулась. Повтори, что "
+            "выбираешь, — и пойдём дальше.")
+
+
+async def tell_scene(live: "LiveOut", asked: str, scene) -> bool:
+    """Сцена сказки с выбором: герои говорят своими голосами, звери подают свои, на лампе — картинка к ней. Ещё не дописана —
+    кольцо «думаю»."""
+    live.earcon()
+    if live._ring:  # noqa: SLF001
+        live._ring.set("think")  # noqa: SLF001
+    job = asyncio.ensure_future(asyncio.to_thread(scene))
+    if not (await asyncio.wait({job}, timeout=SEARCH_S))[0]:
+        live.say_offline("thinking")
+    try:
+        told = await job
+    except station_story.Lost as exc:
+        log(f"📖 продолжения нет: {exc}")
+        live.speak(random.choice(NO_SCENE))
+        await live.drain()
+        return True
+    stand, lines = live._stand, [line for line, _voice in told.told]  # noqa: SLF001
+    log(f"📖 сцена {told.number}, на лампе: {quoted(told.picture)}")
+    remember_answer(stand, asked, " ".join(lines))
+    stand.told_at = time.monotonic()
+    cries = stand.ports.beasts(SimpleNamespace(kind="tale", segments=lines))
+    for number, (line, voice) in enumerate(told.told):
+        live.speak_as(line, voice) if voice else live.speak(line)
+        if number in cries:
+            stand.ports.cry(cries[number])
+    light = getattr(live, "light", None)
+    if told.picture and light and light.known() and live.at_home():
+        threading.Thread(target=light.moment, args=(told.picture, station_mood.awake()), daemon=True).start()
+    await live.drain()
+    return True
 
 
 async def ask_lamp(live: "LiveOut", asked: str, wish: "station_lamp_ask.Order") -> bool:
@@ -2470,6 +2509,8 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         return True
     games = getattr(live, "games", None)
     move = games.answered(rest) if games and not getattr(alarms, "ringing", ()) else None
+    if not (move or getattr(alarms, "ringing", ()) or getattr(live, "only_ready", False)) and games:
+        move = games.tale(rest)  # «сказку про пиратов с выбором» — не сказка с полки плеера
     if move:  # «пятьдесят», «меньше», «камень» — ход в игре: ни лампе, ни громкости они сейчас не о том
         return await play_move(live, rest, move)
     choice = getattr(getattr(live, "player", None), "choice", None)
@@ -4115,6 +4156,10 @@ class LiveOut:
             self._put(*part)
         return bool(parts)
 
+    def at_home(self) -> bool:
+        """Звучит ли ответ дома: на письмо из чата без просьбы вслух — нет."""
+        return self._letter is None or self._aloud
+
     @property
     def writer(self) -> str:
         """Кто пишет из чата, пока отвечаем на его письмо; голосом или со страницы — неизвестно кто."""
@@ -4244,8 +4289,10 @@ class LiveOut:
                                              self.lists, self.call, self.place, self.car, choice) if one])
 
     def patience(self) -> float:
-        """Сколько ждать ответа без имени: гость у трубки терпеливее, чем колонка с вопросом."""
-        return station_guest.PATIENCE_S if self.call.on else ANSWER_S
+        """Сколько ждать ответа без имени: гость у трубки терпеливее, чем колонка с вопросом, а над сказкой думают дольше."""
+        if self.call.on:
+            return station_guest.PATIENCE_S
+        return station_story.PATIENCE_S if self.games and self.games.telling() else ANSWER_S
 
     @property
     def doing(self) -> str:

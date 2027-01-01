@@ -553,6 +553,8 @@ report = {
         == ["https://api.minimax.io/v1"],
         "у каждого мозга своё имя": [brain.name for brain in brains] == ["deepseek-minimax", "deepseek", "minimax"],
         "рассказ начинают, пока модель пишет": tale == (["Жили-были."], True, 2),
+        "у героев сказки с выбором есть голоса, мужские и женские": {
+            "male", "female"} <= {sex for _voice, sex in stand.roles()} and stand.voice_now() not in dict(stand.roles()),
         "молчащего спрашивают дважды и уходят к другому":
         silent == [[name, 2, True] for name in ("deepseek-minimax", "deepseek", "minimax")],
         "и живёт долго": stand.rbx_lines[0][0]._transport._pool._keepalive_expiry == sh.station_net.KEEP_S,
@@ -632,7 +634,8 @@ def contract(tmp_path_factory):
     for name in ("YANDEX_API_KEY", "GH_ISSUE_TOKEN", "GITHUB_TOKEN", "RBX_WAKE", "ROBBOX_LLM_PROVIDERS", "RBX_SPEED",
                  "RBX_PITCH", "RBX_USUAL_VOICE"):
         env.pop(name, None)
-    done = subprocess.run([sys.executable, "-X", "utf8", "-c", PROBE], env=env, capture_output=True, text=True,
+    # программа — через stdin: строкой запуска она на Windows уже не помещается
+    done = subprocess.run([sys.executable, "-X", "utf8", "-"], input=PROBE, env=env, capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=180)
     marked = [line for line in done.stdout.splitlines() if line.startswith("CONTRACT ")]
     assert done.returncode == 0 and marked, (

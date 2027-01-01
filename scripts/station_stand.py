@@ -329,13 +329,18 @@ class Stand:
         chosen = self.session.snapshot.voice.applied or os.environ.get("RBX_VOICE")
         return chosen or default_voice_for(self.voice_provider)
 
-    def _voices(self):
-        """Голоса для героев сказки: русские, кроме того, которым колонка говорит сама."""
-        from rob_box_dialog.command import Busy  # noqa: PLC0415
+    def roles(self) -> tuple:
+        """Голоса для героев сказки и чьи они, мужские или женские: русские, кроме того, которым колонка говорит сама."""
         from rob_box_dialog_host import tts_voice_registry as voices  # noqa: PLC0415
 
-        roles = tuple(voices.role_voices_for(self.voice_provider, self.voice_now()))
-        return Busy(voices=roles, voice_genders=tuple((v, voices.gender_of(self.voice_provider, v)) for v in roles))
+        names = voices.role_voices_for(self.voice_provider, self.voice_now())
+        return tuple((name, voices.gender_of(self.voice_provider, name)) for name in names)
+
+    def _voices(self):
+        from rob_box_dialog.command import Busy  # noqa: PLC0415
+
+        roles = self.roles()
+        return Busy(voices=tuple(name for name, _sex in roles), voice_genders=roles)
 
     def _sections(self, snapshot, _text: str) -> dict:
         """Что модель знает, кроме слов человека: какой сегодня день (часы не сверены — раздела нет), о собеседнике —
