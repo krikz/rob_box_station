@@ -947,6 +947,10 @@ class _Portraitist:
         return self.drawn.get(name.lower()) or flat and self.flat.get(name.lower()) or None
 
     def see(self, picture: bytes, words: str) -> Seen:
+        if picture.startswith(b"pixels"):  # взял с неё точки: герои уже дома
+            for name, paint in ("розовый медведь", "ff3c78"), ("рыжая кошка", "ff5a00"):
+                self.drawn[name] = lux.figure_of(f"shaded|{name}|{paint}|AAAA/AAAA|{paint}|AAAAAAAA/AAAAAAAA")
+            return Seen("медведь и кошка", "a bear and a cat", Sitter(picture.decode(), False, tuple(self.drawn)))
         if picture.startswith(b"family"):  # кто на нём, скажет и второй раз
             return Seen("семья в шапках", "a family in hats", Sitter(picture.decode(), False, tuple(self.people())))
         return Seen("кот на заборе", "gray cat on a fence", Sitter(picture.decode(), face=False)) if picture else Seen("")
@@ -1263,6 +1267,49 @@ def test_family_does_not_look_alike(studio):
     studio.artist.hat = "green"
     studio.say("не похоже, перерисуй")
     assert _hat(studio) == "0, 200, 20" and "Семья в шапках" in studio.told[-1] and studio.artist.orders == []
+
+
+def _pair(home) -> list:
+    """Кто с пиксельной картинки на лампе: краска каждого."""
+    return [rgb for _, rgb in re.findall(r"palette (drawn\d) \{\n  A = rgb\((.*)\)", home.lamp.source)]
+
+
+def test_pixel_picture_is_on_the_lamp_as_it_is(studio):
+    """01.01: «чот он плохо нарисовал пиксельную картинку». Режиссёр и художник тут ни при чём: точки взяты с неё самой."""
+    assert _sends(studio, b"pixels.jpg") in PHRASES["lamp_draw"]
+    assert studio.questions == [] and studio.artist.orders == [] and _pair(studio) == ["255, 60, 120", "255, 90, 0"]
+    assert len(studio.told) == 1 and _shown(studio.told[0], "Медведь и кошка")
+
+
+def test_wish_under_a_pixel_picture(studio):
+    """«Пусть танцуют под снегом»: лист поправит режиссёр, а герои — те же точки. И «убери медведя» — тоже о них."""
+    names = ["розовый медведь", "рыжая кошка"]
+    studio.answers = ['{"name": "Танцы", "who": "медведь", "does": "dance", "weather": "snow"}',
+                      '{"name": "Кошка", "who": "рисунки с картинки", "people": ["рыжая кошка"]}']
+    _sends(studio, b"pixels.jpg", "пусть танцуют под снегом")
+    assert "розовый медведь" in studio.questions[0] and len(_pair(studio)) == 2 and "1.4 * abs(sin" in studio.lamp.source
+    assert studio.light._book["shown"]["sheet"]["people"] == names and studio.light._book["shown"]["sheet"]["weather"] == "snow"
+    studio.say("убери медведя")
+    assert _pair(studio) == ["255, 90, 0"] and studio.artist.orders == [], "кошка — та же самая"
+
+
+def test_hero_of_a_pixel_picture_plays_in_another_scene(studio):
+    """Взяли его отдельно — рисунок тот же: описания режиссёра художнику не понадобились."""
+    studio.answers = [json.dumps({"name": "На санках", "who": "рыжая кошка", "does": "ride", "draw": {"рыжая кошка": "cat"}},
+                                 ensure_ascii=False)]
+    _sends(studio, b"pixels.jpg")
+    studio.say("пусть кошка едет на санках, а медведя убери")
+    assert studio.artist.orders == [] and "A = rgb(255, 90, 0)" in studio.lamp.source and "sprite hero" in studio.lamp.source
+
+
+def test_pixel_picture_does_not_look_alike(studio):
+    """Точки и так те же: «не похоже» — и за него берётся художник, с той же картинки."""
+    bear = {"name": "Медведь", "who": "розовый медведь", "draw": {"розовый медведь": "pink bear in a hood"}}
+    studio.answers = [json.dumps(bear, ensure_ascii=False)]
+    _sends(studio, b"pixels.jpg")
+    studio.say("не похоже, перерисуй")
+    assert studio.artist.orders == ["pink bear in a hood"] and studio.artist.sitters == ["pixels.jpg"]
+    assert _iron(studio, "0, 80, 255") and _pair(studio) == []
 
 
 def test_nobody_to_look_at_a_picture(home):

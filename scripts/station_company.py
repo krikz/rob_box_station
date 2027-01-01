@@ -3,14 +3,16 @@
 01.01 хозяин прислал в чат селфи, где их четверо, а на лампе вышла горстка цветных человечков в четырнадцать точек: «он не
 сообразил, что можно на всю поверхность лампы разместить всех четверых горизонтально». Кто на снимке, зрячая модель называет
 приметами — шапка, волосы, борода, куртка, — словами из короткого списка, а рисует по ним код (ADR-0148): на каждого
-приходится восемь точек в ширину, и у модели, которая рисует картинки, человек такой величины на себя не похож."""
+приходится восемь точек в ширину, и у модели, которая рисует картинки, человек такой величины на себя не похож.
+
+Так же, рядом, стоят и рисунки с пиксельной картинки (:mod:`station_pixelart`): они готовые, и вместо примет у них — имена."""
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Container, Optional
 
 import station_lux as lux
-from station_stage import ROUND, Stage
+from station_stage import ROUND, TALL, Stage
 
 #: Приметы и слова, которыми их называют; первое — когда о примете не сказано. О волосах не сказано — по :data:`_TRESSES`.
 TRAITS = {
@@ -38,21 +40,31 @@ _OWN = {
 }
 #: Сколько человек помним и сколько их видно разом: остальные ждут своей очереди войти в круг. На каждого — столько столбцов.
 MOST, _SEEN, _CELL = 8, 4, 8
-#: Так они зовутся в листе: имя короткое, и режиссёр, поправляя лист, повторит его буква в букву.
-_POSED = "люди со снимка"
+#: Так они зовутся в листе: имя короткое, и режиссёр, поправляя лист, повторит его буква в букву. Второе — о рисунках.
+_POSED, _EXACT = "люди со снимка", "рисунки с картинки"
 #: Одежда, в которой гуляют зимой: руки — в варежках.
 _WARM = ("knitted", "pompom", "santa", "hood", "helmet")
 
 
 def sheet(line: str, people: list) -> dict:
     """Лист лампы (:mod:`station_scene`) для снимка: что на нём и приметы каждого. Кто-то в зимнем — идёт снег."""
+    if exact({"people": people}):
+        return {"name": lux.titled(line), "who": _EXACT, "people": people}
     winter = any(one.get("hat") in _WARM or "scarf" in one for one in people)
     return {"name": lux.titled(line), "who": _POSED, "people": people, **({"weather": "snow"} if winter else {})}
 
 
-def listed(said) -> list:
-    """Приметы каждого — только словами, которые понимает код: выдумала модель другое — такой приметы просто нет."""
-    return [_known(one) for one in said if isinstance(one, dict)][:MOST] if isinstance(said, list) else []
+def exact(sheet: dict) -> list:
+    """Имена готовых рисунков в листе."""
+    said = sheet.get("people")
+    return [one for one in said if isinstance(one, str)] if isinstance(said, list) else []
+
+
+def listed(said, ready: Container = ()) -> list:
+    """Приметы каждого — только словами, которые понимает код: выдумала модель другое — такой приметы просто нет. ``ready`` —
+    имена готовых рисунков: они остаются как есть."""
+    return [one if isinstance(one, str) else _known(one) for one in said
+            if isinstance(one, dict) or isinstance(one, str) and one in ready][:MOST] if isinstance(said, list) else []
 
 
 def _known(one: dict) -> dict:
@@ -224,15 +236,17 @@ _WALKS = {
 }
 #: Что на ком надето, если на снимке этого не видно. И кем становятся дети, когда взрослых рядом нет: лампа вся их.
 _UNSEEN, _GROWN = ("blue", "green", "orange", "purple"), {"boy": "man", "girl": "woman"}
+#: Рисунки сначала постоят, столько секунд: лампу как раз снимают в чат, и на снимке все целы.
+_STILL_S = 4
 
 
 def parade(stage: Stage, people: list, other: Optional[lux.Figure], does: str, floor: int) -> None:
     """Взялись за руки и идут по кругу: с какой стороны на лампу ни смотри, пройдёт каждый. Больше четверых — круг длиннее
-    лампы: кто дошёл до края, уступает место следующему. ``other`` идёт с ними: собака, снеговик."""
-    if not {one["who"] for one in people} & {*_GROWN.values()}:
-        people = [{"hair": _TRESSES.get(one["who"], "short"), **one, "who": _GROWN.get(one["who"], one["who"])} for one in people]
-    line: list = [{"top": _UNSEEN[number % len(_UNSEEN)], **one} for number, one in enumerate(people)]
-    line += [other] if other else []
+    лампы: кто дошёл до края, уступает место следующему. ``other`` идёт с ними: собака, снеговик. Бывают среди ``people`` и
+    готовые рисунки, а одни они — это :func:`_gallery`."""
+    line = [*_dressed(people), *([other] if other else [])]
+    if not any(isinstance(one, dict) for one in line):
+        return _gallery(stage, line, does, floor)
     line *= 2 if len(line) < 3 else 1  # двое — с обеих сторон лампы
     rooms = {2: [16, 16], 3: [11, 11, 10]}.get(len(line), [_CELL] * len(line))
     pace, hop = _WALKS.get(does, _WALK)
@@ -248,11 +262,52 @@ def parade(stage: Stage, people: list, other: Optional[lux.Figure], does: str, f
             drawing = lux.fitting(one, room, high)
             wide, frame = len(drawing.rows[0]) + 2, [lux.BLINK] * drawing.alive
             stage.sprites[name], tall = lux.declared(name, drawing), len(drawing.rows) + 1
-        way = f"fmod({left + (room - wide) // 2} + t * {pace}, {ring})"
-        gone = [f"visible = step({way}, {ROUND - 0.01})", f"alpha = min(1, min({way}, {ROUND} - {way}))"] * (ring > ROUND)
-        stage.layer(name, f"x = floor({way})", f"y = {floor - tall} - {hop.format(i=number)}", *frame, *gone,
+        stage.layer(name, *_round(left + (room - wide) // 2, f"t * {pace}", ring),
+                    f"y = {floor - tall} - {hop.format(i=number)}", *frame,
                     f"z = {9 if isinstance(one, dict) else 8}")  # погода — за спинами: снежинка закрыла бы пол-лица
         left += room
+
+
+def _dressed(people: list) -> list:
+    """Каждый — в своём, если на снимке не видно, в чём он, а дети без взрослых — в полный рост: лампа вся их. Готовый рисунок —
+    как есть."""
+    alone = not any(one["who"] in _GROWN.values() for one in people if isinstance(one, dict))
+    found: list = []
+    for number, one in enumerate(people):
+        if isinstance(one, dict):
+            grown = {"who": _GROWN.get(one["who"], one["who"])} if alone else {}
+            one = {"top": _UNSEEN[number % len(_UNSEEN)], "hair": _TRESSES.get(one["who"], "short"), **one, **grown}
+        found.append(one)
+    return found
+
+
+def _gallery(stage: Stage, figures: list, does: str, floor: int) -> None:
+    """Готовые рисунки — рядом, самые крупные, какие умещаются, а влезают дважды — с обеих сторон лампы. Мельче становятся все
+    разом: на картинке они одного масштаба. Без дела они и не подпрыгивают: шагать им нечем."""
+    pace, hop = _WALKS.get(does, _WALK)
+    hop = "" if hop == _WALK[1] else f" - {hop}"
+    sizes = [one.sizes for one in figures]
+    while max(map(len, sizes)) > 1 and (sum(len(one[-1].rows[0]) + 1 for one in sizes) > ROUND
+                                        or max(len(one[-1].rows) for one in sizes) > floor - 2 * bool(hop)):
+        sizes = [one[:-1] or one for one in sizes]
+    line = [one[-1] for one in sizes]
+    wide, high = sum(len(one.rows[0]) + 1 for one in line), max(len(one.rows) for one in line)
+    times = 2 if 2 * wide <= ROUND else 1
+    room, ring = max(0, ROUND // times - wide) // len(line), max(ROUND, wide)
+    left, ground = (room + 1) // 2, floor - (floor - high) // 2 * (floor == TALL)
+    for number, one in enumerate(line * times):
+        name = f"drawn{number % len(line)}"
+        stage.sprites[name] = lux.declared(name, one)
+        stage.layer(name, *_round((left - 1) % ring, f"max(0, t - {_STILL_S}) * {pace}", ring),
+                    f"y = {ground - len(one.rows) - 1}{hop.format(i=number)}", *[lux.BLINK] * one.alive, "z = 8")
+        left += len(one.rows[0]) + 1 + room
+
+
+def _round(start: int, gone: str, ring: int) -> list:
+    """Строки слоя: где сейчас тот, кто идёт по кругу. Круг длиннее лампы — и на краю он тает."""
+    way = f"fmod({start} + {gone}, {ring})"
+    return [f"x = floor({way})"] + [f"visible = step({way}, {ROUND - 0.01})",
+                                    f"alpha = min(1, min({way}, {ROUND} - {way}))"] * (ring > ROUND)
 
 
 def _played(one: dict, pace: float, does: str, number: int) -> tuple:

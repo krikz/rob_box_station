@@ -12,7 +12,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from station_company import TRAITS  # noqa: E402
-from station_sight import Sitter, address, asks, photo_of, seen  # noqa: E402
+from station_sight import Sitter, address, asks, called, photo_of, seen  # noqa: E402
 
 JPEG, PNG, SOURCE = b"\xff\xd8\xff\xe0photo", b"\x89PNG\r\n\x1a\n", "https://upload.wikimedia.org/thumb/400px-lighthouse"
 #: Так отвечает зрячая модель: человеку, художнику и близко ли снято.
@@ -163,6 +163,38 @@ def test_company_nobody_made_out(answers):
 def test_second_look_helps():
     eyes = _Eyes(PAIR, "Простите?", WHO)
     assert len(eyes.see().sitter.people) == 2
+
+
+def _pixels(eyes, names: list):
+    return seen(JPEG, "", eyes, eyes.log.append, lambda: names)
+
+
+def test_pixel_picture_is_not_described_twice():
+    """Точки с неё уже взяты: спрашивать о приметах каждого незачем, и «лицо ли это» — тоже всё равно."""
+    eyes = _Eyes(PAIR)
+    told = _pixels(eyes, ["розовый медведь", "рыжая кошка"])
+    assert told.sitter == Sitter(address(JPEG), False, ("розовый медведь", "рыжая кошка")) and len(eyes.asked) == 1
+    assert told.line == "пара гуляет под дождём" and told.look
+    assert _pixels(_Eyes(MAN), ["дядя"]).sitter == Sitter(address(JPEG), False, ("дядя",))
+    assert _pixels(_Eyes(MAN), []).sitter.face, "не пиксельная — как раньше"
+
+
+def test_cloud_is_silent_and_the_dots_are_here():
+    """Что на картинке, не сказал никто, а нарисовать её можно и так."""
+    told = _pixels(_Eyes(*[RuntimeError("1002 rate limit")] * 3), ["рисунок 1"])
+    assert told.line == "пиксельный рисунок" and told.look and told.sitter.people == ("рисунок 1",)
+
+
+@pytest.mark.parametrize("answer, names", [
+    ('["Розовый медведь.", "рыжая кошка"]', ["розовый медведь", "рыжая кошка"]),
+    ('```json\n["Йо-йо", "кот | в сапогах"]\n```', ["йо-йо", "кот в сапогах"]),
+    ('["медведь"]', None), ('["кот", "Кот"]', None), ('["кот", "..."]', None), ("Это медведь.", None),
+    (TimeoutError("молчит"), None)])
+def test_drawings_get_their_names(answer, names):
+    """По имени их потом и поправляют: «убери кошку». Не назвала каждого своим — зовём по порядку."""
+    eyes = _Eyes(answer)
+    assert called(address(JPEG), 2, eyes, eyes.log.append) == (names or ["рисунок 1", "рисунок 2"])
+    assert "2 separate drawings" in eyes.asked[0]["prompt"] and bool(eyes.log) is (names is None)
 
 
 def test_answer_is_cleaned():

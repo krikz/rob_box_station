@@ -57,6 +57,9 @@ skin: light, tan, dark, or a color if it is not a human one
 Colors: {', '.join(company.PAINTS)}."""
 _ONLY = ("\nThe person who sent it wrote: «{words}». If these words name only some of the people in the picture, list only "
          "those.")
+#: Пиксельную картинку уже перенесли точка в точку (:mod:`station_pixelart`): осталось узнать, как на ней кого зовут.
+_NAMES = """This is pixel art with {count} separate drawings on it. Name each of them from left to right, in Russian, in one to
+three words: its main color and who or what it is. Answer with JSON only: a list of {count} strings."""
 _ANSWER = ("A person sent this picture and asks: «{words}». Answer in Russian, warmly and briefly: one or two sentences. If the "
            "picture does not tell, say so honestly.")
 #: Спрашивают о самой картинке: «что это?», «какая порода». А «нарисуешь?» и «можно такое на лампу?» — просьба.
@@ -70,7 +73,8 @@ _ON_LAMP = re.compile(r"\bна\s+(?:\w+\s+)?ламп\w+", re.I)
 
 
 class Sitter(NamedTuple):
-    """С кого рисовать: присланная картинка (:func:`address`), портрет ли это, а если их там несколько — приметы каждого."""
+    """С кого рисовать: присланная картинка (:func:`address`), портрет ли это, а если их там несколько — приметы каждого. С
+    пиксельной рисовать незачем: вместо примет — имена готовых рисунков."""
 
     picture: str
     face: bool
@@ -119,9 +123,11 @@ def asks(words: str) -> bool:
     return bool(_ASKS.fullmatch(words)) and not _TO_DRAW.search(words)
 
 
-def seen(picture: bytes, words: str, ask: Callable[[str, dict, float], dict], log: Callable[[str], None]) -> Seen:
+def seen(picture: bytes, words: str, ask: Callable[[str, dict, float], dict], log: Callable[[str], None],
+         exact: Callable[[], list] = list) -> Seen:
     """Присланная картинка и слова при ней → что на ней нарисовать, а спросили (:func:`asks`) — ответ в ``line``. ``ask`` —
-    облако (:func:`station_artist.asked`). Не разглядеть — пусто."""
+    облако (:func:`station_artist.asked`), ``exact`` — кого с картинки уже перенесли точка в точку, по именам. Не разглядеть —
+    пусто."""
     shown, named = address(picture), " ".join(_ON_LAMP.sub(" ", words).split())
     chosen = _CHOSEN.format(words=named) if re.search(r"\w", named) else ""
     question = _ANSWER.format(words=words) if asks(words) else _DRAW + chosen
@@ -132,10 +138,27 @@ def seen(picture: bytes, words: str, ask: Callable[[str, dict, float], dict], lo
         except _LOST as exc:
             log(f"🔎 картинку не разглядел: {type(exc).__name__}: {exc}")
             continue
+        if told.sitter and (ready := exact()):
+            return told._replace(sitter=Sitter(shown, False, tuple(ready)))
         if told.sitter and _GROUP.search(said):
             return told._replace(sitter=Sitter(shown, False, tuple(together(shown, named, ask, log))))
         return told
-    return Seen("")
+    ready = exact()  # облако молчит, а точки — вот они
+    return Seen("пиксельный рисунок", "pixel art", Sitter(shown, False, tuple(ready))) if ready else Seen("")
+
+
+def called(shown: str, count: int, ask: Callable[[str, dict, float], dict], log: Callable[[str], None]) -> list:
+    """Как зовут рисунки с пиксельной картинки, слева направо. Не сказала или двоих назвала одинаково — по порядку."""
+    try:
+        said = str(ask("coding_plan/vlm", {"prompt": _NAMES.format(count=count), "image_url": shown}, _LOOK_S)["content"])
+        names = [" ".join(re.findall(r"[\w-]+", str(name).lower())) for name in json.loads(
+            said[said.find("["):said.rfind("]") + 1])]
+        if len(set(names)) == count and all(names):
+            return names
+        log(f"🔎 рисунков {count}, а имён {names}")
+    except _LOST as exc:
+        log(f"🔎 кто на пиксельной картинке, не разобрал: {type(exc).__name__}: {exc}")
+    return [f"рисунок {number}" for number in range(1, count + 1)]
 
 
 def together(shown: str, words: str, ask: Callable[[str, dict, float], dict], log: Callable[[str], None]) -> list:

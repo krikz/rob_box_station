@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import station_company as company  # noqa: E402
+import station_lux as lux  # noqa: E402
 import station_scene as scene  # noqa: E402
 import station_stage as stage  # noqa: E402
 from test_station_scene import BOOK, DIRECTOR, _checked, _told  # noqa: E402
@@ -155,6 +156,84 @@ def test_round_dance_goes_round_the_big_tree():
     program = _shown([BOY, GIRL], who="мальчик", does="circle")
     assert "person" not in program and "sprite second" in program
     assert "use person1" in _shown([BOY, GIRL], who="люди со снимка", does="circle"), "а этих в наборе нет"
+
+
+# ------------------------------------------------------------------ рисунки с пиксельной картинки
+
+
+def _drawn(name: str, *sizes: tuple) -> lux.Figure:
+    """Готовый рисунок: рядов и столбцов в каждом из его размеров."""
+    return lux.figure_of(f"shaded|{name}|" + "|".join("ff0000|" + "/".join(["A" * wide] * high) for high, wide in sizes))
+
+
+BEAR, CAT = _drawn("медведь", (9, 6), (14, 9), (16, 10)), _drawn("кошка", (8, 6), (13, 9), (15, 10))
+
+
+def _gallery(*figures: lux.Figure, **more: object) -> tuple:
+    """Программа и где в ней кто: рисунок, столбец, ряд и сколько в нём рядов — вместе с каймой."""
+    drawn = {one.names[0]: one for one in figures}
+    sheet = company.sheet("кто-то на картинке", list(drawn)) | more
+    program = _checked(scene.compose(sheet, BOOK, drawn))
+    return program, [(name, int(left), int(top), len(_rows(program, name))) for name, left, top in re.findall(
+        r"use (drawn\d)\n  x = floor\(fmod\((\d+) \+ max\(0, t - 4\) \* [\d.]+, 32\)\)\n  y = (-?\d+)", program)]
+
+
+def test_drawings_take_the_whole_lamp():
+    """01.01: прислали пиксельных медведя и кошку — каждому своя сторона лампы, и во весь рост. Кайма сверху — уже за краем."""
+    program, places = _gallery(BEAR, CAT)
+    assert places == [("drawn0", 2, -1, 17), ("drawn1", 18, 0, 16)], "ноги у обоих на одном ряду"
+    assert "person" not in program and " - step(" not in program, "и не подпрыгивают: шагать им нечем"
+
+
+def test_one_drawing_is_seen_from_both_sides():
+    assert [left for _, left, *_ in _gallery(BEAR)[1]] == [2, 18]
+    train = _drawn("поезд", (4, 14), (9, 28))
+    assert _gallery(train)[1] == [("drawn0", 1, 3, 10)], "а длинный — один, вокруг лампы и посередине"
+
+
+def test_drawings_grow_smaller_together():
+    """На картинке они одного масштаба — и на лампе тоже, когда места меньше: на траве, в прыжке, со снеговиком."""
+    assert {high for *_, high in _gallery(BEAR, CAT, place="field")[1]} == {15, 14}
+    jump, places = _gallery(BEAR, CAT, does="jump")
+    assert {high for *_, high in places} == {15, 14} and "2.5 * abs(sin(t * 3 + 1 * 1.6))" in jump
+    friends = _gallery(BEAR, CAT, second="снеговик")[1]
+    assert [name for name, *_ in friends] == ["drawn0", "drawn1", "drawn2"] and friends[0][3] == 15
+
+
+@pytest.mark.parametrize("more", [{"place": place} for place in stage.PLACES] + [
+    {"does": does} for does in scene.DOES] + [{"weather": "snow"}, {"text": "С Новым годом"}, {"show": "disco"}])
+def test_drawings_in_every_scene(more):
+    assert _gallery(BEAR, CAT, **more)[1]
+
+
+def test_many_drawings_make_a_longer_circle():
+    """Пятеро в круг на тридцать два столбца не влезли: как и люди, входят по очереди."""
+    five = [_drawn(f"рисунок {number}", (9, 7)) for number in range(5)]
+    sheet = company.sheet("зверинец", [one.names[0] for one in five])
+    program = _checked(scene.compose(sheet, BOOK, {one.names[0]: one for one in five}))
+    assert program.count("use drawn") == 5 == program.count("visible = ") and ", 40)" in program
+
+
+def test_drawing_stands_with_people():
+    """«Добавь бабушку» к медведю с кошкой: она — по приметам, они — как есть."""
+    drawn = {"медведь": BEAR, "кошка": CAT}
+    people = ["медведь", {"who": "woman", "hair_color": "gray"}, "кошка", "никто"]
+    sheet = scene.kept({"who": "рисунки с картинки", "people": people}, {"sheet": company.sheet("медведь и кошка", list(drawn))})
+    assert sheet["people"] == ["медведь", {"who": "woman", "hair_color": "gray"}, "кошка"], "кого не было, того и нет"
+    program = _checked(scene.compose(sheet, BOOK, drawn))
+    assert [left for _, left, *_ in _walkers(program)] == [4, 15, 25] and program.count("frame look") == 4, "шагает она одна"
+
+
+def test_drawings_stay_when_the_sheet_is_mended():
+    before = {"sheet": company.sheet("медведь и кошка", ["медведь", "кошка"]), "posed": True}
+    for said in ({"who": "кошка", "does": "dance"}, {"who": "рисунки с картинки", "people": "все"}, {"people": []}):
+        assert scene.kept(said, before)["people"] == ["медведь", "кошка"]
+    assert scene.kept({"people": ["кошка"]}, before)["people"] == ["кошка"], "«убери медведя»"
+
+
+def test_names_from_a_photo_are_not_drawings():
+    """Зрячая модель вместо примет прислала слова: рисунков с такими именами никто не готовил."""
+    assert company.listed(["man", "woman"]) == [] == company.listed("man") and company.exact({"people": [DAD]}) == []
 
 
 # ------------------------------------------------------------------ приметы
