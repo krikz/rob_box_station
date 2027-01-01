@@ -1190,9 +1190,15 @@ def test_game_goes_on_without_the_internet(room, zoo):
 
 def test_answer_that_was_not_heard_is_asked_for_once(room, zoo):
     """В машине шумит: «не расслышал» на каждый шорох хуже молчания, а «отвечу, когда вернётся связь» — не об игре."""
-    assert zoo(("", 0.0), ("да", -2.5), ("да", -0.2), ("", 0.0)) == [("да", True)]
+    assert zoo(("", 0.0), ("да", -3.5), ("да", -0.2), ("", 0.0)) == [("да", True)]
     assert [said for said in room.live.said if said == "not_heard"] == ["not_heard"] * 2
     assert room.live.said[1] == "not_heard" != room.live.said[2] and not room.live.pending.wish
+
+
+def test_answer_said_again_is_trusted_more(room, zoo):
+    """Попросила повторить — следующие слова почти наверняка ответ. На новый вопрос — снова с обычной строгостью."""
+    assert zoo(("да", -2.5), ("да", -2.5), ("да", -2.5)) == [("да", True)]
+    assert [said == "not_heard" for said in room.live.said] == [False, True, False, True]
 
 
 @pytest.mark.parametrize("worth, cloud, moves", [
