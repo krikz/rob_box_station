@@ -168,6 +168,15 @@ def test_bell_is_put_off(said, minutes):
     assert (order.do, order.when.after) == ("snooze", 60 * minutes)
 
 
+def test_name_heard_is_enough_to_put_the_bell_off():
+    """1.01 в 8:10: «Игорёк, дай ещё 10 минут» облако записало как «Игорь удай…»."""
+    assert hushed("удай еще 10 минут", NOON) is None  # не ей — и не поймёт
+    order = hushed("удай еще 10 минут", NOON, named=True)
+    assert (order.do, order.when.after) == ("snooze", 600)
+    for other in ("который час", "сделай потише музыку", "какая завтра погода", "поставь таймер на пять минут"):
+        assert hushed(other, NOON, named=True) is None
+
+
 def test_bell_is_put_off_until_an_hour():
     order = hushed("разбуди меня в полпервого", NOON)
     assert (order.do, order.when.at, order.when.after) == ("snooze", NOON.replace(minute=30), 0)
