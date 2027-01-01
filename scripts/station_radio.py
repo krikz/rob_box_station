@@ -6,7 +6,8 @@
 2. модель говорит, как станция зовётся на своём языке («Голос Кореи» — Voice of Korea), а просили не станцию — что за
    страна, язык и музыка, и каталог спрашивают снова;
 3. поиск в интернете: на страницах станции ищем ссылки на поток;
-4. заграничной станции нет нигде — другая из той же страны, и колонка так и скажет.
+4. станции нет нигде — другая из той же страны, если она заграничная, или с той же музыкой, если её назвали («номер
+   один техно»), и колонка так и скажет.
 
 Из найденных впереди та, чей звук сюда доходит: провайдеры в России обрывают многие зарубежные серверы на первых
 килобайтах, и такая станция замолкает через две секунды. Найденное помнится."""
@@ -41,8 +42,8 @@ HURRY_S, SEARCH_S = 1.5, 30.0
 #: Сколько станций просить у каталога. Восемь — это десять килобайт: столько проходит и там, где провайдер обрывает
 #: длинный ответ.
 MANY, FEW = 30, 8
-#: Станция не та, что назвали, а другая из той же страны (``Show.by``).
-NEARBY = "nearby"
+#: Станция не та, что назвали, а другая: из той же страны или с той же музыкой (``Show.by``).
+NEARBY, ALIKE = "nearby", "alike"
 #: Что спросить у модели.
 ASK = """Человек попросил умную колонку включить радио. Скажи, что искать в международном каталоге станций.
 Просьбу услышали на слух, в ней бывают ошибки. Верни только JSON, без пояснений:
@@ -177,6 +178,11 @@ def _abroad(hint: Hint) -> list:
     return [show._replace(by=NEARBY) for show in by_subject(hint)] if there else []
 
 
+def _alike(hint: Hint) -> list:
+    """Станции с той музыкой, которую назвали вместе с именем."""
+    return [show._replace(by=ALIKE) for show in by_subject(hint)] if hint.tag else []
+
+
 def _fitting(genre: str, rows: list) -> list:
     """Впереди те, у кого жанр в имени, позади — кто назвался всеми жанрами сразу: у таких в каталоге по полсотни
     меток."""
@@ -194,17 +200,34 @@ def links_in(page: str) -> list:
     return [(link, start, end) for link, start, end in found if not _NOT_AIR.search(link)]
 
 
-def sounds(url: str) -> bool:
-    """По этому адресу — эфир: звук или список, который к нему ведёт."""
+def sounds(url: str, names: Iterable[str] = ()) -> bool:
+    """По этому адресу — эфир: звук или список, который к нему ведёт. И не чужой: поток сам говорит, чей он."""
     try:
         with media.fetch(url, timeout=5, patience=0) as answer:
             kind = (answer.headers.get("Content-Type") or "").lower()
+            owner = answer.headers.get("icy-name") or ""
             start = answer.read1(4096)
     except (Offline, OSError, ValueError):
         return False
-    return bool(start) and (
+    return bool(start) and not _another(list(names), owner) and (
         is_list(start) or bool(listed(start, url)) or kind.startswith("audio/") or "ogg" in kind
         or start[:3] == b"ID3" or start[:1] == b"\xff" and start[1:2] >= b"\xe0")  # метка и начало кадра MP3 и AAC
+
+
+def _another(names: list, owner: str) -> bool:
+    """Поток назвался другой станцией. 31.12 вместо «Radio №1» играло «Radio Paradise: Mellow Mix», а колонка сказала
+    «включаю Radio №1». Имя без «радио» и «фм» — не имя станции: «AutoDJ», «128 kbps»."""
+    words = words_of(owner)
+    told = media._bare(words)
+    if not names or not told or len(told) == len(words):
+        return False
+    return not any(_same(one, word) for name in names for one in _distinct(name) for word in told)
+
+
+def _distinct(name: str) -> list:
+    """Слова, по которым станцию узнают. От «Радио №1» без «радио» осталась бы единица — она есть на любой странице."""
+    bare = media._bare(words_of(name))
+    return bare if any(len(word) > 2 and not word.isdigit() for word in bare) else words_of(name)
 
 
 def _page(url: str) -> str:
@@ -223,15 +246,16 @@ def on_the_web(names: list, search: Callable[[str], list]) -> list:
         pages = crew.map(_page, list(rows)[:PAGES])
         told = Counter(link for url, page in zip(rows, pages)
                        for link in _about(names, f"{url} {rows[url].get('title', '')}", page))
-        # на поток похоже больше — раньше, а из них — тот, о котором говорит больше страниц
-        links = sorted(told, key=lambda link: (not _AIR.search(link), -told[link]))[:LINKS]
-        good = list(crew.map(sounds, links))
+        # на поток похоже больше — раньше, а из них — тот, о котором говорит больше страниц; без потерь — полтора
+        # мегабита в секунду, мобильной сети не по силам
+        links = sorted(told, key=lambda link: ("flac" in link.lower(), not _AIR.search(link), -told[link]))[:LINKS]
+        good = list(crew.map(lambda link: sounds(link, names), links))
     return [Show(RADIO, names[0][:80], link) for link, fine in zip(links, good) if fine][:OFFERED]
 
 
 def _about(names: list, title: str, page: str) -> set:
     """Ссылки рядом с именем станции, а страница целиком о ней — все, что похожи на эфир, если их немного."""
-    called = [media._bare(words_of(name)) or words_of(name) for name in names]
+    called = [_distinct(name) for name in names]
     links = links_in(page)
     near = {link for link, start, end in links
             if _named(called, page[max(0, start - AROUND):end + AROUND // 2])}
@@ -286,7 +310,8 @@ class Finder:
             return found
         hint = self._hint(words)
         if hint.names:
-            found = heard(catalogue, hint.names) or heard(self._web, [*hint.names, words]) or heard(_abroad, hint)
+            found = (heard(catalogue, hint.names) or heard(self._web, [*hint.names, words]) or heard(_abroad, hint)
+                     or heard(_alike, hint))
         else:
             found = heard(by_subject, hint) or heard(self._web, [words])
         if found:

@@ -864,10 +864,12 @@ def test_station_that_is_not_in_the_kit(stand):
     assert finder.asked == ["голос кореи"]  # своё — без поиска
 
 
-def test_another_station_instead_of_the_named_one(stand):
-    stand.finds(KOREA._replace(by=station_radio.NEARBY), PYONGYANG)
+@pytest.mark.parametrize("by, another", [
+    (station_radio.NEARBY, "другая оттуда же"), (station_radio.ALIKE, "похожая по музыке")])
+def test_another_station_instead_of_the_named_one(stand, by, another):
+    stand.finds(KOREA._replace(by=by), PYONGYANG)
     assert stand.do("start", RADIO, "свободная корея") == (
-        "Такой станции я не нашёл, но есть другая оттуда же. Включаю радио «Voice of Korea».")
+        f"Такой станции я не нашёл, но есть {another}. Включаю радио «Voice of Korea».")
 
 
 def test_no_such_station(stand):
