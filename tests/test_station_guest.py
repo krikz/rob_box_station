@@ -146,6 +146,7 @@ def test_topics_do_not_repeat():
     ("пока", True), ("Пока, дедушка Мороз!", True), ("всё, до свидания", True), ("хватит", True),
     ("положи трубку", True), ("спокойной ночи", True), ("всё", False), ("спасибо", False), ("пока не знаю", False),
     ("все выключайте до мороза", True), ("выключи Деда Мороза", True), ("выключай его уже", True),  # 29.12
+    ("сбрось трубку деда мороза", True), ("бросай трубку", True), ("заверши звонок", True), ("сбрось вызов", True),  # 1.01
     ("выключи свет", False), ("убери игрушки", False), ("я не хочу убирать", False)])
 def test_a_farewell_is_heard_by_the_code(said, over):
     phone = _Phone({"say": "Хорошо."})
@@ -159,6 +160,7 @@ def test_named_order_to_hang_up_is_taken_too():
     assert not phone.takes("выключи", named=True)
     phone.dial(MOROZ)
     assert phone.takes("всё, выключай Деда Мороза", named=True) and phone.takes("хватит", named=True)
+    assert phone.takes("сбрось трубку деда мороза", named=True)  # 1.01: ушло телефону, которого нет
     assert not phone.takes("выключи свет", named=True) and not phone.takes("я Маша", named=True)
 
 
