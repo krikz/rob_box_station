@@ -1200,8 +1200,8 @@ class Light:
         return job.ticket != self._ticket
 
     def _gathered(self, job: _Job) -> bool:
-        """Присланный снимок, где их несколько: каждый — рядом, во всю лампу, по приметам. Попросили о чём-то в подписи —
-        режиссёр впишет это в готовый лист, а не сумел — покажем и так."""
+        """Присланный снимок, где их несколько: каждый — рядом, во всю лампу, по приметам, а с пиксельной картинки — точка в
+        точку. Попросили о чём-то в подписи — режиссёр впишет это в готовый лист, а не сумел — покажем и так."""
         sheet, wish = company.sheet(pictured(job.what), list(job.sitter.people)), under_picture(job.what)
         if wish:
             ready = {"name": sheet["name"], "asked": pictured(job.what), "sheet": sheet, "posed": True}
@@ -1212,7 +1212,7 @@ class Light:
                 raise
             except Exception as exc:  # noqa: BLE001 — как и в _paint: у провайдера модели их десяток
                 self.log(f"💡 о просьбе под снимком: {type(exc).__name__}: {exc}")
-        return not self._try_on(job, _painted(job.wish, scene.compose(sheet, self._figures), sheet))
+        return not self._try_on(job, _painted(job.wish, scene.compose(sheet, self._figures, self._cast(job, sheet, None)), sheet))
 
     def _looked_again(self, job: _Job) -> bool:
         """«Не похоже» — о тех, кто на снимке: посмотреть на него ещё раз. Увидел то же — пусть скажут, что поправить."""
@@ -1229,7 +1229,8 @@ class Light:
         if job.sitter and job.sitter.people:
             if pictured(job.what):
                 return self._gathered(job)
-            if job.again and (job.before.get("sheet") or {}).get("people"):
+            shown = (job.before or {}).get("sheet") or {}
+            if job.again and shown.get("people") and not company.exact(shown):  # точки и так те же: пусть рисует художник
                 return self._looked_again(job)
         if job.again and self._thinker and len(job.wish["tried"]) % 2 == 0 and not (
                 self._artist and job.wish["tried"][-1].get("draw") or self._choreographer and scene.ordered(
@@ -1289,12 +1290,16 @@ class Light:
     def _cast(self, job: _Job, sheet: dict, artist: Optional[Artist]) -> dict:
         """Герои, которых нет в наборе: кого-то здесь уже рисовали, остальных нарисует ``artist``. Картинка не
         понравилась или просят поправить самого героя — и его рисуют заново. Прислали новую — тоже: рыжий кот на ней другой."""
-        exact, fresh = bool(pictured(job.wish["asked"])), bool(pictured(job.what))
+        exact, fresh, shown = bool(pictured(job.wish["asked"])), bool(pictured(job.what)), (job.before or {}).get("sheet") or {}
         looks = scene.strangers(sheet, self._figures, exact) if self._artist else {}
-        before = scene.strangers((job.before or {}).get("sheet") or {}, self._figures, exact) if looks else {}
+        before = scene.strangers(shown, self._figures, exact) if looks else {}
+        if job.again:  # «не похоже» — и о тех, кого взяли с картинки точка в точку
+            before.update(dict.fromkeys(company.exact(shown), ""))
         anew = {name for name, look in looks.items() if (job.drawn or {}).get(name) != look and (
             fresh or name in before and (job.again or before[name] != look))}
-        cast = {name: self._artist.known(name) for name in looks if name not in anew}
+        ready = {name: self._artist.known(name) for name in company.exact(sheet)} if self._artist else {}
+        cast = {name: figure for name, figure in ready.items() if figure}
+        cast.update({name: self._artist.known(name) for name in looks if name not in anew})
         wanted = {name: look for name, look in looks.items() if not cast.get(name)}
         flat = {name: self._artist.known(name, flat=True) for name in wanted}
         if not wanted or artist is None:

@@ -23,10 +23,11 @@ def _close(one: tuple, other: tuple) -> bool:
     return all(abs(first - second) <= 4 for first, second in zip(one, other))
 
 
-@pytest.mark.parametrize("name", ["hero.jpg", "hero_420.jpg"])  # второй: цвет вдвое реже, свои таблицы и метки
-def test_colours_are_the_same_as_painted(name):
+# Второй: цвет вдвое реже, свои таблицы и метки. Третий — постепенный, и ширина его — не целое число шагов
+@pytest.mark.parametrize("name, side", [("hero.jpg", 64), ("hero_420.jpg", 64), ("hero_progressive.jpg", 62)])
+def test_colours_are_the_same_as_painted(name, side):
     picture = quarter((DATA / name).read_bytes())
-    assert (picture.wide, picture.high, len(picture.dots)) == (64, 64, 3 * 64 * 64)
+    assert (picture.wide, picture.high, len(picture.dots)) == (side, side, 3 * side * side)
     assert _close(_dot(picture, 2, 2), (255, 30, 150))
     assert _close(_dot(picture, 32, 10), GREEN) and _close(_dot(picture, 32, 37), YELLOW)
     assert _close(_dot(picture, 21, 57), BOOTS)
@@ -51,6 +52,10 @@ def test_what_cannot_be_read_is_said(spoil, why):
         quarter(spoil((DATA / "hero.jpg").read_bytes()))
 
 
-def test_progressive_is_not_for_us():
-    with pytest.raises(JpegError, match="постепенный"):
-        quarter((DATA / "hero_progressive.jpg").read_bytes())
+def test_progressive_is_read_by_its_first_scans():
+    """Уточнения не читаем: оборвался файл на них — картинка та же, а раньше — её нет."""
+    data = (DATA / "hero_progressive.jpg").read_bytes()
+    scans = [place for place in range(len(data) - 1) if data[place:place + 2] == b"\xff\xda"]
+    assert len(scans) == 10 and quarter(data[:scans[4]]) == quarter(data)
+    with pytest.raises(JpegError, match="испорчен"):
+        quarter(data[:scans[0] + 40])

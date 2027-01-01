@@ -157,7 +157,7 @@ def kept(sheet: dict, before: Optional[dict]) -> dict:
     движение от хореографа."""
     was = (before or {}).get("sheet", {})
     if was.get("people") and (sheet.get("who") == was["who"] or before.get("posed")):
-        return {**sheet, "who": was["who"], "people": company.listed(sheet.get("people")) or was["people"]}
+        return {**sheet, "who": was["who"], "people": company.listed(sheet.get("people"), was["people"]) or was["people"]}
     if not sheet.get("who") or sheet["who"] != was.get("who"):
         return sheet
     drawn = "art" in was and not {"art", "draw"} & set(sheet)
@@ -284,7 +284,7 @@ def compose(sheet: dict, book: Path, drawn: Optional[dict] = None, film: Optiona
     stage = Stage(book, SPEEDS.get(_word(sheet, "speed", SPEEDS), 1))
     name = lux.titled(str(sheet.get("name") or ""))
     who, second, words = (str(sheet.get(key) or "").strip() for key in ("who", "second", "text"))
-    people = company.listed(sheet.get("people"))
+    people = [(drawn or {})[one] if isinstance(one, str) else one for one in company.listed(sheet.get("people"), drawn or ())]
     does, place, weather, light, above = (_word(sheet, key, known) for key, known in (
         ("does", DOES), ("place", PLACES), ("weather", WEATHER), ("light", LIGHTS), ("sky", SKY)))
     show = _word(sheet, "show", SHOWS)

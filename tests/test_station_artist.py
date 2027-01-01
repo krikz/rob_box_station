@@ -181,9 +181,53 @@ def test_picture_was_refused_and_words_were_not(studio, cloud):
     assert "1026" in studio.said[0] and sum(body["n"] for body in cloud.orders) == 3
 
 
+def _counts(*drawings: str):
+    """Отдельная программа: что она нашла на картинке."""
+    return lambda argv, *, input, **_how: subprocess.CompletedProcess(argv, 0, json.dumps(drawings).encode(), b"")  # noqa: A002
+
+
 def test_artist_looks_at_what_was_sent(studio):
-    studio._ask = lambda path, body, within: {"content": "Кот.\nA gray cat.\nwhole"}
-    assert studio.see(b"\xff\xd8\xffcat", "").look == "A gray cat"
+    studio._ask, studio._run = lambda path, body, within: {"content": "Кот.\nA gray cat.\nwhole"}, _counts()
+    assert studio.see(b"\xff\xd8\xffcat", "").look == "A gray cat" and studio.names() == []
+
+
+def test_pixel_picture_is_taken_dot_by_dot(studio):
+    """01.01: пиксельных медведя и кошку художник нарисовал по рассказу о них — и вышли другие."""
+    asked = []
+
+    def ask(path, body, within):
+        asked.append(body["prompt"])
+        return {"content": '["розовый медведь", "рыжая кошка"]' if "separate drawings" in body["prompt"]
+                else "Медведь и кошка стоят рядом\nA pink bear and an orange cat\ngroup"}
+
+    studio._ask, studio._run = ask, _counts(DRAFTS[0], DRAFTS[2])
+    seen = studio.see(b"\xff\xd8\xffpixels", "пусть танцуют")
+    assert seen.line == "медведь и кошка стоят рядом" and seen.sitter.people == ("розовый медведь", "рыжая кошка")
+    assert len(asked) == 2, "о приметах каждого не спрашивал"
+    assert studio.names() == ["розовый медведь", "рыжая кошка"]
+    assert studio.known("рыжую кошку").big.colours == [(0, 0, 255)] and "точки: розовый медведь, рыжая кошка" in studio.said[-1]
+
+
+def test_question_about_a_picture_is_only_a_question(studio):
+    studio._ask, studio._run = lambda path, body, within: {"content": "Это медведь."}, None
+    assert studio.see(b"\xff\xd8\xffpixels", "кто это?") == ("Это медведь.", "", None)
+
+
+@pytest.mark.parametrize("run", [
+    lambda argv, **_: subprocess.CompletedProcess(argv, 1, b"", "беда с точками".encode()),
+    lambda argv, **_: (_ for _ in ()).throw(subprocess.TimeoutExpired(argv, 60))])
+def test_dots_cannot_be_counted(studio, run):
+    """Не вышло с точками — картинка всё равно увидена, и нарисует её художник."""
+    studio._ask, studio._run = lambda path, body, within: {"content": "Кот.\nA gray cat.\nwhole"}, run
+    assert studio.see(b"\xff\xd8\xffcat", "").sitter.people == () and "пиксельная ли" in studio.said[0]
+
+
+def test_dots_are_counted_by_a_real_program(tmp_path):
+    """Весь путь: файл из чата — отдельная программа — герои дома. ``nice`` — не на всякой машине, где идут тесты."""
+    artist = Artist(tmp_path, print, ask=lambda path, body, within: {"content": "Двое\nTwo\ngroup"},
+                    run=lambda argv, **how: subprocess.run(argv[3:], **how))
+    seen = artist.see((ROOT / "tests" / "data" / "pixels.jpg").read_bytes(), "")
+    assert seen.sitter.people == ("рисунок 1", "рисунок 2") and len(artist.known("рисунок 1").sizes) == 3
 
 
 def test_new_drawing_takes_the_place_of_the_old_one(studio, cloud):

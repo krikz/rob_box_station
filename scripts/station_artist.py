@@ -5,7 +5,8 @@
 переводит их в точки, а зрячая модель смотрит на эти точки и говорит, на каких просьбу узнаёшь. Герой остаётся дома, и
 второй раз готов сразу. Всё это в подписке MiniMax: один герой — десятая доля процента её недельного запаса.
 
-Памятник, здание, машину художник сначала смотрит на снимке (:mod:`station_sight`): по памяти модель описывает их вообще."""
+Памятник, здание, машину художник сначала смотрит на снимке (:mod:`station_sight`): по памяти модель описывает их вообще. А
+пиксельную картинку из чата не рисует вовсе: её точки переносит на лампу :mod:`station_pixelart`."""
 
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ from typing import Callable, NamedTuple, Optional
 import station_deepseek
 import station_dots
 import station_lux as lux
+import station_pixelart
 import station_sight
 from station_keep import keep
 from station_words import alike, quoted, words_of
@@ -205,14 +207,16 @@ class Artist:
             drawn, faces = self._best(name, self._sighted(look, article) if article else look, _CLOSE if close else _HERO)
         if not drawn:
             return None
-        drawn = _turned(drawn) if faces == "right" else _faceless(drawn) if faces == "none" else drawn
-        line = f"{_SLUG}|{' '.join(re.split(r'[|,\s]+', name)).strip()}|{drawn}"
-        self._keep(line)
-        return lux.figure_of(line)
+        return lux.figure_of(self._keep(
+            name, _turned(drawn) if faces == "right" else _faceless(drawn) if faces == "none" else drawn))
 
     def see(self, picture: bytes, words: str) -> station_sight.Seen:
-        """Что на картинке, которую прислали, или ответ, если о ней спросили (:func:`station_sight.seen`)."""
-        return station_sight.seen(picture, words, self._ask, self._log)
+        """Что на картинке, которую прислали, или ответ, если о ней спросили (:func:`station_sight.seen`). Пока облако смотрит,
+        колонка проверяет, не пиксельная ли она."""
+        if station_sight.asks(words):
+            return station_sight.seen(picture, words, self._ask, self._log)
+        with ThreadPoolExecutor(1, thread_name_prefix="pixels") as hand:
+            return station_sight.seen(picture, words, self._ask, self._log, hand.submit(self._exact, picture).result)
 
     def people(self, sitter: station_sight.Sitter) -> list:
         """Посмотреть на тот же снимок ещё раз: кто на нём вместе (:func:`station_sight.together`)."""
@@ -225,6 +229,21 @@ class Artist:
         return Painting(name, base64.b64decode(drawn)) if drawn else None
 
     # ---------------------------------------------------------------- как
+
+    def _exact(self, picture: bytes) -> list:
+        """Рисунки с пиксельной картинки, точка в точку, — в память, к прочим героям. Их имена слева направо; картинка не
+        пиксельная — пусто."""
+        try:
+            drawings = self._counted(picture, station_pixelart.__file__)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            self._log(f"🎨 не понял, пиксельная ли картинка: {type(exc).__name__}: {exc}")
+            return []
+        names = station_sight.called(station_sight.address(picture), len(drawings), self._ask, self._log) if drawings else []
+        for name, drawn in zip(names, drawings):
+            self._keep(name, drawn)
+        if names:
+            self._log(f"🎨 картинка пиксельная, беру её точки: {', '.join(names)}")
+        return names
 
     def _told(self, what: str) -> tuple:
         """Имя картины и её описание по-английски. Модель молчит — художник поймёт и слова человека."""
@@ -287,14 +306,17 @@ class Artist:
         return drafts
 
     def _drawn(self, look: str, order: _Commission, craft: str, stuff: str, count: int) -> list:
-        """Рисунки одним запросом — и сразу в точки, отдельной программой: колонке и без того есть что считать."""
+        """Рисунки одним запросом — и сразу в точки."""
         after = {"subject_reference": [{"type": "character", "image_file": order.model}]} if order.model else {}
         answer = self._ask("image_generation", {
             "model": "image-01", "prompt": order.words.format(craft=craft, stuff=stuff, look=look, back=_back(look)),
             "width": 512, "height": 512, "n": count, "response_format": "base64", "prompt_optimizer": False, **after},
             _DRAW_S)
-        done = self._run(["nice", "-n", "10", sys.executable, "-X", "utf8", station_dots.__file__, order.into],
-                         input=json.dumps(answer["data"]["image_base64"]).encode(), capture_output=True,
+        return self._counted(json.dumps(answer["data"]["image_base64"]).encode(), station_dots.__file__, order.into)
+
+    def _counted(self, what: bytes, *program: str) -> list:
+        """Точки — отдельной программой и не в первую очередь: колонке и без того есть что считать."""
+        done = self._run(["nice", "-n", "10", sys.executable, "-X", "utf8", *program], input=what, capture_output=True,
                          timeout=_DOTS_S)
         if done.returncode:
             raise ValueError(done.stderr.decode("utf-8", "replace").strip()[-160:])
@@ -316,11 +338,13 @@ class Artist:
         except FileNotFoundError:
             return []
 
-    def _keep(self, line: str) -> None:
-        """Запомнить героя вместо прежнего с тем же именем."""
+    def _keep(self, name: str, drawn: str) -> str:
+        """Запомнить героя вместо прежнего с тем же именем. Отдаёт его строку."""
+        line = f"{_SLUG}|{' '.join(re.split(r'[|,\s]+', name)).strip()}|{drawn}"
         with self._lock:
-            others = [other for other in self._lines() if not _of(other, line.split("|", 2)[1])]
+            others = [other for other in self._lines() if not _of(other, name)]
             keep(self._book, "".join(f"{one}\n" for one in [*others, line][-_KEPT:]))
+        return line
 
 
 def _of(line: str, name: str) -> bool:
