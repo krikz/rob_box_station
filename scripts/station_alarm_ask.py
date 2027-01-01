@@ -285,14 +285,16 @@ _PLEAD = f"{_SLEEP}|дай|отложи|отложить|разбуди|разб
 SNOOZE, SNOOZE_MOST = 10 * MINUTE, 3 * HOUR
 
 
-def hushed(text: str, now: datetime) -> Optional[Order]:
+def hushed(text: str, now: datetime, named: bool = False) -> Optional[Order]:
     """Ответ звонку: «стоп», «спасибо, встаю», «ещё пять минут». Имени колонки в нём можно не говорить.
 
     А скажут — облако спросонья запишет на его месте другое слово: 28.12 «Тебе дай поспать ещё полчаса» осталось без
-    ответа, и будильник пришлось останавливать кнопкой. Просьбу отложить слушаем и без первого слова."""
+    ответа, и будильник пришлось останавливать кнопкой. Просьбу отложить слушаем и без первого слова. Имя услышано
+    (``named``) — слову за ним веры тоже нет: 1.01 «Игорёк, дай ещё 10 минут» стало «Игорь удай…», и вместо будильника
+    модель завела таймер."""
     phrase = Phrase(text)
     order = _reply(phrase, now)
-    if order or len(phrase.words) < 3 or not _has(phrase.line, _PLEAD):
+    if order or len(phrase.words) < 3 or not _has(phrase.line, f"{_PLEAD}|еще" if named else _PLEAD):
         return order
     order = _reply(Phrase(text, phrase.words[1:]), now)
     return order if order and order.do == "snooze" else None
