@@ -13,7 +13,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import station_lux as lux  # noqa: E402
-from station_dots import SIZES, WALL, figure, flat, sheet, wall, walls  # noqa: E402
+from station_dots import SIZES, WALL, figure, flat, head, sheet, wall, walls  # noqa: E402
 from station_jpeg import Raster, quarter  # noqa: E402
 
 HERO = (ROOT / "tests" / "data" / "hero.jpg").read_bytes()
@@ -89,6 +89,15 @@ def test_nose_of_a_flat_drawing_is_not_mixed_with_the_face():
     assert carrots(flat(snowman)) and not carrots(figure(snowman))
     ball = lux.figure_of(f"hero|шар|{flat(_ball())}").big
     assert len(ball.colours) <= 10, "а света и тени нет"
+
+
+def test_head_takes_every_row_of_the_lamp():
+    """Голова крупно стоит на срезе шеи: ряд под кайму сверху ей не нужен. Кто поменьше — как у всех."""
+    neck = _canvas(MAGENTA, (12, 2, 48, 40, GREEN), (20, 40, 40, 64, GREEN), (20, 12, 27, 19, BLACK))
+    sizes = lux.figure_of(f"hero|пони|{head(neck)}").sizes
+    assert [drawing.rows for drawing in sizes[:-1]] == [
+        drawing.rows for drawing in lux.figure_of(f"hero|пони|{flat(neck)}").sizes]
+    assert 14 < len(sizes[-1].rows) <= 16 and len(sizes[-1].rows[0]) <= 14 and sizes[-1].alive
 
 
 def test_shadow_on_the_ground_is_the_back():

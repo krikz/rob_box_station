@@ -28,7 +28,7 @@ class _Cloud:
     """Рисует и смотрит. ``refuses`` — слово, на котором отказывает, ``stuck`` — чем рисовать не отвечает."""
 
     def __init__(self) -> None:
-        self.orders, self.looks, self.after_picture = [], [], False
+        self.orders, self.looks, self.into = [], [], "figure"  # во что просят перевести: со светом и тенью, плоским, головой
         self.best, self.faces, self.refuses, self.stuck, self.blind = 2, "left", "", "", False
 
     def __call__(self, path: str, body: dict, within: float) -> dict:
@@ -42,7 +42,7 @@ class _Cloud:
             seen = ["красное пятно", "зелёная черепаха", "синее пятно"]
             return {"content": f"```json\n{json.dumps({'seen': seen, 'best': self.best, 'faces': self.faces})}\n```"}
         assert path == "image_generation"
-        self.after_picture = "subject_reference" in body
+        self.into = "head" if "HEAD AND NECK" in body["prompt"] else "flat" if "subject_reference" in body else "figure"
         self.orders.append(body)
         if self.stuck and self.stuck in body["prompt"]:
             raise TimeoutError("The write operation timed out")
@@ -64,7 +64,7 @@ def studio(tmp_path, cloud):
         if argv[-1] == "wall":
             counted.append("wall")
             return subprocess.CompletedProcess(argv, 0, json.dumps([WALLS[counted.count("wall") - 1]]).encode(), b"")
-        assert argv[-1] == ("flat" if cloud.after_picture else "figure"), "плоский рисунок — без теней"
+        assert argv[-1] == cloud.into, "плоский рисунок — без теней, а голова — ещё и во все ряды"
         counted.append(len(pictures))
         drafts = DRAFTS[:2] if len(pictures) == 2 else DRAFTS[2:]
         return subprocess.CompletedProcess(argv, 0, json.dumps(drafts).encode(), b"")
@@ -157,6 +157,16 @@ def test_artist_draws_after_the_picture(studio, cloud, face, words, not_words):
     for body in cloud.orders:
         assert body["subject_reference"] == [{"type": "character", "image_file": "data:image/jpeg;base64,Y2F0"}]
         assert words in body["prompt"] and not_words not in body["prompt"] and "of gray cat" in body["prompt"]
+
+
+def test_head_alone_is_another_drawing(studio, cloud):
+    """01.01: пони целиком — голубое пятно. Голову облако рисует, только когда ей сказано про шахматного коня."""
+    assert studio.draw("пони крупно", "white pony, side view, red mane", close=True)
+    assert len(cloud.orders) == 2 and studio.known("пони") is None and studio.known("пони крупно")
+    for body in cloud.orders:
+        assert "HEAD AND NECK ONLY of white pony" in body["prompt"] and "chess knight" in body["prompt"] and body["n"] == 2
+    studio.draw("кот крупно", "gray cat", sitter=Sitter("data:image/jpeg;base64,Y2F0", False), close=True)
+    assert "subject_reference" in cloud.orders[-1] and "HEAD AND NECK ONLY of gray cat" in cloud.orders[-1]["prompt"]
 
 
 def test_picture_was_refused_and_words_were_not(studio, cloud):

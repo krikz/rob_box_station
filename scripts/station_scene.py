@@ -42,6 +42,8 @@ _TURN_S, _GROWS, _TURNS_MOST = 3.2, 0.36, 5
 _TREE, _TOWER = "christmas_tree", "kremlin_clock"
 #: Что в листе о герое: мультик говорит об этом сам.
 _HERO = ("who", "second", "does", "art", "draw", "then", "wears", "count", "look", "people")
+#: Голову крупно художник рисует отдельно от него самого, и дома она лежит под своим именем. Что в листе ей ни к чему.
+_CLOSE, _BODILY = " крупно", ("does", "act", "second", "second_paint", "where", "gives", "then", "count", "place", "sky", "wears")
 #: Ряд, с которого начинается надпись, и сколько в ней букв.
 _WORDS_TOP, _WORDS_MAX = 11, 24
 
@@ -57,7 +59,7 @@ def order_for(what: str, before: Optional[dict] = None, own: Iterable[str] = ())
     """Просьба модели. ``before`` — картинка, которая сейчас на лампе: вдруг это поправка к ней; ``own`` — герои,
     которых художник уже рисовал дома."""
     order = f"Нарисуй: {what.strip(' .')}."
-    if names := ", ".join(own):
+    if names := ", ".join(name for name in own if not name.endswith(_CLOSE)):
         order = f"Кроме ФИГУРОК, у этой лампы есть: {names}.\n{order}"
     if not before:
         return order
@@ -95,8 +97,12 @@ def tried(before: dict) -> list:
 
 
 def _plain(sheet: dict) -> dict:
-    """Лист без своего рисунка и без поз: двести точек и сотня углов модели уже ничего не скажут."""
+    """Лист без своего рисунка и без поз: двести точек и сотня углов модели уже ничего не скажут. Голова в нём зовётся, как
+    тот, чья она."""
     plain = {key: value for key, value in sheet.items() if key != "art"}
+    if sheet.get("close"):
+        plain["who"] = sheet["who"].removesuffix(_CLOSE)
+        plain["draw"] = {name.removesuffix(_CLOSE): look for name, look in (sheet.get("draw") or {}).items()}
     return {**plain, "act": ordered(sheet)} if ordered(sheet) else plain
 
 
@@ -163,6 +169,16 @@ def alone(sheet: dict) -> dict:
     """Герой с картинки — один и во всю лампу: чем он крупнее, тем больше похож. Без героя — лист как есть."""
     return {key: said for key, said in sheet.items() if key in ("name", "who", "look", "does", "draw", "photo")
             } if sheet.get("who") else sheet
+
+
+def closer(sheet: dict) -> dict:
+    """Лист с ``close`` — одна голова во всю лампу: без дела, места и второго. Без ``close`` — лист как есть."""
+    who = str(sheet.get("who") or "").strip()
+    if not sheet.get("close") or not who or sheet.get("people"):
+        return {key: said for key, said in sheet.items() if key != "close"}
+    looks = [str(look) for look in sheet["draw"].values()] if isinstance(sheet.get("draw"), dict) else []
+    return {**{key: said for key, said in sheet.items() if key not in (*_BODILY, "photo", "draw")}, "who": who + _CLOSE,
+            **({"draw": {who + _CLOSE: looks[0]}} if looks else {})}
 
 
 def _word(sheet: dict, key: str, known) -> str:
@@ -331,6 +347,8 @@ def compose(sheet: dict, book: Path, drawn: Optional[dict] = None, film: Optiona
     elif turns or does == "grow":
         floor = min(ground, _WORDS_TOP - 1) if words else ground
         _turns(stage, [hero, *turns], (does, right, floor, (place or show) in AIRY, _word(sheet, "paint", lux.PAINTS)))
+    elif hero and sheet.get("close") and isinstance(hero, lux.Figure):
+        _portrait(stage, hero, _WORDS_TOP - 1 if words else TALL)
     elif hero:  # последним: искрам и дыму достаются слои, которые остались
         scenery = place or show
         _heroes(stage, sheet, hero, other, (does or "stand", right, ground, scenery, bool(words), 4 * bool(above)))
@@ -405,6 +423,16 @@ def _heroes(stage: Stage, sheet: dict, hero: Union[lux.Figure, lux.Drawing], oth
     height_now = _play(stage, actor, "run" if does in ("eat", "throw") else does)
     if gives:
         _gives(stage, gives, actor, height_now)
+
+
+def _portrait(stage: Stage, hero: lux.Figure, floor: int) -> None:
+    """Одна голова, с обеих сторон лампы: стоит на срезе шеи, моргает, кивает и поглядывает то влево, то вправо."""
+    drawing = next((one for one in reversed(hero.sizes) if len(one.rows) <= floor and len(one.rows[0]) <= WIDE - 2), hero.sizes[0])
+    actor, turn = Actor("hero", drawing), "fract(t * 0.11)"
+    top = 2 * (floor - actor.height) // 3  # круглая морда шеи не имеет и ниже головы на шее: висит повыше
+    for right, now in ((False, f"step({turn}, 0.4999)"), (True, f"step(0.5, {turn})")):
+        stage.twice(stage.cast(actor, right), f"{(WIDE - actor.width) // 2}", f"y = {top} + step(0.94, fract(t * 0.3))",
+                    "z = 4", f"visible = {now}", *[lux.BLINK] * drawing.alive)
 
 
 def _room(does: str, gives: str, place: bool, tight: bool) -> int:

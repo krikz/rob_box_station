@@ -1241,7 +1241,7 @@ class Light:
         for _ in range(TRIES):
             answer = self.director(question)
             try:
-                sheet = (scene.fresh if job.again else scene.kept)(scene.read(answer), job.before)
+                sheet = scene.closer((scene.fresh if job.again else scene.kept)(scene.read(answer), job.before))
                 sheet = scene.alone(sheet) if as_it_is(job.what) else sheet
                 if sheet.get("lux") and self._painter:
                     return self._program(job, sheet)
@@ -1308,8 +1308,8 @@ class Light:
         articles, main = scene.articles(sheet), str(sheet.get("who") or "").strip()
         with ThreadPoolExecutor(len(wanted)) as hands:
             drawn = dict(zip(wanted, hands.map(
-                lambda name: artist.draw(name, wanted[name], articles.get(name, ""),
-                                         job.sitter if name == main else None) or flat[name], wanted)))
+                lambda name: artist.draw(name, wanted[name], articles.get(name, ""), job.sitter if name == main else None,
+                                         close=bool(sheet.get("close"))) or flat[name], wanted)))
         if job.drawn is not None:
             job.drawn.update(wanted)
         return {**cast, **drawn}
