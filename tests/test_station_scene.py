@@ -774,6 +774,49 @@ def test_redrawing_does_not_send_the_dots_back():
     assert "рисовал сам" in order and '"rows"' not in order
 
 
+# ------------------------------------------------------------------ одна голова, крупно
+
+#: Голова, какой её рисует художник: пять размеров, последний — во все ряды лампы.
+HEAD = lux.figure_of("hero|пони крупно|" + "|".join(
+    f"ffffff ff0000|{'/'.join(['B' * wide, 'A' * (wide - 2) + 'oB', *['A' * wide] * (high - 2)])}"
+    for high, wide in ((6, 7), (9, 10), (11, 12), (14, 14), (16, 14))))
+PONY = {"name": "Пони", "who": "пони", "close": True, "draw": {"пони с гривой": "white pony, side view, red mane"}}
+
+
+def test_sheet_of_a_head_is_without_everything_else():
+    extra = {"does": "fly", "second": "облако", "place": "field", "sky": "rainbow", "gives": "sparks", "wears": "santa",
+             "photo": {"пони": "Пони"}, "weather": "snow"}
+    sheet = scene.closer({**PONY, **extra})
+    assert sheet == {"name": "Пони", "who": "пони крупно", "close": True, "weather": "snow",
+                     "draw": {"пони крупно": "white pony, side view, red mane"}}
+    assert scene.strangers(sheet, BOOK) == {"пони крупно": "white pony, side view, red mane"}
+    told = scene.order_for("добавь снег", {"name": "Пони", "asked": "пони", "sheet": sheet}, ["пони крупно", "утюг"])
+    assert '"who": "пони", "close": true' in told and "крупно" not in told and "есть: утюг." in told
+
+
+@pytest.mark.parametrize("sheet", [
+    {"who": "кошка", "does": "jump"}, {"who": "кошка", "close": False}, {"name": "Закат", "place": "sea", "close": True},
+    {"who": "семья", "people": [{"who": "man"}, {"who": "woman"}], "close": True}])
+def test_sheet_without_a_head(sheet):
+    assert scene.closer(sheet) == {key: said for key, said in sheet.items() if key != "close"}
+
+
+def test_head_fills_the_lamp_and_looks_both_ways():
+    program = _checked(scene.compose(scene.closer(PONY), BOOK, {"пони крупно": HEAD}))
+    whole = [name for name, box in _boxes(program).items() if box[3] == stage.TALL + 1]
+    assert whole == ["hero"] and "sprite hero_right" in program and "sprite hero " in program
+    assert program.count("visible = ") == 2 and set(_frames(program, "hero")) == {lux.BLINK.partition("= ")[2]}
+    lettered = _checked(scene.compose({**scene.closer(PONY), "text": "Привет"}, BOOK, {"пони крупно": HEAD}))
+    assert _boxes(lettered)["hero"][3] == 10, "над надписью — поменьше"
+
+
+def test_round_face_hangs_in_the_middle():
+    """У кошачьей морды шеи нет: внизу и вверху — поровну черного."""
+    wide = HEAD._replace(sizes=[lux.Drawing([(255, 90, 0)], ["A" * 14] * 9)])
+    top, high = (_boxes(scene.compose(scene.closer(PONY), BOOK, {"пони крупно": wide}))["hero"][place] for place in (1, 3))
+    assert 2 <= top <= 5 and top + high < stage.TALL
+
+
 # ------------------------------------------------------------------ указания режиссёру
 
 

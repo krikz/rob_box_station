@@ -938,6 +938,7 @@ class _Portraitist:
     def __init__(self) -> None:
         self.orders, self.drawn, self.able, self.flat, self.articles, self.sitters = [], {}, True, {}, [], []
         self.hat = "red"  # шапка у папы на снимке, где вся семья
+        self.heads = []  # кого просили нарисовать одной головой
 
     def names(self) -> list:
         return list(self.drawn)
@@ -953,8 +954,9 @@ class _Portraitist:
     def people(self, sitter=None) -> list:
         return [{"who": "man", "hat": "santa", "hat_color": self.hat}, {"who": "woman", "hair": "long"}, {"who": "boy"}]
 
-    def draw(self, name: str, look: str, article: str = "", sitter=None):
+    def draw(self, name: str, look: str, article: str = "", sitter=None, close: bool = False):
         self.orders.append(look)
+        self.heads += [name] * close
         self.articles.append(article)
         self.sitters.append(sitter and sitter.picture)
         if self.able:
@@ -981,7 +983,7 @@ def test_unknown_hero_is_drawn_by_the_artist(studio):
         studio.told.append(studio.lamp.source)
         return lux.figure_of(FIGURES[0])
 
-    studio.artist.draw = lambda name, look, *_: (studio.artist.orders.append(look), pencil())[1]
+    studio.artist.draw = lambda name, look, *_, **__: (studio.artist.orders.append(look), pencil())[1]
     studio.answers = [IRON]
     assert studio.do("draw", "утюг") in PHRASES["lamp_draw"]
     assert studio.artist.orders == ["steam iron, side view, blue body"] and len(studio.questions) == 1
@@ -989,6 +991,25 @@ def test_unknown_hero_is_drawn_by_the_artist(studio):
     assert waiting in station_light._NEW and "полминуты" in waiting
     assert "sprite hero " in drawing and not _iron(studio, "255, 0, 0") and drawing != studio.lamp.source, "карандаш"
     assert _shown(done, "Утюг") and _iron(studio, "0, 80, 255")
+
+
+PONY = '{"name": "Пони", "who": "пони", "close": true, "draw": {"пони": "white pony, side view, red mane"}}'
+
+
+def test_head_alone_when_the_whole_of_him_is_a_blot(studio):
+    """01.01 дети просили пони с радужной гривой и четыре раза сказали «переделай»: целиком он в четырнадцати точках —
+    пятно. Одна голова — во всю лампу, и дома она лежит отдельно от него самого."""
+    studio.answers = [PONY, PONY, '{"name": "Пони", "who": "пони", "does": "jump", "draw": {"пони": "white pony"}}']
+    studio.do("draw", "пони")
+    assert studio.artist.heads == ["пони крупно"] and studio.artist.orders == ["white pony, side view, red mane"]
+    assert "sprite hero_right" in studio.lamp.source and studio.light._book["shown"]["sheet"]["close"] is True
+    studio.clock.go(station_light.FRESH_S + 1)
+    studio.do("draw", "пони")
+    assert len(studio.artist.orders) == 1, "второй раз она готова"
+    assert "у этой лампы есть" not in studio.questions[1], "а режиссёру о голове без тела не говорим"
+    studio.say("пусть он прыгает")
+    assert '"who": "пони", "close": true' in studio.questions[2] and "крупно" not in studio.questions[2]
+    assert studio.artist.heads == ["пони крупно"] and studio.artist.orders[1:] == ["white pony"], "прыгает — целиком"
 
 
 def test_second_time_the_hero_is_ready(studio):

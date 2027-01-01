@@ -79,6 +79,14 @@ _FACE = _Commission(
     "saturated colors, the head alone fills the whole frame, isolated on a plain solid {back} background, no text, no body, "
     "no border, no shadow",
     (("Simple flat emoji face", "shapes", 2),) * 2, "flat", station_dots.sheet)
+#: Голова по словам. Целый пони в четырнадцати точках — голубое пятно: 01.01 дети четыре раза сказали «переделай», а лучше
+#: не стало. В профиль, как шахматный конь, его узнаёшь по одной гриве; «only the head» облако пропускало мимо ушей.
+_CLOSE = _Commission(
+    "{craft}: a close-up of the HEAD AND NECK ONLY of {look}. An animal is shown in profile, like a chess knight, a person from "
+    "the front. The neck is cut by the bottom edge of the picture, there is no body and no legs. Huge round eyes, a few very "
+    "large simple {stuff}, no small details, strong contrast between neighboring parts. Vivid saturated flat colors, the head "
+    "fills the whole frame, isolated on a plain solid {back} background, no text, no border, no shadow",
+    (("Flat vector emoji icon, few flat bright colors, no gradients", "bold flat shapes", 2),) * 2, "head", station_dots.sheet)
 #: Картина: чёрное на диодах не горит, и рисунок висит прямо на стене.
 _WALL = _Commission(
     "{craft} of {look}. Large simple {stuff}, vivid saturated colors, strong contrast, no small details, no text, the "
@@ -184,15 +192,17 @@ class Artist:
         return next((lux.figure_of(line) for line in self._lines()
                      if _of(line, name) and (flat or line.startswith(f"{_SLUG}|"))), None)
 
-    def draw(self, name: str, look: str, article: str = "", sitter: Optional[station_sight.Sitter] = None
-             ) -> Optional[lux.Figure]:
+    def draw(self, name: str, look: str, article: str = "", sitter: Optional[station_sight.Sitter] = None,
+             close: bool = False) -> Optional[lux.Figure]:
         """Нарисовать героя: ``look`` — кто это и по чему его узнают, по-английски, ``article`` — статья Википедии о нём,
-        ``sitter`` — картинка, с которой его рисуют; не вышло с неё — по словам. Не вышло совсем — ``None``."""
+        ``sitter`` — картинка, с которой его рисуют; не вышло с неё — по словам. ``close`` — одну голову, крупно. Не вышло
+        совсем — ``None``."""
         drawn = faces = ""
         if sitter:
-            drawn, faces = self._best(name, look, (_FACE if sitter.face else _ALIKE)._replace(model=sitter.picture))
+            order = _CLOSE if close else _FACE if sitter.face else _ALIKE
+            drawn, faces = self._best(name, look, order._replace(model=sitter.picture))
         if not drawn:
-            drawn, faces = self._best(name, self._sighted(look, article) if article else look, _HERO)
+            drawn, faces = self._best(name, self._sighted(look, article) if article else look, _CLOSE if close else _HERO)
         if not drawn:
             return None
         drawn = _turned(drawn) if faces == "right" else _faceless(drawn) if faces == "none" else drawn

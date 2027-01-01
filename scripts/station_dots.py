@@ -23,7 +23,9 @@ from typing import NamedTuple, Optional
 from station_jpeg import JpegError, Raster, quarter
 
 #: Во сколько точек рисунок, в высоту и в ширину: крошка в сценку, двое рядом, один на своём месте, один во всю лампу.
+#: Голова крупно стоит на срезе шеи, и чёрной каймы сверху ей не нужно: ей — все шестнадцать рядов.
 SIZES = ((6, 7), (9, 10), (11, 12), (14, 14))
+_HEADS = (*SIZES, (16, 14))
 #: Фон: чёрный не ярче первого, у бесцветного насыщенность меньше второго, у цветного оттенок отличается не больше чем
 #: на столько градусов, а в тени — на столько.
 _BLACK, _PLAIN, _HUE, _SHADOW = 40, 25, 15, 30
@@ -368,7 +370,7 @@ def _drawing(dots: dict, paints: list, shades: dict) -> str:
     return " ".join(bytes(colour).hex() for colour in colours) + "|" + "/".join(rows)
 
 
-def figure(picture: Raster, shaded: bool = True) -> str:
+def figure(picture: Raster, shaded: bool = True, sizes: tuple = SIZES) -> str:
     """Рисунки всех размеров, как в строке набора фигурок после имён: ``0a8c1e ffd200|..AA../.AoBA.|0a8c1e|…``. ``shaded``
     — крупные со светом и тенью. На картинке пусто — пусто и тут."""
     drawn = painted(picture)
@@ -379,7 +381,7 @@ def figure(picture: Raster, shaded: bool = True) -> str:
     whole = b"".join(drawn.rows)
     area = [whole.count(number) / (len(whole) - whole.count(FAR)) for number in range(len(drawn.paints))]
     found = []
-    for size in SIZES:
+    for size in sizes:
         grid = _grid(down, across, size)
         dots = _voted(_cells(drawn.rows, grid), drawn.paints, area)
         shades = _fewer(_shades(drawn, grid, dots)) if shaded and size[0] >= _SHADED else {}
@@ -390,6 +392,11 @@ def figure(picture: Raster, shaded: bool = True) -> str:
 def flat(picture: Raster) -> str:
     """То же с плоского рисунка: теней на нём нет, а глаз, усы и нос-морковка — в одну точку, и средняя краска их съела бы."""
     return figure(picture, shaded=False)
+
+
+def head(picture: Raster) -> str:
+    """То же, но голова крупно: ещё и во все ряды лампы."""
+    return figure(picture, shaded=False, sizes=_HEADS)
 
 
 # ------------------------------------------------------------------ картина для рамки
@@ -490,8 +497,8 @@ def walls(pictures: list) -> bytes:
 
 
 def main() -> None:
-    """Во что перевести — первым словом: ``figure``, ``flat`` или ``wall``."""
-    into, found = {"figure": figure, "flat": flat, "wall": wall}[sys.argv[1]], []
+    """Во что перевести — первым словом: ``figure``, ``flat``, ``head`` или ``wall``."""
+    into, found = {"figure": figure, "flat": flat, "head": head, "wall": wall}[sys.argv[1]], []
     for coded in json.load(sys.stdin):
         try:
             found.append(into(quarter(base64.b64decode(coded))))
