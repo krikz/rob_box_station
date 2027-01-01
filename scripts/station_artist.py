@@ -82,10 +82,10 @@ _FACE = _Commission(
 #: Голова по словам. Целый пони в четырнадцати точках — голубое пятно: 01.01 дети четыре раза сказали «переделай», а лучше
 #: не стало. В профиль, как шахматный конь, его узнаёшь по одной гриве; «only the head» облако пропускало мимо ушей.
 _CLOSE = _Commission(
-    "{craft}: a close-up of the HEAD AND NECK ONLY of {look}. An animal is shown in profile, like a chess knight, a person from "
-    "the front. The neck is cut by the bottom edge of the picture, there is no body and no legs. Huge round eyes, a few very "
-    "large simple {stuff}, no small details, strong contrast between neighboring parts. Vivid saturated flat colors, the head "
-    "fills the whole frame, isolated on a plain solid {back} background, no text, no border, no shadow",
+    "{craft}: a close-up of the HEAD AND NECK ONLY of {look}. A side view is a profile, like a chess knight. The neck is cut by "
+    "the bottom edge of the picture, there is no body and no legs. Huge round eyes, a few very large simple {stuff}, no small "
+    "details, strong contrast between neighboring parts. Vivid saturated flat colors, the head fills the whole frame, isolated "
+    "on a plain solid {back} background, no text, no border, no shadow",
     (("Flat vector emoji icon, few flat bright colors, no gradients", "bold flat shapes", 2),) * 2, "head", station_dots.sheet)
 #: Картина: чёрное на диодах не горит, и рисунок висит прямо на стене.
 _WALL = _Commission(
