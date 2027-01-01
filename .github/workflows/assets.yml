@@ -2,6 +2,7 @@
 #   station-runtime-armv7.tar.gz  Питон 3.12 armv7 + библиотеки (tools/build_runtime.py по tools/runtime.lock)
 #   station-core.tar.gz           ядро диалога по тегу scripts/core_ref.txt из krikz/rob_box_dialog_core (tools/build_core.py)
 #   SHA256SUMS
+#   release.json                  список выпуска: по нему колонка обновляется мимо API GitHub (tools/build_release.py)
 # Сборки детерминированные: тот же вход — байт в байт тот же архив (сверено 09.11 с колонкой 10.1.1.13).
 name: assets
 
@@ -60,6 +61,15 @@ jobs:
           ! tar tzf station-core.tar.gz | grep -q '\.env$'
           sha256sum station-runtime-armv7.tar.gz station-core.tar.gz | tee SHA256SUMS
 
+      - name: Список выпуска
+        env:
+          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+        run: |
+          set -e
+          # чекаут кладёт на место аннотированного тега сам коммит, и сообщение «что нового» теряется
+          if [ -n "$TAG" ]; then git fetch --force --depth=1 origin "refs/tags/$TAG:refs/tags/$TAG"; fi
+          python -I tools/build_release.py release.json --tag "$TAG" --core station-core.tar.gz
+
       - uses: actions/upload-artifact@v4
         with:
           name: station-assets
@@ -67,6 +77,7 @@ jobs:
             station-runtime-armv7.tar.gz
             station-core.tar.gz
             SHA256SUMS
+            release.json
 
       - name: К релизу
         env:
@@ -75,7 +86,7 @@ jobs:
         if: ${{ github.event_name == 'push' || inputs.tag != '' }}
         run: |
           set -e
-          files="station-runtime-armv7.tar.gz station-core.tar.gz SHA256SUMS"
+          files="station-runtime-armv7.tar.gz station-core.tar.gz SHA256SUMS release.json"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" $files --clobber
           else
