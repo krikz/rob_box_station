@@ -28,6 +28,7 @@ import station_ear  # noqa: E402
 import station_hearing  # noqa: E402
 import station_host as sh  # noqa: E402
 import station_media_ask  # noqa: E402
+import station_nap  # noqa: E402
 import station_netwatch  # noqa: E402
 import station_pending  # noqa: E402
 import station_stand  # noqa: E402
@@ -1409,3 +1410,142 @@ def test_letter_from_the_page_is_answered_between_the_words(room):
 
     assert room.heard == ["Хорошая погода", "Игорёк, расскажи про китов", "Игорёк, а про слонов", "Игорёк, спасибо"]
     assert room.live.letters == [False, True] and answers == ["Киты поют.", "Готово."]
+
+
+# ------------------------------------------------------------------ сон: «Игорёк, усни»
+
+@pytest.fixture
+def asleep(room, monkeypatch) -> _Room:
+    """Спит ещё час. Ухо слышит имя в каждой фразе, а слов сама колонка не разбирает."""
+    monkeypatch.setenv(station_nap.SETTING, f"{time.time() + 3600:.0f}")
+    monkeypatch.setattr(station_nap, "_EXPLAINED", [float("-inf")])
+    monkeypatch.setattr(sh, "save_setting", lambda name, value, personal=False: monkeypatch.setenv(name, value))
+    monkeypatch.setattr(sh.station_own_words, "asked", lambda *given, **more: ())
+    room.hears = {"igorek": 0.97}
+    return room
+
+
+def test_it_falls_asleep_and_answers_nobody(room, monkeypatch, asleep):
+    """31.12 «Игорёк, усни» — и модель пообещала «слушать буду тихо». Теперь спит: играть перестала, а на просьбу
+    говорит, что спит, — один раз, сколько бы ни звали."""
+    monkeypatch.setenv(station_nap.SETTING, "")
+    room.stand.rbx_player = player = _Player()
+    _say(room, "Игорёк, усни")
+    _then_say(room, "Игорёк, который час", "Игорёк, расскажи сказку")
+    _serve(room)
+    assert station_nap.on() and player.done[0] == "pause"
+    assert room.live.said == ["замолчала", "nap", "nap_hint"] and room.heard == []
+
+
+@pytest.mark.parametrize("name, asked", [(0.03, 0), (0.3, 0), (0.97, 1)], ids=["не зовут", "послышалось", "зовут"])
+def test_talk_beside_the_sleeper_stays_home(asleep, monkeypatch, name, asked):
+    """Говорят рядом со спящей: облаку об этом знать незачем, а послышалось имя — слова всё равно не к ней."""
+    monkeypatch.setattr(sh.station_phrases, "called", lambda *given: False)
+    asleep.hears = {"igorek": name}
+    monkeypatch.setattr(sh.station_name, "SURE", 2.0)  # имени нет и в тексте
+    _say(asleep, "а я ему и говорю")
+    _serve(asleep)
+    assert len(asleep.phrases) == asked and asleep.live.said == asleep.heard == [] and station_nap.on()
+
+
+def test_it_is_woken_by_name_and_then_listens(asleep):
+    asleep.turn = [(["Полдень."], _nothing)]
+    _say(asleep, "Игорёк, проснись!", lambda: setattr(asleep, "hears", {"igorek": 0.03}))
+    _then_say(asleep, "Который час")
+    _serve(asleep)
+    assert asleep.live.said == ["nap_over"] and asleep.heard == ["Игорёк, Который час"] and not station_nap.on()
+
+
+def test_breath_after_the_name_does_not_let_it_sleep_on(asleep):
+    """«Игорёк!» — вдох — «Проснись!»: имени во второй фразе нет, а сказана она всё равно ей."""
+    def breathe() -> None:
+        asleep.hears = {"igorek": 0.03}
+        asleep.mic.phrase(0.8)
+
+    asleep.recognise = [("Игорёк!", breathe), ("Проснись!", _nothing)]
+    asleep.mic.record(1.0, QUIET)
+    asleep.mic.phrase(0.6)
+    _serve(asleep)
+    assert asleep.live.said == ["nap_over"] and not station_nap.on()
+
+
+@pytest.mark.parametrize("pause, said", [(0.0, ["nap_hint"]), (30.0, [])], ids=["зовут снова", "позвали и раздумали"])
+def test_called_twice_it_says_that_it_sleeps(asleep, pause, said):
+    """Одно имя — может, сейчас скажут «проснись». Позвали снова — объяснить: молчащая колонка кажется сломанной."""
+    def again() -> None:
+        asleep.mic.record(pause, QUIET)
+        asleep.mic.phrase(0.6)
+
+    asleep.recognise = [("Игорёк", again), ("Игорёк", _nothing)]
+    asleep.mic.record(1.0, QUIET)
+    asleep.mic.phrase(0.6)
+    _serve(asleep)
+    assert asleep.live.said == said and station_nap.on()
+
+
+def test_what_was_asked_together_with_waking_is_done(asleep):
+    asleep.stand.rbx_player = player = _Player()
+    _say(asleep, "Игорёк, проснись и включи подкаст про космос")
+    _serve(asleep)
+    assert player.done[0] == ("start", "космос") and asleep.heard == [] and "nap_over" not in asleep.live.said
+
+
+def test_good_morning_wakes_it_and_is_answered(asleep):
+    asleep.turn = [(["Доброе утро!"], _nothing)]
+    _say(asleep, "Игорёк, доброе утро")
+    _serve(asleep)
+    assert asleep.heard == ["Игорёк, доброе утро"] and not station_nap.on()
+
+
+@pytest.mark.parametrize("wish, times, said", [
+    (("проснись",), 1, ["nap_over"]), (("какой расход",), 1, ["nap_hint"]), ((), 1, []), ((), 2, ["nap_hint"])],
+    ids=["проснись", "просят о другом", "не разобрать", "зовут снова"])
+@pytest.mark.parametrize("lost", [True, False], ids=["интернета нет", "облако не ответило"])
+def test_it_is_woken_without_the_internet(asleep, monkeypatch, wish, times, said, lost):
+    """В дороге: «проснись» слышит своё ухо. Слов не разобрало — позовут второй раз, и она скажет, как её будить."""
+    asleep.guard.lost, asleep.error, asleep.recognise = lost, "offline", [("", _nothing)] * times
+    monkeypatch.setattr(sh.station_own_words, "asked", lambda *given, **more: wish)
+    asleep.mic.record(1.0, QUIET)
+    for _ in range(times):
+        asleep.mic.phrase(1.5)
+    _serve(asleep)
+    assert asleep.live.said == said and station_nap.on() is (said != ["nap_over"])
+    assert len(asleep.phrases) == (0 if lost or station_nap.roused(*wish or ("",)) is not None else times)
+
+
+def test_the_name_of_its_own_is_known_only_to_the_cloud(asleep, monkeypatch):
+    """Колонку зовут не Игорьком: имени своё ухо не знает, и «проснись» ищет облако."""
+    monkeypatch.setattr(sh, "WAKE_WORDS", ["маша"])
+    _say(asleep, "Маша, проснись")
+    _serve(asleep)
+    assert asleep.live.said == ["nap_over"] and len(asleep.phrases) == 1
+
+
+@pytest.mark.parametrize("kind, wakes", [("alarm", True), ("timer", False)])
+def test_alarm_rings_for_the_sleeper_too(asleep, monkeypatch, kind, wakes):
+    """Звонят и спящей, и «стоп» звонку говорят без имени. Будильник будит и её, а таймер на плите — нет."""
+    monkeypatch.setattr(sh, "ring_volume", lambda on: None)
+    asleep.hears = {"igorek": 0.03}
+    asleep.alarms.ringing = (station_alarm.Alarm(kind, "", at=time.time(), span=600),)
+
+    def heard() -> None:
+        asleep.bell["loud"](True)
+
+    _say(asleep, "Стоп!", heard)
+    _serve(asleep)
+    assert asleep.alarms.ringing == () and station_nap.on() is not wakes
+
+
+def test_letter_is_answered_by_the_sleeper(asleep, monkeypatch):
+    """Пишут с телефона — это не рядом с ней: ответ текстом никого не разбудит. И разбудить её можно так же."""
+    answers = []
+
+    async def write(*texts: str) -> None:
+        for text in texts:
+            answers.append(await asleep.live.page.say(text, False))
+
+    monkeypatch.setattr(sh, "announce_start", lambda *_args: asyncio.ensure_future(write("который час", "проснись")))
+    asleep.turn = [(["Полдень."], lambda: asleep.live.lines.append("Полдень."))]
+    asleep.mic.waits = lambda: len(answers) < 2
+    _serve(asleep)
+    assert asleep.heard == ["Игорёк, который час"] and answers == ["Полдень.", "Готово."] and not station_nap.on()

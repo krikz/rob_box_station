@@ -15,6 +15,7 @@ from typing import Callable, NamedTuple, Optional
 import station_light
 import station_lux
 import station_media_ask
+import station_nap
 import station_routine
 import station_tv
 import station_vacuum_ask
@@ -96,7 +97,8 @@ class Page:
         if now - self._net_at > 30.0:
             self._net, self._net_at = self._wifi(), now
         return {"version": self._version, "time": time.strftime("%H:%M"), "wifi": self._net, "note": self._note,
-                "doing": live.doing, "muted": bool(self._state["mic_muted"]), "volume": self._percent(),
+                "doing": live.doing, "muted": bool(self._state["mic_muted"]), "nap": station_nap.clock(),
+                "volume": self._percent(),
                 "player": live.player.about() if live.player else {},
                 "lamp": live.light.about() if live.light else None,
                 "alarms": live.alarms and {"ringing": bool(live.alarms.ringing), "rows": live.alarms.rows()},

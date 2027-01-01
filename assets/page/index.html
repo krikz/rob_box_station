@@ -260,9 +260,9 @@ function show(state) {
   const player = state.player || {}, lamp = state.lamp, playing = !!player.playing;
   if (noted >= 0 && state.note[0] > noted) toast(state.note[1]);
   noted = state.note[0];
-  $("doing").textContent = playing && state.doing === "off" ? "Играет" : DOING[state.doing] || "Слушает";
+  $("doing").textContent = playing && /off|nap/.test(state.doing) ? "Играет" : state.doing === "nap" ? "Спит до " + state.nap : DOING[state.doing] || "Слушает";
   $("clock").textContent = state.time; $("net").textContent = [state.wifi, state.version].filter(Boolean).join(" · ");
-  face(state.muted ? "muted" : playing && state.doing === "off" ? "play" : state.doing);
+  face(state.muted ? "muted" : playing && /off|nap/.test(state.doing) ? "play" : state.doing);
 
   const known = !!player.title;
   $("p-title").textContent = known ? player.title : "Ничего не играет";
@@ -275,7 +275,7 @@ function show(state) {
     $("p-at").textContent = clock(player.at); $("p-left").textContent = "−" + clock(player.long - player.at);
   }
   slide($("volume"), state.volume, $("v-now"));
-  $("mic").textContent = state.muted ? "Включить микрофон" : "Не слушать"; $("mic").setAttribute("aria-pressed", !!state.muted);
+  $("mic").textContent = state.muted ? "Включить микрофон" : state.nap ? "Разбудить" : "Не слушать"; $("mic").setAttribute("aria-pressed", !!state.muted);
 
   $("lamp-card").hidden = !lamp;
   if (lamp) {
@@ -361,7 +361,7 @@ function show(state) {
 }
 
 // ---------------------------------------------------------------- лицо
-const FACES = {off: ["ee", "smile"], listen: ["EE", "o"], think: ["^e", "line"], speak: ["ee", "talk"], muted: ["--", "line"], play: ["nn", "smile"], lost: ["xx", "sad"], call: ["ee", "talk"]};
+const FACES = {off: ["ee", "smile"], listen: ["EE", "o"], think: ["^e", "line"], speak: ["ee", "talk"], muted: ["--", "line"], nap: ["--", "line"], play: ["nn", "smile"], lost: ["xx", "sad"], call: ["ee", "talk"]};
 let mood = "off", beat = 0;
 function face(next) { mood = FACES[next] ? next : "off"; }
 function drawFace() {
@@ -471,7 +471,7 @@ flip($("aloud"), () => {});
 flip($("l-on"), on => press({what: "lamp", do: on ? "on" : "off"}));
 flip($("l-follow"), on => press({what: "lamp", do: "follow", text: on ? "5" : "0"}));
 flip($("l-dance"), on => press({what: "lamp", do: "dance", text: on ? "1" : "0"}));
-$("mic").onclick = () => press({what: "mic", on: !!(now && now.muted)});
+$("mic").onclick = () => press({what: "mic", on: !!(now && (now.muted || now.nap))});
 $("a-stop").onclick = () => press({what: "alarm", say: "стоп"});
 $("p-go").onclick = () => press({what: "player", do: now && now.player && now.player.playing ? "pause" : "resume"}, true);
 for (const key of document.querySelectorAll("#p-keys [data-do]")) key.onclick = () => press({what: "player", do: key.dataset.do, seconds: 30});

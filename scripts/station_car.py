@@ -83,6 +83,8 @@ class Car:
         self.learn: Callable[[dict], object] = lambda phrases: None
         self.ready: Callable[[str], bool] = lambda line: True
         self.online: Callable[[], bool] = lambda: True
+        #: Колонка спит: о беде сказать и ей, а здороваться и советовать незачем.
+        self.resting: Callable[[], bool] = lambda: False
         #: Чёрный ящик: показания раз в секунду, а по просьбе — графики. Кому нести, скажет хост.
         self.trace = Trace(base, log)
         self._base, self._path = base, base / "car.json"
@@ -627,7 +629,8 @@ class Car:
             new = await self._read_errors()
             if not self._greeted:
                 self._greeted = True
-                await self._call([(told.HELLO,)] + self._greeting(new))
+                if new or not self.resting():
+                    await self._call([(told.HELLO,)] + self._greeting(new))
             elif new:
                 await self._call(told.errors(new, [], self._faults, new=True))
             await self._suspect()
@@ -642,7 +645,7 @@ class Car:
         self._ticked = now
         self._write_down()
         await self._call([(told.ALARMS[name],) for name in self._guard.notice(now, seen) if name in told.ALARMS])
-        if coaches:
+        if coaches and not self.resting():
             await self._call([(told.HINTS[name],) for name in self._coach.notice(now, seen)])
         if now - self._saved > 300 and self._trip.km > FAIR_KM:
             self._saved = now
@@ -652,7 +655,7 @@ class Car:
         """Датчики показали то, о чём лампа молчит, — сказать, один раз за жизнь машины: повторит, если спросят."""
         before = self._book.get("signs") or []
         new = [name for name in self._signs() if name not in before]
-        if new:
+        if new and not self.resting():
             self._keep(signs=[*before, *new])
             await self._call([(words,) for words in told.SIGNS[new[0]]])
 

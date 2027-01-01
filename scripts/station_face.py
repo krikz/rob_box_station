@@ -86,7 +86,8 @@ def scene(feeling: str, wear, morph: str, but: int = -1) -> tuple:
 
 #: Кольцо колонки → настроение и сколько секунд его держать: пропадёт колонка на полуслове — лицо успокоится само.
 MIEN = {"listen": ("listening", 30), "think": ("thinking", 60), "connect": ("thinking", 60), "call": ("listening", 600),
-        "speak": ("calm", 0), "error": ("sad", 6), "muted": ("asleep", 0), "off": ("calm", 0)}
+        "speak": ("calm", 0), "error": ("sad", 6), "muted": ("asleep", 0), "nap": ("asleep", 0),
+        "off": ("calm", 0)}
 #: Рамка не отозвалась — столько секунд её не трогаем.
 AWAY_S = 60.0
 #: Громкость голоса рамка ждёт по UDP: «say 0.42», доля от самого громкого. Самое громкое забываем за десяток секунд:

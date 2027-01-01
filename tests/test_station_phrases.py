@@ -19,6 +19,7 @@ import station_lamp_ask  # noqa: E402
 import station_loud  # noqa: E402
 import station_media_ask  # noqa: E402
 import station_midnight  # noqa: E402
+import station_nap  # noqa: E402
 import station_offline  # noqa: E402
 import station_over  # noqa: E402
 import station_phrases as sp  # noqa: E402
@@ -100,9 +101,11 @@ def test_code_understands_everything_else():
     assert set(sp.CRIES.values()) == beasts
     night = {"novyi_god": station_midnight.LOUD, "ne_krichi": station_midnight.LAMP}
     assert {(do, station_midnight.asked(phrase)) for do, phrase in sp.ROWS if do in night} == set(night.items())
+    assert all(station_nap.asked(phrase, datetime(2026, 12, 31, 12)) for do, phrase in sp.ROWS if do == "son")
+    assert {station_nap.roused(phrase) for do, phrase in sp.ROWS if do == "podyom"} == {""}
     numbered = {do for do in sp.WISHES if " " in do}
     known = {*CAR, *MEDIA, *LAMP, *PHONE, *night, "chas", "den", "prazdnik", "bez_taimera", "stop", "gromche", "tishe", "anekdot",
-             "skazka", "pesnya", *sp.IDLE, *numbered, ""}
+             "skazka", "pesnya", "son", "podyom", *sp.IDLE, *numbered, ""}
     assert known == set(sp.WISHES)
 
 

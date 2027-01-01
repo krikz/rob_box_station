@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -13,6 +14,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+import station_nap  # noqa: E402
 import station_page  # noqa: E402
 import station_setup as ss  # noqa: E402
 from station_media import RADIO  # noqa: E402
@@ -105,8 +107,8 @@ def room() -> _Room:
 
 def test_everything_that_goes_on(room):
     seen = room.page.state()
-    assert {key: seen[key] for key in ("version", "wifi", "doing", "muted", "volume", "note")} == {
-        "version": "v1", "wifi": "KRIKZ", "doing": "off", "muted": False, "volume": 60, "note": [0, ""]}
+    assert {key: seen[key] for key in ("version", "wifi", "doing", "muted", "nap", "volume", "note")} == {
+        "version": "v1", "wifi": "KRIKZ", "doing": "off", "muted": False, "nap": "", "volume": 60, "note": [0, ""]}
     assert seen["player"]["title"] == "Конь" and seen["lamp"] == {"on": True}
     assert seen["alarms"] == {"ringing": False, "rows": [("t1", "Таймер, ещё 8 минут")]}
     assert seen["vacuum"] == {"name": "Пылесос", "line": "На базе.", "places": ["Кухня"]}
@@ -116,6 +118,13 @@ def test_everything_that_goes_on(room):
     room.page.state()
     assert room.glanced == 1  # страница спрашивает чаще, чем стоит будить пылесос
     json.dumps(seen)
+
+
+def test_page_tells_that_it_sleeps(room, monkeypatch):
+    """Молчит и не отзывается — не сломалась ли? Страница скажет, что спит и до скольких."""
+    until = time.time() + 600
+    monkeypatch.setenv(station_nap.SETTING, f"{until:.0f}")
+    assert room.page.state()["nap"] == time.strftime("%H:%M", time.localtime(round(until)))
 
 
 def test_house_without_devices(room):

@@ -113,6 +113,7 @@ import station_memory  # noqa: E402  (что просили запомнить: 
 import station_midnight  # noqa: E402  (новогодняя полночь вслух)
 import station_mood  # noqa: E402  (радость и беда: картинка к словам)
 import station_moves  # noqa: E402  (ставит лампе танцы и трюки, которых нет в наборе)
+import station_nap  # noqa: E402  (сон: «усни» — и до утра её не слышно)
 import station_offer  # noqa: E402  («поискать на телевизоре?» — «давай»)
 import station_offline  # noqa: E402  (фразы заранее — звучат без сети)
 import station_opus  # noqa: E402  (голосовые сообщения)
@@ -1335,7 +1336,7 @@ def device_facts(offered=()) -> str:
             "phone), «Игорёк, говори шёпотом» (you really whisper, until morning or «говори нормально»), «расскажи "
             "сказку шёпотом» (this answer only), «Игорёк, что ты делал без меня?» (your deeds of the day: pictures, "
             "songs, games).\n"
-            + (HUSH_FACT if hears else BUTTON_FACT) + known + report + station_mail.MAIL_FACTS + phone + not_here
+            + (HUSH_FACT if hears else BUTTON_FACT) + NAP_FACT + known + report + station_mail.MAIL_FACTS + phone + not_here
             + alarms + station_midnight.facts(time.time(), bool(lamp)) + lamp + vacuum + drives
             + station_tv.TV_FACTS * shows + listening + singing + station_games.GAME_FACTS + station_guest.FACTS
             + JOKE_RULES)
@@ -1406,6 +1407,12 @@ HUSH_FACT = (
     "- You can be interrupted while you speak, sing or ring: your name alone stops you and you listen, «Игорёк, "
     "хватит» stops you too, and so does the button on top.\n")
 BUTTON_FACT = "- While you speak or sing you hear nobody: only the button on top stops you.\n"
+#: 31.12 на «усни» модель ответила «уснуть я не могу, но слушать буду тихо» — обещала то, чего никто не делал.
+NAP_FACT = (
+    "- «Игорёк, усни» puts you to sleep — your code, not you: nothing plays, you neither answer to your name nor speak "
+    "first until morning («усни на час», «усни до семи» — until then). «Игорёк, проснись», the button on top and an "
+    "alarm wake you. Asked in other words to sleep or to stop listening, give these exact words and promise nothing "
+    "yourself.\n")
 
 
 #: Чего нет ни у модели, ни у кода колонки. 23.12 на «включи музыку» модель в двух ходах из четырёх говорила
@@ -1527,7 +1534,7 @@ def install_station_tools(stand) -> None:
             "network": {"wifi_ssid": net["ssid"] or None, "ip_address": net["ip"] or None, "internet": internet_now(),
                         "settings_page": f"http://{net['ip']}:{port}/" if net["ip"] else None},
             "volume": f"{volume_percent(STATION_STATE['volume'])} %", "microphone": "выключен кнопкой"
-            if STATION_STATE["mic_muted"] else "включён",
+            if STATION_STATE["mic_muted"] else "включён", **({"asleep_until": station_nap.clock()} if station_nap.on() else {}),
             "power": "от сети, батареи нет", "uptime_min": round((steady() - STATION_STATE["started"]) / 60),
         }
 
@@ -2193,6 +2200,19 @@ async def name_alone(stand, mic: Mic, vad: Vad, ring: "Ring", now: float, aside:
     return before
 
 
+async def overheard(voice: Voice, pcm: bytes, own: dict, name: float, lost: bool) -> str:
+    """Что сказали спящей, словами. Сперва слушает своё ухо: «проснись» оно знает, а облаку ни к чему слышать, о чём
+    говорят рядом со спящей. Слов не разобрать — одно имя."""
+    wishes = await asyncio.to_thread(station_own_words.asked, BASE, pcm, own, log)
+    alone = wishes == station_phrases.ALONE
+    told = f"{WAKE_WORDS[0]}, {wishes[0]}" if wishes and not alone else WAKE_WORDS[0]
+    if lost or alone or wishes and station_nap.roused(wishes[0]) is not None:
+        return told
+    heard = await asyncio.to_thread(voice.hear, pcm, True)
+    log(f"😴 сквозь сон: {quoted(heard.text or heard.error)}")
+    return told if heard.error else heard.text and station_name.called(heard.text, WAKE_WORDS, name, log)
+
+
 async def one_turn(voice: Voice, args: argparse.Namespace) -> None:
     """Один ход по тексту без микрофона, выходы живые (earcon, реплики по ходу) — проверка без голоса человека."""
     stand = make_stand(args)
@@ -2380,6 +2400,32 @@ async def follow(deeds: tuple, live: "LiveOut", updater, reporter, bt, mic: Mic,
         live.routines.running = False
 
 
+def rouse() -> bool:
+    """Разбудить. Спала ли."""
+    asleep = station_nap.on()
+    if asleep:
+        save_setting(station_nap.SETTING, "")
+    return asleep
+
+
+async def fall_asleep(live: "LiveOut", asked: str, order: "station_nap.Order", bt) -> None:
+    """Заснуть: что звучит и что обещано — прекратить. Час назвали — сказать, каким его поняли."""
+    live.stop()
+    live.pending.drop()
+    if getattr(live, "player", None):
+        live.player.pause()
+    with contextlib.suppress(Exception):  # телефона с музыкой может и не быть
+        await bt.give_way(True)
+    save_setting(station_nap.SETTING, station_nap.lie_down(order.until))
+    log(f"😴 сплю до {station_nap.clock()}")
+    live.earcon()
+    if order.told:
+        live.answer(asked, f"Хорошо, сплю. Проснусь {order.told}. Раньше — позови по имени и скажи «проснись».")
+    else:
+        live.say_offline("nap")
+    await live.drain()
+
+
 async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: Mic, hfp=None) -> bool:
     """Команды, которые решает код (ADR-0148), — после вейка: сценарий, будильник, лампа, время, громкость,
     обновление, песня, жалоба, звонок, Bluetooth. Выполнил — ``True``."""
@@ -2389,6 +2435,16 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
     rest = without_wake(text)
     if rest is None:
         return False
+    more = station_nap.roused(rest) if station_nap.on() else None
+    if more is not None:  # «проснись и включи радио» — радио; просто «проснись» — только проснуться
+        rouse()
+        log("😴 разбудили")
+        if not more:
+            live.earcon()
+            live.say_offline("nap_over")
+            await live.drain()
+            return True
+        rest = more
     light = getattr(live, "light", None)
     if light and station_lamp_ask.pictured(rest):  # картинка из чата: дальше — что на ней, и других просьб здесь нет
         return await ask_lamp(live, rest, light.asked(rest))
@@ -2429,6 +2485,10 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         else:
             live.answer(rest, routines.do(routine))
         await live.drain()
+        return True
+    sleep = None if getattr(alarms, "ringing", ()) else station_nap.asked(rest, datetime.now())
+    if sleep:
+        await fall_asleep(live, rest, sleep, bt)
         return True
     mail = getattr(live, "mail", None)
     writer = getattr(live, "writer", "")
@@ -2957,7 +3017,7 @@ async def deaf_watchdog(mic: Mic, live: "LiveOut", in_call=lambda: False, every:
 async def on_time(text: str, live: "LiveOut") -> None:
     """Дело по часам — «через час пропылесось»: та же просьба тем же путём, что и сказанная вслух. Ночью — молча.
     Пылесос не переспрашивает: договорились заранее."""
-    aloud = NIGHT[1] <= time.localtime().tm_hour < NIGHT[0]
+    aloud = NIGHT[1] <= time.localtime().tm_hour < NIGHT[0] and not station_nap.on()
     sweep = live.vacuum.asked(text) if live.vacuum else None
     if sweep:
         said = await asyncio.to_thread(live.vacuum.now, sweep)
@@ -2974,7 +3034,8 @@ async def mail_carrier(live: "LiveOut", in_call, every: float = 5.0, expect=lamb
     while live.mail:
         await asyncio.sleep(every)
         ringing = live.alarms and live.alarms.ringing
-        parts = live.mail.due(time.localtime().tm_hour, live.busy() or not live.waiting or bool(ringing) or in_call(),
+        busy = live.busy() or not live.waiting or bool(ringing) or in_call() or station_nap.on()
+        parts = live.mail.due(time.localtime().tm_hour, busy,
                               bool(live.player and live.player.playing and not live.player.waiting))
         if parts:
             live.tone("ok")
@@ -2997,7 +3058,7 @@ async def place_keeper(live: "LiveOut", greeted: bool, expect=lambda: None, paus
     began = clock()
     while live.place:
         await pause(NET_S if clock() - began > NEAR_S else NET_SOON_S)
-        if live.busy() or not live.waiting:
+        if live.busy() or not live.waiting or station_nap.on():
             continue
         ask = greeted and clock() - began < NEAR_S
         said = await asyncio.to_thread(lambda: live.place.seen(wifi_now()["ssid"], ask))
@@ -3009,8 +3070,10 @@ async def place_keeper(live: "LiveOut", greeted: bool, expect=lambda: None, paus
 
 
 def asleep(called: float) -> bool:
-    """Ночь, и с колонкой давно не говорили (``called`` — когда в последний раз): вслух — только будить."""
-    return not NIGHT[1] <= time.localtime().tm_hour < NIGHT[0] and steady() - called > AWAKE_S
+    """Велели спать — или ночь, и с колонкой давно не говорили (``called`` — когда в последний раз): вслух — только
+    будить."""
+    night = not NIGHT[1] <= time.localtime().tm_hour < NIGHT[0]
+    return station_nap.on() or night and steady() - called > AWAKE_S
 
 
 async def net_crier(live: "LiveOut", guard: "station_netwatch.Guard", calling=lambda: False,
@@ -3040,6 +3103,8 @@ async def start_hfp(live: "LiveOut", mic: Mic, ring: "Ring"):
     import station_hfp  # noqa: PLC0415
 
     def on_ring(who: str) -> None:
+        if station_nap.on():  # телефон звонит и сам
+            return
         live.tone("ok")
         live.speak(f"Звонит {who}. Скажи «Игорёк, прими» или нажми кнопку сверху.")
 
@@ -3077,16 +3142,21 @@ def ring_volume(ringing: bool, least: int = RING_VOLUME) -> None:
 NIGHT, PLUGGED_S, AWAITED, HUSH = (22, 8), 300.0, "RBX_AWAITED", "RBX_HUSH"
 
 
+def plugged_in(uptime: Path = Path("/proc/uptime")) -> bool:
+    """Только что включили в розетку: рядом кто-то есть."""
+    try:
+        return float(uptime.read_text(encoding="utf-8").split()[0]) <= PLUGGED_S
+    except (OSError, ValueError):
+        return True
+
+
 def nobody_waits(uptime: Path = Path("/proc/uptime")) -> bool:
     """Ночью поднялась сама — после сбоя или по сети, а не из розетки и не по просьбе: голос только разбудит. Днём молчит,
     когда так попросили: рядом могут и спать."""
     awaited, hushed = (os.environ.pop(mark, "") for mark in (AWAITED, HUSH))
     if awaited or not hushed and NIGHT[1] <= time.localtime().tm_hour < NIGHT[0]:
         return False
-    try:
-        return float(uptime.read_text(encoding="utf-8").split()[0]) > PLUGGED_S
-    except (OSError, ValueError):
-        return False
+    return not plugged_in(uptime)
 
 
 def announce_start(live: "LiveOut", version: str, deaf: bool = False) -> bool:
@@ -3102,9 +3172,11 @@ def announce_start(live: "LiveOut", version: str, deaf: bool = False) -> bool:
         before = mark.read_text(encoding="utf-8").strip()
     except OSError:
         before = ""
-    silent = nobody_waits()
+    if station_nap.on() and plugged_in():  # включили в розетку — значит, нужна
+        rouse()
+    silent = nobody_waits() or station_nap.on()
     if silent:
-        log("🔊 о запуске молчу: ночь или так просили")
+        log("🔊 о запуске молчу: сплю, ночь или так просили")
     elif before and version and before != version:
         live.speak(f"Обновился до версии {version}." + " Слушаю." * (not deaf))
         if deaf:
@@ -3139,6 +3211,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     def on_name() -> None:
         """Имя прозвучало — кольцо слушает сразу, а не после фразы: человек видит, что его услышали. И облака — на
         связи, пока он договаривает."""
+        if station_nap.on():
+            return
         ready.open()
         if ring.state == "off":
             ring.set("listen")
@@ -3151,7 +3225,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
 
     def on_pause(pcm: bytes, seconds: float) -> "concurrent.futures.Future | None":
         """Кажется, договорил: облако спрашиваем уже сейчас. Своего щелчка («услышал») распознавать незачем."""
-        needless = guard.lost or own_click(mic.heard_at - seconds, seconds)
+        needless = guard.lost or station_nap.on() or own_click(mic.heard_at - seconds, seconds)
         return None if needless else listeners.submit(voice.hear, pcm, True)
 
     vad = Vad(station_ear.Ear(BASE, log), name=lambda heard: station_name.in_sound(heard, WAKE_WORDS),
@@ -3247,7 +3321,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     def on_bt(name: str, up: bool) -> None:
         """Телефон подключился — перезвон и «Телефон подключён»; отключился — две ноты вниз и «отключён». Адаптер в
         машине — не телефон: о ней колонка скажет сама."""
-        if not (car and car.owns(name)):
+        if not (car and car.owns(name) or station_nap.on()):
             live.tone("connect" if up else "disconnect")
             live.say_offline("bt_on" if up else "bt_off")
         if not up and buttons.improv:
@@ -3309,7 +3383,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         asyncio.ensure_future(net_crier(live, guard, lambda: bool(hfp and hfp.in_call)))
         threading.Thread(target=station_clock.keep_right, args=(log,), daemon=True).start()
         asyncio.ensure_future(asyncio.to_thread(station_door.shut, log))
-    asyncio.ensure_future(answer_pending(live, voice, guard, letters, quiet))
+    asyncio.ensure_future(answer_pending(live, voice, guard, letters, lambda: quiet() and not station_nap.on()))
     fifo = open_mic_fifo()  # None, пока нет явного RBX_MIC_FIFO: живой хост не меняется (#5027)
     greeted = announce_start(live, version, buttons.deaf())
     live.refresh_offline(delay=8.0)  # пока сеть есть — досинтезировать фразы на случай, когда её не будет
@@ -3322,8 +3396,15 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     alarms = getattr(live, "alarms", None)
     if alarms:
         light, singer = getattr(live, "light", None), getattr(live, "singer", None)
+
+        def rings(on: bool) -> None:
+            """Звонок начался или кончился. Будильник будит и саму колонку, а таймер — нет."""
+            ring_volume(on)
+            if on and any(alarm.kind == "alarm" for alarm in alarms.ringing) and rouse():
+                log("😴 разбудил будильник")
+
         bell = station_bell.Bell(
-            alarms, live, BASE / "alarm_lines", log, synth=voice.synth_pcm, loud=ring_volume,
+            alarms, live, BASE / "alarm_lines", log, synth=voice.synth_pcm, loud=rings,
             heard=lambda: not vad.idle, calling=lambda: bool(hfp and hfp.in_call),
             dawn=lambda seconds: light and light.do(station_light.Order("dawn", str(seconds))),
             sing=singer and singer.wake, deed=lambda text: on_time(text, live))
@@ -3351,6 +3432,37 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         right=lambda: station_clock.right() or os.environ.get("RBX_NET_GUARD", "1") == "0", blind=ask_for_time,
         music=bt.give_way)
     asyncio.ensure_future(live.party.run())
+    called_asleep = float("-inf")  # когда спящую позвали по имени — и ни слова больше
+
+    async def disturbed(ended: float, seconds: float, pcm: bytes, own: dict, name: float, named: bool) -> None:
+        """Рядом со спящей говорят, и нужно ей одно: не будят ли её. «Игорёк!.. Проснись!» — тоже. Просят о другом —
+        сказать, что спит: молчащая колонка кажется сломанной. Имени ухо не знает — решает облако, как и всегда."""
+        nonlocal called_asleep
+        just_called = ended - seconds - called_asleep <= ANSWER_S
+        if not (named or just_called) and own and station_name.learnt(WAKE_WORDS):
+            return
+        live.begin(ended)
+        text = await overheard(voice, pcm, own, name, guard.lost)
+        if text and just_called and without_wake(text) is None:
+            text = f"{WAKE_WORDS[0]}, {text}"
+        said = without_wake(text)
+        if said is None:  # не ей
+            return
+        if station_nap.roused(said) is not None:
+            live.called, live.only_ready = True, guard.lost
+            try:
+                await typed_phrase(text, live, updater, reporter, bt, mic, hfp, stand)
+            finally:
+                live.only_ready = False
+            mic.flush()
+            if not station_nap.roused(said) or live.asking():
+                expect_answer(buttons, ring, live.patience())
+        elif (said or just_called) and station_nap.explains(steady()):
+            live.say_offline("nap_hint")
+            await live.drain()
+            mic.flush()
+        called_asleep = float("-inf") if said else ended
+
     aside, apart = float("-inf"), station_apart.Apart(log)  # когда рядом последний раз говорили не колонке — и что
     voice_heard: "asyncio.Future | None" = None  # фраза, которую ждём от микрофона
     try:
@@ -3381,6 +3493,9 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 station_phrases.called, BASE, pcm[: int(station_name.HEAD_S * RATE) * 2], log)
             early, ours = early or spelled, ours or spelled
             sounds = station_name.SURE if spelled else name
+            if station_nap.on() and not (ringing or buttons.armed()):
+                await disturbed(t1, seconds, pcm, own, sounds, ours)
+                continue
             if not ours and apart.keeps(own, WAKE_WORDS, station_apart.Said(t1, seconds, pcm)):
                 aside = t1
                 continue
@@ -3619,6 +3734,7 @@ class LiveOut:
             device.tell = lambda line, lamp=device is self.light: loop.call_soon_threadsafe(self.later, line, lamp)
         if self.car:  # за рулём не спят: о беде — вслух и ночью
             self.car.tell = lambda line: loop.call_soon_threadsafe(self.speak, line)
+            self.car.resting = station_nap.on
             self.car.learn = lambda phrases: loop.call_soon_threadsafe(self.learn, phrases)
             self.car.ready, self.car.online = lambda line: self.offline.ready(line), station_net.online
             trace, chat = self.car.trace, getattr(stand, "rbx_chat", None)  # чёрный ящик: графики — в Телеграм
@@ -4033,7 +4149,7 @@ class LiveOut:
         ``busy``, оборвали — ``failed``. Ночью — только ответ на вопрос отсюда (``asked``). «Продолжай» её не повторит и
         модель о ней не узнает: человек разрешил сказать её один раз."""
         night = not NIGHT[1] <= time.localtime().tm_hour < NIGHT[0]
-        if calling() or night and not asked:
+        if calling() or (night or station_nap.on()) and not asked:
             return "busy"
         clip = _PartyClip(None, lambda: not clip.began and time.monotonic() > until)
         self._queue.put_nowait((line, self.voice(), clip))
@@ -4212,6 +4328,7 @@ class Ring:
         "connect": ((1, 1, 1), (0.4, 0.7, 1), (1, 1, 1)),
         "call": ((0, 1, 0.3), (0, 0.55, 1), (0, 1, 0.3)),  # разговор по телефону: зелёный с голубым
         "muted": ((1, 0, 0),) * 3,
+        "nap": ((0, 0, 0),) * 3,  # спит: темно, как и в покое, но лицо в рамке закрывает глаза
         "error": ((1, 0, 0), (1, 0.35, 0), (1, 0, 0)),
     }
     #: Цвет состояния для экрана без анимации (один на всё кольцо) — первый цвет палитры.
@@ -4307,8 +4424,10 @@ class Ring:
                         colors = (colors[0],) * 3
                     self._show([tuple(int(255 * c * k) for c in rgb)
                                 for rgb, k in zip(colors, self._frame(now - self._since))])
-                    if self.state in ("off", "muted"):
+                    if self.state in ("off", "muted", "nap"):
                         wait = 0.2  # без анимации — реже просыпаться
+                    if self.state == "nap" and not station_nap.on():  # утро
+                        self.idle()
             await asyncio.sleep(wait)
 
     def set(self, state: str) -> None:
@@ -4322,7 +4441,8 @@ class Ring:
             self._show([tuple(255 * c for c in rgb)] * 3)
 
     def idle(self) -> None:
-        self.set("muted" if self._mic is not None and self._mic.user_muted else "off")
+        muted = self._mic is not None and self._mic.user_muted
+        self.set("muted" if muted else "nap" if station_nap.on() else "off")
 
     def flash(self, state: str, seconds: float = 3.0) -> None:
         """Показать состояние на время (итог смены Wi-Fi) и вернуть покой."""
@@ -4432,6 +4552,7 @@ class Buttons:
                 self.say_deaf()
                 self._reminder = asyncio.get_running_loop().call_later(REMIND_S, self._remind)
             else:
+                rouse()
                 self._live.say_offline("mic_on")
         elif code == KEY_ACTION:
             self._action()
@@ -4460,6 +4581,8 @@ class Buttons:
     def mute(self, on: bool) -> bool:
         """Не слушать или слушать снова — со страницы. Слушает ли теперь: выключенный кнопкой отсюда не включить."""
         self._mic.hushed = on
+        if not on:
+            rouse()
         self._mic_changed()
         return not self.deaf()
 
@@ -4492,6 +4615,8 @@ class Buttons:
             asyncio.ensure_future(hfp.press())
             log(f"🔘 звонок: {'сброс' if hfp.in_call else 'принять'}")
             return
+        if rouse():
+            log("😴 разбудили кнопкой")
         if self._live.busy():
             self._live.stop()
             log("🔘 стоп: речь оборвана кнопкой")
