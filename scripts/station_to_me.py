@@ -23,6 +23,9 @@ from station_words import quoted
 URL, MODEL, KEY = "https://api.typesafe.ai/v1/systemone", "jev-1.13.0", "JEV_API_KEY"
 #: Дольше судья уже не нужен: модель разговора к этому времени ответила. Что сказала колонка, помним столько.
 WAIT_S, LATELY_S = 3.0, 60.0
+#: Отказ насовсем: ключ не тот или «not available in your region» — отвечает он не во всякой сети. Слова туда больше не шлём,
+#: а через столько проверим снова.
+_CLOSED, _CLOSED_S = (401, 403, 451), 12 * 3600.0
 _WHOM = {
     "type": "choice",
     "instructions": "A smart speaker at home heard this phrase. Whom was the phrase said to?",
@@ -45,7 +48,7 @@ def _judged(key: str, state: dict, client: Optional[object] = None) -> float:
 class ToMe:
     def __init__(self, log: Callable[[str], None], ask=_judged, clock: Callable[[], float] = time.monotonic) -> None:
         self._log, self._ask, self._clock = log, ask, clock
-        self._said, self._at = "", float("-inf")
+        self._said, self._at, self._till = "", float("-inf"), float("-inf")
 
     def said(self, line: str) -> None:
         """Колонка сказала это: без этих слов «второй» и «а завтра?» — просто слова."""
@@ -55,7 +58,7 @@ class ToMe:
         """Имени в этих словах нет, а колонка их приняла: ``awaited`` — слушала без имени, иначе имя послышалось. Никого
         не ждёт."""
         key = os.environ.get(KEY, "").strip()
-        if not key:
+        if not key or self._clock() < self._till:
             return
         before = self._said if self._clock() - self._at < LATELY_S else ""
         why = ("the wake word was only half-heard; the name is not in the words" if not awaited else
@@ -71,6 +74,10 @@ class ToMe:
         try:
             sure = self._ask(key, state)
         except Exception as exc:  # noqa: BLE001 — сеть, ключ, срок: судья молчит, а колонка живёт как жила
-            return self._log(f"⚖ судья не ответил: {type(exc).__name__}")
+            code = getattr(getattr(exc, "response", None), "status_code", 0)
+            if code in _CLOSED:
+                self._till = self._clock() + _CLOSED_S
+            return self._log(f"⚖ судья не ответил: {code or type(exc).__name__}"
+                             + "; спрошу снова часов через двенадцать" * (code in _CLOSED))
         self._log(f"⚖ {quoted(words)} — {'мне' if sure >= 0.5 else 'не мне'}, {sure:.2f} за "
                   f"{self._clock() - began:.1f} с; {'слушала без имени' if awaited else 'имя послышалось'}")
