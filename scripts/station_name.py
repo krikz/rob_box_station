@@ -28,6 +28,9 @@ HEAD_S = 3.2
 #: Пик (из 32768), тише которого имя без слов облака — шум комнаты. Замер 23.12 на записях ``10.1.1.13``: из 65 «имён»
 #: без слов тише 600 — 62; из 105 настоящих обращений — одно, и его разобрало облако.
 LOUD_PEAK = 600
+#: С этим обращаются к колонке: следом за «Игорь» или «Игорю» — к ней и при тихом имени.
+DEEDS = frozenset("включи включить выключи выключить поставь нарисуй спой погаси потуши зажги громче тише погромче потише "
+                  "пропылесось".split())
 #: Чем кончается имя, каким его слышит облако: «Чек», «Кошелёк», «Серёг», «Горелок».
 ENDS_LIKE_NAME = re.compile(r"(?:е[кг]|ок|ик)$")
 #: MiniMax, бывает, пишет имя по-украински: «Ігорьок» (27.12).
@@ -81,7 +84,8 @@ def called(text: str, wake_words: list, name: float, log: Callable[[str], None],
     """Фраза с именем впереди, если колонку звали; не звали — какой была. Решает код, а не модель диалога (ADR-0148).
 
     ``name`` — насколько имя слышно (:func:`in_sound`). По созвучию: первое слово (или два слитно: «и горек») ближе к
-    имени, чем на одну правку, а если имя слышно — на две («Игорь» и «Егорка» сами по себе — обычные имена).
+    имени, чем на одну правку, а если имя слышно — на две («Игорь» и «Егорка» сами по себе — обычные имена). На две — и
+    когда следом просят включить или нарисовать: «Игорю включи радио» 1.01 она пропустила, имя было слышно на 0,29.
     ``awaited`` — просьбы уже ждут без имени.
     """
     if in_text(text, wake_words) != "none":
@@ -93,7 +97,8 @@ def called(text: str, wake_words: list, name: float, log: Callable[[str], None],
         if count > len(clean) or len(tried) < 5:
             continue
         edits = min(distance(tried, form) for form in forms)
-        if edits <= (1 if name < MAYBE else 2) and not (count == 2 and edits and name < MAYBE):
+        sure = name >= MAYBE or count == 1 and clean[1:] and clean[1] in DEEDS
+        if edits <= (2 if sure else 1) and not (count == 2 and edits and name < MAYBE):
             return _named(words, count, wake_words, f"по созвучию, правок {edits}", name, log)
     if name >= MAYBE and ENDS_LIKE_NAME.search(clean[0]):
         return _named(words, 1, wake_words, "по звуку и концу слова", name, log)
