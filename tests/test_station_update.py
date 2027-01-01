@@ -277,6 +277,15 @@ def test_update_command_words():
     assert su.update_command("обнови прогноз погоды") == ""
 
 
+@pytest.mark.parametrize("text, command", [
+    ("обновить", "install"), ("Обновить.", "install"), ("давай обновляться", "install"), ("обнови", "install"),
+    ("ну обновитесь уже, пожалуйста", "install"), ("обновление", "check"), ("обновления", "check"),
+    ("обновить список покупок", ""), ("обновлённый прогноз", ""), ("обнови лампу", ""), ("не обновляйся", "")])
+def test_update_is_understood_as_the_cloud_writes_it(text, command):
+    """1.01, 00:15: «Игорёк, обновись» облако записало «обновить», и модель попросила повторить «точно»."""
+    assert su.update_command(text) == command
+
+
 def _core_upgrade(tmp_path, monkeypatch, archive_ref="v0.7.8", digest=None):
     (tmp_path / "VERSION").write_text("v0.2.3\n", encoding="utf-8")
     (tmp_path / "core_ref.txt").write_text("v0.7.8\n", encoding="utf-8")
