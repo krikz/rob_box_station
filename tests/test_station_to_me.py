@@ -77,6 +77,35 @@ def test_a_silent_judge_is_not_a_trouble(judge):
     assert judge.lines == ["⚖ судья не ответил: TimeoutError"]
 
 
+def _refused(code: int) -> Exception:
+    """Отказ, каким его приносит httpx."""
+    exc = RuntimeError("https://api.typesafe.ai")
+    exc.response = types.SimpleNamespace(status_code=code)
+    return exc
+
+
+def test_where_he_is_not_at_work_words_are_not_sent(judge):
+    """451, «not available in your region»: слова без толку туда не шлём."""
+    judge.sure = _refused(451)
+    for _ in range(3):
+        judge.to_me.wonder("передай соль", awaited=True)
+        judge.wait()
+    assert len(judge.asked) == 1 and judge.lines == ["⚖ судья не ответил: 451; спрошу снова часов через двенадцать"]
+    judge.now += 13 * 3600
+    judge.sure = 0.1
+    judge.to_me.wonder("передай соль", awaited=True)
+    judge.wait()
+    assert len(judge.asked) == 2 and "не мне, 0.10" in judge.lines[-1], "сеть сменилась — и судья снова есть"
+
+
+def test_a_busy_judge_is_asked_next_time(judge):
+    judge.sure = _refused(429)
+    for _ in range(2):
+        judge.to_me.wonder("передай соль", awaited=True)
+        judge.wait()
+    assert len(judge.asked) == 2 and judge.lines == ["⚖ судья не ответил: 429"] * 2
+
+
 def test_the_question_is_a_choice_and_the_answer_is_a_share(monkeypatch):
     asked = []
 

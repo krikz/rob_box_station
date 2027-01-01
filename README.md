@@ -254,7 +254,7 @@ curl -sL https://raw.githubusercontent.com/krikz/rob_box_station/main/install.sh
 * `scripts/station_name.py` — звали или нет.
 * `scripts/station_to_me.py` — судья, ей ли сказано, когда имени в словах нет, а колонка их приняла: имя послышалось или она
   ждала ответа. Пока ничего не решает: в логе — `⚖`, что решил бы. Судит Jev, ключ — `JEV_API_KEY` в `.env`; нет ключа — нет
-  и судьи.
+  и судьи. Отвечает он не во всякой сети: на «not available in your region» колонка полдня его не спрашивает.
 * `scripts/station_apart.py` — чужой разговор остаётся дома (в логе — `🔇`). Выключить — `RBX_EAR_GATE=0`.
 * `scripts/station_kws.py` — записи для следующего обучения: обращения, промахи облака и чужие фразы, в которых
   почудилось имя. Прочие разговоры на диск не пишутся. Забрать — `training/kws/pull_real.sh`.
