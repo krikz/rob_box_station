@@ -2420,7 +2420,7 @@ async def fall_asleep(live: "LiveOut", asked: str, order: "station_nap.Order", b
     log(f"😴 сплю до {station_nap.clock()}")
     live.earcon()
     if order.told:
-        live.answer(asked, f"Хорошо, сплю. Проснусь {order.told}. Раньше — позови по имени и скажи «проснись».")
+        live.answer(asked, f"Хорошо, сплю. Проснусь {order.told}. Раньше — позови и скажи «проснись».")
     else:
         live.say_offline("nap")
     await live.drain()
@@ -3432,18 +3432,20 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         right=lambda: station_clock.right() or os.environ.get("RBX_NET_GUARD", "1") == "0", blind=ask_for_time,
         music=bt.give_way)
     asyncio.ensure_future(live.party.run())
-    called_asleep = float("-inf")  # когда спящую позвали по имени — и ни слова больше
+    called_asleep = float("-inf")  # когда спящую звали в последний раз — или когда она объяснила, что спит
 
     async def disturbed(ended: float, seconds: float, pcm: bytes, own: dict, name: float, named: bool) -> None:
-        """Рядом со спящей говорят, и нужно ей одно: не будят ли её. «Игорёк!.. Проснись!» — тоже. Просят о другом —
-        сказать, что спит: молчащая колонка кажется сломанной. Имени ухо не знает — решает облако, как и всегда."""
+        """Рядом со спящей говорят, и нужно ей одно: не будят ли её. Только что звали — имени не ждёт: «Игорёк!..
+        Проснись!». Просят о другом — сказать, что спит: молчащая колонка кажется сломанной. Имени ухо не знает —
+        решает облако, как и всегда."""
         nonlocal called_asleep
-        just_called = ended - seconds - called_asleep <= ANSWER_S
+        began, just_called = steady(), ended - seconds - called_asleep <= ANSWER_S
         if not (named or just_called) and own and station_name.learnt(WAKE_WORDS):
             return
         live.begin(ended)
         text = await overheard(voice, pcm, own, name, guard.lost)
-        if text and just_called and without_wake(text) is None:
+        called = without_wake(text) is not None
+        if text and just_called and not called:
             text = f"{WAKE_WORDS[0]}, {text}"
         said = without_wake(text)
         if said is None:  # не ей
@@ -3457,11 +3459,14 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             mic.flush()
             if not station_nap.roused(said) or live.asking():
                 expect_answer(buttons, ring, live.patience())
-        elif (said or just_called) and station_nap.explains(steady()):
+            return
+        explains = bool(said or just_called) and station_nap.explains(steady())
+        if explains:
             live.say_offline("nap_hint")
             await live.drain()
             mic.flush()
-        called_asleep = float("-inf") if said else ended
+        if called or explains:
+            called_asleep = ended + steady() - began
 
     aside, apart = float("-inf"), station_apart.Apart(log)  # когда рядом последний раз говорили не колонке — и что
     voice_heard: "asyncio.Future | None" = None  # фраза, которую ждём от микрофона

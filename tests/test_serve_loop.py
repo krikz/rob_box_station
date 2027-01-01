@@ -1469,6 +1469,27 @@ def test_breath_after_the_name_does_not_let_it_sleep_on(asleep):
     assert asleep.live.said == ["nap_over"] and not station_nap.on()
 
 
+def test_after_it_told_how_to_wake_it_no_name_is_needed(asleep):
+    """«Игорёк, какая погода?» — «Я сплю. Чтобы разбудить…» — «Проснись!»."""
+    _say(asleep, "Игорёк, какая погода", lambda: setattr(asleep, "hears", {"igorek": 0.03}))
+    _then_say(asleep, "Проснись!")
+    _serve(asleep)
+    assert asleep.live.said == ["nap_hint", "nap_over"] and not station_nap.on()
+
+
+def test_talk_after_the_call_is_not_listened_to_for_ever(asleep, monkeypatch):
+    """Позвали, раздумали и говорят о своём: без имени колонка слушает двенадцать секунд, а не весь вечер."""
+    monkeypatch.setattr(station_nap, "explains", lambda now: False)
+    asleep.recognise = [("Игорёк", lambda: setattr(asleep, "hears", {"igorek": 0.03}))]
+    asleep.recognise += [("а я ему и говорю", _nothing)] * 9
+    asleep.mic.record(1.0, QUIET)
+    asleep.mic.phrase(0.6)
+    for _ in range(9):
+        asleep.mic.phrase(3.0)
+    _serve(asleep)
+    assert len(asleep.phrases) <= 5 and asleep.live.said == []  # имя и то, что началось в эти двенадцать секунд
+
+
 @pytest.mark.parametrize("pause, said", [(0.0, ["nap_hint"]), (30.0, [])], ids=["зовут снова", "позвали и раздумали"])
 def test_called_twice_it_says_that_it_sleeps(asleep, pause, said):
     """Одно имя — может, сейчас скажут «проснись». Позвали снова — объяснить: молчащая колонка кажется сломанной."""
