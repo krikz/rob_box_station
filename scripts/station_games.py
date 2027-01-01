@@ -83,6 +83,10 @@ FLAG_FACTS = (
     "country. Asked for it in other words, tell them these exact words.\n")
 
 
+#: Меньше стольких фраз — ответов немного: «да», «нет», «не знаю».
+FEW = 60
+
+
 class Reply(NamedTuple):
     """Что сказать, что показать на лампе (``dice 3 5``, ``coin 1``, ``won``, ``figure заяц``, ``letter А``,
     ``flag jp``) и ждать ли ответа без имени. Пусто — сказать нечего: играют между собой, слушаем дальше. ``scene`` —
@@ -312,6 +316,16 @@ class Games:
         шорох хуже молчания."""
         first, self.repeated = not self.repeated, True
         return first
+
+    def trusting(self) -> bool:
+        """Верить ли следующим словам больше обычного: колонка просила повторить, и ответов ждут немного. Имён зверей почти
+        триста, там похожее найдётся на что угодно: «чебурашка» — это «курочка»."""
+        return self.repeated and len(self.expects()) < FEW
+
+    def stumped(self) -> Optional[Reply]:
+        """И повторённого не разобрать. Кто это был, без интернета узнать не у кого: играем дальше. ``None`` — слушать ещё."""
+        told = self._game.stumped() if self.on() and hasattr(self._game, "stumped") else None
+        return told and self._told(told)
 
     def lines(self) -> dict:
         """Слова игр, которым интернет не нужен, — озвучить впрок: ключ → предложение."""

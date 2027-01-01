@@ -331,6 +331,10 @@ class _Party:
     def _answers(self) -> tuple:
         return ()
 
+    def stumped(self):
+        """Ответа не разобрать и со второго раза. ``None`` — слушать дальше."""
+        return None
+
     def _more(self, told: str, name: str = "", brief: str = ""):
         """``brief`` — то же без имён: их впрок не озвучивают."""
         self._offered = True
@@ -358,6 +362,11 @@ class Seek(_Party):
         if self._next == self._heard_who:
             return (*self._zoo.called(), *_SECRETS)
         return {self._ready: _ON_READY, self._judged: _ON_GUESS}.get(self._next, _ON_QUESTION)
+
+    def stumped(self):
+        """Кто это был, своим ухом не разобрать: в таблице такого нет."""
+        naming = self._next == self._heard_who and not self._offered
+        return self._more(_NOT_A_BEAST, brief=_NOT_A_BEAST) if naming else None
 
     def _start(self, first: bool):
         self._told: dict = {}  # номер вопроса → знак

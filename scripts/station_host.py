@@ -3001,6 +3001,9 @@ async def asked_again(live: "LiveOut", buttons: "Buttons") -> None:
     if live.games.puzzled():
         live.say_offline("not_heard")
         await live.drain()
+    elif move := live.games.stumped():
+        live.speak(move.say)
+        await live.drain()
     expect_answer(buttons, live._ring, live.patience())  # noqa: SLF001
 
 
@@ -3778,7 +3781,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             game = live.games.expects() if loud and to_us and not buttons.doubted and live.games else ()
             reply = await asyncio.to_thread(station_phrases.picked, BASE, pcm, game, log) if game else None
             trust = station_phrases.SURE if guard.lost else station_phrases.HASTY
-            by_ear = station_phrases.sure(reply, station_phrases.REPEATED if game and live.games.repeated else trust)
+            by_ear = station_phrases.sure(reply, station_phrases.REPEATED if game and live.games.trusting() else trust)
             if guard.lost and not by_ear:  # облака не дождаться: 27.12 его ждал каждый шум, 15–20 с, и колонка «висла»
                 trouble = await asyncio.to_thread(net_trouble) if early or buttons.armed() else "no_internet"
             if by_ear:  # «да», «нет», «не знаю» в игре: без облака и быстрее, и в дороге
