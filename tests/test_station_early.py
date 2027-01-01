@@ -13,8 +13,8 @@ import station_early as early  # noqa: E402
 import station_host as sh  # noqa: E402
 
 FIRST, SECOND, THIRD = "Жил в старой квартире кот Барсик.", "Барсик, пойдём гулять!", "И они ушли. «Мяу!»"
-TALE = {"kind": "tale", "backing": "calm", "cast": [{"name": "Мышонок", "gender": "male"}],
-        "role_per_segment": ["", "Мышонок", ""], "segments": [FIRST, SECOND, THIRD]}
+CAST = [{"name": "Мышонок", "gender": "male"}, {"name": "Мама-мышь", "gender": "female"}]
+TALE = {"kind": "tale", "cast": CAST, "segments": [FIRST, f"Мышонок: {SECOND}", THIRD], "backing": "calm"}
 
 
 def _command(**perform) -> str:
@@ -50,15 +50,19 @@ def test_paragraph_is_known_as_soon_as_it_is_written():
 @pytest.mark.parametrize("command, said", [
     ({"perform": {"kind": "poem", "segments": [FIRST, SECOND]}}, FIRST),
     ({"perform": {"kind": "tale", "cast": [], "segments": [FIRST, SECOND]}}, FIRST),  # рассказ без героев
-    ({"perform": {"segments": [FIRST, SECOND], **{name: TALE[name] for name in ("kind", "cast", "role_per_segment")}}}, FIRST),
-    ({"perform": {**TALE, "role_per_segment": ["Мышонок", "", ""]}}, ""),  # начинает герой: его голос решает ядро
+    ({"perform": {**TALE, "segments": ["Мышонок подумал: пора. Было 12:30.", THIRD]}}, "Мышонок подумал: пора. Было 12:30."),
+    ({"perform": {**TALE, "segments": [f"Мышонок: {SECOND}", THIRD]}}, ""),  # начинает герой: его голос решает ядро
+    ({"perform": {**TALE, "segments": [f"{FIRST} Мама (строго): Спать!", THIRD]}}, ""),
+    ({"perform": {**TALE, "segments": [f"Рассказчик: {FIRST}", THIRD]}}, ""),  # имя ядро снимет
     ({"perform": {**TALE, "kind": "song"}}, ""),
     ({"perform": {**TALE, "segments": ["Долго. " * 60, SECOND]}}, ""),  # такое ядро не примет
     ({"actions": [{"tool": "set_voice", "args": {"voice": "Мудрый учёный"}}], "perform": TALE}, ""),
     ({"speech": "Сейчас расскажу.", "perform": TALE}, ""),
     ({"speech": "Привет, как дела?"}, ""),
-    ({"perform": {"kind": "tale", "cast": [{"name": "Кот"}], "segments": [FIRST, SECOND]}}, None),  # чья реплика, неизвестно
-], ids=["стих", "без героев", "роли в конце", "начинает герой", "песня", "длинно", "голос", "реплика", "ответ", "без ролей"])
+    ({"perform": {"kind": "tale", "segments": [FIRST, SECOND], "cast": []}}, None),  # без героев ядро сказку не примет
+    ({"perform": {"kind": "poem", "segments": [f"Мышонок: {SECOND}", THIRD], "cast": CAST}}, None),
+], ids=["стих", "без героев", "слова рассказчика", "начинает герой", "герой внутри", "рассказчик по имени", "песня", "длинно",
+        "голос", "реплика", "ответ", "герои в конце", "басня"])
 def test_only_the_storyteller_begins_early(command, said):
     assert _first_known(json.dumps(command, ensure_ascii=False))[0] == said
 

@@ -156,10 +156,14 @@ stand.rbx_car.do = lambda order: ["Девять литров на сто."] if o
 stand.rbx_tv.do = lambda order: f"{order.do}: {order.what}"  # и телевизор
 
 
+voices, speak = [], stand.speech.say
+stand.speech.say = lambda turn_id, epoch, line, voice=None: voices.append(voice) or speak(turn_id, epoch, line, voice)
+
+
 async def turn(text, steps, ended=0.0, **writer):
     # Одна реплика человека (кончилась в ``ended``) и ответы модели по шагам; возвращает то, что видно снаружи.
     script[:] = steps
-    del asked[:]
+    del asked[:], voices[:]
     before, cried, stand.rbx_asked = len(lines), len(live.cried), False
     del stand.tools.calls[:]  # журнал исполненных тулов — с чистого листа, чтобы видеть только этот ход
     sh.remember_heard(text)  # как цикл serve перед ходом
@@ -170,7 +174,7 @@ async def turn(text, steps, ended=0.0, **writer):
             "offered": sorted(set(asked[0])) if asked else [], "unused_steps": len(script),
             "window": len(stand.engine.log.window()), "asked": shown[-1] if asked else "",
             "executed": [name for name, _args in stand.tools.calls],  # кто бы ни позвал: модель или код ядра
-            "cried": live.cried[cried:], "host_log": lines[before:], "core_log": result.log}
+            "cried": live.cried[cried:], "host_log": lines[before:], "core_log": result.log, "voices": list(voices)}
 
 
 ticked = []
@@ -349,13 +353,12 @@ async def turns():
         ToolCall("c1", "command", {"speech": "Мордой."})])
     out["cat"] = await turn("Игорёк, помяукай", [])
     # Сказка: зверь подаёт голос за абзацем, где он назван; шёпотом и на ночь — тихо.
-    told = ["Жил-был серый волк.", "Прискакала к нему лягушка.", "Заходи, чай стынет!"]
+    told = ["Жил-был серый волк.", "Прискакала к нему лягушка.", "Волк: Заходи, чай стынет!"]
     for name, whisper, last in (("tale", False, []), ("tale_whispered", True, []), ("tale_to_bed", False, ["Сладких снов."])):
         live.whisper = whisper
         out[name] = await turn("Игорёк, расскажи сказку про волка", [
             ToolCall("c1", "command", {"perform": {
-                "kind": "tale", "segments": [*told, *last], "cast": [{"name": "Волк", "gender": "male"}],
-                "role_per_segment": ["", "", "Волк", *("" for _ in last)]}})])
+                "kind": "tale", "cast": [{"name": "Волк", "gender": "male"}], "segments": [*told, *last]}})])
     live.whisper = False
     # Память, голос и поиск: их обработчики — в station_stand и station_host.
     out["remember"] = await turn("Игорёк, запомни: код домофона тридцать восемь", [
@@ -434,8 +437,8 @@ async def turns():
     stand.backlog.note_addressed(later + 403)  # после имени говорят дальше — host.name_alone
     out["name_before_request"] = await turn("Игорёк", [], later + 403)
     label = "[ответ действием: perform tale — сделано]"
-    tale = {"kind": "tale", "segments": ["Жила-была Маша.", "Хочу паспорт!"], "role_per_segment": ["", "Маша"],
-            "cast": [{"name": "Маша", "gender": "female"}]}
+    tale = {"kind": "tale", "cast": [{"name": "Маша", "gender": "female"}],
+            "segments": ["Жила-была Маша.", "Маша: Хочу паспорт!"]}
     out["tale_at_last"] = await turn("Игорёк, расскажи сказку про Машу", [
         ToolCall("c1", "command", {"speech": label}), ToolCall("c2", "command", {"perform": tale})], later + 700)
     out["after_tale"] = await turn("Игорёк, а что было дальше?", [
@@ -960,8 +963,10 @@ def test_animal_cries_at_once(contract):
 
 
 def test_animals_of_a_tale_cry_after_the_words(contract):
-    """Волк назван — за абзацем он воет, потом квакает лягушка. Шёпотом и на ночь сказка тихая. Слова — все и по порядку."""
+    """Волк назван — за абзацем он воет, потом квакает лягушка. Шёпотом и на ночь сказка тихая. Слова — все и по порядку,
+    свои волк говорит не голосом колонки."""
     tale = _turn(contract, "tale")
+    assert tale["voices"][:2] == [None, None] and tale["voices"][2]
     assert tale["cried"] == ["(воет волк)", "(квакает лягушка)"]
     assert tale["said"] == ["Жил-был серый волк.", "Прискакала к нему лягушка.", "Заходи, чай стынет!"]
     for name in ("tale_whispered", "tale_to_bed"):

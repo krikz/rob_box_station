@@ -10,12 +10,15 @@ from __future__ import annotations
 
 import contextlib
 import json
-from typing import Any, Callable, Optional
+import re
+from typing import Any, Callable, Iterable, Optional
 
 from station_stand import STALLING
 
 #: Что рассказывают подряд, как обычную речь. Абзац длиннее ядро не примет.
 KINDS, LONGEST = ("tale", "poem"), 400
+#: Чья реплика, модель пишет в ней самой: «Лиса: Пойдём!», «Мама (строго): Спать!». Голос героя и само имя — дело ядра.
+SPEAKER = re.compile(r"(?:^|[.!?…»\"\n])[\s—«*]*(\w[\w' -]{0,39}?)[\s»*]*(?:\([^()\n]*\)\s*)?:")
 #: Кому говорить, что модель уже написала: ставит ``station_host.LiveOut``.
 listener: Callable[[Any], None] = lambda piece: None
 
@@ -62,19 +65,34 @@ def finished(text: str) -> dict:
     return told if isinstance(told, dict) else {}
 
 
+def words(name: str) -> set:
+    """Из каких слов имя: «Мама-медведица» зовётся и просто мамой."""
+    return set(re.findall(r"\w+", name.casefold().replace("ё", "е")))
+
+
+def heroes_speak(paragraph: str, heroes: Iterable[str]) -> bool:
+    """Есть ли в абзаце реплика с именем. «Лиса увидела: домик» — слова рассказчика."""
+    names = words(" ".join(("рассказчик рассказчица автор", *heroes)))
+    return any(words(who) <= names for who in SPEAKER.findall(paragraph))
+
+
 def opening(text: str) -> Optional[str]:
     """Первый абзац рассказа из недописанной команды. ``None`` — пока не знаем, пусто — раньше срока его не начать."""
     command = finished(text)
     if set(command) - {"perform"}:  # дело, вопрос, чужой голос
         return ""
     perform = command.get("perform") or {}
-    kind, segments, roles = perform.get("kind"), perform.get("segments"), perform.get("role_per_segment")
-    if kind not in (None, *KINDS) or roles and roles[0]:
+    kind, segments, heroes = perform.get("kind"), perform.get("segments"), perform.get("cast")
+    if kind not in (None, *KINDS):
         return ""
-    if not (kind and segments and (roles or kind != "tale" or perform.get("cast") == [])):  # чья реплика, ещё не написано
+    if not (kind and segments):
         return None
     first = str(segments[0]).strip()
-    return first if len(first) <= LONGEST else ""
+    told = list(perform)
+    if "cast" not in told[:told.index("segments")] and (kind == "tale" or ":" in first):  # кто герои, ещё не написано
+        return None
+    speaks = heroes_speak(first, (str(hero.get("name")) for hero in heroes or () if isinstance(hero, dict)))
+    return "" if speaks or len(first) > LONGEST else first
 
 
 class Early:
