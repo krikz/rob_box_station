@@ -21,7 +21,7 @@ import re
 import shutil
 import struct
 from pathlib import Path
-from typing import Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import Awaitable, Callable, Dict, Iterable, List, Optional, Tuple
 
 from station_keep import keep, keep_json
 
@@ -197,7 +197,12 @@ def _variant_id(key: str, i: int) -> str:
 
 def sentences(text: str) -> List[str]:
     """Фраза по предложениям: «Мимо! Это жираф?» — два."""
-    return re.findall(r"[^\s.!?][^.!?]*[.!?]+", text)
+    return re.findall(r"[^\s.!?…][^.!?…]*[.!?…]+[»)]*", text)
+
+
+def ahead(start: str, texts: Iterable[str]) -> Dict[str, str]:
+    """Что озвучить впрок, по предложениям: ключ, который начинается на ``start``, → текст. Повторы — один раз."""
+    return {f"{start}{hashlib.sha1(one.encode('utf-8')).hexdigest()[:8]}": one for text in texts for one in sentences(text)}
 
 
 def packed(pcm: bytes) -> bytes:

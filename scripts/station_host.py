@@ -147,6 +147,7 @@ import station_vacuum  # noqa: E402  (робот-пылесос в домашн�
 import station_vacuum_page  # noqa: E402  (страница, на которой его подключают)
 import station_whisper  # noqa: E402  (шёпот)
 import station_world  # noqa: E402  (который час в Токио и где уже Новый год)
+import station_riddles  # noqa: E402  (загадки)
 import station_zoo  # noqa: E402  (угадай животное)
 from station_clock import steady  # noqa: E402
 from station_words import quoted, without_labels, words_of  # noqa: E402
@@ -2995,15 +2996,16 @@ async def own_deed(wishes: tuple, mute: bool, live: "LiveOut", buttons: "Buttons
     return False
 
 
-async def asked_again(live: "LiveOut", buttons: "Buttons") -> None:
-    """Игра идёт без интернета, а ответа своё ухо не разобрало. Переспросить — на один вопрос один раз — и слушать дальше:
-    обещать «вернётся связь — отвечу» здесь не о чем."""
-    if live.games.puzzled():
+async def asked_again(live: "LiveOut", buttons: "Buttons", heard: "station_phrases.Heard | None" = None) -> None:
+    """Игра идёт без интернета, а ответа своё ухо не разобрало: ``heard`` — на что он похож. Ясно сказали чужое слово — в
+    загадке это мимо. Нет — переспросить, на один вопрос один раз, и слушать дальше: обещать «вернётся связь — отвечу»
+    здесь не о чем."""
+    move = live.games.unknown(heard.do) if station_phrases.clear(heard) else None
+    if not move and live.games.puzzled():
         live.say_offline("not_heard")
-        await live.drain()
-    elif move := live.games.stumped():
-        live.speak(move.say)
-        await live.drain()
+    elif move := move or live.games.stumped():
+        live.speak(move.say if live.sayable(move.say) else move.brief)
+    await live.drain()
     expect_answer(buttons, live._ring, live.patience())  # noqa: SLF001
 
 
@@ -3648,7 +3650,10 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         live.learn(live.jokes.stock(), station_jokes.AHEAD)
         live.learn(station_hours.pieces())
     if getattr(live, "games", None):
+        live.games.ready = lambda text: not live.only_ready or live.sayable(text)
+        live.games.riddled = lambda: live.learn(live.games.stock(), station_riddles.AHEAD)
         live.learn(live.games.lines(), station_zoo.AHEAD)
+        live.games.riddled()
     if getattr(live, "tales", None):
         live.learn_tales()
     asyncio.ensure_future(place_keeper(live, greeted, lambda: mic.flush() or expect_answer(buttons, ring)))
@@ -3838,7 +3843,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                     if wishes and await own_deed(wishes, mute, live, buttons, updater, reporter, bt, mic, hfp):
                         pass
                     elif game and mute:
-                        await asked_again(live, buttons)
+                        await asked_again(live, buttons, reply)
                     else:
                         await unanswered(live, why, station_pending.Wish(pcm, name, armed))
                 elif faint:

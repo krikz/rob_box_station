@@ -9,9 +9,12 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import station_book  # noqa: E402
 import station_dice as sd  # noqa: E402
 import station_games as sg  # noqa: E402
 import station_host as sh  # noqa: E402
+import station_zoo  # noqa: E402
+from station_offline import sentences  # noqa: E402
 
 
 class _Luck(random.Random):
@@ -71,7 +74,7 @@ def test_number_is_guessed(table):
         reply = games.say(guess)
         assert reply.asks and (hint in reply.say.lower() or hint in reply.say or "бери" in reply.say)
     reply = games.say("сорок семь")
-    assert reply == sg.Reply("Верно! Это сорок семь. Попыток — пять.", "won") and not games.asking()
+    assert reply[:2] == ("Верно! Это сорок семь. Попыток — пять.", "won") and not games.asking()
     assert games.answered("сорок семь") is None  # игра кончилась
 
 
@@ -86,7 +89,8 @@ def test_quick_guess_is_praised_and_hint_helps(table):
 def test_giving_up_tells_the_number(table, text):
     games = table(47)
     games.say("загадай число")
-    assert games.say(text) == sg.Reply("Это было сорок семь.") and games.answered("сорок") is None
+    reply = games.say(text)
+    assert reply.say == "Это было сорок семь." and not reply.asks and games.answered("сорок") is None
 
 
 @pytest.mark.parametrize("text", [
@@ -165,7 +169,7 @@ def test_score_is_kept(table):
     assert "Счёт: два — ноль, впереди ты." in games.say("у меня камень").say
     assert games.say("ещё").say == "Камень, ножницы или бумага?"
     assert "Счёт: два — один, впереди ты." in games.say("камень").say
-    assert games.say("нет, хватит") == sg.Reply("Счёт: два — один, впереди ты.", "won")
+    assert games.say("нет, хватит")[:2] == ("Счёт: два — один, впереди ты.", "won")
 
 
 # ------------------------------------------------------------------ кубик, монетка, «во что»
@@ -287,3 +291,63 @@ def test_throw_is_shown_on_the_lamp(table, monkeypatch):
     monkeypatch.setattr(sh, "log", lambda line: None)
     asyncio.run(sh.play_move(live, "брось кубик", live.games.asked("брось кубик")))
     assert live.light.seen.wait(2) and live.light.shown == ["dice 4"] and "четыре" in said[0]
+
+
+# ------------------------------------------------------------------ без интернета
+
+
+def _spoken(reply, lines) -> list:
+    """Что прозвучит без сети: всё по предложениям — или короткое, если чего-то впрок не озвучено."""
+    whole = sentences(reply.say)
+    return whole if set(whole) <= lines else sentences(reply.brief)
+
+
+@pytest.mark.parametrize("seed", range(12))
+@pytest.mark.parametrize("text", ["загадай число", "загадай число от одного до десяти", "я загадал число", "камень ножницы бумага",
+                                  "брось кубик", "брось два кубика", "подбрось монетку"])
+def test_quick_games_need_no_internet(text, seed):
+    """Отвечают только тем, что узнаёт своё ухо, — и всё, что колонка скажет, озвучено впрок."""
+    luck = random.Random(seed)
+    games = sg.Games(lambda line: None, clock=lambda: 0.0, luck=random.Random(seed))
+    lines, reply, moves = set(games.lines().values()), games.asked(text), 0
+    while reply.asks and moves < 400:
+        assert _spoken(reply, lines) and set(_spoken(reply, lines)) <= lines, reply
+        meaning, phrase = luck.choice(games.expects())
+        if meaning == "stop" and luck.random() < 0.9:
+            continue
+        reply, moves = games.answered(phrase), moves + 1
+        assert reply, phrase
+    assert _spoken(reply, lines) and set(_spoken(reply, lines)) <= lines, reply
+
+
+def test_numbers_the_ear_knows_are_the_same_numbers(table):
+    games = table(47)
+    games.say("загадай число")
+    numbers = [(meaning, phrase) for meaning, phrase in games.expects() if meaning.isdigit()]
+    assert len(numbers) == 100 and all(sg.numbers_in(phrase) == [int(meaning)] for meaning, phrase in numbers)
+    games.say("загадай число от 0 до 1000")
+    assert games.expects() == (), "тысяча чисел — облаку"
+
+
+@pytest.mark.parametrize("meaning, phrase", sg._ON_MENU)
+def test_whatever_they_choose_begins(meaning, phrase):
+    """«Давай поиграем» — «во что?» — и каждый ответ, который знает своё ухо, что-то начинает."""
+    root = Path(__file__).resolve().parents[1]
+    games = sg.Games(lambda line: None, riddles=station_book.Book(root, "riddles", pytest.fail),
+                     zoo=station_zoo.Zoo(root, pytest.fail, lambda text: "", lambda text: ""))
+    games._riddles._remember = lambda entry: None  # рядом с исходниками памяти не заводим
+    menu = games.asked("давай поиграем")
+    assert games.expects() == (), "с интернетом просят что угодно: «данетку», «в города» — решает облако"
+    games.ready = lambda text: bool(text)
+    assert (meaning, phrase) in games.expects()
+    assert set(_spoken(menu._replace(say=""), set())) <= set(games.lines().values())
+    move = games.answered(phrase) or games.asked(phrase)
+    assert bool(move) is (meaning != "stop"), "«хватит» — молчать, это не игра"
+
+
+def test_words_of_the_games_are_voiced_once():
+    games = sg.Games(lambda line: None)
+    lines = games.lines()
+    assert 170 < len(lines) < 230 and len(set(lines.values())) == len(lines)
+    assert all(key.startswith(station_zoo.AHEAD) for key in lines)
+    assert {"Это сорок два.", "Орёл!", "На кубике — шесть.", "Моё больше.", "Бумага накрывает камень — очко твоё."} <= set(lines.values())
