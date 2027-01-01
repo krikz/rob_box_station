@@ -111,6 +111,7 @@ import station_name  # noqa: E402  (звали ли колонку: имя в т
 import station_net  # noqa: E402  (соединения с облаками — заранее и надолго)
 import station_netwatch  # noqa: E402  (интернет пропал — починить связь самой)
 import station_mail  # noqa: E402  (письма бригаде и от неё)
+import station_melody_game  # noqa: E402  (угадай мелодию)
 import station_memory  # noqa: E402  (что просили запомнить: показать и забыть)
 import station_midnight  # noqa: E402  (новогодняя полночь вслух)
 import station_mood  # noqa: E402  (радость и беда: картинка к словам)
@@ -2079,7 +2080,8 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
                                           judge=station_danetki.judge(),
                                           flags=BASE / "assets" / "lamp" / "flags.txt",
                                           lamp=lambda: bool(light and light.known()),
-                                          story=station_story.teller(stand.roles))
+                                          story=station_story.teller(stand.roles),
+                                          melodies=station_melody_game.maker(BASE, log))
     stand.rbx_diary = station_diary.Diary(BASE, log)
     stand.rbx_games.played = lambda name: stand.rbx_diary.note("game", name)
     if light:
@@ -2319,6 +2321,8 @@ async def play_move(live: "LiveOut", asked: str, move: "station_games.Reply") ->
     if not move.say:
         live.silent = True
         return True
+    if move.plays:
+        return await play_piece(live, asked, move)
     if move.hot:
         live.closely()
     live.earcon()
@@ -2331,6 +2335,31 @@ async def play_move(live: "LiveOut", asked: str, move: "station_games.Reply") ->
     live.answer(asked, move.say)
     if move.show and light and light.known():
         threading.Thread(target=light.glimpse, args=(move.show, flag or station_mood.awake()), daemon=True).start()
+    await live.drain()
+    return True
+
+
+#: Песни не качаются: играть не во что.
+NO_PIECE = ("Песни сейчас не качаются: связь слабая. Сыграем позже.",
+            "Не могу скачать песню, связь подводит. Давай в другую игру!")
+
+
+async def play_piece(live: "LiveOut", asked: str, move: "station_games.Reply") -> bool:
+    """«Угадай мелодию»: слова, кусок песни и вопрос — в одной очереди, и имя колонки обрывает всё сразу."""
+    live.earcon()
+    job = asyncio.ensure_future(asyncio.to_thread(move.plays))
+    live.answer(asked, move.say)
+    hushes = live.hushes
+    try:
+        piece = await job
+    except station_media.Offline as exc:
+        log(f"🎵 угадай мелодию: {exc}")
+        live.games.drop()
+        live.speak(random.choice(NO_PIECE))
+    else:
+        if live.hushes == hushes:  # пока качалась, не велели ли замолчать
+            live.sound(piece, "мелодия")
+            live.speak(move.then)
     await live.drain()
     return True
 

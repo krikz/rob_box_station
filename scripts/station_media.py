@@ -583,6 +583,15 @@ def songs(words: str) -> list:
     return [show for _, show in sorted(rows.values(), key=lambda row: row[0])]
 
 
+def track(number: str, store: str = "ru") -> str:
+    """Отрывок песни по номеру записи у Apple: «угадай мелодию» играет ту самую, а не похожую."""
+    rows = _json(LOOKUP, id=number, country=store).get("results", [])
+    link = next((row["previewUrl"] for row in rows if row.get("previewUrl")), "")
+    if not link:
+        raise Gone(f"записи {number} в магазине {store} нет")
+    return link
+
+
 def _chapter(title: str, number: int) -> str:
     """Как назвать главу вслух: у русских книг названия глав бывают и английские — «First Night» в «Белых ночах»."""
     own, name = re.fullmatch(r"(?:(\d+)\s*[-–—.]\s*)?(.*)", title.strip()).groups()
