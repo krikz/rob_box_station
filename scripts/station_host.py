@@ -3377,6 +3377,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             bare=without_wake, frame=live.page.shot, sound=opus.sound, message=opus.message,
             words=lambda sound: voice.hear(audioop.ratecv(sound, 2, 1, station_opus.OPEN_RATE, RATE, None)[0]).text,
             secret=lambda who, talk, words: stand.rbx_duck.private(who, talk, words),
+            again=lambda who, text: asyncio.run_coroutine_threadsafe(
+                live.again(who, text), loop).result(station_page.LETTER_S),
             **({"see": live.light.see} if getattr(live, "light", None) else {})))
     duck = getattr(stand, "rbx_duck", None)
     if duck:
@@ -3715,6 +3717,9 @@ class LiveOut:
     call: "station_guest.Call | None" = None
     _letter: "list | None" = None
     _aloud, _paged, _called, _writer = True, 0.0, 0.0, ""
+    #: Ответ на письмо вместе с голосами — и то, что кому ответили только буквами: его ещё могут попросить вслух.
+    _parts: tuple = ()
+    _unheard: dict = {}
     #: Фраза, на которую отвечаем, как она прозвучала (написанная — пусто), и назвали ли в ней колонку по имени.
     phrase, called = b"", True
     #: Чьим голосом просили ответить: «поздравь нас голосом Деда Мороза».
@@ -4077,6 +4082,7 @@ class LiveOut:
         if self._letter is not None:
             if line not in STALLING:
                 self._letter.append(line)
+                self._parts += ((line, voice, key),)
             if not self._aloud:
                 return
         if self.only_ready and not key and not self.offline.ready(line):
@@ -4091,12 +4097,23 @@ class LiveOut:
     def letter(self, aloud: bool, who: str = ""):
         """Ответить на письмо со страницы или из чата (``who``): всё, что скажем за это время, — в список, который
         отдаём. Просили вслух — вслух и то, что выяснится позже."""
-        self._letter, self._aloud, self._writer = [], aloud, who
+        self._letter, self._aloud, self._writer, self._parts = [], aloud, who, ()
         self._paged = 0.0 if aloud else steady()
         try:
             yield self._letter
         finally:
             self._letter, self._aloud = None, True
+            self._unheard = {**self._unheard, who: () if aloud else self._parts}
+
+    async def again(self, who: str, text: str) -> bool:
+        """«На колонке»: что ``who`` ответили буквами — сказать вслух, теми же голосами; ``text`` — не последнее, а вот это.
+        Нечего — ``False``."""
+        parts, self._unheard = self._unheard.get(who, ()), {**self._unheard, who: ()}
+        if text and text != station_page.told([line for line, *_ in parts]):
+            parts = tuple((line, self.voice(), "") for line in text.splitlines() if line.strip())
+        for part in parts:
+            self._put(*part)
+        return bool(parts)
 
     @property
     def writer(self) -> str:

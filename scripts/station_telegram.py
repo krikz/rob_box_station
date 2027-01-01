@@ -69,7 +69,8 @@ HELLO = ("Я {name}, домашняя колонка. Пиши мне, как с
          "домой». Прозвучит — отмечу 👌. А когда дома скажут «{name}, передай {whom}…», я напишу сюда, и ответ на "
          "такое письмо тоже прочту вслух, даже если это смайлик.\n\nЗапишешь голосовое — дома прозвучит твой голос. "
          "А начнёшь его с имени, «{name}, погаси лампу», — сделаю сам.\n\nМоим голосом: «произнеси по-китайски „как "
-         "дела“», «расскажи вслух сказку». Про лампу — ещё и снимок: «что горит на лампе?». Пришлёшь картинку или "
+         "дела“», «расскажи вслух сказку». Напишешь следом «на колонке» — дома прозвучит то, что я ответил сюда. Про "
+         "лампу — ещё и снимок: «что горит на лампе?». Пришлёшь картинку или "
          "стикер — нарисую по ним на лампе: подпиши, если надо иначе, «пусть танцует». А спросишь, что на картинке, — отвечу. "
          "Смотрит на неё облако MiniMax.")
 STRANGER = "Я домашняя колонка и говорю только со своими. Ссылка на чат — на моей странице, «Телеграм»."
@@ -93,7 +94,19 @@ _CREW_NAMES = {name.lower(): name for name in CREW_TO} | {"клод": "Бриг�
 _ITSELF = re.compile(r"(?:скажи|передай)(?:те)?(?:,? пожалуйста)?,? (?:в|на|через) (?:колонку|станцию)\b",
                      re.IGNORECASE)
 #: Дома вслух — не эти слова, а ответ на них: «произнеси по-китайски „как дела“», «расскажи вслух сказку».
-_LOUD = re.compile(r"\b(?:вслух|произнес\w*|озвуч\w*|колонкой|через колонку)\b", re.IGNORECASE)
+_LOUD = re.compile(r"\b(?:вслух|произнес\w*|озвуч\w*|колонкой|через колонку|(?:скажи|расскажи|прочитай|прочти)(?:те)?\b.*"
+                   r"\b(?:на|в) колонк[еу])\b", re.IGNORECASE)
+#: «На колонке», «да, отправь на колонку», «а теперь вслух»: ответ уже пришёл буквами, и просят его же — голосом. 01.01
+#: сказка осталась в чате, а модель на «на колонке» ответила «сказка прозвучала». Кроме места, здесь только такие слова,
+#: «сказку» — если просили её, и жалоба: «…а на колонку не отправил». Столько секунд ответ ещё можно озвучить.
+_PLACE = re.compile(r"\b(?:вслух|голосом|озвуч\w*|(?:на|в|через|из) (?:колонк[еуи]|станци[июя]))\b", re.IGNORECASE)
+_MISSED = re.compile(r"\bне (?:отправ|расска|сказа|озвуч|прозвуч|звуч|слы|произн|прочита|говор)\w*", re.IGNORECASE)
+_SAME = re.compile(
+    r"да|нет|ну|а|и|но|так|теперь|тогда|давай|хорошо|ок|окей|пожалуйста|можешь|можно|хочу|надо|нужно|лучше|ещ[её]|тоже|сейчас"
+    r"|уже|только|же|ты|мне|нам|детям|дома|чтобы?|это|е[её]|его|вс[её]|то|самое|последнее|эту?|этот|свою|свой|сюда|в|на|через"
+    r"|из|чате?|вслух|голосом|ответ|текст|колонк\w+|станци\w+|(?:отправ|переда|скаж|сказа|расска|прочита|прочт|произн|повтор"
+    r"|включ|вывед|озвуч|напис|присла|воспроизвед|проигра)\w*", re.IGNORECASE)
+AGAIN_S = 900.0
 #: О лампе лучше один раз показать.
 _LAMP = re.compile(r"\bламп\w*", re.IGNORECASE)
 #: «Передай привет маме»: первым названо не кому, а что.
@@ -110,6 +123,8 @@ class Station(NamedTuple):
     message: Callable[[bytes], bytes] = lambda sound: b""  # звук → голосовое
     words: Callable[[bytes], str] = lambda sound: ""  # что в звуке сказано
     see: Callable[[bytes, str], Seen] = lambda picture, words: Seen("")  # картинка и подпись к ней → что на ней
+    #: Кому ответили буквами — сказать то же вслух; пусто — последнее, иначе — вот это сообщение бота. Нечего — ``False``.
+    again: Callable[[str, str], bool] = lambda who, text: False
     #: Кто, его чат и слова → ответ на то, чего не должны видеть ни журнал, ни модель (код DuckSidian); не то — None.
     secret: Callable[[str, int, str], Optional[str]] = lambda who, chat, words: None
 
@@ -211,6 +226,7 @@ class Chat:
         self.station = Station(lambda words, aloud, who: "")
         self.trouble = ""  # чем кончился последний разговор с Telegram; пусто — всё хорошо
         self._spoken: dict = {}  # письмо домой → чат и сообщение, из которых оно вышло
+        self._told: dict = {}  # кому ответили буквами → его слова и когда
         self._late: collections.deque = collections.deque()  # что выяснилось позже ответа: кому, что и о лампе ли
         self._parcels: collections.deque = collections.deque()  # кому, что сказать под первым файлом и сами файлы
         self._album = ""  # альбом приходит по картинке, а рисуем по первой: какой из них был последним
@@ -450,14 +466,23 @@ class Chat:
             return self._draw(who["name"], message, picture, words)
         if _ITSELF.match(words):
             sound = b""
-        aloud = words or "голосовое сообщение" if sound or replied.startswith(HOME) else spoken(words)
+        before, when = self._told.get(who["name"], ("", float("-inf")))
+        mark = replied if ((message.get("reply_to_message") or {}).get("from") or {}).get("is_bot") else ""
+        again = not (sound or replied.startswith(HOME)) and (mark or self._clock() - when < AGAIN_S) and same_aloud(
+            words, f"{before} {mark}")
+        aloud = "" if again else words or "голосовое сообщение" if sound or replied.startswith(HOME) else spoken(words)
         resting = station_nap.clock()
         night = bool(resting) or not DAY[0] <= time.localtime(self._clock()).tm_hour < DAY[1]
         if not aloud:
-            loud = bool(_LOUD.search(words))
-            said = self._asked(words, loud and not night, who["name"])
+            loud = again or bool(_LOUD.search(words))
             why = f"Мне велели спать до {resting}, вслух не говорю. " if resting else (
                 "Ночью вслух не говорю: дома, может быть, спят. ")
+            if again and night:
+                return self._say(chat, why.strip())
+            self._told[who["name"]] = (words, self._clock()) if not loud or night else ("", float("-inf"))
+            if again and self.station.again(who["name"], mark):
+                return self._say(chat, "Говорю на колонке.")
+            said = self._asked(words, loud and not night, who["name"])
             return self._say(chat, why * (loud and night) + said, lamp=bool(_LAMP.search(words)))
         if len(aloud) > LETTERS_MOST and not sound:
             return self._say(chat, f"Вслух длинное не слушают: уложись в {LETTERS_MOST} букв.")
@@ -698,6 +723,13 @@ def picture_in(message: dict) -> dict:
             return thing if still else thing.get("thumbnail") or {}
     replied = message.get("reply_to_message") or {}
     return {} if (replied.get("from") or {}).get("is_bot") else picture_in(replied) if replied else {}
+
+
+def same_aloud(words: str, before: str) -> bool:
+    """Просят сказать дома то, на что только что ответили буквами; ``before`` — о чём тогда спросили."""
+    said, known = re.findall(r"\w+", _MISSED.sub(" ", words).lower()), re.findall(r"\w+", before.lower())
+    return bool(_PLACE.search(words)) and all(
+        _SAME.fullmatch(word) or len(word) > 4 and any(word[:5] == other[:5] for other in known) for word in said)
 
 
 def spoken(words: str) -> str:

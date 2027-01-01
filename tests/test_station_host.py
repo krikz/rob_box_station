@@ -2994,11 +2994,36 @@ def test_letter_is_answered_with_letters(monkeypatch, aloud):
     assert notes == ([] if aloud else late)
 
 
+def test_tale_from_the_chat_is_told_at_home_by_the_same_voices(monkeypatch):
+    """01.01: сказка пришла в чат буквами, а «на колонке» её не рассказало."""
+    told = []
+    live = types.SimpleNamespace(_letter=None, _aloud=True, _unheard={}, _queue=types.SimpleNamespace(
+        put_nowait=lambda item: told.append(item)), only_ready=False, guise="", _now=None, _since=0.0, voice=lambda: "обычный")
+    live._put = lambda *part: sh.LiveOut._put(live, *part)
+
+    def again(who: str, text: str = "") -> tuple:
+        told.clear()
+        return asyncio.run(sh.LiveOut.again(live, who, text)), told[:]
+
+    with sh.LiveOut.letter(live, False, "Папа"):
+        live._put("Жил-был ёж.", "рассказчик", "")
+        live._put("Фыр!", "ёж", "")
+        live._put(sorted(sh.STALLING)[0], "рассказчик", "")
+    with sh.LiveOut.letter(live, True, "Мама"):
+        live._put("Минус два.", "обычный", "")
+    assert told == [("Минус два.", "обычный", "")], "маме — и вслух"
+    assert again("Мама") == (False, [])
+    assert again("Папа") == (True, [("Жил-был ёж.", "рассказчик", ""), ("Фыр!", "ёж", "")])
+    assert again("Папа") == (False, []), "один раз"
+    assert again("Папа", "Давным-давно.\nЖила лиса.") == (
+        True, [("Давным-давно.", "обычный", ""), ("Жила лиса.", "обычный", "")])
+
+
 def test_late_news_goes_where_it_was_asked_from(monkeypatch):
     """Рисунок просили из чата — «готово» туда же и снимком; со страницы — на страницу. Ночью вслух — тоже туда."""
     monkeypatch.setattr(sh, "NIGHT", (24, 0))
     told = []
-    live = types.SimpleNamespace(_aloud=True, speak=lambda line: told.append(("вслух", line)), _called=0.0,
+    live = types.SimpleNamespace(_aloud=True, speak=lambda line: told.append(("вслух", line)), _called=0.0, _unheard={},
                                  page=types.SimpleNamespace(note=lambda line: told.append(("страница", line)),
                                                             chat=lambda *news: told.append(news)))
     for who, aloud in (("Папа", False), ("Папа", True), ("", False)):

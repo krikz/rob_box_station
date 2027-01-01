@@ -122,9 +122,11 @@ class _Home:
             self._ask, bare=lambda words: words.partition(" ")[2] if words.startswith("Игорёк, ") else None,
             frame=lambda: self.lit, sound=lambda message: b"sound of " + message if self.opens else b"",
             message=lambda sound: b"Ogg " + sound if sound else b"", words=lambda sound: self.says_in_voice,
-            see=lambda picture, words: self.shown.append((picture, words)) or self.sees)
-        self.shown = []
+            see=lambda picture, words: self.shown.append((picture, words)) or self.sees,
+            again=lambda who, text: self.repeated.append((who, text)) or self.unheard)
+        self.shown, self.repeated = [], []
 
+    unheard = True  # есть ли что повторить вслух
     #: Кадр с лампы — темно; открываются ли записи и что в них сказано; что видно на картинке.
     lit, opens, says_in_voice = b"", True, "Кирилл, иди ужинать"
     sees = Seen("кот сидит на заборе", "A gray cat on a fence")
@@ -236,6 +238,67 @@ def test_file_that_is_refused_does_not_stop_the_rest(home):
     home.chat.parcel("Поездка.", [("1.png", b"?"), ("1.csv", b"table")])
     home.chat.carry()
     assert home.telegram.sent[-1] == (7, "1.csv") and any("файл не взяли" in line for line in home.lines)
+
+
+# ------------------------------------------------------------------ ответили буквами, а просят вслух
+
+
+@pytest.mark.parametrize("words, before, same", [
+    ("На колонке", "Расскажи сказку про ежа и горку", True), ("Да отправь на колонку", "Расскажи сказку", True),
+    ("Ты написал сказку сюда а на колонку не отправил", "Расскажи сказку про ежа", True),
+    ("а теперь вслух, пожалуйста", "какая погода?", True), ("озвучь", "какая погода?", True),
+    ("озвучь это детям", "какая погода?", True), ("передай это на колонку", "какая погода?", True),
+    ("расскажи вслух сказку", "Расскажи сказку про ежа", True), ("расскажи вслух сказку", "какая погода?", False),
+    ("расскажи на колонке сказку про ежа", "какая погода?", False), ("не надо на колонке", "какая погода?", False),
+    ("сделай потише на колонке", "какая погода?", False), ("что играет на колонке?", "какая погода?", False),
+    ("включи радио на колонке", "какая погода?", False), ("на горке", "Расскажи сказку", False), ("да", "Рассказать?", False)])
+def test_the_same_but_aloud(words, before, same):
+    assert st.same_aloud(words, before) is same
+
+
+def test_what_was_answered_with_letters_is_said_at_home(home):
+    """01.01: сказка пришла в чат, хозяин написал «на колонке» — и модель соврала: «сказка прозвучала»."""
+    home.invite("Папа", 7)
+    home.writes(7, "Расскажи сказку про ежа")
+    assert home.heard == (False, "Папа")
+    assert home.writes(7, "На колонке") == ["Говорю на колонке."] and home.repeated == [("Папа", "")]
+    assert home.asked == ["Расскажи сказку про ежа"], "модель об этом не спрашивали"
+    assert home.writes(7, "на колонке") == ["ответ на «на колонке»"], "прозвучала — повторять уже нечего"
+
+
+def test_long_ago_is_not_the_same(home):
+    home.invite("Папа", 7)
+    home.writes(7, "какая погода?")
+    home.now += st.AGAIN_S + 1
+    home.writes(7, "вслух")
+    assert home.repeated == [] and home.heard == (True, "Папа"), "спросим модель, и ответ прозвучит"
+
+
+def test_nothing_to_repeat_is_asked_aloud(home):
+    """Колонку перезапустили, и ответа у неё уже нет: пусть модель расскажет снова — но вслух."""
+    home.invite("Папа", 7)
+    home.writes(7, "Расскажи сказку")
+    home.unheard = False
+    assert home.writes(7, "на колонке") == ["ответ на «на колонке»"] and home.heard == (True, "Папа")
+
+
+def test_an_older_answer_is_pointed_at(home):
+    """Ответил на само сообщение бота — значит, вслух вот это. А «на колонке» в ответ на письмо из дома — это письмо."""
+    home.invite("Папа", 7)
+    home.writes(7, "какая погода?")
+    tale = {"message_id": 5, "text": "Жил-был ёж.", "from": {"is_bot": True}}
+    assert home.writes(7, "на колонке", reply_to_message=tale) == ["Говорю на колонке."]
+    assert home.repeated == [("Папа", "Жил-был ёж.")]
+    asked = {"message_id": 6, "text": f"{HOME}Кирилл: где пульт?", "from": {"is_bot": True}}
+    home.writes(7, "на колонке", reply_to_message=asked)
+    assert len(home.repeated) == 1 and "на колонке" in home.aloud()
+
+
+def test_at_night_it_stays_in_the_chat(home):
+    home.invite("Папа", 7)
+    home.now = _at(23)
+    home.writes(7, "Расскажи сказку")
+    assert home.writes(7, "на колонке") == ["Ночью вслух не говорю: дома, может быть, спят."] and home.repeated == []
 
 
 # ------------------------------------------------------------------ бот и приглашения

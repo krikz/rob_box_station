@@ -35,7 +35,8 @@ MICROPHONE = "respeaker"
 HOME = "home"
 #: Фразу не сказали, а написали в чат: что об этом знать модели. Второе — просили ответить вслух.
 WRITES = tuple(f"in the Telegram chat under this `name` (a name asked for in the memory is somebody else's), {where}"
-               for where in ("most likely away from home: reads your answer there, nobody at home hears it",
+               for where in ("most likely away from home: reads your answer there, nobody at home hears it, and you cannot "
+                             "send it there — after «на колонке» your code says your last answer aloud by itself",
                              "away from home; your answer to this one is said aloud at home"))
 #: Согласие, которое ядро принимает за оклик, и сколько после слов колонки оно — ответ: «да» — на вопрос, а «давай» — и
 #: на обещание. 30.12 она пообещала сказку, не начала, и на «давай» дважды промолчала.
