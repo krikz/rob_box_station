@@ -202,7 +202,8 @@ def test_device_facts_do_not_promise_tools_the_model_lacks(monkeypatch):
     assert "«Игорёк, пожалуйся, что …»" in facts and "«Игорёк, позвони маме»" in facts
     assert "never say «звоню»" in facts  # главное правило звонка остаётся при любом раскладе
     assert "проверь обновление" in facts and sh.JOKE_RULES in facts
-    assert sh.device_facts() == facts  # без сведений о срезе — как будто тулов нет
+    assert sh.SEARCH_FACT in facts  # незнакомое — искать, а не переспрашивать
+    assert sh.device_facts() == facts.replace(sh.SEARCH_FACT, "")  # без сведений о срезе — как будто тулов нет
 
 
 @pytest.mark.parametrize("gate, ear", [("1", True), ("0", False)])
