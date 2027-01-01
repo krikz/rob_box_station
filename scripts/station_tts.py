@@ -16,7 +16,8 @@ import station_net
 #: ``male-qn-qingse``, китайским: нашу спас выбор, сделанный ещё в ноябре.
 HOME_VOICE = "Russian_ReliableMan"
 URL = "https://tts.api.cloud.yandex.net/speech/v1/tts:synthesize"
-#: Втрое меньше данных, чем у MiniMax: запасной нужен как раз тогда, когда с сетью плохо.
+#: Отсчётов в секунду у несжатой речи: втрое меньше данных, чем у MiniMax, — запасной нужен, когда с сетью плохо. Сжатая
+#: (``station_mp3``) ещё вчетверо короче.
 RATE = 16000
 #: Столько ждём первого звука от MiniMax, с: обычно он через 0,5–1,2 с, самый поздний за день 25.12 — через 2,4.
 #: Тормозит он полосами (26.12 — по 3,3–5,5 с на каждую фразу), поэтому после опоздания следующую фразу ждём меньше.
@@ -61,22 +62,31 @@ SPEED, PITCH = Manner("RBX_SPEED", 1.0, 0.2, 0.6, 1.8), Manner("RBX_PITCH", 0.0,
 class Yandex:
     """Яндекс SpeechKit REST v1, ключ — тот же, что у распознавания."""
 
-    def __init__(self, key: str, folder: str, voice: str, client, spent: Optional[Callable] = None) -> None:
-        self.key, self.folder, self.voice, self.client = key, folder, voice, client
+    def __init__(self, key: str, folder: str, voice: str, client, spent: Optional[Callable] = None, mp3=None) -> None:
+        self.key, self.folder, self.voice, self.client, self.mp3 = key, folder, voice, client, mp3
         self.spent = spent or (lambda text: None)
 
     @classmethod
-    def maybe_from_env(cls, spent: Optional[Callable] = None) -> Optional["Yandex"]:
-        """Ключа нет — запасного голоса тоже. ``spent(текст)`` — записать сказанное в счёт (``station_spent``)."""
+    def maybe_from_env(cls, spent: Optional[Callable] = None, mp3=None) -> Optional["Yandex"]:
+        """Ключа нет — запасного голоса тоже. ``spent(текст)`` — записать сказанное в счёт (``station_spent``),
+        ``mp3`` — чем разбирать сжатую речь (:class:`station_mp3.Mp3`)."""
         key, folder = (os.environ.get(name, "").strip() for name in ("YANDEX_API_KEY", "YANDEX_FOLDER_ID"))
         voice = os.environ.get("RBX_SPARE_VOICE", "").strip() or "filipp"
         client = station_net.steady("AsyncClient", (3.0, 8.0, 8.0, 3.0)) if key else None
-        return cls(key, folder, voice, client, spent) if key else None
+        return cls(key, folder, voice, client, spent, mp3) if key else None
 
     async def stream(self, text: str, gain: float = 1.0) -> AsyncIterator[Piece]:
         """Речь кусками; ``gain`` — тише: шептать этот голос не умеет."""
-        form = {"text": text, "lang": "ru-RU", "voice": self.voice, "format": "lpcm", "sampleRateHertz": str(RATE),
-                "speed": f"{SPEED.now():g}"}
+        if self.mp3 and self.mp3.able:
+            speech = self.mp3.sound(self._said(text, {"format": "mp3"}))
+        else:
+            speech = _by_samples(self._said(text, {"format": "lpcm", "sampleRateHertz": str(RATE)}))
+        async for piece in speech:
+            yield piece._replace(samples=audioop.mul(piece.samples, 2, gain))
+
+    async def _said(self, text: str, sound: dict) -> AsyncIterator[Piece]:
+        """Ответ облака, как он идёт по сети; ``sound`` — в каком виде просим."""
+        form = {"text": text, "lang": "ru-RU", "voice": self.voice, "speed": f"{SPEED.now():g}", **sound}
         if self.folder:
             form["folderId"] = self.folder
         async with self.client.stream("POST", URL, data=form,
@@ -84,12 +94,18 @@ class Yandex:
             if answer.status_code != 200:
                 raise RuntimeError(f"Яндекс: HTTP {answer.status_code} {(await answer.aread())[:120]!r}")
             self.spent(text)
-            odd = b""
             async for data in answer.aiter_bytes():
-                data = odd + data
-                whole = len(data) // 2 * 2  # отсчёт — два байта, а сеть режет где попало
-                data, odd = data[:whole], data[whole:]
-                yield Piece(audioop.mul(data, 2, gain))
+                yield Piece(data)
+
+
+async def _by_samples(stream: AsyncIterator) -> AsyncIterator[Piece]:
+    """Те же куски, но целыми отсчётами: отсчёт — два байта, а сеть режет где попало."""
+    odd = b""
+    async for piece in stream:
+        data = odd + piece.samples
+        whole = len(data) // 2 * 2
+        data, odd = data[:whole], data[whole:]
+        yield piece._replace(samples=data)
 
 
 async def _until_sound(stream):

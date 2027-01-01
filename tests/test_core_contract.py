@@ -461,7 +461,7 @@ from rob_box_harness.health import is_quota_exhausted
 from rob_box_llm.errors import ProviderError
 from rob_box_llm.errors import TimeoutError as TurnTimeout
 from rob_box_llm.providers.deepseek import DeepSeekProvider
-from rob_box_llm.providers.minimax_tts import MiniMaxTTSProvider
+from rob_box_llm.providers.minimax_tts import MiniMaxTTSProvider, _build_payload
 
 owners = stand.session.snapshot.owners
 chain = assembly.AgentSpec(name="p", provider_chain=tuple(sh.llm_chain()))
@@ -522,6 +522,15 @@ async def while_it_writes():
     return [line for line, _at in told], time.monotonic() - told[0][1] > 0.3, len(call.arguments["perform"]["segments"])
 
 
+def voice_asked():
+    """Какой звук просят у MiniMax, когда сжатую речь есть чем разобрать."""
+    voice, asked = sh.Voice(), []
+    voice.mp3 = SimpleNamespace(able=True, bits=32000, sound=lambda stream: stream)
+    voice.tts.stream = lambda text, settings: asked.append(settings)
+    voice._speakers("Да.", None)[0][1]()
+    return _build_payload("Да.", asked[0], stream=True, default_voice="", default_model="")["audio_setting"]
+
+
 tale = asyncio.run(while_it_writes())
 once = DeepSeekProvider(api_key="x", timeout=1)  # вопрос вне разговора: station_deepseek
 asyncio.run(once.aclose())
@@ -574,6 +583,7 @@ report = {
             "understand.timeout", "understand.ceiling", "understand.provider_failed"},
         "соединения распознавания и голоса": [url for _client, url in sh.Voice().lines()] == [
             "https://api.minimax.io", MiniMaxTTSProvider.DEFAULT_BASE_URL + "/v1/t2a_v2"],
+        "речь просят сжатой": voice_asked() == {"sample_rate": 24000, "bitrate": 32000, "format": "mp3", "channel": 1},
     },
     "facts": sh.device_facts(offered),
     "log": list(lines),

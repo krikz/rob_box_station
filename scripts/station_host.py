@@ -113,6 +113,7 @@ import station_memory  # noqa: E402  (что просили запомнить: 
 import station_midnight  # noqa: E402  (новогодняя полночь вслух)
 import station_mood  # noqa: E402  (радость и беда: картинка к словам)
 import station_moves  # noqa: E402  (ставит лампе танцы и трюки, которых нет в наборе)
+import station_mp3  # noqa: E402  (речь из облака — сжатой)
 import station_nap  # noqa: E402  (сон: «усни» — и до утра её не слышно)
 import station_offer  # noqa: E402  («поискать на телевизоре?» — «давай»)
 import station_offline  # noqa: E402  (фразы заранее — звучат без сети)
@@ -801,6 +802,8 @@ class Voice:
     hushed = False
     #: Последняя фраза оборвалась на полуслове: связь пропала, пока её озвучивали.
     torn = False
+    #: Чем разбирать сжатую речь; без него она идёт несжатой.
+    mp3: "station_mp3.Mp3 | None" = None
 
     def __init__(self) -> None:
         from rob_box_llm.providers.minimax_tts import MiniMaxTTSProvider  # noqa: PLC0415
@@ -809,7 +812,9 @@ class Voice:
             client=station_net.steady("AsyncClient", MiniMaxTTSProvider.DEFAULT_TIMEOUT),
             default_voice=station_tts.HOME_VOICE)
         self.spent = station_spent.Spent(BASE, log)
-        self.spare, self.voices = station_tts.Yandex.maybe_from_env(self.spent.said), station_tts.Voices(log)
+        self.mp3 = station_mp3.Mp3(BASE, log)
+        self.spare = station_tts.Yandex.maybe_from_env(self.spent.said, self.mp3)
+        self.voices = station_tts.Voices(log)
         self.stt = station_stt.SttChain.from_env(spent=self.spent.heard, pack=station_opus.Opus(BASE, log).pack)
         if not self.stt.providers:
             raise SystemExit("нет ключа STT (MINIMAX_API_KEY или YANDEX_API_KEY)")
@@ -924,9 +929,17 @@ class Voice:
         """Кто скажет фразу: MiniMax, а молчит — Яндекс."""
         from rob_box_llm.tts import TTSFormat, TTSSettings  # noqa: PLC0415
 
-        settings = TTSSettings(format=TTSFormat.PCM, sample_rate=TTS_RATE, **self.manner(voice))
+        manner = self.manner(voice)
+
+        def usual():
+            if not (self.mp3 and self.mp3.able):
+                settings = TTSSettings(format=TTSFormat.PCM, sample_rate=TTS_RATE, **manner)
+                return self.tts.stream(text, settings=settings)
+            settings = TTSSettings(format=TTSFormat.MP3, sample_rate=TTS_RATE, bitrate=self.mp3.bits, **manner)
+            return self.mp3.sound(self.tts.stream(text, settings=settings))
+
         gain = station_whisper.HUSHED_GAIN if self.whispers() else 1.0
-        return [("MiniMax", lambda: self.tts.stream(text, settings=settings)),
+        return [("MiniMax", usual),
                 *([("Яндекс", lambda: self.spare.stream(text, gain))] if self.spare else [])]
 
     def ahead(self, text: str, voice: str | None = None) -> "station_tts.Ahead":

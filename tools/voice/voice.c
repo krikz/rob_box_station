@@ -1,16 +1,23 @@
-/* voice — голосовые сообщения Telegram: Ogg Opus и звук без сжатия, туда и обратно.
+/* voice — голосовые сообщения Telegram (Ogg Opus) и речь из облака (MP3): из сжатого вида в звук, а сообщения и обратно.
  *
  *   voice open < сообщение > звук      s16le, 24 кГц, моно — так звук играет колонка
  *   voice pack < звук > сообщение      звук — s16le, 16 кГц, моно: так пишет микрофон
+ *   voice speech < MP3 > звук          4 байта — частота, дальше s16le, моно. Поток: кадр дошёл — кадр звучит
  *
- * Сжимает и разжимает libopus, а Ogg — страницы, на которых лежат пакеты, — разбирается и складывается здесь. Не вышло —
- * строка в stderr и код 1. Сообщение оборвано на середине — звучит то, что дошло. Сборка — build.sh.
+ * Сжимает и разжимает libopus, а Ogg — страницы, на которых лежат пакеты, — разбирается и складывается здесь. MP3 разбирает
+ * minimp3 (CC0, https://github.com/lieff/minimp3). Не вышло — строка в stderr и код 1. Сообщение или речь оборваны на
+ * середине — звучит то, что дошло. Сборка — build.sh.
  */
 #include <opus.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+
+#define MINIMP3_IMPLEMENTATION
+#define MINIMP3_ONLY_MP3
+#include "minimp3.h"
 
 enum { OPEN_RATE = 24000, PACK_RATE = 16000, CLOCK = 48000 };  /* время в Ogg считают в сорока восьми тысячах */
 enum { MOST = 16 << 20 };                  /* столько байт прочтём самое большее: восемь минут речи без сжатия */
@@ -170,12 +177,78 @@ static int pack_message(const uint8_t *raw, size_t size) {
     return 0;
 }
 
+/* ------------------------------------------------------------------ речь из облака → звук */
+
+enum { ROOM = 32 * 1024, TAG = 10 };                           /* прочитано, но не разобрано; заголовок метки ID3 */
+
+static size_t frame_at(const uint8_t *from) {
+    return hdr_valid(from) ? (size_t)(hdr_frame_bytes(from, 0) + hdr_padding(from)) : 0;
+}
+
+/* Кадр MP3 → отсчёты, каналы — в один. Перед первым звуком — частота: её назначает облако. */
+static int say(mp3dec_t *mp3, const uint8_t *frame, size_t size) {
+    static mp3d_sample_t sound[MINIMP3_MAX_SAMPLES_PER_FRAME];
+    static int rate;
+    mp3dec_frame_info_t about = {0};
+    int count = mp3dec_decode_frame(mp3, frame, (int)size, sound, &about);
+    if (!count) return rate;                                   /* кадру не хватило предыдущих — так бывает в начале */
+    if (!rate) {
+        uint8_t head[4];
+        put_number(head, (uint64_t)(rate = about.hz), 4);
+        fwrite(head, 1, sizeof head, stdout);
+    }
+    if (about.channels == 2)
+        for (int i = 0; i < count; i++) sound[i] = (mp3d_sample_t)((sound[2 * i] + sound[2 * i + 1]) / 2);
+    fwrite(sound, sizeof *sound, (size_t)count, stdout);
+    return rate;
+}
+
+/* Облако шлёт метку ID3, а за ней кадры подряд. Кадр разбираем, как только он здесь весь: следующего можно ждать секунду. */
+static int unpack_speech(void) {
+    static uint8_t stream[ROOM];
+    static char heard[2 * ROOM];                               /* наружу — по разу на кусок из сети, а не на каждый кадр */
+    static mp3dec_t mp3;
+    size_t have = 0, past = 0;                                 /* past — сколько ещё пройти мимо: это метка */
+    ssize_t got;
+    int rate = 0;
+    setvbuf(stdout, heard, _IOFBF, sizeof heard);
+    mp3dec_init(&mp3);
+    while ((got = read(STDIN_FILENO, stream + have, ROOM - have)) > 0) {
+        size_t at = 0, size;
+        have += (size_t)got;
+        for (;; at += size) {
+            size_t left = have - at;
+            if (past) {
+                size = past < left ? past : left;
+                past -= size;
+                if (size) continue;
+            }
+            if (left < TAG) break;
+            if (!memcmp(stream + at, "ID3", 3)) {
+                const uint8_t *tag = stream + at;
+                past = TAG + ((size_t)(tag[6] & 127) << 21 | (size_t)(tag[7] & 127) << 14 | (size_t)(tag[8] & 127) << 7 |
+                              (size_t)(tag[9] & 127));
+                size = 0;
+                continue;
+            }
+            size = frame_at(stream + at);
+            if (size > left) break;                            /* остальное ещё в пути */
+            if (size) rate = say(&mp3, stream + at, size);
+            else size = 1;                                     /* не кадр: ищем его дальше */
+        }
+        memmove(stream, stream + at, have -= at);
+        if (fflush(stdout)) return 1;                          /* слушать перестали */
+    }
+    return rate ? 0 : fail("в потоке нет речи");
+}
+
 int main(int count, char **words) {
     size_t size;
     int broken;
     uint8_t *raw;
+    if (count == 2 && !strcmp(words[1], "speech")) return unpack_speech();
     if (count != 2 || (strcmp(words[1], "open") && strcmp(words[1], "pack")))
-        return fail("voice open | pack, звук — через stdin и stdout");
+        return fail("voice open | pack | speech, звук — через stdin и stdout");
     raw = read_all(&size);
     if (!raw) return fail("нет памяти");
     broken = words[1][0] == 'o' ? open_message(raw, size) : pack_message(raw, size);

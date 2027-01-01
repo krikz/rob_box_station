@@ -127,6 +127,32 @@ def test_yandex_is_asked_for_plain_sound(monkeypatch):
                     "speed": "0.8", "folderId": "DIR"}
 
 
+class _Unpacker:
+    """``station_mp3.Mp3``: каждый байт — отсчёт."""
+
+    able, bits = True, 32000
+
+    async def sound(self, stream):
+        async for piece in stream:
+            yield tts.Piece(b"".join(bytes((byte, 0)) for byte in piece.samples), 48000, piece.finish_reason)
+
+
+def test_yandex_is_asked_for_mp3_when_it_can_be_unpacked():
+    client, unpacker = _Client(200), _Unpacker()
+    yandex = tts.Yandex("KEY", "", "filipp", client, mp3=unpacker)
+
+    async def said() -> list:
+        return [piece async for piece in yandex.stream("Да.", 0.5)]
+
+    pieces = asyncio.run(said())
+    assert [piece.samples for piece in pieces] == [b"0\x001\x00", b"1\x002\x00"]  # ab, cd — вдвое тише
+    assert {piece.sample_rate for piece in pieces} == {48000}
+    assert client.asked[0][2]["format"] == "mp3" and "sampleRateHertz" not in client.asked[0][2]
+    unpacker.able = False  # разбор сломался — следующую просим несжатой
+    asyncio.run(said())
+    assert client.asked[1][2]["format"] == "lpcm"
+
+
 def test_speed_and_pitch_go_by_steps_and_stop_at_the_edge(monkeypatch):
     """Три раза «медленнее» — и дальше некуда: слова должны остаться словами. «Нормально» — сразу к обычному."""
     monkeypatch.delenv("RBX_SPEED", raising=False)
@@ -181,7 +207,8 @@ class _Aplay:
 @pytest.fixture
 def voice(monkeypatch):
     """``Voice`` без сети и ядра: оба голоса даёт тест."""
-    settings = types.SimpleNamespace(TTSFormat=types.SimpleNamespace(PCM="pcm"), TTSSettings=lambda **given: given)
+    settings = types.SimpleNamespace(
+        TTSFormat=types.SimpleNamespace(PCM="pcm", MP3="mp3"), TTSSettings=lambda **given: given)
     monkeypatch.setitem(sys.modules, "rob_box_llm", types.ModuleType("rob_box_llm"))
     monkeypatch.setitem(sys.modules, "rob_box_llm.tts", settings)
     monkeypatch.setattr(sh.subprocess, "Popen", _Aplay)
@@ -197,6 +224,29 @@ def test_answer_is_heard_in_the_spare_voice(voice):
     asyncio.run(voice.say("Семь утра."))
     aplay, = _Aplay.runs
     assert aplay.heard == b"Y1Y2" and aplay.rate == tts.RATE
+
+
+def test_speech_is_asked_packed_and_plain_if_it_cannot_be_unpacked(voice):
+    asked = []
+
+    class _MiniMax(_Singer):
+        def stream(self, text, settings):
+            asked.append((settings["format"], settings.get("bitrate")))
+            return super().stream()
+
+    voice.tts, voice.spare, voice.mp3 = _MiniMax("M", pieces=(b"",)), None, _Unpacker()
+    voice.tts.synthesize_bytes = None
+    asyncio.run(_silent(voice))
+    voice.mp3.able = False
+    asyncio.run(_silent(voice))
+    assert asked == [("mp3", 32000), ("pcm", None)]
+
+
+async def _silent(voice) -> None:
+    """Спросить голос и не дождаться звука."""
+    (_name, begin), = voice._speakers("Семь утра.", None)
+    with contextlib.suppress(RuntimeError):
+        [piece async for piece in begin()]
 
 
 def _core_voices(monkeypatch):
