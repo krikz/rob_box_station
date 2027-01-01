@@ -147,6 +147,7 @@ import station_vacuum  # noqa: E402  (робот-пылесос в домашн�
 import station_vacuum_page  # noqa: E402  (страница, на которой его подключают)
 import station_whisper  # noqa: E402  (шёпот)
 import station_world  # noqa: E402  (который час в Токио и где уже Новый год)
+import station_zoo  # noqa: E402  (угадай животное)
 from station_clock import steady  # noqa: E402
 from station_words import quoted, without_labels, words_of  # noqa: E402
 
@@ -2081,7 +2082,8 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
                                           flags=BASE / "assets" / "lamp" / "flags.txt",
                                           lamp=lambda: bool(light and light.known()),
                                           story=station_story.teller(stand.roles),
-                                          melodies=station_melody_game.maker(BASE, log))
+                                          melodies=station_melody_game.maker(BASE, log),
+                                          zoo=station_zoo.Zoo(BASE, log))
     stand.rbx_diary = station_diary.Diary(BASE, log)
     stand.rbx_games.played = lambda name: stand.rbx_diary.note("game", name)
     if light:
