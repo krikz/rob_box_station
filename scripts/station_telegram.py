@@ -545,9 +545,9 @@ class Chat:
         return True
 
     def parcel(self, words: str, files: list, to: str = "") -> str:
-        """Отнести файлы — ``(имя, байты)``: картинки снимками, остальное документами, ``words`` — под первым. Кому —
-        ``to``, а не сказано — первому, кто открыл чат: это хозяин. Ответ — его имя, пусто — нести некому. Без файлов —
-        только узнать. Нет связи — :meth:`carry` отнесёт, когда появится."""
+        """Отнести файлы — ``(имя, байты)``: картинки снимками, ``.ogg`` голосовым, остальное документами, ``words`` — под
+        первым. Кому — ``to``, а не сказано — первому, кто открыл чат: это хозяин. Ответ — его имя, пусто — нести некому.
+        Без файлов — только узнать. Нет связи — :meth:`carry` отнесёт, когда появится."""
         who = next((one["name"] for one in self._book["people"] if one["chat"] and to in ("", one["name"])), "")
         if who and files:
             self._parcels.append((who, words, collections.deque(files)))
@@ -560,7 +560,7 @@ class Chat:
             chat = next((one["chat"] for one in self._book["people"] if one["name"] == who), 0)
             while files and chat:
                 name, body = files[0]
-                kind = "photo" if name.endswith(".png") else "document"
+                kind = {"png": "photo", "ogg": "voice"}.get(name.rpartition(".")[2], "document")
                 try:
                     self._talk(f"send{kind.capitalize()}", chat_id=chat, **{kind: (name, body)},
                                **({"caption": words[:1000]} if words else {}))
@@ -568,6 +568,9 @@ class Chat:
                     if not exc.code or exc.code == 429 or exc.code >= 500:
                         raise  # не дошло по дороге — в другой раз
                     self._log(f"✈ файл не взяли: {exc}")
+                    if kind == "voice":  # голосовых человек не принимает — тогда файлом
+                        files[0] = name.replace(".ogg", ".opus"), body
+                        continue
                 files.popleft()
                 words = ""
                 self._parcels[0] = who, words, files

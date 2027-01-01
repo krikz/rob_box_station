@@ -240,6 +240,18 @@ def test_file_that_is_refused_does_not_stop_the_rest(home):
     assert home.telegram.sent[-1] == (7, "1.csv") and any("файл не взяли" in line for line in home.lines)
 
 
+def test_recording_comes_as_a_voice_message_and_where_they_are_forbidden_as_a_file(home):
+    """«Что шумит»: голосовое слушают одним касанием, а файл ещё надо открыть."""
+    home.invite("Папа", 7)
+    home.chat.parcel("Что шумит.", [("1.ogg", b"OggS")])
+    home.chat.carry()
+    assert home.telegram.voices == [("1.ogg", b"OggS")] and home.telegram.sent[-1] == (7, "Что шумит.")
+    home.telegram.sendVoice = lambda **_fields: (_ for _ in ()).throw(TelegramError(400, "VOICE_MESSAGES_FORBIDDEN"))
+    home.chat.parcel("Что шумит.", [("2.ogg", b"OggS")])
+    home.chat.carry()
+    assert home.telegram.photos == [("2.opus", b"OggS")] and home.telegram.sent[-1] == (7, "Что шумит.")
+
+
 # ------------------------------------------------------------------ ответили буквами, а просят вслух
 
 

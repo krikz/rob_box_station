@@ -235,6 +235,8 @@ LED_BRIGHT = int(os.environ.get("RBX_LED", "255"))  # из 255; 255 — ярко
 #: Свой ``arecord`` умер сам — открыть заново через столько секунд × номер попытки, но не реже раза в
 #: ``MIC_RETRY_MAX_S`` секунд.
 MIC_RETRY_S, MIC_RETRY_MAX_S = 1.0, 30.0
+#: Мимо обработки микрофон открывается не с первого раза: его ещё держит прежняя запись.
+RAW_TRIES = 8
 
 
 def log(msg: str) -> None:
@@ -308,16 +310,17 @@ class Mic:
 
     def _open(self) -> "subprocess.Popen":
         """Свой ``arecord`` — через обработку, если она есть: на входе у неё микрофоны и то, что играет динамик."""
-        def record(device: str, rate: int, channels: int) -> "subprocess.Popen":
-            return subprocess.Popen(["arecord", "-q", "-D", device, "-f", "S16_LE", "-r", str(rate), "-c",
-                                     str(channels), "-t", "raw"], stdout=subprocess.PIPE, bufsize=0)
-
         if not self.fronts:
-            return record(MIC_DEVICE, RATE, 1)
-        raw = record("multi_capture", 48000, 6)
+            return self._arecord(MIC_DEVICE, RATE, 1)
+        raw = self._arecord("multi_capture", 48000, 6)
         with raw.stdout:  # её конец трубы — у обработки: не станет её, кончится и arecord
             return subprocess.Popen([self.fronts[0].program], stdin=raw.stdout, stdout=subprocess.PIPE,
                                     stderr=subprocess.DEVNULL, bufsize=0)
+
+    @staticmethod
+    def _arecord(device: str, rate: int, channels: int) -> "subprocess.Popen":
+        return subprocess.Popen(["arecord", "-q", "-D", device, "-f", "S16_LE", "-r", str(rate), "-c", str(channels),
+                                 "-t", "raw"], stdout=subprocess.PIPE, bufsize=0)
 
     def _channels(self) -> int:
         return self.fronts[0].channels if self.fronts else 1
@@ -523,6 +526,47 @@ class Mic:
             else:
                 self.proc = self._open()  # тот же Popen, что в __init__
                 self._released = False
+
+    def raw(self, seconds: float, enough: Callable[[], bool] = lambda: False) -> tuple:
+        """Звук прямо с микрофона, мимо обработки: ровный гул она вычитает, а «что шумит» спрашивают как раз о нём. Пока
+        пишется, колонка глуха. Ответ — когда началось (:func:`steady`) и сам звук, 16 кГц; не вышло — пусто."""
+        with self._lock:
+            if self._closed or self._released or self.user_muted:
+                return 0.0, b""
+            self._released = True  # качалка ждёт, пока её микрофон вернут
+            self._stop()
+        began, sound = 0.0, b""
+        try:
+            for _ in range(RAW_TRIES):  # прежняя цепочка отпускает микрофон не сразу
+                began, sound = self._record(seconds, enough)
+                if sound or enough():
+                    break
+                time.sleep(0.3)
+        except OSError as exc:
+            log(f"⚠ микрофон мимо обработки: {type(exc).__name__}: {exc}")
+        finally:
+            with self._lock:
+                self._released = False
+                if not self._closed:
+                    self.flush()
+                    self.proc = self._open()
+        return began, sound
+
+    def _record(self, seconds: float, enough: Callable[[], bool]) -> tuple:
+        proc = self._arecord(MIC_DEVICE, RATE, 1)
+        need, sound, began = int(seconds * RATE) * 2, bytearray(), 0.0
+        try:
+            while len(sound) < need and not enough():
+                piece = proc.stdout.read(min(4 * FRAME_IN, need - len(sound)))
+                if not piece:
+                    break
+                began = began or steady() - len(piece) / 2 / RATE
+                sound += piece
+        finally:
+            proc.kill()
+            proc.wait(timeout=2)
+            proc.stdout.close()
+        return began, bytes(sound)
 
     def close(self) -> None:
         """Хост уходит (перезапуск, выход, конец самопроверки): качалка завершается, свой ``arecord`` убит.

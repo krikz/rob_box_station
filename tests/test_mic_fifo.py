@@ -60,6 +60,12 @@ class _Arecord:
     def close(self) -> None:
         self.closed = True
 
+    def __enter__(self) -> "_Arecord":
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.close()
+
 
 def _mic(monkeypatch) -> "tuple[sh.Mic, list]":
     """``Mic`` с подменённым ``Popen``: поток качалки читает нули, настоящего ``arecord`` нет."""
@@ -473,3 +479,71 @@ def test_writer_closing_mid_garbage_does_not_poison_the_next_phrase():
         os.close(r)
         if w >= 0:
             os.close(w)
+
+
+# ---------------------------------------------------------------- «послушай, что шумит»: мимо обработки
+
+
+def test_raw_sound_goes_around_the_processing(monkeypatch):
+    """Обработка вычитает ровный гул, а «что шумит» спрашивают о нём: звук берётся прямо с микрофона, потом всё как было."""
+    mic, spawned = _mic(monkeypatch)
+    try:
+        mic.fronts = [types.SimpleNamespace(program="/нет/такой", channels=3)]
+        before = sh.steady()
+        began, sound = mic.raw(0.5)
+
+        assert len(sound) == int(0.5 * sh.RATE) * 2 and before - 0.5 <= began <= sh.steady()
+        assert spawned[0].signals == ["TERM"] and spawned[1].signals == ["KILL"] and spawned[1].closed
+        assert MIC_DEVICE_OK(spawned[1].cmd) and spawned[1].cmd[spawned[1].cmd.index("-c") + 1] == "1"
+        assert "multi_capture" in spawned[2].cmd and spawned[3].cmd == ["/нет/такой"] and mic.proc is spawned[3]
+        assert not mic.released
+    finally:
+        mic.close()
+
+
+def test_raw_sound_waits_until_the_microphone_is_free(monkeypatch):
+    """Прежняя цепочка отпускает микрофон не сразу: первые попытки — «занято»."""
+    mic, spawned = _mic(monkeypatch)
+    plain, busy = sh.subprocess.Popen, [True, True]
+
+    def popen(cmd, **kw):
+        proc = plain(cmd, **kw)
+        if busy:
+            proc.alive = not busy.pop()
+        return proc
+
+    monkeypatch.setattr(sh.subprocess, "Popen", popen)
+    try:
+        assert len(mic.raw(0.1)[1]) == int(0.1 * sh.RATE) * 2 and not busy
+        assert len(spawned) == 5 and mic.proc is spawned[-1] and mic.proc.alive
+    finally:
+        mic.close()
+
+
+def test_raw_sound_stops_when_told_and_is_not_taken_from_a_muted_microphone(monkeypatch):
+    mic, spawned = _mic(monkeypatch)
+    try:
+        assert mic.raw(30.0, lambda: True) == (0.0, b"") and mic.proc.alive
+        mic.hushed = True
+        opened = len(spawned)
+        assert mic.raw(30.0) == (0.0, b"") and len(spawned) == opened
+    finally:
+        mic.close()
+
+
+def test_speaker_hears_again_even_when_the_raw_sound_could_not_be_taken(monkeypatch):
+    mic, spawned = _mic(monkeypatch)
+    plain, gone = sh.subprocess.Popen, [OSError("нет arecord")]
+
+    def popen(cmd, **kw):
+        if gone:
+            raise gone.pop()
+        return plain(cmd, **kw)
+
+    monkeypatch.setattr(sh.subprocess, "Popen", popen)
+    try:
+        assert mic.raw(1.0) == (0.0, b"")
+        mic.flush()
+        assert mic.proc.alive and _wait(lambda: mic.q.qsize() > 0)
+    finally:
+        mic.close()

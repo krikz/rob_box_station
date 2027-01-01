@@ -879,3 +879,47 @@ def test_a_long_inspection_is_announced_once(here, waited):
                            say_offline=spoken.append, did=lambda *deed: None)
     asyncio.run(sc.answer(live, "проверь машину полностью", sc.Order("inspect")))
     assert spoken == waited
+
+
+# ---------------------------------------------------------------- «послушай, что шумит»
+
+
+def test_what_rattles_is_asked_about_the_car_only_in_the_car(station):
+    """«Что это за звук» дома — не о машине, а с адаптером на связи — о ней. Назвали машину — слушаем и без адаптера."""
+    clock = Clock()
+    car = station(book=KNOWN, clock=clock)
+    assert car.asked("что это за звук") is None and car.asked("что стучит под капотом") is None
+    assert car.asked("послушай, что шумит в машине").do == "noise"
+    clock.now += sc.NEAR_S + 1
+    car.do(sc.Order("speed"))
+    clock.now += sc.NEAR_S + 1
+    assert car.here and car.asked("что это за звук").do == car.asked("что стучит под капотом").do == "noise"
+
+
+def test_readings_beside_the_sound_come_as_fast_as_the_adapter_can(station):
+    car = station(book=KNOWN)
+    assert car.watch(0.1) == []  # машины нет — и показаний нет
+    car.do(sc.Order("speed"))
+    began = sc.steady()
+    rows = car.watch(0.3)
+    assert len(rows) > 3 and {row[1:] for row in rows} == {(2300.0, 90.0)}
+    assert began <= rows[0][0] < rows[-1][0] <= sc.steady()
+    assert not car.watch(30.0, lambda: True)  # сказали «хватит»
+
+
+def test_readings_end_when_the_car_falls_silent(station):
+    car = station(book=KNOWN)
+    car.do(sc.Order("speed"))
+    car._link.pipe.cut()
+    assert car.watch(5.0) == [] and any("обороты рядом со звуком" in line for line in station.log)
+
+
+def test_request_to_listen_is_not_answered_as_a_question(station, monkeypatch):
+    heard = []
+
+    async def listen(live, rest):
+        heard.append(rest)
+
+    monkeypatch.setattr(sc.station_rattle, "listen", listen)
+    asyncio.run(sc.answer(SimpleNamespace(car=station(book=KNOWN)), "послушай, что шумит", sc.Order("noise")))
+    assert heard == ["послушай, что шумит"]
