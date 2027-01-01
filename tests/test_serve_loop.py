@@ -1201,6 +1201,15 @@ def test_answer_said_again_is_trusted_more(room, zoo):
     assert [said == "not_heard" for said in room.live.said] == [False, True, False, True]
 
 
+def test_beast_it_does_not_know_ends_the_party(room, zoo):
+    """Загадали чебурашку, а интернета нет: имя не разобрать ни с первого раза, ни со второго. «Курочка» вместо него — хуже,
+    чем «такого не знаю», а молчать и слушать сорок секунд — тоже."""
+    assert zoo(("сдавайся", -0.3), ("курочка", -2.3), ("курочка", -2.3), ("да", -0.3)) == [("сдавайся", True), ("да", True)]
+    assert room.live.said[1:3] == ["Сдаюсь! Кто это был?", "not_heard"]
+    assert room.live.said[3].startswith("Такого зверя я не знаю. ")
+    assert room.live.said[4] == "Загадывай нового зверя. Готово?"
+
+
 @pytest.mark.parametrize("worth, cloud, moves", [
     (-0.3, "дача", "да"), (-1.9, "нет, конечно", "нет, конечно"), (-1.9, "", "да")],
     ids=["ухо уверено", "ухо сомневается", "и облако молчит"])
