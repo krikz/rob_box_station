@@ -419,7 +419,8 @@ class Games:
         if move is None or self.ready("") or self._voiced():
             return move
         self.drop()
-        return Reply(self._luck.choice(PHRASES["not_learnt"]))
+        self._log("🎲 …а слова этой игры ещё не озвучены")
+        return Reply(self._luck.choice([*filter(self.ready, PHRASES["not_learnt"])] or PHRASES["not_learnt"]))
 
     def _voiced(self) -> bool:
         """Озвучена ли начатая игра впрок: слова ложатся по порядку, и хватает последнего."""

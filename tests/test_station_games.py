@@ -364,7 +364,9 @@ def test_game_that_is_not_voiced_yet_says_so(tmp_path, text):
                      zoo=station_zoo.Zoo(tmp_path, pytest.fail, lambda text: "", lambda text: ""))
     lines = [*games.lines().values(), *games.stock().values()]
     voiced: set = set()
+    voiced.update(sentences(sg.PHRASES["not_learnt"][1]))  # и говорит об этом тем, что уже звучит
     games.ready = lambda said: bool(said) and set(sentences(said)) <= voiced
+    assert games.asked(text).say == sg.PHRASES["not_learnt"][1]
     begun = []
     for share in range(11):
         voiced.update(lines[:len(lines) * share // 10])
