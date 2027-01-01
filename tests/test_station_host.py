@@ -3354,6 +3354,34 @@ def test_it_falls_asleep_when_told(monkeypatch, tmp_path, words, told):
     assert sh.station_nap.on() and float(kept) > time.time()
 
 
+@pytest.mark.parametrize("words, deed", [("включи шум дождя и усни", "включи шум дождя"),
+                                         ("расскажи сказку, а потом спи до семи", "расскажи сказку")])
+def test_first_the_deed_and_then_the_sleep(monkeypatch, tmp_path, words, deed):
+    """Прежнее замолкает раньше, чем зазвучит новое: шум дождя под сон остаётся. А потом — ни слова: под сказку спят."""
+    monkeypatch.setattr(sh, "SETTINGS", tmp_path / "settings.json")
+    monkeypatch.setenv(sh.station_nap.SETTING, "")
+    live, done = _Live(), []
+    live.pending, live.stop = types.SimpleNamespace(drop=lambda: None), lambda: done.append("речь")
+    live.player = types.SimpleNamespace(playing=True, asked=lambda _rest: None, pause=lambda: done.append("передача"))
+
+    async def follow(deeds, *_rest) -> None:
+        done.append((deeds, sh.station_nap.on()))
+
+    monkeypatch.setattr(sh, "follow", follow)
+    assert asyncio.run(sh.code_command(f"Игорёк, {words}", live, None, None, _bluetooth(done), None))
+    assert done == ["речь", "передача", "телефон", ((deed,), False)] and sh.station_nap.on() and live.said == []
+
+
+def test_waking_words_do_not_hide_the_request(monkeypatch):
+    """Не спит, а ей говорят «проснись и замолчи»: дело — второе."""
+    monkeypatch.setenv(sh.station_nap.SETTING, "")
+    live, stopped = _Live(), []
+    live.stop = lambda: stopped.append("речь")
+    assert asyncio.run(sh.code_command("Игорёк, проснись и замолчи", live, None, None, _bluetooth([]), None))
+    assert stopped == ["речь"]
+    assert not asyncio.run(sh.code_command("Игорёк, проснись", live, None, None, _bluetooth([]), None))  # ответит модель
+
+
 def test_bell_that_rings_is_not_put_to_sleep(monkeypatch, tmp_path):
     """Спросонья на звонок бормочут всякое: «спи» ему — не просьба уснуть до вечера."""
     monkeypatch.setenv(sh.station_nap.SETTING, "")

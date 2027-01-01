@@ -16,6 +16,7 @@ from typing import NamedTuple, Optional
 import station_when
 import station_whisper
 from station_when import Phrase
+from station_words import words_of
 
 #: До какого времени спит (секунды эпохи), в настройках: перезапуск ночью её не разбудит.
 SETTING = "RBX_NAP"
@@ -65,6 +66,26 @@ def asked(text: str, now: datetime) -> Optional[Order]:
     if until is None:
         return Order(max(morning, now + LEAST))
     return Order(min(until, now + MOST), told if until < now + MOST else "через сутки")
+
+
+#: «Скажи Маше: ложись и спи» — это не ей.
+_TOLD_TO_OTHERS = frozenset("скажи скажите передай напиши произнеси повтори спроси ответь объяви крикни прочитай".split())
+#: Чем дело связано со сном. «Анекдот и усни» облако пишет и как «анекдоты усни».
+_THEN = re.compile(r"[\s,]+(?:а\s+)?(?:и|потом|затем)(?:\s+(?:потом|затем|сам|сама))?\s+"
+                   r"|(?<=[ыи])\s+(?=(?:усни|засни|спи|поспи|ложись)\b)", re.IGNORECASE)
+
+
+def parted(text: str, now: datetime) -> tuple:
+    """«Погаси свет и усни», «включи шум дождя, а потом усни»: сперва дело, потом сон. Одно «усни» — дела нет; просят о
+    другом — нет и сна."""
+    order = asked(text, now)
+    if order:
+        return "", order
+    for link in _THEN.finditer(text):
+        order, first = asked(text[link.end():], now), text[:link.start()]
+        if order and not _TOLD_TO_OTHERS & set(words_of(first)):
+            return first, order
+    return "", None
 
 
 def _till(text: str, now: datetime, morning: datetime) -> tuple:
