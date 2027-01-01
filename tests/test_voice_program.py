@@ -97,7 +97,9 @@ def test_what_arrived_is_played():
 @pytest.mark.parametrize("do, data, why", [
     ("open", b"", "это не Ogg"), ("open", b"ID3" + bytes(100), "это не Ogg"),
     ("open", b"OggS" + bytes(22) + b"\1\x05hello", "не Opus"), ("open", b"OggS" + bytes(24), "пустое"),
-    ("pack", b"", "звука нет"), ("sing", b"", "open | pack"), ("open pack", b"", "open | pack")])
+    ("pack", b"", "звука нет"), ("sing", b"", "open | pack"), ("open pack", b"", "open | pack"),
+    ("speech", b"", "нет речи"), ("speech", b"ID3", "нет речи"), ("speech", b"OggS" + bytes(5000), "нет речи"),
+    ("speech", b"ID3\4\0\0\0\0\x7f\x7f" + bytes(300), "нет речи")])
 def test_the_rest_is_refused(do, data, why):
     assert why in _refused(do, data)
 
@@ -117,3 +119,66 @@ def test_others_understand_it_and_it_understands_others(tmp_path):
                    input=phone.tobytes(), check=True)
     heard = array.array("h", _run("open", theirs.read_bytes()))
     assert abs(len(heard) - len(phone)) < 30 and _alike(phone, heard) > 0.8
+
+
+# ------------------------------------------------------------------ речь из облака
+
+
+def _mp3(speech: array.array, rate: int, *how: str) -> bytes:
+    """То же, что шлёт облако: LAME, метка ID3, потом кадры."""
+    raw = ["-f", "s16le", "-ar", str(rate), "-ac", "1", "-i", "-"]
+    done = subprocess.run([FFMPEG, "-v", "error", *raw, *how, "-f", "mp3", "-"], input=speech.tobytes(), capture_output=True,
+                          check=True)
+    return done.stdout
+
+
+def _spoken(data: bytes) -> tuple:
+    """Частота и отсчёты."""
+    heard = _run("speech", data)
+    return int.from_bytes(heard[:4], "little"), array.array("h", heard[4:])
+
+
+def test_silence_is_understood():
+    """Этим кадром колонка при запуске проверяет, умеет ли программа речь."""
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    from station_mp3 import SILENCE
+
+    assert _spoken(SILENCE) == (24000, array.array("h", bytes(1152)))
+
+
+@pytest.mark.skipif(not FFMPEG, reason="нет ffmpeg")
+@pytest.mark.parametrize("rate, how", [
+    (24000, ["-b:a", "64k"]), (24000, ["-b:a", "32k"]), (48000, ["-b:a", "64k"]), (24000, ["-b:a", "64k", "-ac", "2"])],
+    ids=["обычно", "медленная связь", "Яндекс", "стерео"])
+def test_speech_from_the_cloud_is_heard(rate, how):
+    said = _speech(rate, 3.0)
+    got, heard = _spoken(_mp3(said, rate, *how))
+    late = len(heard) - len(said)
+    assert got == rate and 0 < late < 0.12 * rate, "кодировщик добавляет тишину по краям, не больше"
+    start = next(at for at in range(0, 4 * 1152, 1) if _alike_at(said, heard, at) > 0.97)
+    assert start < 0.1 * rate
+
+
+def _alike_at(one: array.array, other: array.array, shift: int) -> float:
+    pairs = [(one[i], other[i + shift]) for i in range(2000, 14000, 37)]
+    return sum(a * b for a, b in pairs) / (math.sqrt(sum(a * a for a, _ in pairs) * sum(b * b for _, b in pairs)) or 1)
+
+
+@pytest.mark.skipif(not FFMPEG, reason="нет ffmpeg")
+def test_every_piece_is_heard_at_once():
+    """Кусок дошёл — его кадры уже звучат, даже если следующий придёт через секунду. Разрезать поток можно где угодно."""
+    speech = _mp3(_speech(24000, 3.0), 24000, "-b:a", "64k")
+    whole = _run("speech", speech)
+    program = subprocess.Popen([PROGRAM, "speech"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+    heard, at = b"", 0
+    for size in (700, 1, 191, 2000, 7):
+        program.stdin.write(speech[at:at + size])
+        at += size
+        due = 4 + 1152 * ((at - 45) // 192 - 2)  # кадр — 192 байта; первые два ещё ждут своих данных
+        while len(heard) < due:
+            heard += os.read(program.stdout.fileno(), 1 << 16)
+    rest, _ = program.communicate(speech[at:], timeout=30)
+    assert program.returncode == 0 and heard + rest == whole
