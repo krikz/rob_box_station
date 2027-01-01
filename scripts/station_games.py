@@ -353,6 +353,8 @@ class Games:
     def expects(self) -> tuple:
         """Что сейчас могут ответить, если это известно заранее: ``((смысл, фраза), …)`` — «да», «нет», «не знаю». Такое
         колонка узнаёт на слух сама (:func:`station_phrases.picked`): и без интернета, и быстрее."""
+        if isinstance(self._game, Menu) and self.ready(""):  # интернет есть — на «во что?» отвечают чем угодно: «данетку»
+            return ()
         return self._game.expects() if self.on() and hasattr(self._game, "expects") else ()
 
     def puzzled(self) -> bool:
