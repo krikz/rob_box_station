@@ -152,7 +152,7 @@ def test_neither_yes_nor_no(table):
     games = table()
     games.say("угадай животное")
     question = games.say("готово").say
-    assert games.say("оно большое").say == f"Скажи «да», «нет» или «не знаю». {question}"
+    assert games.say("оно большое").say == f"Можно ответить: да, нет или не знаю. {question}"
     assert games.say("повтори").say == question
     assert games.say("включи музыку") is None and games.say("сделай потише") is None
 

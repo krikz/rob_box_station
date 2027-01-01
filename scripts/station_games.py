@@ -285,7 +285,9 @@ class Games:
         self.played: Callable[[str], object] = lambda name: None
         #: Идёт ли игра и как начать такую же — «ещё раз»: после партии или броска.
         self._game, self._again, self._at = None, None, float("-inf")
-        self._asks = self._aside = self._repeated = False
+        self._asks = self._aside = False
+        #: Просила ли колонка повторить ответ: следующие слова — почти наверняка он, и верить им можно больше.
+        self.repeated = False
 
     def asking(self) -> bool:
         """Ждут ли ответа без имени. Второй раз — уже нет."""
@@ -308,7 +310,7 @@ class Games:
     def puzzled(self) -> bool:
         """Ответа не разобрать: переспросить ли. После каждого хода — один раз: в машине шумит, и «не расслышал» на каждый
         шорох хуже молчания."""
-        first, self._repeated = not self._repeated, True
+        first, self.repeated = not self.repeated, True
         return first
 
     def lines(self) -> dict:
@@ -410,7 +412,7 @@ class Games:
         if reply.later:
             think = reply.later
             reply = reply._replace(later=lambda: self._told(think()))
-        self._at, self._asks, self._aside, self._repeated = self._clock(), reply.asks, False, False
+        self._at, self._asks, self._aside, self.repeated = self._clock(), reply.asks, False, False
         quiet = "сцена сказки" if reply.scene else "думаю над ходом" if reply.later else "играют — слушаю дальше"
         self._log(f"🎲 {reply.say or quiet}")
         return reply
