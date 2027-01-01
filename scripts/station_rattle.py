@@ -5,7 +5,8 @@
 салон. Поэтому звук берётся прямо с микрофона: обработка вычитает ровный гул, а он-то здесь и нужен. Обороты и скорость — по
 тем же часам и так часто, как успевает адаптер.
 
-Запись остаётся на колонке, две последние, и уходит в Телеграм: показать мастеру — и нам, на чём учиться разбирать."""
+Разбирает запись :mod:`station_rattle_ear`: мотор, колёса, тормоза — или честно «на одной передаче не отличить». Сама
+запись остаётся на колонке, две последние, и уходит в Телеграм: показать мастеру — и нам, на чём учиться."""
 from __future__ import annotations
 
 import asyncio
@@ -16,6 +17,7 @@ import time
 import wave
 from pathlib import Path
 
+import station_rattle_ear as ear
 from station_keep import keep
 from station_opus import Opus
 
@@ -25,13 +27,14 @@ SECONDS, SHORTEST_S = 30.0, 8.0
 RATE, FOLDER, KEPT, SPARE = 16000, "noises", 2, 4 << 20
 
 BEGIN = "Слушаю полминуты. Помолчите, пожалуйста."
+SHOWN = "Запись пришлю в Телеграм."
 SENT = "Записал и звук, и обороты со скоростью. Пришлю в Телеграм."
 SOUND_ONLY = "Записал, пришлю в Телеграм. Но оборотов и скорости машина мне не сказала."
 NO_CHAT = "Записал. Телеграм ко мне не подключён, запись заберёт бригада."
-LEARNS = "Сам разбирать, что шумит, я ещё учусь."
+LEARNS = "Разобрать, что шумит, у меня не вышло."
 DEAF = "Записать не вышло: микрофон не отвечает. Попробуй ещё раз."
 #: Всё, что она говорит: озвучить заранее, в дороге интернета может и не быть.
-SAYS = BEGIN, SENT, SOUND_ONLY, NO_CHAT, LEARNS, DEAF
+SAYS = (BEGIN, SHOWN, SENT, SOUND_ONLY, NO_CHAT, LEARNS, DEAF, *ear.SAYS)
 
 
 def beside(rows: list, began: float, seconds: float) -> list:
@@ -106,14 +109,19 @@ async def listen(live, rest: str) -> None:
 
 
 def _hand_over(car, sound: bytes, rows: list, now: float) -> list:
-    """Сохранить, отнести в Телеграм — и что об этом сказать. Туда — сжатым и погромче: слушать его будут люди."""
+    """Сохранить, разобрать, отнести в Телеграм — и что об этом сказать: сначала, что шумит. Туда — сжатым и погромче: слушать
+    его будут люди."""
     name, seconds = time.strftime("%Y-%m-%d_%H-%M-%S", time.localtime(now)), len(sound) / 2 / RATE
+    path = None
     try:
-        store(car.base, name, sound, rows)
+        path = store(car.base, name, sound, rows)
     except OSError as exc:  # на флешке тесно — Телеграму хватит и того, что в памяти
         car.log(f"🔧 запись шума не сохранена: {exc}")
     car.log(f"🔧 что шумит: {seconds:.0f} с, показаний {len(rows)}")
+    answer, known = ear.heard(sound, rows, car.base, car.log, path)
     squeezed = Opus(car.base, car.log).message(sound)
-    told = car.trace.deliver(caption(now, seconds, rows), [
-        (f"{name}.ogg", squeezed) if squeezed else (f"{name}.wav", wav(sound))])
+    words = "\n".join(line for line in (caption(now, seconds, rows), answer, known) if line)
+    told = car.trace.deliver(words, [(f"{name}.ogg", squeezed) if squeezed else (f"{name}.wav", wav(sound))])
+    if answer:
+        return [answer, SHOWN] if told else [answer]
     return [NO_CHAT if not told else SENT if rows else SOUND_ONLY, LEARNS]

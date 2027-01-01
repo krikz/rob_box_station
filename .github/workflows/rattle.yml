@@ -1,0 +1,52 @@
+# Что шумит в машине, считает программа из комплекта (assets/rattle): обновлятор кладёт файлы тега как есть, собрать её на колонке
+# нечем. Здесь проверяется, что лежит ровно то, что собирается из исходника, и что на поездках с известной неисправностью она
+# отвечает верно, а исправной машине ничего не приписывает.
+name: rattle
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/rattle.yml"
+      - "assets/rattle/**"
+      - "scripts/station_rattle_ear.py"
+      - "tests/test_rattle_program.py"
+      - "tools/rattle/**"
+  push:
+    branches: [main]
+    paths:
+      - "assets/rattle/**"
+      - "tools/rattle/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rattle-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rattle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Сборка для колонки и для этой машины
+        run: bash tools/rattle/build.sh
+
+      - name: В комплекте — эта же программа
+        run: |
+          sha256sum tools/rattle/out/rattle.aarch64 assets/rattle/rattle
+          cmp tools/rattle/out/rattle.aarch64 assets/rattle/rattle
+
+      - name: Поездки с известной неисправностью
+        env:
+          RATTLE_RUN: ${{ github.workspace }}/tools/rattle/out/rattle.x86_64
+        run: |
+          python -m pip install --quiet "pytest>=8,<10"
+          python -m pytest tests/test_rattle_program.py -q -rs
