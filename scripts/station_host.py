@@ -1126,6 +1126,9 @@ KWS_DIR = Path(os.environ.get("RBX_KWS_DIR", str(BASE / "kws_real")))
 OFFLINE_DIR = BASE / "offline"
 #: Сводку «что нового» по версии, прочитанную на «проверь», «обновись» в это окно не повторяет.
 UPDATE_TOLD_S = 1800.0
+#: Поставлена версия, о которой ничего не рассказали. Столько секунд с колонкой не говорят, чтобы ей самой
+#: перезапуститься ради новой.
+UNTOLD, UPDATE_HUSH_S = BASE / "news_untold", 60.0
 #: Регистрация Improv в BlueZ дольше этого — без Improv: колонка не должна ждать Bluetooth, чтобы слушать.
 IMPROV_START_S = 10.0
 #: Ход дольше этого — сбой (модель или сеть повисли): колонка говорит, что не смогла, а не молчит.
@@ -2747,6 +2750,12 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
     if station_update.asks_news(rest):  # «чему ты научился?», «какая у тебя версия?»
         remember_answer(live._stand, rest, await reply_of(live, updater.news, busy="searching"))  # noqa: SLF001
         return True
+    if getattr(updater, "owed", "") and station_update.told_not_to(rest):  # а собиралась докачать сама
+        updater.owe("")
+        live.earcon()
+        live.speak("Хорошо, обновляться не буду.")
+        await live.drain()
+        return True
     command = station_update.update_command(rest)
     if command:  # обновление: «проверь» — только рассказать, «обновись» — поставить
         live.earcon()
@@ -2759,21 +2768,18 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         # Катить или нет решает latest(): совпавшая версия — tag None, install не зовётся.
         told = getattr(updater, "rbx_told", ("", 0.0))
         heard_already = bool(tag) and told[0] == tag and steady() - told[1] < UPDATE_TOLD_S
-        if command == "check" or not tag or not heard_already:
+        put = command == "install" and station_update.newer_than(tag or "", updater.current())
+        slow = put and station_net.PACE.slow
+        if slow:  # рассказу и файлам по одной медленной связи не разойтись: 1.01 он шёл две минуты, а файлы встали
+            live.say_offline("update_slow")
+            updater.owe(tag)  # качать — минуты: пусть в стороне, а с колонкой тем временем говорят
+        elif command == "check" or not tag or not heard_already:
             live.speak(phrase + station_update.offer_suffix(tag, command))
             if tag:
                 updater.rbx_told = (tag, steady())
-        installed = ""
-        if station_update.newer_than(tag or "", updater.current()) and command == "install":
-            installed = await asyncio.to_thread(updater.install, tag)
-            if not installed and getattr(updater, "started", False):
-                live.say_offline("update_cut")  # озвучена заранее: связи сейчас нет
-            else:
-                live.speak(station_update.install_phrase(installed))
+        if put and not slow:
+            await put_update(updater, live, mic, tag)
         await live.drain()
-        if station_update.should_restart(installed):
-            updater.arm_watchdog()  # окно сторожа начинается здесь: озвучка уже позади (08.11: откат)
-            restart_self(mic, "обновление", announce=False)
         return True
     done = diary.answer(rest) if diary else ""
     if done:  # «что ты тут делал без меня?»: модель помнит только разговор
@@ -2960,6 +2966,47 @@ def trim_log(path: Path, limit_bytes: int, fd: int = 1) -> bool:
         return True
     except (ImportError, OSError):
         return False
+
+
+async def put_update(updater, live: "LiveOut", mic: Mic, tag: str, untold: bool = False) -> None:
+    """Поставить выпуск и перезапуститься. Не скачался — он за колонкой: докачает :func:`finish_update`. ``untold`` — что
+    в нём нового, не рассказали: после перезапуска предложит спросить."""
+    import station_update  # noqa: PLC0415
+
+    installed = await asyncio.to_thread(updater.install, tag)
+    if not installed:
+        updater.owe(tag)
+        live.say_offline("update_cut")  # озвучена заранее: связи сейчас нет
+    elif untold and station_update.should_restart(installed) and live.ready("update_go"):
+        live.say_offline("update_go")
+    else:
+        live.speak(installed)
+    await live.drain()
+    if station_update.should_restart(installed):
+        if untold:
+            UNTOLD.touch()
+        updater.arm_watchdog()  # окно сторожа начинается здесь: озвучка уже позади (08.11: откат)
+        restart_self(mic, "обновление", announce=False)
+
+
+async def finish_update(updater, live: "LiveOut", guard: "station_netwatch.Guard", mic: Mic, idle: Callable,
+                        pause=asyncio.sleep) -> None:
+    """«Обновись» сказали в дороге: связь слабая или оборвалась. Скачать самой, сколько бы раз она ни пропадала, а
+    поставить, когда никто не слушает и не говорит (``idle``): перезапуск посреди сказки хуже старой версии."""
+    import station_update  # noqa: PLC0415
+
+    rest = station_update.SOON_S
+    while True:
+        await pause(rest)
+        tag, came = updater.owed, updater.come
+        if not tag or guard.lost:
+            rest = station_update.SOON_S
+        elif not await asyncio.to_thread(updater.bring, tag):
+            rest = station_update.SOON_S if updater.come > came else min(2 * rest, station_update.RARELY_S)
+        else:
+            rest = station_update.SOON_S
+            if updater.owed == tag and await idle():
+                await put_update(updater, live, mic, tag, untold=True)
 
 
 async def settle_in_peace(updater, live: "LiveOut", pause=asyncio.sleep) -> None:
@@ -3297,11 +3344,12 @@ def announce_start(live: "LiveOut", version: str, deaf: bool = False) -> bool:
         before = ""
     if station_nap.on() and plugged_in():  # включили в розетку — значит, нужна
         rouse()
-    silent = nobody_waits() or station_nap.on()
+    silent, untold = nobody_waits() or station_nap.on(), UNTOLD.exists()
+    UNTOLD.unlink(missing_ok=True)
     if silent:
         log("🔊 о запуске молчу: сплю, ночь или так просили")
     elif before and version and before != version:
-        live.speak(f"Обновился до версии {version}." + " Слушаю." * (not deaf))
+        live.speak(f"Обновился до версии {version}." + (" Спроси, чему я научился." if untold else " Слушаю.") * (not deaf))
         if deaf:
             live.say_offline("mic_off")
     else:
@@ -3509,6 +3557,18 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         threading.Thread(target=station_clock.keep_right, args=(log,), daemon=True).start()
         asyncio.ensure_future(asyncio.to_thread(station_door.shut, log))
     asyncio.ensure_future(answer_pending(live, voice, guard, letters, lambda: quiet() and not station_nap.on()))
+
+    async def idle() -> bool:
+        """Колонкой никто не занят: не говорят, не играют, не слушают — и не спят рядом."""
+        busy = (live.player and live.player.sounding or live.games and live.games.on()
+                or steady() - live._called < UPDATE_HUSH_S)  # noqa: SLF001
+        if busy or not quiet() or asleep(live._called):  # noqa: SLF001
+            return False
+        with contextlib.suppress(Exception):  # телефона с музыкой может и не быть
+            return not await bt.track()
+        return True
+
+    asyncio.ensure_future(finish_update(updater, live, guard, mic, idle))
     fifo = open_mic_fifo()  # None, пока нет явного RBX_MIC_FIFO: живой хост не меняется (#5027)
     greeted = announce_start(live, version, buttons.deaf())
     live.refresh_offline(delay=8.0)  # пока сеть есть — досинтезировать фразы на случай, когда её не будет
