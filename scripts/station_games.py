@@ -331,6 +331,9 @@ class Games:
         if near and isinstance(self._game, Menu) and len(said.split()) < 5:
             flag = "угадай флаг" if _FLAG_CHOSEN.fullmatch(said) else ""
             said = flag or next((order for word, order in _CHOSEN if word in said), said)
+        beast = self._zoo and station_zoo.asked(said)  # раньше числа: «я загадал животное, угадай»
+        if beast:
+            return self._start(lambda: self._deal(beast(self._zoo, Reply, self._luck)))
         dice = _DICE.fullmatch(Phrase(said).line)
         if dice and (dice["throw"] or dice["what"].startswith("кубик")):
             sides = _SIDES.get(dice["sides"] or "шести", 6)
@@ -358,9 +361,6 @@ class Games:
                 station_danetki.Danetki(self._danetki, Reply, self._judge, self._luck)))
         if self._flags and station_flag_game.asked(said):
             return self._start(lambda: self._deal(station_flag_game.Flags(self._flags, Reply, self._luck.choice)))
-        beast = self._zoo and station_zoo.asked(said)
-        if beast:
-            return self._start(lambda: self._deal(beast(self._zoo, Reply, self._luck)))
         shelf = station_melody_game.asked(said) if self._melodies else None
         if shelf is not None:
             return self._start(lambda: self._deal(self._melodies(shelf, Reply, self._luck.choice)))
