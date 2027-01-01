@@ -275,6 +275,8 @@ _ENOUGH = (r"стоп|хватит|выключи\w*|выключай\w*|отк�
 _HEARD = ("все|ладно|понял|поняла|понятно|спасибо|слышу|слышим|встаю|встаем|встал|встала|встали|проснулся|проснулась"
           "|проснулись|ок|окей|хорошо|готово|сделал|сделала|принято|иду|бегу|доброе|утро")
 _AWAKE = "не сплю|не спим"
+#: «Типо я проснулся» (1.01): что бы ни стояло рядом, а коротко так говорят звонку.
+_UP = "проснулся|проснулась|проснулись|встал|встала|встали|встаю|встаем"
 _SLEEP = "поспать|посплю|поспим|полежать|полежу|полежим|подремать"
 _PUT_OFF = f"{_SLEEP}|еще|отложи|отложить|позже|попозже|потом|рано|спать|сплю|спим|не сейчас|подожди|погоди"
 _LATER = f"{_PUT_OFF}|чуть|чуток|чуточку|немного|немножко|через|хочу|не"
@@ -303,7 +305,7 @@ def hushed(text: str, now: datetime, named: bool = False) -> Optional[Order]:
 def _reply(phrase: Phrase, now: datetime) -> Optional[Order]:
     about = rf"{_NOUN}|{_FILL}|{_REMIND}|{_WAKE}|звон\w+|я|мы|уже|дай|тебя|ага|угу|можно|мам\w*|пап\w*"
     count, (when, rest) = len(phrase.words), _until(phrase, now)
-    if _has(phrase.line, _AWAKE):
+    if _has(phrase.line, _AWAKE) or count < 5 and _has(phrase.line, _UP) and not _has(phrase.line, "не|еще|он|она|они|кто"):
         return Order("stop")
     if _only(rest, _LATER, about, "на") and (when or _has(rest, _PUT_OFF)):
         return Order("snooze", when or Moment(now + timedelta(seconds=SNOOZE), after=SNOOZE))
