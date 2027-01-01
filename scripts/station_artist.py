@@ -204,6 +204,10 @@ class Artist:
         """Что на картинке, которую прислали, или ответ, если о ней спросили (:func:`station_sight.seen`)."""
         return station_sight.seen(picture, words, self._ask, self._log)
 
+    def people(self, sitter: station_sight.Sitter) -> list:
+        """Посмотреть на тот же снимок ещё раз: кто на нём вместе (:func:`station_sight.together`)."""
+        return station_sight.together(sitter.picture, "", self._ask, self._log)
+
     def paint(self, what: str) -> Optional[Painting]:
         """Написать картину по словам человека. Не вышло — ``None``."""
         name, look = self._told(what)

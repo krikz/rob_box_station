@@ -937,6 +937,7 @@ class _Portraitist:
 
     def __init__(self) -> None:
         self.orders, self.drawn, self.able, self.flat, self.articles, self.sitters = [], {}, True, {}, [], []
+        self.hat = "red"  # шапка у папы на снимке, где вся семья
 
     def names(self) -> list:
         return list(self.drawn)
@@ -945,7 +946,12 @@ class _Portraitist:
         return self.drawn.get(name.lower()) or flat and self.flat.get(name.lower()) or None
 
     def see(self, picture: bytes, words: str) -> Seen:
+        if picture.startswith(b"family"):  # кто на нём, скажет и второй раз
+            return Seen("семья в шапках", "a family in hats", Sitter(picture.decode(), False, tuple(self.people())))
         return Seen("кот на заборе", "gray cat on a fence", Sitter(picture.decode(), face=False)) if picture else Seen("")
+
+    def people(self, sitter=None) -> list:
+        return [{"who": "man", "hat": "santa", "hat_color": self.hat}, {"who": "woman", "hair": "long"}, {"who": "boy"}]
 
     def draw(self, name: str, look: str, article: str = "", sitter=None):
         self.orders.append(look)
@@ -1180,6 +1186,62 @@ def test_words_after_a_picture_are_about_words(studio):
     studio.clock.go(station_light.FRESH_S + 1)
     studio.do("draw", "утюг")
     assert studio.artist.sitters == ["cat.jpg", None]
+
+
+def _hat(home) -> str:
+    """Какого цвета шапка у папы на лампе."""
+    return re.search(r"H = rgb\((.*)\)", home.lamp.source)[1]
+
+
+def test_everybody_in_the_picture_is_on_the_lamp(studio):
+    """01.01: «он не сообразил, что можно на всю поверхность лампы разместить всех четверых». Режиссёр и художник тут ни
+    при чём: приметы назвала зрячая модель, а рисует код."""
+    assert _sends(studio, b"family.jpg") in PHRASES["lamp_draw"]
+    assert studio.questions == [] and studio.artist.orders == []
+    assert studio.lamp.source.count("sprite person") == 3 and _hat(studio) == "255, 0, 0"
+    assert len(studio.told) == 1 and _shown(studio.told[0], "Семья в шапках")
+    assert "сейчас — Семья в шапках" in studio.do("now") or "Семья в шапках" in studio.do("now")
+
+
+def test_wish_under_the_picture_of_a_family(studio):
+    """«Пусть танцуют у ёлки»: о просьбе спросим режиссёра, а людей он не заменит, что бы ни ответил."""
+    studio.answers = ['{"name": "С Новым годом!", "does": "dance", "place": "holiday"}']
+    _sends(studio, b"family.jpg", "с Новым годом, пусть танцуют у ёлки")
+    assert "Нарисуй: с Новым годом, пусть танцуют у ёлки." in studio.questions[0] and '"people"' in studio.questions[0]
+    assert "sprite person2" in studio.lamp.source and studio.light._book["shown"]["sheet"]["place"] == "holiday"
+    assert _shown(studio.told[-1], "С Новым годом")
+
+
+def test_director_is_silent_and_the_family_is_on_the_lamp(studio):
+    """Просьбу исполнить некому, а снимок-то вот он."""
+    studio.answers = ["Не знаю."] * station_light.TRIES
+    _sends(studio, b"family.jpg", "в космосе")
+    assert "sprite person2" in studio.lamp.source and _shown(studio.told[-1], "Семья в шапках")
+    studio.light.director = None
+    studio.light.director = lambda question: (_ for _ in ()).throw(RuntimeError("нет денег"))
+    studio.lamp.shows(source=DARK)
+    _sends(studio, b"family.jpg", "в лесу")
+    assert "sprite person2" in studio.lamp.source
+
+
+def test_family_is_corrected_by_words(studio):
+    """«У папы шапка синяя» — и у папы синяя, а остальные те же."""
+    studio.answers = [json.dumps({"name": "Семья в шапках", "who": "люди со снимка", "people": [
+        {"who": "man", "hat": "santa", "hat_color": "blue"}, {"who": "woman", "hair": "long"}, {"who": "boy"}]},
+        ensure_ascii=False)]
+    _sends(studio, b"family.jpg")
+    studio.say("у папы шапка синяя, поправь")
+    assert len(studio.questions) == 1 and _hat(studio) == "0, 70, 255" and studio.lamp.source.count("sprite person") == 3
+
+
+def test_family_does_not_look_alike(studio):
+    """«Не похоже»: посмотреть на снимок ещё раз. Увидел то же — пусть скажут, что не так."""
+    _sends(studio, b"family.jpg")
+    studio.say("не похоже, перерисуй")
+    assert studio.told[-1] == station_light._SAME and _hat(studio) == "255, 0, 0" and studio.questions == []
+    studio.artist.hat = "green"
+    studio.say("не похоже, перерисуй")
+    assert _hat(studio) == "0, 200, 20" and "Семья в шапках" in studio.told[-1] and studio.artist.orders == []
 
 
 def test_nobody_to_look_at_a_picture(home):

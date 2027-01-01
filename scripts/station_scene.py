@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 from typing import Iterable, Optional, Union
 
+import station_company as company
 import station_film
 import station_lux as lux
 from station_film import SheetError
@@ -40,7 +41,7 @@ _TURN_S, _GROWS, _TURNS_MOST = 3.2, 0.36, 5
 #: Вокруг неё водят хоровод, если не сказано вокруг кого.
 _TREE, _TOWER = "christmas_tree", "kremlin_clock"
 #: Что в листе о герое: мультик говорит об этом сам.
-_HERO = ("who", "second", "does", "art", "draw", "then", "wears", "count", "look")
+_HERO = ("who", "second", "does", "art", "draw", "then", "wears", "count", "look", "people")
 #: Ряд, с которого начинается надпись, и сколько в ней букв.
 _WORDS_TOP, _WORDS_MAX = 11, 24
 
@@ -103,6 +104,7 @@ def ordered(sheet: dict) -> dict:
     """Какое движение режиссёр заказал хореографу: кто, что делает, о чём спросить поиск и что поправить. Сколько их, он
     пишет в ``count``, а хореограф читает только о герое."""
     act, many = sheet.get("act") if isinstance(sheet.get("act"), dict) else {}, sheet.get("count")
+    act = {} if sheet.get("people") else act  # кукла у хореографа одна, а их несколько
     order = {key: str(act[key]) for key in ("who", "does", "find", "fix") if act.get(key)}
     if order and isinstance(many, int) and many > 1 and "дв" not in order.get("who", "").lower():
         order["who"] = ", ".join(filter(None, (order.get("who"), "их двое")))
@@ -148,6 +150,8 @@ def kept(sheet: dict, before: Optional[dict]) -> dict:
     """Лист с тем, что сделано раньше, а модель не повторила: герой тот же — и свой рисунок тот же; делает он то же — и
     движение от хореографа."""
     was = (before or {}).get("sheet", {})
+    if was.get("people") and (sheet.get("who") == was["who"] or before.get("posed")):
+        return {**sheet, "who": was["who"], "people": company.listed(sheet.get("people")) or was["people"]}
     if not sheet.get("who") or sheet["who"] != was.get("who"):
         return sheet
     drawn = "art" in was and not {"art", "draw"} & set(sheet)
@@ -198,7 +202,8 @@ def strangers(sheet: dict, book: Path, exact: bool = False) -> dict:
     по картинке: описанная кошка — та самая, и готовая вместо неё не годится."""
     looks = sheet["draw"] if isinstance(sheet.get("draw"), dict) else {}
     names = [str(sheet.get(key) or "").strip() for key in ("who", "second")] + _turns_into(sheet)
-    names = [name for name in names[_by_letters(sheet):] if name]
+    names = names[1:2] if sheet.get("people") else names[_by_letters(sheet):]  # людей рисует код, а не художник
+    names = [name for name in names if name]
     said = {name: next((str(look) for key, look in looks.items() if alike(words_of(str(key)), words_of(name))), "")
             for name in names}
     found = {name: _found(book, name) for name in names}
@@ -263,10 +268,13 @@ def compose(sheet: dict, book: Path, drawn: Optional[dict] = None, film: Optiona
     stage = Stage(book, SPEEDS.get(_word(sheet, "speed", SPEEDS), 1))
     name = lux.titled(str(sheet.get("name") or ""))
     who, second, words = (str(sheet.get(key) or "").strip() for key in ("who", "second", "text"))
+    people = company.listed(sheet.get("people"))
     does, place, weather, light, above = (_word(sheet, key, known) for key, known in (
         ("does", DOES), ("place", PLACES), ("weather", WEATHER), ("light", LIGHTS), ("sky", SKY)))
     show = _word(sheet, "show", SHOWS)
-    if show and not (who or film or place or weather or above):
+    if does == "circle" and who and _found(book, who):  # вокруг ёлки: она посередине, большая
+        people = []
+    if show and not (who or people or film or place or weather or above):
         SHOWS[show](stage, _paints(sheet.get("paints")))
         _write(stage, words)
         return stage.program(name)
@@ -274,16 +282,17 @@ def compose(sheet: dict, book: Path, drawn: Optional[dict] = None, film: Optiona
         weather, show = show, ""
     elif FOR_A_HERO.get(show) == "place" and not place:
         place, show = show, ""
-    if not (who or place or weather or words or show or film):
+    if not (who or people or place or weather or words or show or film):
         raise SheetError("Лист пустой: нет ни героя, ни места, ни show.")
     art = sheet.get("art")
-    hero = _drawn(art) if _by_letters(sheet) else _cast(
+    hero = None if people else _drawn(art) if _by_letters(sheet) else _cast(
         who, book, drawn, "Назови похожую из списка или нарисуй сам в art.") if who else None
     hat = _word(sheet, "wears", HATS)
     hero = worn(hero, hat) if hero and hat else hero
     turns = [_cast(one, book, drawn, "Назови в then другую или убери её.")
              for one in _turns_into(sheet)] if hero else []
-    other = _cast(second, book, drawn, "Назови другую или убери second.") if second and hero and not turns else None
+    other = _cast(second, book, drawn, "Назови другую или убери second.") if second and (
+        hero and not turns or people) else None
 
     right = str(sheet.get("look") or "").lower() == "right"
     if does == "flip":
@@ -297,14 +306,14 @@ def compose(sheet: dict, book: Path, drawn: Optional[dict] = None, film: Optiona
         place = ""
     if show and place in SOLID:
         raise SheetError(f"За place {place} фона show не видно: она во весь экран. Оставь что-то одно.")
-    ground = behind(stage, show, _paints(sheet.get("paints")), bool(hero or film)) if show else TALL
+    ground = behind(stage, show, _paints(sheet.get("paints")), bool(hero or people or film)) if show else TALL
     if not show and (place != "clouds" or light):
         sky(stage, light)
     if place:
         ground = PLACES[place](stage, PACE.get(does, 0) if hero else 0, right, light)
     if does == "flip":
         _ramps(stage, right)
-    view = not (hero or film or show) and (light == "sunset" or place == "sea" and light)
+    view = not (hero or people or film or show) and (light == "sunset" or place == "sea" and light)
     if other and above and other.slug == SKY[above]:  # единорог уже едет по радуге — второй в небе не нужно
         above = ""
     heaven(stage, "" if view and above == "sun" else above, right)
@@ -315,6 +324,8 @@ def compose(sheet: dict, book: Path, drawn: Optional[dict] = None, film: Optiona
     _write(stage, words)
     if film:
         _filmed(stage, film, _word(sheet, "gives", GIVES), bool(light or show))
+    elif people:
+        company.parade(stage, people, other, does, _WORDS_TOP - 1 if words else TALL if place in AIRY else ground)
     elif hero and does == "circle":
         _circle(stage, hero, other or lux.figure_by_slug(book, _TREE), (right, min(ground, 15), sheet))
     elif turns or does == "grow":

@@ -11,12 +11,15 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+from station_company import TRAITS  # noqa: E402
 from station_sight import Sitter, address, asks, photo_of, seen  # noqa: E402
 
 JPEG, PNG, SOURCE = b"\xff\xd8\xff\xe0photo", b"\x89PNG\r\n\x1a\n", "https://upload.wikimedia.org/thumb/400px-lighthouse"
 #: Так отвечает зрячая модель: человеку, художнику и близко ли снято.
 CAT = "Кот сидит на заборе.\nDraw a gray tabby cat sitting on a fence, green eyes.\nwhole"
 MAN = "Line 1: Мужчина говорит по телефону\nLine 2: Worried man, black hair, holding a beige phone.\nLine 3: Face"
+PAIR = "Пара гуляет под дождём.\nA man and a woman walk in the rain.\ngroup"
+WHO = 'Sure: ```json\n[{"who": "man", "hat": "cap", "hat_color": "red"}, {"who": "woman", "hair": "long"}]\n```'
 
 
 def _wiki(page: dict, picture: bytes = JPEG):
@@ -122,6 +125,44 @@ def test_model_is_asked_again():
     blind = _Eyes(*[RuntimeError("1026 input new_sensitive")] * 9)
     assert blind.see() == ("", "", None) and len(blind.asked) == 3 and "1026" in blind.log[0]
     assert _Eyes().see(picture=b"%PDF-1.7") == ("", "", None), "не картинка — и спрашивать не о чем"
+
+
+def test_everybody_in_the_picture_is_told_apart():
+    """01.01: селфи вчетвером, а на лампе — «горстка цветных человечков». Спрашиваем о каждом."""
+    eyes = _Eyes(PAIR, WHO)
+    told = eyes.see()
+    assert told.line == "пара гуляет под дождём" and told.sitter == Sitter(address(JPEG), False, (
+        {"who": "man", "hat": "cap", "hat_color": "red"}, {"who": "woman", "hair": "long"}))
+    first, second = (asked["prompt"] for asked in eyes.asked)
+    assert "side by side" in second and "side by side" not in first and "wrote" not in second
+    assert all(word in second for words in TRAITS.values() for word in words) and "их 2" in eyes.log[0]
+
+
+def test_words_choose_who_of_them_to_draw():
+    """«Только маму» — одна она и есть."""
+    eyes = _Eyes(PAIR, '[{"who": "woman", "top": "red"}]')
+    assert eyes.see("только маму, на лампу").sitter.people == ({"who": "woman", "top": "red"},)
+    assert "wrote: «только маму,»" in eyes.asked[1]["prompt"] and "list only those" in eyes.asked[1]["prompt"]
+
+
+@pytest.mark.parametrize("line", ["group", "Line 3: Group.", "**group**"])
+def test_group_is_recognized(line):
+    assert _Eyes(PAIR.replace("group", line), WHO).see().sitter.people
+
+
+@pytest.mark.parametrize("answers", [
+    (RuntimeError("1002 rate limit"),) * 2, ("I see two people.", "{}"), ("[1, 2]", "[]"), (IncompleteRead(b"["), "нет")])
+def test_company_nobody_made_out(answers):
+    """Не разобрал, кто из них кто, — нарисуют, как раньше, одной картинкой."""
+    eyes = _Eyes(PAIR, *answers)
+    told = eyes.see()
+    assert told.line == "пара гуляет под дождём" and told.sitter.people == () and not told.sitter.face
+    assert len(eyes.asked) == 3
+
+
+def test_second_look_helps():
+    eyes = _Eyes(PAIR, "Простите?", WHO)
+    assert len(eyes.see().sitter.people) == 2
 
 
 def test_answer_is_cleaned():

@@ -452,7 +452,7 @@ def test_a_picture_is_drawn_on_the_lamp(home):
     home.invite("Папа", 9)
     home.lit = b"\1" * 1536
     assert home.writes(9, "", photo=PHOTO) == [f"На картинке кот сидит на заборе. ответ на «{CAT}»"]
-    assert home.shown == [(b"voice/cat320.oga", "")] and home.telegram.files == ["cat320"], "точек на лампе — 32×16"
+    assert home.shown == [(b"voice/cat800.oga", "")] and home.telegram.files == ["cat800"], "лица в толпе видны с восьмисот точек"
     assert home.telegram.reactions == [(9, 102, "👀")] and home.heard == (False, "Папа")
     assert len(home.telegram.photos) == 1 and home.aloud() == "" and "✈ «Папа» с картинкой: «»" in home.lines
 
@@ -483,7 +483,7 @@ def test_picture_sent_before_is_answered_with_words(home):
     """«Нарисуй это» — в ответ на свой старый снимок. А ответ на снимок лампы от бота — просьба, как всегда."""
     home.invite("Папа", 9)
     home.writes(9, "нарисуй это", reply_to_message={"from": {"is_bot": False}, "photo": PHOTO})
-    assert home.shown == [(b"voice/cat320.oga", "нарисуй это")]
+    assert home.shown == [(b"voice/cat800.oga", "нарисуй это")]
     home.writes(9, "добавь луну", reply_to_message={"from": {"is_bot": True}, "photo": PHOTO, "caption": "Готово: Кот."})
     assert len(home.shown) == 1 and home.asked[-1] == "добавь луну"
 
