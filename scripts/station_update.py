@@ -5,6 +5,9 @@
 негодный токен не мешает — чтение повторяется анонимно (``_get``). Токен на чтение (``GITHUB_TOKEN`` в ``.env``)
 нужен, только если репозиторий закроют.
 
+Что нового и что скачать, сказано в одном файле — списке выпуска ``release.json`` (:meth:`Updater.about`): его собирает
+CI (``tools/build_release.py``), а отдаёт GitHub без счёта запросов. У API их шестьдесят в час на адрес, а адрес у
+мобильной связи один на многих. Нет списка — выпуск старше v0.27.0 или репозиторий закрыт — спрашиваем API, как раньше.
 Перед установкой — проверка места: новые файлы, прежние в ``prev/`` и запас. Мало — уходит прошлая версия и прежнее
 ядро (с нынешними колонка уже прожила), а ради нового ядра — и кеши Питона, и только потом отказ словами. Прежнее ядро
 уходит и само, когда новая версия прожила десять минут.
@@ -45,7 +48,9 @@ from station_words import words_of
 REPO = os.environ.get("RBX_UPDATE_REPO", "krikz/rob_box_station")
 OK_MARK = Path("/tmp/rbx_update_ok")
 WATCH_S = 90
-CORE_ASSET = "station-core.tar.gz"
+CORE_ASSET, LIST = "station-core.tar.gz", "release.json"
+#: Просили обновиться, а до какой версии, узнать не дала связь (:meth:`Updater.owe`).
+NEWEST = "последняя"
 CORE_ENV = Path("scripts/dialogue/.env")
 #: Файл, без которого ядро — не ядро: по нему видно, что архив распаковался целиком и тот.
 CORE_HEART = Path("src/rob_box_dialog/rob_box_dialog/turn.py")
@@ -149,6 +154,15 @@ def _blob_sha(data: bytes) -> str:
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()  # noqa: S324 — так его считает гит
 
 
+def _release_file(tag: str, name: str) -> str:
+    """Файл, приложенный к релизу, по прямой ссылке — мимо API. Без тега — к последнему."""
+    return f"https://github.com/{REPO}/releases/{f'download/{tag}' if tag else 'latest/download'}/{name}"
+
+
+class Spoiled(OSError):
+    """Скачалось не то, что обещал список выпуска."""
+
+
 class NoRoom(OSError):
     """На диске не хватает места."""
 
@@ -201,7 +215,10 @@ class Updater:
         self.base, self.token, self.log = base, token, log
         self._pieces: dict = {}  # отпечаток → файл выпуска, который уже скачался
         self._raw: Tuple[str, bytes] = ("", b"")  # выпуск, который скачался целиком
-        self._about: Tuple[str, dict] = ("", {})  # что GitHub рассказал о релизе
+        self._list: dict = {}  # список выпуска, о котором спрашивали последним
+        self._about: Tuple[str, dict] = ("", {})  # а без списка — что о релизе рассказал API
+        #: Дозвалась ли до GitHub в прошлый раз: «обновлений нет» — ответ, а «не ответил» — ещё нет.
+        self.reached = True
         self._staged = ""  # его ядро: лежит в ``core.next``
         self._owed: Tuple[str, float] = ("", 0.0)  # что просили поставить — и до какого часа это за колонкой
         self._one = threading.Lock()  # качает кто-то один: по просьбе или сама
@@ -246,18 +263,20 @@ class Updater:
         tag = urllib.parse.quote(version, safe="")
         root = f"https://api.github.com/repos/{REPO}/releases"
         token = self.token()
-        if self._about[0] != tag:
-            self._about = (tag, json.loads(_get(f"{root}/tags/{tag}", token)))
-        release = self._about[1]
-        asset = next((asset for asset in release["assets"] if asset["name"] == CORE_ASSET), None)
-        if asset is None:
-            raise ValueError(f"в релизе {tag} нет {CORE_ASSET}")
+        listed = self.about(version).get("core") or {}
+        if listed.get("ref") == ref:
+            url, digest = _release_file(tag, CORE_ASSET), f"sha256:{listed['sha256']}"
+        else:
+            if self._about[0] != tag:
+                self._about = (tag, json.loads(_get(f"{root}/tags/{tag}", token)))
+            asset = next((asset for asset in self._about[1]["assets"] if asset["name"] == CORE_ASSET), None)
+            if asset is None:
+                raise ValueError(f"в релизе {tag} нет {CORE_ASSET}")
+            url, digest = f"{root}/assets/{int(asset['id'])}", asset.get("digest")
         self._room(CORE_ROOM, "core.prev")  # не prev/: на первом старте им откатывает сторож
         self._forget_compiled(CORE_ROOM)
-        # прямая ссылка мимо API: в дороге попыток бывает и двадцать, а запросов у API — шестьдесят в час
-        raw = _get((not token and asset.get("browser_download_url")) or f"{root}/assets/{int(asset['id'])}", token,
-                   "application/octet-stream")
-        if asset.get("digest") != "sha256:" + hashlib.sha256(raw).hexdigest():
+        raw = _get(url, token, "application/octet-stream")
+        if digest != "sha256:" + hashlib.sha256(raw).hexdigest():
             raise ValueError("SHA-256 архива ядра не совпадает с релизом")
         _extract_core(raw, target, ref)
 
@@ -321,32 +340,53 @@ class Updater:
                     saved.rename(previous)
                 raise
 
+    def about(self, tag: str = "") -> dict:
+        """Список выпуска ``tag``, а без тега — последнего: версия, «что нового», отпечатки файлов и ядра. Списка у выпуска
+        нет — пусто. Связи нет — ``OSError``."""
+        if tag and self._list.get("tag") == tag:
+            return self._list
+        try:
+            told = json.loads(_get(_release_file(tag, LIST), "", "*/*"))
+        except urllib.error.HTTPError as exc:
+            self.log(f"⬆ списка выпуска {tag or 'последнего'} нет: {exc.code}")
+            return {}
+        except ValueError:  # страница провайдера вместо файла
+            return {}
+        if not (isinstance(told, dict) and str(told.get("tag", "")).startswith("v") and told.get("files")):
+            return {}
+        self._list = told
+        return told
+
     def latest(self) -> Tuple[Optional[str], str]:
         """(новый тег или None, фраза) для опубликованного релиза с загруженным ядром."""
-        token = self.token()
         try:
-            releases = json.loads(_get(f"https://api.github.com/repos/{REPO}/releases?per_page=20", token))
+            newest = self.about().get("tag") or self._newest_by_api()
+            self.reached = True
         except Exception as exc:  # noqa: BLE001
             self.log(f"⬆ проверка обновления: {type(exc).__name__}: {exc}")
-            if not token and "404" in str(exc):  # закрытый репо без токена GitHub отвечает 404
+            code, token = getattr(exc, "code", None), self.token()
+            self.reached = code in (401, 404) or code == 403 and bool(token)
+            if not token and code == 404:  # закрытый репо без токена GitHub отвечает 404
                 return None, "Репозиторий закрытый: для обновлений впиши токен гитхаба на странице настроек."
-            if getattr(exc, "code", None) in (401, 403):
+            if token and code in (401, 403):
                 return None, "Гитхаб не принял токен: очисти поле с токеном или впиши рабочий."
             return None, "Не смог проверить обновление: гитхаб не ответил."
-        names = [r["tag_name"] for r in releases
-                 if not (r.get("draft") or r.get("prerelease")) and r.get("tag_name", "").startswith("v")
-                 and any(a.get("name") == CORE_ASSET and a.get("state") == "uploaded" and a.get("digest")
-                         for a in r.get("assets", ()))]
-        if not names:
+        if not newest:
             return None, "Опубликованных обновлений с ядром пока нет."
-
-        newest = max(names, key=version_key)
         current = self.current()
         if not newer_than(newest, current):
             return None, f"Обновлений нет, у меня версия {current}."
         notes = self.notes(newest)
         return newest, (f"Есть новая версия {newest}, у меня {self.current()}."
                         + (f" Что нового: {notes}" if notes else ""))
+
+    def _newest_by_api(self) -> str:
+        releases = json.loads(_get(f"https://api.github.com/repos/{REPO}/releases?per_page=20", self.token()))
+        names = [r["tag_name"] for r in releases
+                 if not (r.get("draft") or r.get("prerelease")) and r.get("tag_name", "").startswith("v")
+                 and any(a.get("name") == CORE_ASSET and a.get("state") == "uploaded" and a.get("digest")
+                         for a in r.get("assets", ()))]
+        return max(names, key=version_key, default="")
 
     def news(self) -> str:
         """«Какая у тебя версия?», «чему ты научился?»: что стоит сейчас и что в ней нового."""
@@ -361,6 +401,9 @@ class Updater:
     def notes(self, tag: str) -> str:
         """«Что нового» — описание аннотированного тега (пишется для людей, Шифу 07.11); нет — пусто."""
         try:
+            listed = self.about(tag)
+            if listed:
+                return str(listed.get("notes", ""))[:400]
             ref = json.loads(_get(f"https://api.github.com/repos/{REPO}/git/ref/tags/{tag}", self.token()))
             if ref.get("object", {}).get("type") != "tag":
                 return ""
@@ -380,11 +423,19 @@ class Updater:
         tag, until = self._owed
         return tag if monotonic() < until else ""
 
-    def bring(self, tag: str) -> bool:
-        """Скачать выпуск и его ядро, не тронув ни одного файла: поставить его потом — дело секунд, и сеть не нужна. По
-        одному файлу за раз: по узкой связи тем временем и разговаривают. Виновата не связь — качать больше нечего, а
-        почему не ставится, скажет :meth:`install`."""
+    def bring(self) -> bool:
+        """Скачать выпуск, который за колонкой, и его ядро, не тронув ни одного файла: поставить его потом — дело секунд, и
+        сеть не нужна. По одному файлу за раз: по узкой связи тем временем и разговаривают. Виновата не связь — качать
+        больше нечего, а почему не ставится, скажет :meth:`install`. Нового, оказалось, и нет — ничего и не должна."""
         with self._one:
+            if self.owed == NEWEST:
+                found, _phrase = self.latest()
+                if not self.reached:
+                    return False
+                self._owed = (found or "", self._owed[1])
+            tag = self.owed
+            if not tag:
+                return False
             try:
                 self._stage_core(tag, self._release(tag, at_once=1))
             except (NoRoom, tarfile.TarError):
@@ -403,8 +454,9 @@ class Updater:
     def _release(self, tag: str, at_once: int = 0) -> bytes:
         """Архив выпуска — один раз: между «скачано» и «поставлено» пройдёт и час."""
         if self._raw[0] != tag:
-            self._raw = (tag, self._new_only(tag, at_once or AT_ONCE) or _get(
-                f"https://api.github.com/repos/{REPO}/tarball/{tag}", self.token(), "application/vnd.github.tar"))
+            whole = (f"https://api.github.com/repos/{REPO}/tarball/{tag}" if self.token() else
+                     f"https://codeload.github.com/{REPO}/tar.gz/refs/tags/{urllib.parse.quote(tag)}")
+            self._raw = (tag, self._new_only(tag, at_once or AT_ONCE) or _get(whole, self.token(), "*/*"))
         return self._raw[1]
 
     def install(self, tag: str) -> str:
@@ -468,11 +520,14 @@ class Updater:
         """Архив из одних изменившихся файлов выпуска: какие они, видно по списку с отпечатками. Скачанное до обрыва не
         пропадает — следующая попытка продолжит. Не дали списка или самих файлов — ``None``: возьмём архив целиком."""
         try:
-            listing = json.loads(_get(
-                f"https://api.github.com/repos/{REPO}/git/trees/{urllib.parse.quote(tag)}?recursive=1", self.token()))
-            rows = [row for row in listing["tree"] if row["type"] == "blob" and row["path"].startswith(UPDATED)]
-            if listing.get("truncated") or not rows:
-                return None
+            listed = self.about(tag).get("files") or {}
+            rows = [{"path": path, "sha": sha} for path, sha in listed.items() if path.startswith(UPDATED)]
+            if not rows:
+                listing = json.loads(_get(
+                    f"https://api.github.com/repos/{REPO}/git/trees/{urllib.parse.quote(tag)}?recursive=1", self.token()))
+                rows = [row for row in listing["tree"] if row["type"] == "blob" and row["path"].startswith(UPDATED)]
+                if listing.get("truncated") or not rows:
+                    return None
             new = [row for row in rows if self._own_sha(row["path"]) != row["sha"]]
             with ThreadPoolExecutor(at_once) as crowd:
                 try:
@@ -482,6 +537,10 @@ class Updater:
                     raise
         except (urllib.error.HTTPError, ValueError, KeyError, TypeError) as exc:  # лимит, чужой тег, не список — не связь
             self.log(f"⬆ по одному файлу не вышло: {type(exc).__name__} — беру архив целиком")
+            return None
+        except Spoiled as exc:  # продолжать незачем: в следующий раз будет то же
+            self._list = {}
+            self.log(f"⬆ по одному файлу не вышло: {exc} — беру архив целиком")
             return None
         except (OSError, http.client.HTTPException) as exc:
             if self._pieces:  # связь оборвалась, а часть уже здесь: пять мегабайт сначала не помогут
@@ -510,7 +569,7 @@ class Updater:
         if sha not in self._pieces:
             data = _get(f"{RAW}/{REPO}/{urllib.parse.quote(tag)}/{urllib.parse.quote(path)}", self.token(), "*/*")
             if _blob_sha(data) != sha:
-                raise OSError(f"{path} скачался не тем")
+                raise Spoiled(f"{path} скачался не тем")
             self._pieces[sha] = data
         return self._pieces[sha]
 

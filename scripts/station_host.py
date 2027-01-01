@@ -2762,6 +2762,11 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         if live._ring:  # noqa: SLF001
             live._ring.set("think")  # noqa: SLF001  (GitHub отвечает секунды — видно, что колонка занята)
         tag, phrase = await asyncio.to_thread(updater.latest)
+        if command == "install" and not tag and not getattr(updater, "reached", True):  # какая новая, узнает сама
+            updater.owe(station_update.NEWEST)
+            live.say_offline("update_cut")
+            await live.drain()
+            return True
         # Сводку «что нового» по одной версии — один раз (Шифу 09.11: «проверь» зачитал, «обновись» — то же самое
         # ещё раз, «это очень бесит»). «Проверь» — читает всегда и запоминает; «обновись» без проверки — сначала
         # расскажет, что ставит; «обновись» после проверки этой же версии — ставит молча.
@@ -2998,15 +3003,15 @@ async def finish_update(updater, live: "LiveOut", guard: "station_netwatch.Guard
     rest = station_update.SOON_S
     while True:
         await pause(rest)
-        tag, came = updater.owed, updater.come
-        if not tag or guard.lost:
+        came = updater.come
+        if not updater.owed or guard.lost:
             rest = station_update.SOON_S
-        elif not await asyncio.to_thread(updater.bring, tag):
+        elif not await asyncio.to_thread(updater.bring):
             rest = station_update.SOON_S if updater.come > came else min(2 * rest, station_update.RARELY_S)
         else:
             rest = station_update.SOON_S
-            if updater.owed == tag and await idle():
-                await put_update(updater, live, mic, tag, untold=True)
+            if updater.owed and await idle():
+                await put_update(updater, live, mic, updater.owed, untold=True)
 
 
 async def settle_in_peace(updater, live: "LiveOut", pause=asyncio.sleep) -> None:

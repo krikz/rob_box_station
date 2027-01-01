@@ -844,6 +844,7 @@ def _update(text, updater, monkeypatch):
     fake.offer_suffix = real_update.offer_suffix
     fake.install_phrase = real_update.install_phrase
     fake.should_restart, fake.told_not_to = real_update.should_restart, real_update.told_not_to
+    fake.NEWEST = real_update.NEWEST
     monkeypatch.setitem(sys.modules, "station_update", fake)
     report = types.ModuleType("station_report")
     report.report_command = lambda rest: ("", "")
@@ -888,6 +889,17 @@ def test_an_update_cut_by_the_road_goes_on_by_itself(monkeypatch):
     """Связь оборвалась посреди выпуска: он за колонкой, и повторять просьбу не нужно. Озвучена фраза заранее."""
     updater = _Updater()
     assert _update("обновись", updater, monkeypatch)[-1] == "[update_cut]" and updater.owed == "v9.9.9"
+
+
+def test_even_which_version_is_new_it_learns_by_itself(monkeypatch):
+    """Связи не хватило и на вопрос, есть ли новая: просьба всё равно за колонкой. А «проверь» — ответить, что не вышло."""
+    import station_update
+
+    updater = _Updater()
+    updater.latest, updater.reached = (lambda: (None, "Не смог проверить обновление: гитхаб не ответил.")), False
+    assert _update("обновись", updater, monkeypatch) == ["[update_cut]"] and updater.owed == station_update.NEWEST
+    updater.owe("")
+    assert "гитхаб не ответил" in _update("проверь обновление", updater, monkeypatch)[0] and not updater.owed
 
 
 def test_changed_their_mind_about_the_update(monkeypatch):
@@ -939,7 +951,7 @@ def test_it_brings_the_release_when_the_line_is_back(owing):
     updater = _Updater(ends="Обновляюсь до v9.9.9, через минуту вернусь.")
     updater.owe("v9.9.9")
     answers = iter([False, False, True])
-    updater.bring = lambda tag: tag == "v9.9.9" and next(answers)
+    updater.bring = lambda: next(answers)
     said, rests, restarts = owing(updater, 4, lost=(1,))
     assert said == ["[update_go]"] and updater.installed == ["v9.9.9", "сторож"] and restarts == [("обновление", False)]
     import station_update
@@ -955,7 +967,7 @@ def test_while_something_comes_it_does_not_wait_longer(owing):
     updater = _Updater()
     updater.owe("v9.9.9")
 
-    def bring(_tag):
+    def bring():
         updater.come += 1000
         return False
 
@@ -967,13 +979,13 @@ def test_it_waits_till_nobody_listens(owing):
     """Скачано, а колонка рассказывает сказку: перезапуск посреди неё хуже старой версии."""
     updater = _Updater(ends="Обновляюсь до v9.9.9, через минуту вернусь.")
     updater.owe("v9.9.9")
-    updater.bring = lambda _tag: True
+    updater.bring = lambda: True
     assert owing(updater, 5, free=lambda: False)[0] == [] and not updater.installed
 
 
 def test_it_owes_nothing(owing):
     updater = _Updater()
-    updater.bring = lambda _tag: pytest.fail("никто не просил")
+    updater.bring = lambda: pytest.fail("никто не просил")
     assert owing(updater, 3)[0] == []
 
 

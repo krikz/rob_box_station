@@ -21,6 +21,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_update as su  # noqa: E402
 
 
+ABOUT = su.Updater.about
+
+
+@pytest.fixture(autouse=True)
+def no_list(monkeypatch):
+    """Выпуск старый, списка ``release.json`` у него нет: обо всём спрашивают API."""
+    monkeypatch.setattr(su.Updater, "about", lambda self, tag="": {})
+
+
+@pytest.fixture
+def listed(no_list, monkeypatch):
+    """А у этого — есть."""
+    monkeypatch.setattr(su.Updater, "about", ABOUT)
+
+
 def _tarball(files: dict, prefix: str = "krikz-rob_box_station-abc123") -> bytes:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
@@ -288,6 +303,10 @@ def test_update_is_understood_as_the_cloud_writes_it(text, command):
     assert su.update_command(text) == command
 
 
+def _core_archive(ref: str) -> bytes:
+    return _tarball({"core/SOURCE": f"ref {ref}\n".encode(), f"core/{su.CORE_HEART.as_posix()}": b"# turn"}, prefix="rbx")
+
+
 def _core_upgrade(tmp_path, monkeypatch, archive_ref="v0.7.8", digest=None):
     (tmp_path / "VERSION").write_text("v0.2.3\n", encoding="utf-8")
     (tmp_path / "core_ref.txt").write_text("v0.7.8\n", encoding="utf-8")
@@ -297,8 +316,7 @@ def _core_upgrade(tmp_path, monkeypatch, archive_ref="v0.7.8", digest=None):
     env.write_bytes(b"EXAMPLE=local-test-value\n")
     (core / "SOURCE").write_text("ref v0.7.2\n", encoding="utf-8")
     (core / "old-only").write_bytes(b"old")
-    raw = _tarball({"core/SOURCE": f"ref {archive_ref}\n".encode(),
-                    f"core/{su.CORE_HEART.as_posix()}": b"# turn"}, prefix="rbx")
+    raw = _core_archive(archive_ref)
     metadata = {"assets": [{"name": "station-core.tar.gz", "id": 123,
                             "digest": "sha256:" + (digest or hashlib.sha256(raw).hexdigest())}]}
     requests = []
@@ -636,7 +654,7 @@ class _Github:
         self.files, self.asked, self.cut, self.refuse, self.spoil = files, [], None, None, False
 
     def get(self, url: str, _token: str, accept: str = "") -> bytes:
-        kind = "список" if "/git/trees/" in url else "архив" if "/tarball/" in url else url.rpartition("/v0.2.0/")[2]
+        kind = "список" if "/git/trees/" in url else "архив" if "codeload" in url else url.rpartition("/v0.2.0/")[2]
         self.asked.append(kind)
         if kind == self.refuse:
             raise su.urllib.error.HTTPError(url, 403, "limit", {}, None)
@@ -694,42 +712,17 @@ def test_what_came_before_the_break_is_not_downloaded_again(tmp_path, monkeypatc
 def test_brought_beforehand_it_is_installed_without_the_network(tmp_path, monkeypatch):
     """Докачала сама, а поставит, когда с ней перестанут говорить: сети к тому времени может и не быть."""
     updater, github, _log = _on_old(tmp_path, monkeypatch)
+    assert not updater.bring()  # никто не просил
     updater.owe("v0.2.0")
     github.cut = "assets/d.bin"
-    assert not updater.bring("v0.2.0") and updater.owed == "v0.2.0"
+    assert not updater.bring() and updater.owed == "v0.2.0"
     github.cut, github.asked = None, []
-    assert updater.bring("v0.2.0") and github.asked == ["список", "assets/d.bin"]
-    assert updater.bring("v0.2.0") and len(github.asked) == 2  # спросить ещё раз ничего не стоит
+    assert updater.bring() and github.asked == ["список", "assets/d.bin"]
+    assert updater.bring() and len(github.asked) == 2  # спросить ещё раз ничего не стоит
     assert (updater.base / "a.py").read_bytes() == b"a1" and updater.current() == "без версии"
     monkeypatch.setattr(su, "_get", lambda *_: pytest.fail("всё уже здесь"))
     assert updater.install("v0.2.0").startswith("Обновляюсь до v0.2.0") and updater.current() == "v0.2.0"
     assert not updater.owed and not updater._pieces and updater._raw == ("", b"")
-
-
-def test_core_comes_by_the_direct_link(tmp_path, monkeypatch):
-    """Запросов у API шестьдесят в час, а попыток в дороге бывает и двадцать. О релизе спросить — один раз."""
-    up, _requests = _release_with_core(tmp_path, monkeypatch)
-    up.token = lambda: ""  # репозиторий открытый; закрытому ссылка не поможет
-    get, asked, cuts = su._get, [], [TimeoutError("связь пропала")] * 2
-
-    def with_link(url, token, accept=""):
-        asked.append(url)
-        if url.startswith("https://github.com/"):
-            if cuts:
-                raise cuts.pop()
-            return get("https://api.github.com/repos/x/releases/assets/123", token, accept)
-        answer = get(url, token, accept)
-        if "/releases/tags/" in url:
-            about = json.loads(answer)
-            for asset in about["assets"]:
-                asset["browser_download_url"] = "https://github.com/x/core"
-            return json.dumps(about).encode()
-        return answer
-
-    monkeypatch.setattr(su, "_get", with_link)
-    while not up.bring("v0.2.4"):
-        pass
-    assert asked.count("https://github.com/x/core") == 3 and sum("/releases/tags/" in url for url in asked) == 1
 
 
 def test_refusal_is_told_once(tmp_path, monkeypatch):
@@ -737,17 +730,107 @@ def test_refusal_is_told_once(tmp_path, monkeypatch):
     up, _requests = _release_with_core(tmp_path, monkeypatch)
     monkeypatch.setattr(su.Updater, "_download_core", lambda *_args: (_ for _ in ()).throw(su.NoRoom("тесно")))
     up.owe("v0.2.4")
-    assert up.bring("v0.2.4") and up.owed
+    assert up.bring() and up.owed
     assert up.install("v0.2.4").startswith("Не хватает места") and not up.owed
 
 
 def test_core_is_brought_once(tmp_path, monkeypatch):
     up, requests = _release_with_core(tmp_path, monkeypatch)
-    assert up.bring("v0.2.4") and len(requests) > 1
+    up.owe("v0.2.4")
+    assert up.bring() and len(requests) > 1
     assert (tmp_path / "core/SOURCE").read_text(encoding="utf-8") == "ref v0.7.2\n"
     monkeypatch.setattr(su, "_get", lambda *_: pytest.fail("всё уже здесь"))
     assert up.install("v0.2.4").startswith("Обновляюсь") and up.sync_core()
     assert (tmp_path / "core/SOURCE").read_text(encoding="utf-8") == "ref v0.7.8\n"
+
+
+def _told_by_list(tmp_path, monkeypatch, tag="v0.2.0", pin="v0.7.8"):
+    """Колонка с прежним выпуском и GitHub, у которого есть список нового: (обновлятор, адреса запросов, поломки —
+    кусок адреса → чем ответить)."""
+    core = _core_archive(pin)
+    new = {**NEW, "scripts/core_ref.txt": f"{pin}\n".encode()}
+    about = {"tag": tag, "notes": "кольцо светится", "files": {path: su._blob_sha(data) for path, data in new.items()},
+             "core": {"ref": pin, "sha256": hashlib.sha256(core).hexdigest(), "size": len(core)}}
+    asked, broken = [], {}
+
+    def get(url, _token, accept=""):
+        asked.append(url.removeprefix("https://").replace("krikz/rob_box_station/", ""))
+        for part, answer in broken.items():
+            if part in url:
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+        assert "api.github.com" not in url, url
+        if url.endswith("/release.json"):
+            assert f"/releases/download/{tag}/" in url or "/releases/latest/download/" in url
+            return json.dumps(about).encode()
+        return core if url.endswith("station-core.tar.gz") else new[url.rpartition(f"/{tag}/")[2]]
+
+    updater, _github, _log = _on_old(tmp_path, monkeypatch)
+    monkeypatch.setattr(su, "_get", get)
+    (updater.base / "VERSION").write_text("v0.1.9\n", encoding="utf-8")
+    return updater, asked, broken
+
+
+def test_one_file_tells_all_about_the_release(tmp_path, monkeypatch, listed):
+    """1.01 с домашнего адреса кончился лимит API: шестьдесят запросов в час, а «обновись» — это пять. Список — один."""
+    updater, asked, _broken = _told_by_list(tmp_path, monkeypatch)
+    assert updater.latest() == ("v0.2.0", "Есть новая версия v0.2.0, у меня v0.1.9. Что нового: кольцо светится")
+    assert asked == ["github.com/releases/latest/download/release.json"] and updater.reached
+    assert updater.install("v0.2.0").startswith("Обновляюсь до v0.2.0")
+    assert sorted(asked[1:]) == ["github.com/releases/download/v0.2.0/station-core.tar.gz",
+                                 "raw.githubusercontent.com/v0.2.0/assets/d.bin", "raw.githubusercontent.com/v0.2.0/scripts/a.py",
+                                 "raw.githubusercontent.com/v0.2.0/scripts/core_ref.txt"]
+    assert _stands(updater) == {path: data for path, data in NEW.items() if path.startswith(su.UPDATED)}
+    assert su._core_ref(updater.base / "core.next") == "v0.7.8"
+
+
+def test_list_that_lies_is_forgotten(tmp_path, monkeypatch, listed):
+    """1.01 к выпуску приложили список другого: часть файлов уже скачалась, а один — не тот. Продолжать незачем: архив
+    целиком, а список в следующий раз спросить заново."""
+    updater, asked, broken = _told_by_list(tmp_path, monkeypatch)
+    monkeypatch.setattr(updater, "_stage_core", lambda *_args: None)
+    broken["/scripts/a.py"], broken["codeload"] = b"<html>", _tarball(NEW)
+    updater._pieces["скачанный раньше"] = b"1"
+    assert updater.install("v0.2.0").startswith("Обновляюсь") and not updater._list
+    assert asked[-1] == "codeload.github.com/tar.gz/refs/tags/v0.2.0"
+    assert _stands(updater)["scripts/a.py"] == b"a2"
+
+
+def test_core_that_is_not_as_listed_is_refused(tmp_path, monkeypatch, listed):
+    updater, _asked, broken = _told_by_list(tmp_path, monkeypatch)
+    broken["station-core"] = b"<html>"
+    assert updater.install("v0.2.0") == "" and updater.current() == "v0.1.9"
+
+
+@pytest.mark.parametrize("answer", [urllib.error.HTTPError("x", 404, "Not Found", {}, None), b"<html>", b"[]", b'{"tag": "v0.2.0"}'])
+def test_without_the_list_the_api_is_asked(tmp_path, monkeypatch, listed, answer):
+    """Выпуск старше списка, закрытый репозиторий, страница провайдера вместо файла."""
+    updater, asked, broken = _told_by_list(tmp_path, monkeypatch)
+    broken["release.json"], broken["api.github.com"] = answer, b"[]"
+    assert updater.latest() == (None, "Опубликованных обновлений с ядром пока нет.")
+    assert asked == ["github.com/releases/latest/download/release.json", "api.github.com/repos/releases?per_page=20"]
+
+
+def test_limit_of_requests_is_not_a_bad_token(tmp_path, monkeypatch):
+    """1.01: «Гитхаб не принял токен» — а токена и не было. Лимит пройдёт сам, и узнает она об этом сама."""
+    updater = su.Updater(tmp_path, lambda: "", lambda _line: None)
+    monkeypatch.setattr(su, "_get", lambda *_: (_ for _ in ()).throw(urllib.error.HTTPError("x", 403, "limit", {}, None)))
+    assert updater.latest() == (None, "Не смог проверить обновление: гитхаб не ответил.") and not updater.reached
+
+
+def test_which_is_the_newest_it_learns_by_itself(tmp_path, monkeypatch, listed):
+    """«Обновись», а связи нет даже спросить, какая версия последняя."""
+    updater, _asked, broken = _told_by_list(tmp_path, monkeypatch)
+    broken["release.json"] = TimeoutError("связь пропала")
+    assert updater.latest()[0] is None and not updater.reached
+    updater.owe(su.NEWEST)
+    assert not updater.bring() and updater.owed == su.NEWEST
+    broken.clear()
+    assert updater.bring() and updater.owed == "v0.2.0"
+    (updater.base / "VERSION").write_text("v0.2.0\n", encoding="utf-8")
+    updater.owe(su.NEWEST)
+    assert not updater.bring() and not updater.owed  # новее и нет
 
 
 def test_debt_has_its_term(tmp_path, monkeypatch):

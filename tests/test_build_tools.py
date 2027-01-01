@@ -1,4 +1,5 @@
 """Сборщики ассетов установки: ядро из коммита, рунтайм по lock (#4547, #4549 rob_box_project)."""
+import hashlib
 import subprocess
 import sys
 import tarfile
@@ -8,6 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import build_core as bc  # noqa: E402
+import build_release as bl  # noqa: E402
 import build_runtime as br  # noqa: E402
 
 ENTRIES = ["src/pkg/pkg/", "tools/one.py", "migrations/"]
@@ -47,6 +49,32 @@ def repo(tmp_path):
     _git(root, "-c", "core.autocrlf=false", "add", "-A", "-f")
     _git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "init")
     return root
+
+
+def test_list_of_the_release(tmp_path):
+    """По нему колонка решает, что качать: отпечатки — те, какими файлы зовёт гит, «что нового» — из тега."""
+    root, core = tmp_path / "station", tmp_path / "core.tar.gz"
+    for rel, text in (("scripts/a.py", "hello\n"), ("scripts/core_ref.txt", "v0.7.8  # ядро\n"), ("assets/б.txt", "b\n"), ("README.md", "r\n")):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(text.encode())
+    core.write_bytes(b"core")
+    _git(root.parent, "init", "-q", str(root))
+    who = ("-c", "user.email=t@t", "-c", "user.name=t", "-c", "core.autocrlf=false")
+    _git(root, *who, "add", "-A")
+    _git(root, *who, "commit", "-q", "-m", "init")
+    _git(root, *who, "tag", "-a", "v0.2.0", "-m", "Новая игра.\nИ голос.")
+    _git(root, "tag", "v0.1.0")
+    (root / "scripts/a.py").write_bytes(b"later\n")
+    _git(root, *who, "commit", "-q", "-a", "-m", "дальше")
+
+    told = bl.build(root, "v0.2.0", core)
+
+    assert told["tag"] == "v0.2.0" and told["notes"] == "Новая игра. И голос."
+    assert set(told["files"]) == {"scripts/a.py", "scripts/core_ref.txt", "assets/б.txt"}
+    assert told["files"]["scripts/a.py"] == "ce013625030ba8dba906f756967f9e9ca394464a"  # git hash-object тогдашнего файла
+    assert told["core"] == {"ref": "v0.7.8", "size": 4, "sha256": hashlib.sha256(b"core").hexdigest()}
+    assert bl.build(root, "v0.1.0", core)["notes"] == ""  # у простого тега слов нет, а слова коммита — не о новом
+    assert bl.build(root, "", core)["files"]["scripts/a.py"] != told["files"]["scripts/a.py"]
 
 
 def test_core_bundle_from_commit_is_deterministic(repo, tmp_path):
