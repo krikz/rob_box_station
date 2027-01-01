@@ -493,6 +493,14 @@ def test_words_do_not_stop_a_strict_alarm(home):
     assert home.rings(86400) == ["Час дня, просыпайся!"]
 
 
+def test_bell_hears_that_they_speak_of_its_subject(home):
+    home.say("напомни через пять минут снять макароны")
+    assert home.rings(300) and not home.alarms.answered("снял картошку")
+    assert home.alarms.answered("макароны снял") and home.alarms.ringing
+    home.say("макароны снял")
+    assert not home.alarms.ringing and not home.alarms.answered("макароны снял")
+
+
 def test_strict_alarm_does_not_keep_the_timer_ringing(home):
     home.say("разбуди меня через минуту строгим будильником")
     home.say("таймер на минуту для чая")

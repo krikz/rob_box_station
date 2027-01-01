@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from typing import Callable, NamedTuple, Optional
 
 from station_when import HOUR, MINUTE, Moment, Phrase, Span, moment, spans
+from station_words import ORDERS, same, words_of
 
 
 class Order(NamedTuple):
@@ -273,7 +274,7 @@ def asked(text: str, now: datetime, song: Callable[[str], str] = lambda named: "
 _ENOUGH = (r"стоп|хватит|выключи\w*|выключай\w*|отключи\w*|тихо|тише|замолчи|замолкни|молчи|заткнись|перестань|прекрати"
            r"|достаточно|отбой|отмена|отмени|убери|сбрось|останови\w*|отстань|не буди")
 _HEARD = ("все|ладно|понял|поняла|понятно|спасибо|слышу|слышим|встаю|встаем|встал|встала|встали|проснулся|проснулась"
-          "|проснулись|ок|окей|хорошо|готово|сделал|сделала|принято|иду|бегу|доброе|утро")
+          "|проснулись|ок|окей|хорошо|готово|сделал|сделала|принято|иду|бегу|доброе|утро|снял|сняла|сняли|снимаю")
 _AWAKE = "не сплю|не спим"
 #: «Типо я проснулся» (1.01): что бы ни стояло рядом, а коротко так говорят звонку.
 _UP = "проснулся|проснулась|проснулись|встал|встала|встали|встаю|встаем"
@@ -287,23 +288,26 @@ _PLEAD = f"{_SLEEP}|дай|отложи|отложить|разбуди|разб
 SNOOZE, SNOOZE_MOST = 10 * MINUTE, 3 * HOUR
 
 
-def hushed(text: str, now: datetime, named: bool = False) -> Optional[Order]:
-    """Ответ звонку: «стоп», «спасибо, встаю», «ещё пять минут». Имени колонки в нём можно не говорить.
+def hushed(text: str, now: datetime, named: bool = False, what: str = "") -> Optional[Order]:
+    """Ответ звонку: «стоп», «спасибо, встаю», «ещё пять минут». Имени колонки в нём можно не говорить. ``what`` — о чём
+    звонок: заговорили о том же — услышали.
 
     А скажут — облако спросонья запишет на его месте другое слово: 28.12 «Тебе дай поспать ещё полчаса» осталось без
     ответа, и будильник пришлось останавливать кнопкой. Просьбу отложить слушаем и без первого слова. Имя услышано
     (``named``) — слову за ним веры тоже нет: 1.01 «Игорёк, дай ещё 10 минут» стало «Игорь удай…», и вместо будильника
     модель завела таймер."""
     phrase = Phrase(text)
-    order = _reply(phrase, now)
+    order = _reply(phrase, now, what)
     if order or len(phrase.words) < 3 or not _has(phrase.line, f"{_PLEAD}|еще" if named else _PLEAD):
         return order
-    order = _reply(Phrase(text, phrase.words[1:]), now)
+    order = _reply(Phrase(text, phrase.words[1:]), now, what)
     return order if order and order.do == "snooze" else None
 
 
-def _reply(phrase: Phrase, now: datetime) -> Optional[Order]:
-    about = rf"{_NOUN}|{_FILL}|{_REMIND}|{_WAKE}|звон\w+|я|мы|уже|дай|тебя|ага|угу|можно|мам\w*|пап\w*"
+def _reply(phrase: Phrase, now: datetime, what: str) -> Optional[Order]:
+    said = phrase.line.split()
+    same_thing = [word for word in said if any(len(one) > 3 and same(word, one) for one in words_of(what))]
+    about = "|".join([_NOUN, _FILL, _REMIND, _WAKE, r"звон\w+|я|мы|уже|дай|тебя|ага|угу|можно|мам\w*|пап\w*", *same_thing])
     count, (when, rest) = len(phrase.words), _until(phrase, now)
     if _has(phrase.line, _AWAKE) or count < 5 and _has(phrase.line, _UP) and not _has(phrase.line, "не|еще|он|она|они|кто"):
         return Order("stop")
@@ -311,6 +315,8 @@ def _reply(phrase: Phrase, now: datetime) -> Optional[Order]:
         return Order("snooze", when or Moment(now + timedelta(seconds=SNOOZE), after=SNOOZE))
     if _has(phrase.line, _ENOUGH) and count < 7 or _has(phrase.line, _HEARD) and _only(phrase.line, _HEARD, about):
         return Order("stop")
+    if same_thing and count < 5 and not _has(phrase.line, "не|нет|еще|он|она|они") and not ORDERS & set(said):
+        return Order("stop")  # 1.01 на «снять макарошки» ответили «снял макарошки», а облако написало «знаешь макарошки»
     return None
 
 

@@ -132,7 +132,7 @@ class Alarms:
         """Фраза человека → просьба или ``None``: решит модель. Пока звонит — ещё и ответ звонку."""
         now = self._now()
         song = self.singer.meant if self.singer else lambda named: ""
-        reply = hushed(text, now, named=bool(self.ringing)) if self.ringing or self._dozing() else None
+        reply = self._reply(text, named=bool(self.ringing)) if self.ringing or self._dozing() else None
         if reply and reply.do == "stop" and not self.ringing:
             reply = None  # звонок уже молчит, и «хватит» — не ему
         order = reply or self._nth_of(text) or asked(text, now, song, self.can)
@@ -154,7 +154,10 @@ class Alarms:
 
     def answered(self, text: str) -> bool:
         """Это ответ звонку, хотя колонку и не назвали: «стоп», «ещё пять минут»."""
-        return bool(self.ringing and hushed(text, self._now()))
+        return bool(self.ringing and self._reply(text))
+
+    def _reply(self, text: str, named: bool = False) -> Optional[Order]:
+        return hushed(text, self._now(), named, " ".join(alarm.text for alarm in self.ringing))
 
     def heard(self, button: bool = False) -> bool:
         """Человек услышал звонок — замолчать. Тот, что просили выключать кнопкой, слов не слушает. Все ли замолчали."""
