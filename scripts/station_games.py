@@ -1,6 +1,7 @@
 """Игры голосом: загадки (``station_riddles``), города (``station_cities``), контакт (``station_contact``), данетки
-(``station_danetki``), угадай мелодию (``station_melody_game``), угадай флаг (``station_flag_game``), сказка, где
-выбирают, что дальше (``station_story``), угадай число (и наоборот), камень-ножницы-бумага, кубик и монетка.
+(``station_danetki``), угадай животное и наоборот (``station_zoo``), угадай мелодию (``station_melody_game``), угадай
+флаг (``station_flag_game``), сказка, где выбирают, что дальше (``station_story``), угадай число и наоборот,
+камень-ножницы-бумага, кубик и монетка.
 
 Правила держит код (ADR-0148): модель, загадав число, тут же называла его вслух («Пусть будет сорок семь. Загадал!»,
 29.12), а «случайное» у неё всякий раз одно и то же. Ответа колонка ждёт без имени, а к броску и к победе на лампе —
@@ -20,6 +21,7 @@ import station_flag_game
 import station_melody_game
 import station_riddles
 import station_story
+import station_zoo
 from station_when import Phrase
 from station_words import numeral, words_of
 
@@ -69,11 +71,12 @@ GAME_FACTS = (
     "- GAMES: words, quizzes and riddles the person sets you play yourself, gladly and by the rules. Those with a "
     "secret, a chance or a judge in them are your code's: «давай играть в города», «играем в контакт» (for two and "
     "more: they explain words to each other, you open your secret word letter by letter), «загадай данетку» (you tell "
-    "a strange story, they find out by yes-or-no questions what happened), «угадай мелодию» (you play a piece of a "
-    "song, they name it), «загадай загадку», «загадай число» (they guess), «угадай моё число» (you guess), «камень, "
-    "ножницы, бумага», «брось кубик», «подбрось монетку», «расскажи сказку с выбором» (they choose what happens next). "
-    "Asked for one of these eleven in other words, tell the person these exact words, and never make up a riddle, "
-    "think of a number or throw a die yourself: all you say is heard.\n")
+    "a strange story, they find out by yes-or-no questions what happened), «угадай животное» (they think of one, you "
+    "ask and guess), «загадай животное» (you think of one, they ask), «угадай мелодию» (you play a piece of a song, "
+    "they name it), «загадай загадку», «загадай число» (they guess), «угадай моё число» (you guess), «камень, ножницы, "
+    "бумага», «брось кубик», «подбрось монетку», «расскажи сказку с выбором» (they choose what happens next). Asked for "
+    "one of these thirteen in other words, tell the person these exact words, and never make up a riddle, think of a "
+    "number or an animal or throw a die yourself: all you say is heard.\n")
 #: А это — только с лампой.
 FLAG_FACTS = (
     "- One more game is your code's, with the lamp: «угадай флаг» — the lamp shows a flag, the person names the "
@@ -230,16 +233,17 @@ class Menu:
 
     def begin(self) -> Reply:
         shown = ", показать флаг на лампе" * self._lamp
-        return Reply(f"Давай! Могу загадать число, загадку, мелодию или данетку{shown}, рассказать сказку, где "
-                     "выбираешь ты, сыграть в города, в контакт или в камень-ножницы-бумагу, бросить кубик или "
-                     "монетку. Во что?", asks=True)
+        return Reply(f"Давай! Могу угадать твоё животное, загадать своё, а ещё — число, загадку, мелодию или данетку{shown}, "
+                     "рассказать сказку, где выбираешь ты, сыграть в города, в контакт или в камень-ножницы-бумагу, "
+                     "бросить кубик или монетку. Во что?", asks=True)
 
     def take(self, said: Said) -> Optional[Reply]:
         return None
 
 
 #: Чем отвечают на «во что?».
-_CHOSEN = (("мелоди", "угадай мелодию"), ("песн", "угадай мелодию"), ("мое", "я загадал число"),
+_CHOSEN = (("мелоди", "угадай мелодию"), ("песн", "угадай мелодию"), ("загадай живот", "загадай животное"),
+           ("свое", "загадай животное"), ("живот", "угадай животное"), ("звер", "угадай животное"), ("мое", "я загадал число"),
            ("твое", "загадай число"), ("числ", "загадай число"), ("угад", "загадай число"),
            ("камен", "камень ножницы бумага"), ("ножниц", "камень ножницы бумага"), ("кубик", "брось кубик"),
            ("монет", "брось монетку"), ("загадк", "загадай загадку"), ("город", "играем в города"),
@@ -260,12 +264,13 @@ class Games:
                  contact: Optional[Path] = None, guess: Callable[..., str] = lambda clue, letters, heard="": "",
                  danetki=None, judge: Callable[..., str] = lambda case, before, question: "",
                  flags: Optional[Path] = None, lamp: Callable[[], bool] = lambda: False,
-                 story: Optional[Callable] = None, melodies: Optional[Callable] = None) -> None:
+                 story: Optional[Callable] = None, melodies: Optional[Callable] = None,
+                 zoo: Optional[station_zoo.Zoo] = None) -> None:
         """``riddles`` — книжка загадок (``station_book.Book``), ``cities`` — список городов, ``contact`` — слова для
         «Контакта», а ``guess`` — :func:`station_contact.guesser`, ``danetki`` — книжка данеток, а ``judge`` —
         :func:`station_danetki.judge`; нет их — играет модель. ``flags`` — флаги лампы, ``lamp`` — есть ли она дома.
         ``story`` — начать сказку с выбором: про кого и :class:`Reply` → :class:`station_story.Story`. ``melodies`` —
-        начать «угадай мелодию» (:func:`station_melody_game.maker`)."""
+        начать «угадай мелодию» (:func:`station_melody_game.maker`), ``zoo`` — звери: угадывать их и загадывать."""
         self._log, self._clock, self._luck, self._riddles = log, clock, luck or random.SystemRandom(), riddles
         self._cities = cities if cities and cities.exists() else None
         self._contact, self._guess = contact if contact and contact.exists() else None, guess
@@ -273,7 +278,7 @@ class Games:
         #: Правила «Контакта» уже рассказаны.
         self._knows_contact = False
         self._flags, self._lamp, self._story = flags if flags and flags.exists() else None, lamp, story
-        self._melodies = melodies
+        self._melodies, self._zoo = melodies, zoo if zoo and zoo.questions else None
         #: Началась игра: во что — в дневник (``station_diary``).
         self.played: Callable[[str], object] = lambda name: None
         #: Идёт ли игра и как начать такую же — «ещё раз»: после партии или броска.
@@ -349,6 +354,9 @@ class Games:
                 station_danetki.Danetki(self._danetki, Reply, self._judge, self._luck)))
         if self._flags and station_flag_game.asked(said):
             return self._start(lambda: self._deal(station_flag_game.Flags(self._flags, Reply, self._luck.choice)))
+        beast = self._zoo and station_zoo.asked(said)
+        if beast:
+            return self._start(lambda: self._deal(beast(self._zoo, Reply, self._luck)))
         shelf = station_melody_game.asked(said) if self._melodies else None
         if shelf is not None:
             return self._start(lambda: self._deal(self._melodies(shelf, Reply, self._luck.choice)))
