@@ -118,13 +118,19 @@ def test_no_book_no_jokes(tmp_path):
 
 
 @pytest.mark.parametrize("text", ["ещё", "ещё один", "давай ещё", "а ещё один анекдот", "не смешно, давай другой",
-                                  "этот я знаю, давай новый", "следующий", "ещё разок"])
+                                  "этот я знаю, давай новый", "следующий", "ещё разок", "расскажи ещё один",
+                                  "жги дальше", "продолжай", "ха-ха-ха, дальше", "смешно, рассказывай дальше"])
 def test_one_more_on_the_same_subject(jokes, text):
     first = jokes.asked("анекдот про Вовочку")
     more = jokes.asked(text)
     assert more and more != first and jokes.asked(text) not in ("", first, more)
     assert any(same("вовочка", word) for word in sj.words_of(next(
         " ".join(joke.about) for joke in BOOK if joke.text == more)))
+
+
+@pytest.mark.parametrize("text", ["жги дальше", "продолжай", "дальше", "рассказывай", "расскажи ещё"])
+def test_go_on_is_about_jokes_only_right_after_one(jokes, text):
+    assert jokes.asked(text) == ""
 
 
 def test_after_other_talk_one_more_is_not_a_joke(home):
