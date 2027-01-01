@@ -23,6 +23,7 @@ class _Net:
 
     def __init__(self) -> None:
         self.stations, self.pages, self.asked, self.down, self.slow = [], {}, [], (), ()
+        self.owners = {}  # адрес потока → как он назвался сам
         self.most = 1000  # длиннее ответ не проходит
         self.over, self.waited = threading.Event(), False
 
@@ -41,7 +42,7 @@ class _Net:
         if body is None:
             raise media.Offline(url)
         answer = io.BytesIO(body if isinstance(body, bytes) else body.encode())
-        answer.headers = {"Content-Type": kind}
+        answer.headers = {"Content-Type": kind, "icy-name": self.owners.get(url)}
         return answer
 
 
@@ -167,6 +168,15 @@ def test_only_what_gives_sound_is_a_stream(net, kind, body, known):
     assert radio.sounds("http://x.ru/live") is known
 
 
+@pytest.mark.parametrize("owner, ours", [
+    (None, True), ("Radio Paradise: Mellow Mix (flac)", False), ("BBC Radio 1", True), ("Радио №1", True),
+    ("AutoDJ", True), ("128 kbps", True), ("Radio", True)])
+def test_stream_says_whose_it_is(net, owner, ours):
+    """31.12: «включи радио номер один» — «включаю Radio №1», а играло «Radio Paradise»."""
+    net.pages["http://x.ru/live"], net.owners["http://x.ru/live"] = ("audio/mpeg", MP3), owner
+    assert radio.sounds("http://x.ru/live", ["Radio №1", "Радио №1"]) is ours
+
+
 def _found_on(net, names: list, **pages) -> list:
     """Ссылки, которые нашлись на страницах ``https://имя.ru``. Звук идёт по адресам из ``net.pages``."""
     net.pages.update({f"https://{name}.ru": ("text/html", page) for name, page in pages.items()})
@@ -181,6 +191,20 @@ def test_link_next_to_the_name_in_a_list_of_strangers(net):
     page = f"Free radio. {' Korea '.join(strangers)} {'-' * 300} Free Korea: https://any.ru:8000/8"
     assert _found_on(net, ["Free Korea"], list=page) == ["https://any.ru:8000/8"]
     assert _found_on(net, ["Free Korea"], list=page.replace("Free Korea:", "Korea:")) == []
+
+
+def test_a_number_is_not_a_name(net):
+    """От «Radio №1» без «радио» остаётся единица, а она — рядом с каждой ссылкой."""
+    net.pages = {link: ("audio/mpeg", MP3) for link in ("http://a.ru/live", "http://b.ru/live")}
+    page = f"1. Mellow mix http://a.ru/live {'-' * 300} Радио №1 — слушать http://b.ru/live"
+    assert _found_on(net, ["Radio №1", "Радио №1"], list=page) == ["http://b.ru/live"]
+
+
+def test_lossless_stream_goes_last(net):
+    """Полтора мегабита в секунду: в дороге такой поток не звучит."""
+    net.pages = {link: ("audio/mpeg", MP3) for link in ("http://a.ru/live-flac", "http://a.ru/live-aac")}
+    assert _found_on(net, ["Буряад FM"], one="Буряад FM http://a.ru/live-flac http://a.ru/live-aac",
+                     two="Буряад FM http://a.ru/live-flac") == ["http://a.ru/live-aac", "http://a.ru/live-flac"]
 
 
 def test_link_that_several_pages_give_goes_first(net):
@@ -267,6 +291,14 @@ def test_foreign_station_that_is_nowhere_gives_way_to_its_neighbour(net, finder)
     for _ in range(2):  # и во второй раз, уже по памяти, она всё та же «другая»
         assert [(show.title, show.by) for show in find("корея свободная")] == [("KBS World", radio.NEARBY)]
     assert len(finder.thought) == 2
+
+
+def test_station_that_is_nowhere_gives_way_to_one_with_the_same_music(net, finder):
+    """31.12: «радио номер один техно» — станции такой нет, а техно есть."""
+    net.stations = [_row("Record Techno", tag="techno", countrycode="RU", language="russian"),
+                    _row("Русское Радио", countrycode="RU")]
+    find = finder(think={"names": ["Radio №1"], "country": "RU", "language": "russian", "tag": "techno"}, rows=[])
+    assert [(show.title, show.by) for show in find("номер 1 техно")] == [("Record Techno", radio.ALIKE)]
 
 
 def test_found_once_is_remembered_and_forgotten_when_silent(net, finder):

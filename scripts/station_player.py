@@ -102,6 +102,8 @@ _LOST = {PODCAST: "Этого выпуска на сервере уже нет, 
          TALE: "Этой сказки на сервере уже нет, ищу другую.", SONG: "Этой записи на сервере уже нет, ищу другую."}
 IDLE = "Сейчас ничего не играет."
 _NO_OTHER = "Другого на эту просьбу я не нашёл."
+#: Станция не та, что назвали: какая вместо неё.
+_ANOTHER = {station_radio.NEARBY: "другая оттуда же", station_radio.ALIKE: "похожая по музыке"}
 #: После этих просьб играть должно уже другое: то, что ищут до сих пор, опоздало.
 _TURNS_ON = frozenset("start other next previous resume again pause stop".split())
 #: У них нет ни конца, ни места: эфир идёт сам, а шум не кончается. Песня кончается, но она — полминуты.
@@ -369,8 +371,8 @@ class Player:
         if not said:
             return ""
         self._others, self._about = found, order.what if kind == PODCAST else ""
-        nearby = found[0][0].by == station_radio.NEARBY
-        return f"Такой станции я не нашёл, но есть другая оттуда же. {said}" if nearby else said
+        another = _ANOTHER.get(found[0][0].by) if kind == RADIO else None
+        return f"Такой станции я не нашёл, но есть {another}. {said}" if another else said
 
     def _open_first(self, found: list, order: Order) -> str:
         """Включить первую из найденных, чья лента откроется. Пока ждали, попросили о другом — пусто."""
