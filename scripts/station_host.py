@@ -1356,7 +1356,7 @@ def device_facts(offered=()) -> str:
     hears = station_name.in_sound({station_name.NAME: 1.0}, WAKE_WORDS) and station_hearing.fronts(BASE)
     now = "" if state else f"- Wi-Fi network: {net['ssid'] or 'none'}; IP address: {net['ip'] or 'none'}.\n"
     page = "its address is in the same tool" if state else page
-    return (HEARD_FACT + SPEECH_FACT + home_fact() + now + state +
+    return (HEARD_FACT + SEARCH_FACT * (SEARCH_TOOL in offered) + SPEECH_FACT + home_fact() + now + state +
             f"- Settings page (keys, prompt, Wi-Fi, voice): {page}. Saving needs the Alice button press first.\n"
             "- Say an IP address by its number groups, as people read it aloud (10.1.1.13 → «десять, один, один, "
             "тринадцать»).\n"
@@ -1422,6 +1422,14 @@ HEARD_FACT = (
     "happen. Understand by the sense and the talk before, act on the best guess, and ask again («Я услышал «…» — ты "
     "про …?») only when the guess decides something costly or irreversible. Do not invent a meaning for a word that "
     "makes none.\n")
+#: 1.01 на «расскажи про R36 Max» модель дважды переспросила и решила, что это вертолёт, а искать её попросили словами.
+#: С этой строкой ищет сразу шесть раз из шести, без неё — три; о Пушкине и голубом небе по-прежнему отвечает сама.
+SEARCH_TOOL = "search_web"
+SEARCH_FACT = (
+    "- Asked about a thing, a model, a game, a place or a word you do not know («расскажи про эр тридцать шесть макс»), "
+    f"call `{SEARCH_TOOL}` with what you heard, however odd it sounds, and answer from what it finds. Never say «не "
+    "знаю», «данных нет» or ask what is meant before you have searched. A first name alone («дядя Витя») is somebody of "
+    "this family, not of the web: ask who it is.\n")
 
 
 #: Состояние колонки по просьбе: в каталоге ядра тул описан как «батарея и датчики робота», о громкости там ни слова.
