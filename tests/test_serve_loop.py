@@ -1109,7 +1109,7 @@ GO_ON = sh.station_own_words.MEANT["prodolzhai"]
     (0.97, "", GO_ON, [("resume", "", False)], ["Включаю."]),
     (0.97, "", ("следующий",), [], ["no_internet"]),  # передачи нет — переключать нечего, а модель не спросить
     (0.97, "", (), [], ["no_internet"]),
-    (0.3, "", GO_ON, [], []),  # колонку не звали
+    (0.2, "", GO_ON, [], []),  # колонку не звали
     (0.97, "Игорёк, привет", GO_ON, [], ["Привет!"]),  # облако ответило: своё ухо не спрашивают
 ])
 def test_own_ear_understands_a_request_without_the_cloud(room, monkeypatch, name, heard, wish, done, said):

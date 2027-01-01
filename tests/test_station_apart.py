@@ -39,12 +39,26 @@ def test_everything_else_goes_to_the_cloud_as_before(monkeypatch, own, wake_word
 
 
 def test_on_a_slow_net_only_a_clear_name_goes_to_the_cloud(monkeypatch):
+    """Чужая фраза в машине звучала именем на 0,24, а свои зовут и на 0,29: «Игорек ты здесь» (30.12)."""
     pace = station_net.Pace()
     monkeypatch.setattr(station_net, "PACE", pace)
     for _ in range(4):
         pace.note(1.0)
     assert _apart().keeps({"igorek": 0.24}, IGOREK, _said(100.0))
-    assert not _apart().keeps({"igorek": 0.81}, IGOREK, _said(100.0))
+    assert not _apart().keeps({"igorek": 0.29}, IGOREK, _said(100.0))
+
+
+@pytest.mark.parametrize("name, seconds, slow, home", [
+    (0.12, 1.4, False, False),  # «Игорёчек…» вполголоса (30.12), следом позвали снова
+    (0.12, 4.0, False, True),   # длинная - разговор
+    (0.05, 1.4, False, True),   # имени нет и намёка
+    (0.12, 1.4, True, True)])   # дорога узкая: там и чужих хватает
+def test_a_short_phrase_with_a_hint_of_the_name_is_a_call(monkeypatch, name, seconds, slow, home):
+    pace = station_net.Pace()
+    monkeypatch.setattr(station_net, "PACE", pace)
+    for _ in range(4 * slow):
+        pace.note(1.0)
+    assert _apart().keeps({"igorek": name, "stop": 0.2}, IGOREK, _said(100.0, seconds)) is home
 
 
 def test_called_twice_in_a_row_is_heard():
