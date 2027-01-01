@@ -23,9 +23,13 @@ import station_name
 import station_net
 
 #: Слабее этого имя в фразе не звучало. А на медленной связи чужая фраза занимает и дорогу, и колонку: 30.12 в машине
-#: четыре таких (имя в них — 0,16–0,24) колонка распознавала по пятнадцать секунд и не слышала ничего, а звали её не
-#: слабее 0,81.
-FAINT, FAINT_SLOW = 0.15, 0.35
+#: четыре таких (имя в них — 0,16–0,24) колонка распознавала по пятнадцать секунд и не слышала ничего. Выше — теряем
+#: своих: в поездке связь звалась медленной сто шестьдесят раз за четыре дня, и при 0,35 дома остались пять фраз с именем
+#: 0,26–0,35 («не слышит», 1.01 в 10:12), а на быстрой связи четыре обращения из 169 были такой же силы.
+FAINT, FAINT_SLOW = 0.15, 0.25
+#: А короткая фраза, в которой имя хоть мелькнуло, — скорее всего, зовут: «Игорёк!» вполголоса ухо слышит на 0,10–0,14. За
+#: четыре дня таких было тридцать, и за пятью следом звали снова. Лишних семь запросов в день — не цена.
+HINT = 0.08
 #: Зовут снова: обе фразы не длиннее (голое имя — 1,2–2,5 с), и вторая начата не позже стольких секунд после первой.
 CALL_S, AGAIN_S = 2.5, 6.0
 
@@ -49,10 +53,10 @@ class Apart:
 
     def keeps(self, own: dict, wake_words: Iterable[str], said: Said) -> bool:
         """Оставить ли фразу дома. ``own`` — что слышало в ней своё ухо; ушей нет — имя могло и прозвучать."""
-        faint = FAINT_SLOW if station_net.PACE.slow else FAINT
+        short = said.seconds <= CALL_S
+        faint = FAINT_SLOW if station_net.PACE.slow else HINT if short else FAINT
         if not (self._on and station_name.learnt(wake_words)) or own.get(station_name.NAME, 1.0) >= faint:
             return False
-        short = said.seconds <= CALL_S
         again = short and said.ended - said.seconds - self._called <= AGAIN_S
         self._called = said.ended if short and not again else float("-inf")
         if again:
