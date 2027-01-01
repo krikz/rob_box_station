@@ -723,7 +723,10 @@ def install_tool(stand, car: Car) -> None:
         if not (await asyncio.wait({job}, timeout=PATIENCE_S))[0]:
             job.add_done_callback(lambda done: [car.tell(line) for line in done.result()])
             return True, {"status": "done", "detail": "ещё соединяюсь; что ответит машина, колонка скажет сама"}
-        return True, {"status": "done", "speaker_would_say": " ".join(job.result()), **car.facts()}
+        lines = job.result()
+        # машину не слышно — дело не сделано: 31.12 на «done» модель сказала «запись показаний я включил»
+        failed = what in ("record", "join", "inspect") and lines[0] in told.TROUBLE.values()
+        return not failed, {"status": "failed" if failed else "done", "speaker_would_say": " ".join(lines), **car.facts()}
 
     setattr(stand.tools, f"_t_{CAR_TOOL}", tool)
 

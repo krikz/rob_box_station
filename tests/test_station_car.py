@@ -797,6 +797,8 @@ def test_recorded_way_is_sent_when_the_car_is_far_away(station):
     _drive(car)
     car._link.trouble, asked = "absent", len(car._link.asked)
     assert car.do(sc.Order("enough")) == [st.SENDING] and _came(parcels) and len(car._link.asked) == asked
+    clock.now += 2 * 86400
+    assert car.do(sc.Order("enough")) == [st.IDLE] and len(parcels) == 1  # позавчерашнюю поездку слать не просили
     trace.deliver = lambda words, files: ""
     assert car.do(sc.Order("charts")) == [st.NO_CHAT]
 
@@ -821,6 +823,17 @@ def test_model_gets_facts_and_answers_itself(station):
     assert asyncio.run(stand.tools._t_car({"what": "заведи"}))[0] is False
     written = asyncio.run(stand.tools._t_car({"what": "record", "minutes": 5}))[1]
     assert written["speaker_would_say"] == st.STARTED and car.trace._until - car.trace._since == 300
+
+
+@pytest.mark.parametrize("what, done", [("record", False), ("join", False), ("burn", True)])
+def test_model_knows_that_the_car_did_not_answer(station, what, done):
+    """31.12 дома: машины рядом нет, тул ответил «done», и модель сказала «запись показаний я включил»."""
+    car, stand = station(book=KNOWN), SimpleNamespace(tools=SimpleNamespace())
+    car._link.trouble = "absent"
+    sc.install_tool(stand, car)
+    ok, data = asyncio.run(stand.tools._t_car({"what": what}))
+    assert ok is done and data["status"] == ("done" if done else "failed")
+    assert data["speaker_would_say"].startswith(told.TROUBLE["absent"])
 
 
 def test_slow_car_answers_the_model_later_by_itself(station, monkeypatch):
