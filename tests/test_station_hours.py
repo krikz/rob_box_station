@@ -22,6 +22,26 @@ def test_answer_is_put_together_from_pieces(moment, time_told, day_told):
     assert " ".join(WORDS[key] for key in station_hours.day_told(moment)) == day_told
 
 
+@pytest.mark.parametrize("text, what", [
+    *((one, "time") for one in (
+        "который час?", "Который сейчас час", "время сколько", "сколько время", "сколько сейчас времени?", "а сколько у нас времени",
+        "скажи время", "подскажи, который час", "какое сейчас время", "точное время", "время", "ну а времени сколько сейчас")),
+    *((one, "day") for one in (
+        "какое сегодня число?", "сегодня какое число", "какой сегодня день", "какой сегодня день недели", "какая сегодня дата",
+        "какое число", "скажи, какой день недели сегодня")),
+    *((one, "") for one in (
+        "сколько времени в Омске", "который час в Токио", "сколько времени осталось", "сколько времени ехать до дома", "время пить чай",
+        "какой сегодня праздник", "какой день недели был вчера", "какое число я загадал", "какой завтра день", "", "число от одного до ста"))])
+def test_what_is_asked_about_the_time(text, what):
+    assert station_hours.asked(text) == what
+
+
+def test_what_was_asked_is_what_is_told():
+    now = datetime(2027, 1, 2, 9, 6)
+    assert [" ".join(WORDS[key] for key in station_hours.told(what, now)) for what in ("time", "day")] == [
+        "Сейчас девять часов, шесть минут.", "Сегодня суббота, второе января."]
+
+
 def test_every_moment_of_a_year_can_be_told():
     moment, used = datetime(2027, 12, 31, 23, 59), set()
     for step in range(367):
