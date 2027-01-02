@@ -15,7 +15,7 @@ import sqlite3
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Optional, Sequence, Tuple
@@ -50,6 +50,8 @@ FACTS_SHOWN = 100
 #: Скорость речи, знаков в секунду: столько времени занял ответ.
 SPEECH_CPS = 14.0
 PARTS_OF_DAY = ("ночь", "утро", "день", "вечер")
+#: Дни, которые называют от сегодняшнего, и на сколько суток они от него.
+NEAR_DAYS = {"позавчера": -2, "вчера": -1, "завтра": 1, "послезавтра": 2}
 #: Нерусский голос читает по-русски, но слышно, что нерусский.
 ACCENT = " (с акцентом)"
 #: Англичанка, которая шепчет по-русски с акцентом: колонка шепчет сама (``station_whisper``).
@@ -96,6 +98,14 @@ def voices() -> dict:
     return {voice["voice_id"]: voice["display_name"] + ("" if voice["language"].startswith("ru") else ACCENT)
             for voice in registry.voices_info_for(registry.ROBOT_DEFAULT_PROVIDER)
             if "legacy" not in voice["display_name"] and voice["voice_id"] != ENGLISH_WHISPER}
+
+
+def moment(text: str, now: datetime, told: Callable[[datetime], str]) -> str:
+    """Какой сейчас день и час, а назвали в вопросе «вчера» или «завтра» — и какое это число: 2.01.2027 модель записала
+    «позавчера и вчера» первым и вторым января."""
+    said = {word.partition("шн")[0] for word in words_of(text)}  # «вчерашний» — тоже «вчера», а «завтрак» — не «завтра»
+    return "; ".join([told(now), *(f"{day} — {told(now + timedelta(days=ahead)).rpartition(',')[0]}"
+                                   for day, ahead in NEAR_DAYS.items() if day in said)])
 
 
 def keep_facts(path: Path) -> int:
@@ -342,7 +352,7 @@ class Stand:
         roles = self.roles()
         return Busy(voices=tuple(name for name, _sex in roles), voice_genders=roles)
 
-    def _sections(self, snapshot, _text: str) -> dict:
+    def _sections(self, snapshot, text: str) -> dict:
         """Что модель знает, кроме слов человека: какой сегодня день (часы не сверены — раздела нет), о собеседнике —
         ничего, а записанное о доме — всегда перед глазами. «Забудь всё» начинает разговор заново, но записей не
         стирает: код домофона спросят и после него."""
@@ -353,7 +363,7 @@ class Stand:
         now, doing, where = datetime.now(), self.doing(), self.where()
         facts = [row["fact"] for row in self.memory.get_facts(limit=FACTS_SHOWN, speaker_id=HOME)]
         speaker = {**speaker_block(snapshot.speaker), **({"writes": self._writes} if self._writes else {})}
-        return {"now": moment_told(now) if now.year >= YEAR else "", "speaker": speaker,
+        return {"now": moment(text, now, moment_told) if now.year >= YEAR else "", "speaker": speaker,
                 **({"speaker_memory": {"facts": facts}} if facts else {}), **({"robot_tasks": doing} if doing else {}),
                 **({"position": where} if where else {}),
                 "tts_context": {"languages": voices.spoken_languages(self.voice_provider, self.voice_now()),
