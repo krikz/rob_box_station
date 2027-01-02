@@ -294,7 +294,8 @@ def _answer(*answers: tuple, certain: float = 0.0, letters: "str | None" = None)
     ([("сколько времени", (sp.SURE + sp.HASTY) / 2), ("машина", -4.0)], {}, ()),  # «…в Омске»
     ([("сколько времени", 0.0), ("машина", -4.0)], {}, ("сколько времени", "который час")),
     ([("ты тут", 0.0), ("машина", -4.0)], {}, ("ты тут", "ты здесь")),
-    ([("ты тут", 0.0), ("машина", -4.0)], {"hasty": True}, ()),  # пусть ответит модель
+    ([("ты тут", 0.0), ("машина", -4.0)], {"hasty": True}, ("ты тут", "ты здесь")),  # на это отвечает код
+    ([("молодец", 0.0), ("машина", -4.0)], {"hasty": True}, ()),  # пусть ответит модель
 ])
 def test_the_closest_line_decides(base, answers, given, wish):
     (base / sp.PROGRAM).write_text(SPEAKS.format(answers=_answer(*answers)), encoding="utf-8")
