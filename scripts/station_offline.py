@@ -20,6 +20,7 @@ import random
 import re
 import shutil
 import struct
+import threading
 from pathlib import Path
 from typing import Awaitable, Callable, Dict, Iterable, List, Optional, Tuple
 
@@ -28,6 +29,9 @@ from station_keep import keep, keep_json
 RATE = 24000
 #: Звук для Opus, отсчётов в секунду; столько места должно остаться на флешке, чтобы озвучивать фразы сотнями, байт.
 PACK_RATE, ROOM = 16000, 3 * 2 ** 20
+#: Указатель (``index.json``) — сотня килобайт, и на каждую из семисот фраз переписывать его целиком — зря тереть флешку:
+#: озвученное дописываем пачками. Питание пропало — последнюю пачку озвучит заново.
+BATCH = 25
 
 #: Ключ → варианты. Короткие: звучат, когда что-то не так, и не должны мешать. Шифу 09.11: «делай вариации, чтоб
 #: было несколько, а не однотипно каждый раз» — колонка берёт случайный вариант, не повторяя прошлый подряд. Новую
@@ -228,6 +232,9 @@ class OfflinePhrases:
         self._whose: Dict[str, str] = {}
         #: Озвучка оборвалась: пропала сеть.
         self.cut = False
+        #: Озвучено, но в указателе на флешке этого ещё нет.
+        self._unsaved: Dict[str, dict] = {}
+        self._lock = threading.Lock()
         source = PHRASES if phrases is None else phrases
         #: ключ → список вариантов (строка — один вариант)
         self.phrases: Dict[str, List[str]] = {k: ([v] if isinstance(v, str) else list(v)) for k, v in source.items()}
@@ -346,9 +353,18 @@ class OfflinePhrases:
         path = self._put(vid, pcm)
         if path.suffix == ".ogg":
             self._file(vid).unlink(missing_ok=True)  # прежний голос, если был
-        index = self._index()
-        index[vid] = {"sha": _digest(text, voice), "voice": voice, "text": text, "bytes": path.stat().st_size}
-        self._save_index(index)
+        row = {"sha": _digest(text, voice), "voice": voice, "text": text, "bytes": path.stat().st_size}
+        with self._lock:
+            self._unsaved[vid] = row
+            full = len(self._unsaved) >= BATCH
+        if full:
+            self._settle()
+
+    def _settle(self) -> None:
+        """Дописать озвученное в указатель."""
+        with self._lock:
+            if self._unsaved:
+                self._save_index(self._index())
 
     def _roomy(self) -> bool:
         """Хватит ли места на сотни фраз: на полной флешке колонка не запишет ни будильник, ни письмо."""
@@ -356,12 +372,14 @@ class OfflinePhrases:
 
     def _index(self) -> dict:
         try:
-            return json.loads((self.folder / "index.json").read_text(encoding="utf-8"))
+            saved = json.loads((self.folder / "index.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return {}
+            saved = {}
+        return {**saved, **dict(self._unsaved)}
 
     def _save_index(self, index: dict) -> None:
         keep(self.folder / "index.json", json.dumps(index, ensure_ascii=False, indent=1))
+        self._unsaved = {}
 
     def pcm(self, key_or_vid: str) -> Optional[bytes]:
         """Звук варианта (``started.2``) или случайного готового варианта ключа (``started``); старый голос лучше
@@ -397,12 +415,13 @@ class OfflinePhrases:
 
     def _drop(self, stale: list) -> None:
         if stale:
-            index = self._index()
-            for vid in stale:
-                while path := self._sound(vid):
-                    path.unlink()
-                del index[vid]
-            self._save_index(index)
+            with self._lock:
+                index = self._index()
+                for vid in stale:
+                    while path := self._sound(vid):
+                        path.unlink()
+                    index.pop(vid, None)
+                self._save_index(index)
 
     async def refresh(self, synth: Callable[[str, str], Awaitable[bytes]], voice: str) -> int:
         """Досинтезировать варианты, которых нет или которые другим голосом/текстом. Возвращает, сколько сделано.
@@ -442,5 +461,9 @@ class OfflinePhrases:
             except OSError as exc:
                 self.log(f"📦 офлайн-фраза «{vid}» не записана: {exc}")
                 break
+        try:
+            await asyncio.to_thread(self._settle)
+        except OSError as exc:
+            self.log(f"📦 офлайн-фразы: указатель не записан: {exc}")
         self.log(f"📦 офлайн-фразы: синтезировано {done} из {len(todo)} (голос {voice or 'по умолчанию'})")
         return done
