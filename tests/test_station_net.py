@@ -51,6 +51,14 @@ def test_jerky_net_is_told_as_it_is(pace):
                     " — жду дольше, шлю меньше"]
 
 
+def test_a_line_remembers_its_speed(tmp_path):
+    switch = tmp_path / "tcp_slow_start_after_idle"
+    switch.write_text("1\n")
+    net.remember_speed(switch)
+    assert switch.read_text() == "0\n"
+    net.remember_speed(tmp_path / "нет" / "такого")  # не колонка: настроек ядра нет
+
+
 def test_net_where_a_phrase_did_not_get_through_is_narrow(monkeypatch):
     """30.12, 16:34: трубку облака брали быстро, а три просьбы подряд до них не дошли."""
     now, told = [100.0], []
