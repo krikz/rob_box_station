@@ -129,12 +129,53 @@ def test_phrase_is_kept_whole_when_it_is_packed(tmp_path, small, name):
     """30.12 на флешке было меньше 8 МБ, и из целой дороги просьб не сохранилось ни одной."""
     given = []
     kws = sk.KwsCollector(tmp_path, print, pack=lambda pcm: given.append(len(pcm)) or small)
-    assert kws.min_free == 4 * 2 ** 20 and kws.observe(PCM, "Игорёк, какой расход", WAKE, 0.97) == "pos"
+    assert kws.min_free == 3.5 * 2 ** 20 and kws.observe(PCM, "Игорёк, какой расход", WAKE, 0.97) == "pos"
     kws.close()
 
     (path,) = (tmp_path / "pos").glob(name)
     assert given == [len(PCM)] and _rows(tmp_path)[0]["file"] == f"pos/{path.name}"
     assert path.stat().st_size == (len(small) or 44 + int(sk.RATE * sk.CLIP_S) * 2) == kws.used("pos")
+
+
+def _tight(kws, folder: Path, free: int) -> None:
+    """Флешка, на которой сейчас свободно ``free`` байт: записанное занимает, убранное — освобождает."""
+    def taken() -> int:
+        return sum(path.stat().st_size for path in folder.glob("*/real__*"))
+
+    full = free + taken()
+    kws._free = lambda: full - taken()
+
+
+def test_old_records_give_way_to_the_new_ones(tmp_path):
+    """2.01: игры, озвученные впрок, оставят на флешке четыре с половиной мегабайта. Записи из дома, которым неделя, не
+    должны мешать записаться тем, что из машины."""
+    log, small = [], b"OggS" + bytes(20_000)
+    before = sk.KwsCollector(tmp_path, log.append, pack=lambda pcm: small)
+    for number, kind in enumerate(("neg", "pos", "miss", "pos", "pos", "pos")):
+        before._write(kind, f"real__179000000000{number}_1", PCM, {"text": str(number)})
+    kws = sk.KwsCollector(tmp_path, log.append, pack=lambda pcm: small)
+    with open(tmp_path / "index.jsonl", "a", encoding="utf-8") as index:
+        index.write('{"file": "po\n')  # питание пропало посреди строки
+    _tight(kws, tmp_path, kws.min_free + 5_000)
+    assert kws.observe(PCM, "Игорёк, где заправка", WAKE, 0.9) == "pos"
+    kws.close()
+
+    assert [row["text"] for row in _rows(tmp_path)] == ["4", "5", "Игорёк, где заправка"]  # ушли старые, чьи бы ни были
+    assert {f"{path.parent.name}/{path.name}" for path in tmp_path.glob("*/*.ogg")} == {row["file"] for row in _rows(tmp_path)}
+    assert kws._free() >= kws.min_free and kws.used("pos") == 3 * len(small) and kws.used("neg") == kws.used("miss") == 0
+    assert log == ["🔑 kws: места мало — старых записей убрано 4"]
+
+
+def test_records_stay_when_removing_them_is_not_enough(tmp_path):
+    """Флешку занял кто-то другой: записями места не освободить, и терять их незачем."""
+    log = []
+    kws = sk.KwsCollector(tmp_path, log.append, pack=lambda pcm: b"OggS" + bytes(20_000))
+    kws._write("pos", "real__1790000000000_1", PCM, {"text": "старая"})
+    _tight(kws, tmp_path, kws.min_free - 2 ** 20)
+    assert kws.observe(PCM, "Игорёк, где заправка", WAKE, 0.9) == ""
+
+    assert [row["text"] for row in _rows(tmp_path)] == ["старая"] and len(_files(tmp_path, "pos")) == 0
+    assert len(list((tmp_path / "pos").glob("*.ogg"))) == 1 and "на диске меньше 3.5 МБ" in log[0]
 
 
 def test_request_the_cloud_has_not_heard_is_kept(tmp_path):

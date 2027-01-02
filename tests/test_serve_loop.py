@@ -1228,7 +1228,7 @@ def test_it_tells_whether_it_is_ready_for_the_road(room, monkeypatch, asked):
     """Слова игр ложатся впрок полчаса, а уезжают когда придётся. Отвечает код: модель об этом не знает."""
     monkeypatch.setattr(_Live, "games", station_games.Games(_nothing_said))
     monkeypatch.setattr(_Live, "learn", lambda live, lines, ahead="": None, raising=False)
-    monkeypatch.setattr(_Live, "offline", types.SimpleNamespace(laid=lambda kind: (set(), {f"{kind}1"})), raising=False)
+    monkeypatch.setattr(_Live, "offline", types.SimpleNamespace(laid=lambda kind: (set(), {f"{kind}1"}), tight=False), raising=False)
     monkeypatch.setattr(_Live, "answer", lambda live, asked, said: live.said.append(said), raising=False)
     _say(room, f"Игорёк, {asked}")
     _serve(room)

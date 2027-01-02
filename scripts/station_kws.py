@@ -10,13 +10,15 @@
 * ``index.jsonl`` — строка на файл: вид, текст облака, насколько слышно имя, чьё распознавание.
 * Фраза ложится сжатой (Ogg Opus, ``station_opus``) и целиком: семь килобайт вместо семидесяти. 30.12 в машине на флешке
   было меньше 8 МБ — и из целой дороги просьб, на которых своему уху и учиться, не сохранилось ни одной.
-* На ``/data`` всегда остаётся ``RBX_KWS_FREE_MB`` (4) свободных: обновлению и офлайн-фразам нужно место.
+* На ``/data`` всегда остаётся ``RBX_KWS_FREE_MB`` (3,5) свободных: обновлению и офлайн-фразам нужно место. Меньше — самые
+  старые записи уступают новым: дома их полсотни, а нужнее всего те, что из машины.
 """
 from __future__ import annotations
 
 import io
 import json
 import os
+import re
 import time
 import wave
 from collections import deque
@@ -25,6 +27,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Optional
 
 from station_clock import steady
+from station_keep import keep
 from station_name import HEARD, LOUD_PEAK, MAYBE, RATE, in_text, loud, words_of
 
 MISS_WINDOW_S = 15.0
@@ -32,6 +35,9 @@ MISS_WINDOW_S = 15.0
 HARD = 0.2
 #: Столько от фразы пишется: имя — в её начале. Сжатая — целиком: в ней и просьба. Во сколько раз она короче, не меньше.
 CLIP_S, WHOLE_S, PACKED = 2.4, 8.0, 6
+#: Старые записи уступают место новым пачкой, не меньше стольких байт: указатель после этого переписывается целиком.
+YIELD = 1 << 16
+_NAMED = re.compile(r'"file": "([^"]+)"')
 
 
 def _mb(name: str, default: float) -> int:
@@ -63,7 +69,7 @@ class KwsCollector:
         self.free_path = Path(free_path) if free_path else self.folder.parent
         self.caps = {"pos": _mb("RBX_KWS_CAP_POS_MB", 5), "neg": _mb("RBX_KWS_CAP_NEG_MB", 10),
                      "miss": _mb("RBX_KWS_CAP_MISS_MB", 4)}
-        self.min_free = _mb("RBX_KWS_FREE_MB", 4 if pack else 8)
+        self.min_free = _mb("RBX_KWS_FREE_MB", 3.5 if pack else 8)
         self.recent: deque = deque(maxlen=12)  # (время, pcm, текст, имя, провайдер) фраз без имени, ждут окно промаха
         self._used: dict = {}
         self._seq = 0
@@ -84,17 +90,39 @@ class KwsCollector:
         except (OSError, AttributeError):  # Windows (тесты) — не ограничиваем
             return 1 << 40
 
+    def _lacks(self, size: int) -> int:
+        """Скольких байт не хватает, чтобы записать ``size`` и оставить свободным, сколько положено."""
+        return self.min_free + size - self._free()
+
     def _room(self, kind: str, size: int) -> bool:
         if self.used(kind) + size > self.caps[kind]:
             reason = f"потолок {self.caps[kind] // 2**20} МБ"
-        elif self._free() - size < self.min_free:
-            reason = f"на диске меньше {self.min_free // 2**20} МБ"
+        elif self._lacks(size) > sum(map(self.used, self.caps)):  # не хватит, даже если убрать все прежние
+            reason = f"на диске меньше {self.min_free / 2**20:g} МБ"
         else:
             return True
         if kind not in self._full_logged:  # один раз за запуск, а не на каждую фразу
             self._full_logged.add(kind)
             self.log(f"🔑 kws: {kind} больше не копится — {reason}; забрать: training/kws/pull_real.sh")
         return False
+
+    def _give_way(self, lacks: int) -> None:
+        """Освободить столько байт: самые старые записи, чьи бы ни были, уступают новой."""
+        gone: set = set()
+        for path in sorted(self.folder.glob("*/real__*"), key=lambda one: one.name):  # в имени — когда записана
+            if lacks <= 0:
+                break
+            kind, size = path.parent.name, path.stat().st_size
+            self._used[kind] = self.used(kind) - size
+            path.unlink()
+            gone.add(f"{kind}/{path.name}")
+            lacks -= size
+        index = self.folder / "index.jsonl"
+        if gone and index.exists():
+            rows = index.read_text(encoding="utf-8", errors="replace").splitlines()  # в машине питание рвётся: строка бывает и битой
+            keep(index, "".join(f"{row}\n" for row in rows if (named := _NAMED.search(row)) and named[1] not in gone))
+        if gone:
+            self.log(f"🔑 kws: места мало — старых записей убрано {len(gone)}")
 
     # ------------------------------------------------------------------ запись
 
@@ -116,6 +144,8 @@ class KwsCollector:
         try:
             small = self._pack(chunk) if self._pack else b""
             name, data = (f"{name}.ogg", small) if small else (f"{name}.wav", wav_bytes(chunk[:int(RATE * CLIP_S) * 2]))
+            if (lacks := self._lacks(len(data))) > 0:
+                self._give_way(max(lacks, YIELD))
             (self.folder / kind).mkdir(parents=True, exist_ok=True)
             (self.folder / kind / name).write_bytes(data)
             self._used[kind] = self.used(kind) + len(data)

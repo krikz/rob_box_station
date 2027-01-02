@@ -140,6 +140,20 @@ def test_only_the_last_two_are_kept(tmp_path):
         "2027-01-01_11-00-00.json", "2027-01-01_11-00-00.wav", "2027-01-01_12-00-00.json", "2027-01-01_12-00-00.wav"]
 
 
+def test_on_a_tight_flash_the_old_recording_gives_way(tmp_path, monkeypatch):
+    """2.01: с играми впрок на флешке останется четыре с половиной мегабайта. Второй звук за поездку важнее первого."""
+    folder, sound = tmp_path / sr.FOLDER, HUM * 30
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: SimpleNamespace(
+        free=sr.SPARE + int(1.5 * len(sound)) - sum(one.stat().st_size for one in folder.iterdir())))
+    sr.store(tmp_path, "2027-01-02_10-00-00", sound, [])
+    sr.store(tmp_path, "2027-01-02_11-00-00", sound, [])
+    assert sorted(path.name for path in folder.iterdir()) == ["2027-01-02_11-00-00.json", "2027-01-02_11-00-00.wav"]
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: SimpleNamespace(free=sr.SPARE - len(sound)))
+    with pytest.raises(OSError):  # и без прежней места не хватит: пусть хоть она останется
+        sr.store(tmp_path, "2027-01-02_12-00-00", sound, [])
+    assert (folder / "2027-01-02_11-00-00.wav").exists()
+
+
 def test_readings_go_by_the_clock_of_the_recording():
     assert sr.beside([(99.0, 1, 2), (101.5, 3, None), (140.0, 5, 6)], 101.0, 30.0) == [[0.5, 3, None]]
 

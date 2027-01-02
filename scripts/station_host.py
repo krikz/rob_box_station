@@ -2849,7 +2849,7 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         return True
     if station_ready.asked(rest) and getattr(live, "games", None):  # «ты готов в дорогу?» — что звучит без интернета
         live.earcon()
-        live.answer(rest, await asyncio.to_thread(station_ready.told, live.offline.laid, live.games.lost()))
+        live.answer(rest, await asyncio.to_thread(station_ready.told, live.offline.laid, live.games.lost(), live.offline.tight))
         await live.drain()
         return True
     jokes = getattr(live, "jokes", None)

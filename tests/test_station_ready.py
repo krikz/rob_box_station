@@ -50,6 +50,11 @@ def test_it_tells_how_long_to_stay_online(voiced, lost, said):
     assert ready.told(_laid(500, 120, 30, 3, voiced=voiced), lost) == said
 
 
+def test_full_flash_is_not_a_reason_to_wait():
+    assert ready.told(_laid(500, 120, 30, 3, voiced=0.9), lost=False, tight=True) == (
+        "Не совсем: место на флешке кончилось, остальное записать некуда. Уже есть двадцать семь анекдотов и две сказки.")
+
+
 def test_what_is_voiced_is_read_from_the_folder(tmp_path):
     cache = so.OfflinePhrases(tmp_path, print, {"started": ["Раз.", "Два."]})
     cache.learn({"joke-1": "Первый.", "joke-2": "Второй."})
