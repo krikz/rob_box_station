@@ -368,13 +368,14 @@ def test_loudest_place_is_the_voice_and_not_the_hum():
     assert sp._loudest(b"") == b"" and sp._loudest(sound[:4000]) == sound[:4000]
 
 
-@pytest.mark.parametrize("first, again, heard, asked", [
-    (("да", -150.0, 9.0, ""), ("да", -0.7, 9.0, "да"), "да", 2),
-    (("да", -150.0, 9.0, ""), ("нет", -2.5, 9.0, "ет"), "", 2), (("да", -150.0, 9.0, ""), None, "", 2),
-    (("нет", -2.5, 0.1, "де"), ("да", -0.7, 9.0, "да"), "де", 1)],
-    ids=["узнала со второго раза", "и тогда не уверена", "программа упала", "буквы есть - второй раз не слушает"])
-def test_short_answer_drowned_in_the_hum_is_listened_to_again(monkeypatch, tmp_path, first, again, heard, asked):
-    """«Да» в трёх секундах гула: во всей фразе ни буквы, а в самом громком месте — слышно."""
+@pytest.mark.parametrize("first, again, heard, second", [
+    (("да", -150.0, 9.0, ""), ("да", -0.7, 9.0, "да"), "да", sp._loudest),
+    (("да", -150.0, 9.0, ""), ("нет", -2.5, 9.0, "ет"), "", sp._loudest), (("да", -150.0, 9.0, ""), None, "", sp._loudest),
+    (("нет", -2.5, 0.1, "де"), ("да", -0.7, 9.0, "да"), "да", sp._lower),
+    (("нет", -2.5, 0.1, "де"), ("да", -2.5, 9.0, "да"), "де", sp._lower), (("да", -0.3, 9.0, "да"), None, "да", None)],
+    ids=["узнала со второго раза", "и тогда не уверена", "программа упала", "ребёнок", "и ниже не разобрать", "узнала сразу"])
+def test_answer_that_is_not_understood_is_listened_to_again(monkeypatch, tmp_path, first, again, heard, second):
+    """«Да» в трёх секундах гула: во всей фразе ни буквы, а в самом громком месте — слышно. А детский голос — ниже и медленнее."""
     answers, sounds, sound = iter((first, again)), [], _hum(4.0, 1.5)
 
     def listen(base, pcm, rows, log, around=()):
@@ -383,9 +384,20 @@ def test_short_answer_drowned_in_the_hum_is_listened_to_again(monkeypatch, tmp_p
         return told and sp.Heard("да", *told[:3], told[3])
 
     monkeypatch.setattr(sp, "_listen", listen)
-    reply = sp.picked(tmp_path, sound, (("да", "да"), ("нет", "нет")), lambda line: None)
+    reply = sp.picked(tmp_path, sound, (("да", "да"), ("нет", "нет")), lambda line: None, twice=True)
     assert reply.letters == heard and sp.wordless(reply) == (not heard)
-    assert sounds == [sound, sp._loudest(sound)][:asked]
+    assert sounds == [sound, *([second(sound)] if second else [])]
+
+
+def test_second_time_is_only_for_answers_without_the_cloud(monkeypatch, tmp_path):
+    """Облако есть — второй раз слушает оно. А длинная фраза — разговор рядом, не ответ."""
+    sounds: list = []
+    monkeypatch.setattr(sp, "_listen", lambda base, pcm, *rest: sounds.append(pcm) or sp.Heard("no", "нет", -2.5, 0.1, "де"))
+    for sound, twice in ((_hum(2.0, 1.0), False), (bytes(round(sp.LONG_S * sp.RATE + 1) * 2), True)):
+        assert not sp.sure(sp.picked(tmp_path, sound, (("no", "нет"),), lambda line: None, twice), sp.SURE)
+    assert len(sounds) == 2
+    child = _hum(2.0, 1.0)
+    assert len(sp._lower(child)) == pytest.approx(len(child) * sp.LOWER, abs=4)
 
 
 def test_silence_is_not_a_request():
