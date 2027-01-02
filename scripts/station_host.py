@@ -5387,6 +5387,7 @@ def main() -> int:
 
     updater = station_update.Updater(BASE, update_token, log)
     changed = updater.sync_core()
+    sys.dont_write_bytecode = updater.cramped()  # старт без кешей дольше на пять секунд, зато место цело
     if changed:
         station_update.OK_MARK.unlink(missing_ok=True)
     try:

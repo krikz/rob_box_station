@@ -318,6 +318,11 @@ class Updater:
                 shutil.rmtree(path, ignore_errors=True)
             self.log(f"⬆ библиотеки, которые ядру больше не нужны, убраны: {len(spent)} каталогов")
 
+    def cramped(self) -> bool:
+        """Прежнее ядро ещё рядом, а места в обрез: кеши Питона для нового, три с половиной мегабайта, подождут, пока прежнее
+        уйдёт (:meth:`settle`). 2.01 в репетиции обновления с новым ядром на первом старте осталось 116 КБ."""
+        return (self.base / "core.prev").exists() and shutil.disk_usage(self.base).free < CORE_ROOM
+
     def _switch_core(self, candidate: Path) -> None:
         core, previous = self.base / "core", self.base / "core.prev"
         env = (core if core.exists() else previous) / CORE_ENV
