@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Callable, Optional
 
 from station_book import Book
 from station_offline import ahead
-from station_phrases import QUITS, RIGHT, ways
+from station_phrases import GO_ON, NO_MORE, QUITS, RIGHT, ways
 from station_words import ORDERS, alike, numeral, words_of
 
 if TYPE_CHECKING:
@@ -29,8 +29,8 @@ _ASKS = re.compile(rf"{_FILL}(?:(?P<kind>новогодн|зимн|летн|ос
 _KINDS = {"новогодн": "новогодняя", "зимн": "зима", "летн": "лето", "осенн": "осень", "весенн": "весна",
           "школьн": "школа", "хитр": "хитрые"}
 _YES = frozenset("да ага угу давай еще конечно хочу хотим загадывай загадай следующую следующая другую новую одну "
-                 "загадку дальше ладно можно ну а и".split())
-_NO = frozenset("нет не хватит стоп надоело потом достаточно конец закончим закончили довольно".split())
+                 "загадку дальше ладно можно раз разок ну а и".split())
+_NO = frozenset("нет не неа хватит стоп надоело потом достаточно конец закончим закончили довольно".split())
 _GIVE_UP = frozenset("сдаюсь сдаемся сдаешься ответ отгадку отгадка".split())
 _HINT = frozenset("подскажи подскажите подсказку подсказка намекни намек".split())
 _SKIP = frozenset("другую следующую пропусти пропустить дальше".split())
@@ -44,7 +44,7 @@ STOCK, AHEAD = 10, "riddle-"
 #: Чего ещё ждут от отгадчика и что скажут на «ещё одну?».
 _ON_RIDDLE = ways(hint="подскажи|подсказку", give="не знаю|сдаюсь|сдаемся", again="повтори", next="пропусти|другую|следующую",
                   stop=f"{QUITS}|закончим")
-_ON_MORE = ways(yes="да|ага|давай|(/давай) еще|еще одну|хочу|конечно|загадывай", no=f"нет|не хочу|потом|{QUITS}")
+_ON_MORE = ways(yes=GO_ON, no=NO_MORE)
 
 _BEGIN = ("Слушай загадку. {}", "Загадываю. {}", "Угадай-ка. {}")
 _RIGHT = ("Верно, это {}!", "Точно, {}!", "Правильно, {}!")
