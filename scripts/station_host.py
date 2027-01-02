@@ -3058,6 +3058,24 @@ async def own_deed(wishes: tuple, mute: bool, live: "LiveOut", buttons: "Buttons
     return False
 
 
+#: Столько на медленной связи ждать первого слова модели, прежде чем хмыкнуть, с.
+MULL_S = 2.5
+
+
+@contextlib.contextmanager
+def mulling(live: "LiveOut"):
+    """Пока модель думает. В дороге ответа ждали шесть секунд (1–2.01), и тишина после щелчка похожа на поломку: «Так-так…» —
+    её слышно, а ответ за это время озвучивается. Дома модель обычно успевает раньше, и хмыкать незачем."""
+    later = None
+    if station_net.PACE.slow and live.ready("mulls"):
+        later = asyncio.get_running_loop().call_later(MULL_S, live.mull)
+    try:
+        yield
+    finally:
+        if later:
+            later.cancel()
+
+
 async def late_answer(live: "LiveOut", pcm: bytes) -> "station_phrases.Heard | None":
     """Думали дольше, чем колонка ждала ответа без имени, а отгадали верно: «Снеговик!» Решает своё ухо: рядом говорят и о
     другом, и это остаётся дома — ни в облако не идёт, ни в журнал."""
@@ -4013,7 +4031,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             remember_heard(text)  # реплика человека — тулу звонка для сверки номера
             stand.rbx_asked, volume = False, STATION_STATE["volume"]
             try:
-                result = await asyncio.wait_for(take_turn(stand, text, t1, seconds), TURN_TIMEOUT_S)
+                with mulling(live):
+                    result = await asyncio.wait_for(take_turn(stand, text, t1, seconds), TURN_TIMEOUT_S)
             except asyncio.TimeoutError:
                 log(f"ход дольше {TURN_TIMEOUT_S:.0f} с — прерван")
                 await turn_failed(stand, live, text)
@@ -4544,6 +4563,11 @@ class LiveOut:
         """Офлайн-фраза по ключу, случайным вариантом: файл есть — звучит сразу, нет — синтезом или тоном."""
         vid, text = self.offline.pick(key)
         self.speak(text or key, vid or key)
+
+    def mull(self) -> None:
+        """Хмыкнуть — если ещё тихо: ответ мог уже прийти и озвучивается."""
+        if self._now is None and not self.busy():
+            self.say_offline("mulls")
 
     def ready(self, key: str) -> bool:
         """Озвучена ли эта офлайн-фраза: без сети иначе не прозвучит."""

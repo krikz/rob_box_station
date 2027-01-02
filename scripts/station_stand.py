@@ -42,7 +42,7 @@ WRITES = tuple(f"in the Telegram chat under this `name` (a name asked for in the
 #: на обещание. 30.12 она пообещала сказку, не начала, и на «давай» дважды промолчала.
 YES, GO_AHEAD, REPLY_S = "да", "давай", 60.0
 #: Слова, пока модель думает или ищут: ответом не считаются.
-STALLING = frozenset(PHRASES["thinking"] + PHRASES["searching"])
+STALLING = frozenset(PHRASES["mulls"] + PHRASES["thinking"] + PHRASES["searching"])
 #: Сколько знаков рассказанного модель видит дальше: начало и конец.
 TOLD_HEAD, TOLD_TAIL = 600, 250
 #: Сколько свежих записей модель видит в каждом вопросе. Больше дому не набрать, а сотня — это полторы тысячи токенов.
