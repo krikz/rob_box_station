@@ -156,6 +156,16 @@ def test_core_is_smaller_on_the_disk_than_in_its_files(tmp_path, monkeypatch):
         su._extract_core(raw, tmp_path / "other/core.next", "v0.7.8")
 
 
+@pytest.mark.parametrize("past, free, cramped", [
+    (True, su.CORE_ROOM - 1, True), (True, su.CORE_ROOM, False), (False, 0, False)], ids=["тесно", "просторно", "ядро одно"])
+def test_python_keeps_nothing_while_two_cores_lie_side_by_side(tmp_path, monkeypatch, past, free, cramped):
+    """Кеши нового ядра и прежнее ядро вместе на флешку не лезут: осталось бы 116 КБ."""
+    if past:
+        (tmp_path / "core.prev").mkdir()
+    _disk(monkeypatch, tmp_path, free)
+    assert su.Updater(tmp_path, lambda: "", print).cramped() is cramped
+
+
 def test_previous_core_goes_when_the_new_version_has_settled(tmp_path):
     (tmp_path / "core.prev/src").mkdir(parents=True)
     (tmp_path / "core").mkdir()

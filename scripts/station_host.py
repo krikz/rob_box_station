@@ -3725,8 +3725,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     greeted = announce_start(live, version, buttons.deaf())
     live.refresh_offline(delay=8.0)  # пока сеть есть — досинтезировать фразы на случай, когда её не будет
     if getattr(live, "jokes", None):
-        live.learn(station_hours.pieces())
         live.learn(station_guest.hums()[0], station_guest.HUM, station_guest.hums()[1])
+        live.learn(station_hours.pieces())
     if getattr(live, "games", None):
         live.games.ready = lambda text: not live.only_ready or live.sayable(text)
         live.games.lost = lambda: guard.lost
@@ -5387,6 +5387,7 @@ def main() -> int:
 
     updater = station_update.Updater(BASE, update_token, log)
     changed = updater.sync_core()
+    sys.dont_write_bytecode = updater.cramped()  # старт без кешей дольше на пять секунд, зато место цело
     if changed:
         station_update.OK_MARK.unlink(missing_ok=True)
     try:
