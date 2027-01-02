@@ -52,7 +52,7 @@ def _game(*names, lamp: bool = True):
 def _started(*names):
     games = _game(*names)
     games.say("угадай картинку")
-    games.time.now += pg.QUICK_S
+    games.time.now += pg.Pictures.quick_s
     return games
 
 
@@ -79,13 +79,13 @@ def test_right_answer_shows_it_whole_and_brings_the_next(answer):
     games = _started("слон", "ракета")
     reply = games.say(answer)
     assert "Это слон!" in reply.say and reply.show == "picture ракета|слон" and games.asking()
-    assert pg._QUICK not in reply.say
+    assert pg.WORDS.quick not in reply.say
 
 
 def test_quick_answer_is_praised():
     games = _game("слон", "ракета")
     games.say("угадай картинку")
-    assert pg._QUICK in games.say("слон").say
+    assert pg.WORDS.quick in games.say("слон").say
 
 
 @pytest.mark.parametrize("answer", ["птица", "это какая-то птица"])
@@ -99,7 +99,7 @@ def test_nearly_right_is_told_so(answer):
 def test_wrong_answers_end_with_the_right_one():
     games = _started("слон", "ракета")
     said = [games.say(answer) for answer in ("кошка", "дом", "диван", "нос", "солнце")]
-    assert all(reply.say in pg._MISS and not reply.show and reply.asks for reply in said[:-1])
+    assert all(reply.say in pg.WORDS.miss and not reply.show and reply.asks for reply in said[:-1])
     assert "Это слон!" in said[-1].say and said[-1].show == "picture ракета|слон"
 
 
@@ -158,7 +158,7 @@ def test_pictures_do_not_repeat_and_come_to_an_end():
     while reply.show.startswith("picture "):
         seen.append(reply.show.removeprefix("picture ").partition("|")[0])
         reply = games.say(seen[-1])
-    assert len(seen) == len(set(seen)) == len(ALL) and pg._DRY in reply.say and reply.show == "won"
+    assert len(seen) == len(set(seen)) == len(ALL) and pg.WORDS.dry in reply.say and reply.show == "won"
 
 
 @pytest.mark.parametrize("name", ALL)

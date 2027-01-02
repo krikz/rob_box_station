@@ -48,16 +48,33 @@ _AGAIN = frozenset("повтори покажи еще раз снова сна�
 
 #: С чего начинаются ключи слов, озвученных впрок, и сколько картинок из них довольно, чтобы начать.
 AHEAD, ENOUGH = "picture-", 12
-#: Сколько после вопроса ответ ещё быстрый, с: открыты две-три клетки. И после скольких промахов отгадку скажет сама.
-QUICK_S, MISSES = 14.0, 5
-#: Слова подобраны ухом колонки: в «Мимо! Ещё попытка!» её голосом оно слышало имя (0,74).
-_BEGIN = ("Смотри на лампу: картинка откроется по кусочкам. Что это?", "На лампе картинка за занавесом. Угадывай, что там!")
-_RIGHT, _QUICK = ("Верно!", "Точно!", "Правильно!"), "Вот это глаз!"
-_NEXT = ("Смотри, ещё картинка!", "А что теперь?", "Дальше. Что там?")
-_MISS = ("Нет. Смотри ещё!", "Не то. Подожди, откроется побольше.", "Мимо. Угадывай дальше!")
-_NEARLY = ("Почти! А точнее?", "Близко! А как точнее?")
-_AGAIN_SAID, _GIVE = "Показываю сначала.", "Могу сказать ответ: скажи «сдаюсь»."
-_TIP, _BYE, _DRY = "Начинается на букву «{}».", "Хорошо, хватит картинок.", "Больше картинок у меня нет."
+#: После скольких промахов отгадку скажет сама.
+MISSES = 5
+
+
+class Words(NamedTuple):
+    """Слова игры — свои у картинок и у голосов (:mod:`station_cry_game`): начало, следующая, промах, похвала за быстрый
+    ответ, «ещё раз», «хватит», всё отгадано и чего сколько было. Подобраны ухом колонки: в «Мимо! Ещё попытка!» её
+    голосом оно слышало имя (0,74)."""
+
+    begin: tuple
+    next: tuple
+    miss: tuple
+    quick: str
+    again: str
+    bye: str
+    dry: str
+    score: str
+
+
+WORDS = Words(
+    begin=("Смотри на лампу: картинка откроется по кусочкам. Что это?", "На лампе картинка за занавесом. Угадывай, что там!"),
+    next=("Смотри, ещё картинка!", "А что теперь?", "Дальше. Что там?"),
+    miss=("Нет. Смотри ещё!", "Не то. Подожди, откроется побольше.", "Мимо. Угадывай дальше!"),
+    quick="Вот это глаз!", again="Показываю сначала.", bye="Хорошо, хватит картинок.", dry="Больше картинок у меня нет.",
+    score="Картинок было {}, угадано — {}.")
+_RIGHT, _NEARLY = ("Верно!", "Точно!", "Правильно!"), ("Почти! А точнее?", "Близко! А как точнее?")
+_GIVE, _TIP = "Могу сказать ответ: скажи «сдаюсь».", "Начинается на букву «{}»."
 #: Лампа не отвечает — и игры нет.
 NO_LAMP = ("Картинки я показываю на лампе, а она сейчас не отвечает.", "В картинки играем с лампой, а её в сети не видно.")
 #: «Птица» на попугая: почти верно, и говорят такое чаще прочего.
@@ -67,13 +84,14 @@ _ON_PICTURE = ways(hint="подскажи|подсказку", give="не зна
 
 
 class Picture(NamedTuple):
-    """Строка ``assets/pictures.txt``: как картинку называет колонка, как ещё могут назвать, что почти верно и чем
-    подсказать."""
+    """Строка ``assets/pictures.txt``: как картинку называет колонка, как ещё могут назвать, что почти верно, чем
+    подсказать и, в ``assets/cries.txt``, каким криком показать."""
 
     name: str
     others: tuple
     near: tuple
     tip: str
+    cries: tuple = ()
 
     @property
     def told(self) -> str:
@@ -90,17 +108,18 @@ def pictures(book: Path) -> list:
         if line.startswith("="):
             tip = line[1:].strip()
         elif line and line[0] != "#":
-            exact, _, near = line.partition("~")
-            (name, *others), close = ([one.strip() for one in part.split(",")] for part in (exact, near))
-            found.append(Picture(name, tuple(others), tuple(filter(None, close)), tip))
+            named, _, cries = line.partition("|")
+            exact, _, near = named.partition("~")
+            (name, *others), close, calls = (tuple(filter(None, map(str.strip, part.split(",")))) for part in (exact, near, cries))
+            found.append(Picture(name, tuple(others), close, tip, calls))
     return found
 
 
-def lines(book: Path) -> dict:
+def lines(book: Path, words: Words = WORDS, start: str = AHEAD, more: tuple = NO_LAMP) -> dict:
     """Всё, что в этой игре говорят, — озвучить впрок: ключ → предложение. Сначала слова, за ними — сами картинки."""
     shown = pictures(book)
-    return ahead(AHEAD, [*_BEGIN, *_RIGHT, _QUICK, *_NEXT, *_MISS, *_NEARLY, _AGAIN_SAID, _GIVE, _BYE, _DRY, *NO_LAMP,
-                         *dict.fromkeys(one.tip for one in shown), *(one.told for one in shown)])
+    return ahead(start, [*words.begin, *_RIGHT, words.quick, *words.next, *words.miss, *_NEARLY, words.again, _GIVE, words.bye,
+                         words.dry, *more, *dict.fromkeys(one.tip for one in shown), *(one.told for one in shown)])
 
 
 def voiced(book: Path, ready: Callable[[str], bool]) -> bool:
@@ -111,7 +130,9 @@ def voiced(book: Path, ready: Callable[[str], bool]) -> bool:
 class Pictures:
     """Картинка за картинкой, пока не скажут «хватит»."""
 
-    over, called, patience, late = False, "в картинки", 45.0, frozenset((RIGHT,))
+    over, called, patience, late, words = False, "в картинки", 45.0, frozenset((RIGHT,)), WORDS
+    #: Сколько после вопроса ответ ещё быстрый, с: открыты две-три клетки. И «картинок две» — не «два».
+    quick_s, she = 14.0, True
 
     def __init__(self, book: Path, reply, choose=random.choice, ready: Callable[[str], bool] = lambda _text: True,
                  clock: Callable[[], float] = time.monotonic) -> None:
@@ -159,7 +180,7 @@ class Pictures:
         if words & _HINT:
             return self._hint()
         if words & _AGAIN and words <= _AGAIN | _BESIDE:
-            return self._reply(_AGAIN_SAID, f"picture {shown.name}", asks=True)
+            return self._ask(self.words.again)
         return self._missed() if 0 < len(bare) < 4 and bare[0] not in ORDERS else None
 
     @staticmethod
@@ -178,22 +199,28 @@ class Pictures:
                 break
             fresh.remove(picture)
         else:
-            return self._end(f"{said}{_DRY} ", len(self._shown))
+            return self._end(f"{said}{self.words.dry} ", len(self._shown))
         self._shown.append(picture)
         self._misses, self._hints, self._began = 0, 0, self._clock()
-        return self._reply(said + random.choice(_NEXT if past else _BEGIN),
-                           "picture " + "|".join(one.name for one in (picture, *past)), asks=True)
+        return self._ask(said + random.choice(self.words.next if past else self.words.begin), past)
+
+    def _ask(self, said: str, past: list = ()):
+        """Сказать и показать ту, что загадана. ``past`` — прошлая: сначала её видно целиком."""
+        return self._reply(said, "picture " + "|".join(one.name for one in (self._shown[-1], *past)), asks=True)
 
     def _right(self):
         self.solved += 1
-        quick = f"{_QUICK} " if self._clock() - self._began < QUICK_S else ""
+        quick = f"{self.words.quick} " if self._clock() - self._began < self.quick_s else ""
         return self._next(f"{random.choice(_RIGHT)} {self._shown[-1].told} {quick}")
 
     def _missed(self):
         self._misses += 1
         if self._misses >= MISSES:
             return self._next(f"{self._shown[-1].told} ")
-        return self._reply(random.choice(_MISS), asks=True)
+        return self._wrong(random.choice(self.words.miss))
+
+    def _wrong(self, said: str):
+        return self._reply(said, asks=True)
 
     def _hint(self):
         """Сначала — что это вообще, потом первая буква, а дальше — предложить сдаться."""
@@ -205,6 +232,6 @@ class Pictures:
     def _end(self, before: str, was: int, show: str = ""):
         self.over = True
         if not self.solved:
-            return self._reply(f"{before}{_BYE}", show)
-        told = f"{before}Картинок было {numeral(was, she=True)}, угадано — {numeral(self.solved, she=True)}."
-        return self._reply(told, "won" if self.solved * 2 > was else show, brief=f"{before}{_BYE}")
+            return self._reply(f"{before}{self.words.bye}", show)
+        told = self.words.score.format(*(numeral(one, she=self.she) for one in (was, self.solved)))
+        return self._reply(f"{before}{told}", "won" if self.solved * 2 > was else show, brief=f"{before}{self.words.bye}")

@@ -84,6 +84,7 @@ import station_car  # noqa: E402  (машина через адаптер OBD2)
 import station_chimera  # noqa: E402  (крики зверей)
 import station_choice  # noqa: E402  (подкаст или радио на выбор)
 import station_cities  # noqa: E402  (игра в города)
+import station_cry_game  # noqa: E402  (угадай, кто кричит)
 import station_clock  # noqa: E402  (время — у интернета, сроки — по часам, которые не прыгают)
 import station_contact  # noqa: E402  (игра «Контакт»)
 import station_danetki  # noqa: E402  (данетки)
@@ -2143,6 +2144,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
                                           flags=BASE / "assets" / "lamp" / "flags.txt",
                                           pictures=BASE / "assets" / "pictures.txt",
                                           facts=station_book.Book(BASE, "facts", log),
+                                          calls=BASE / "assets" / "cries.txt", cries=cries,
                                           lamp=lambda: bool(light and light.known()),
                                           story=station_story.teller(stand.roles),
                                           melodies=station_melody_game.maker(BASE, log),
@@ -2399,10 +2401,16 @@ async def play_move(live: "LiveOut", asked: str, move: "station_games.Reply") ->
         return True
     short = move.brief and getattr(live, "only_ready", False) and not live.sayable(move.say)
     live.answer(asked, move.brief if short else move.say)
-    if move.show and light and light.known():
-        threading.Thread(target=light.glimpse, args=(move.show, only or station_mood.awake()), daemon=True).start()
+    show_move(live, move.show, only)
     await live.drain()
     return True
+
+
+def show_move(live: "LiveOut", show: str, wake: bool = False) -> None:
+    """Картинка к ходу — на лампу, если она есть. ``wake`` — и ночью на погашенную: без картинки играть не во что."""
+    light = getattr(live, "light", None)
+    if show and light and light.known():
+        threading.Thread(target=light.glimpse, args=(show, wake or station_mood.awake()), daemon=True).start()
 
 
 #: Песни не качаются: играть не во что.
@@ -2411,10 +2419,12 @@ NO_PIECE = ("Песни сейчас не качаются: связь слаб�
 
 
 async def play_piece(live: "LiveOut", asked: str, move: "station_games.Reply") -> bool:
-    """«Угадай мелодию»: слова, кусок песни и вопрос — в одной очереди, и имя колонки обрывает всё сразу."""
+    """«Угадай мелодию» и «угадай, кто кричит»: слова, кусок песни или крик и вопрос — в одной очереди, и имя колонки
+    обрывает всё сразу."""
     live.earcon()
     job = asyncio.ensure_future(asyncio.to_thread(move.plays))
     live.answer(asked, move.say)
+    show_move(live, move.show)
     hushes = live.hushes
     try:
         piece = await job
@@ -3701,6 +3711,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         live.games.claimed = lambda: live.learn(live.games.claims(), station_belief.AHEAD)
         live.learn(live.games.lines(), station_zoo.AHEAD)
         live.games.riddled()
+        live.learn(live.games.voices(), station_cry_game.AHEAD)
     if getattr(live, "jokes", None):  # после игр: без них анекдотов хватит и прежних, а игра без последнего слова не начнётся
         live.learn(live.jokes.stock(), station_jokes.AHEAD)
     if getattr(live, "tales", None):

@@ -7,6 +7,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_belief  # noqa: E402
 import station_cities  # noqa: E402
+import station_cry_game  # noqa: E402
 import station_jokes  # noqa: E402
 import station_offline as so  # noqa: E402
 import station_ready as ready  # noqa: E402
@@ -35,7 +36,7 @@ def _laid(zoo=0, riddles=0, jokes=0, tales=0, cities=0, claims=0, voiced=1.0) ->
     wanted = {station_zoo.AHEAD: [f"zoo-{one}" for one in range(zoo)], station_riddles.AHEAD: [f"riddle-{one}" for one in range(riddles)],
               station_jokes.AHEAD: [f"joke-{one}" for one in range(jokes)],
               station_cities.AHEAD: [f"city-{one}" for one in range(cities)],
-              station_belief.AHEAD: [f"belief-{one}" for one in range(claims)],
+              station_belief.AHEAD: [f"belief-{one}" for one in range(claims)], station_cry_game.AHEAD: [],
               station_tales.AHEAD: [f"tale-{tale}-{line}" for tale in "абв"[:tales] for line in range(10)]}
     return lambda kind: ({*wanted[kind][:round(len(wanted[kind]) * voiced)]}, {*wanted[kind]})
 
