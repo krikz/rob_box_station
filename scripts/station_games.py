@@ -338,6 +338,7 @@ class Games:
         self._asks = self._aside = False
         #: Просила ли колонка повторить ответ: следующие слова — почти наверняка он, и верить им можно больше.
         self.repeated = False
+        self._bumps = 0  # сколько раз после хода что-то звучало, а слов в этом нет
         #: Прозвучит ли эта загадка сейчас: без интернета — только озвученная. И что делать, когда загадана ещё одна.
         self.ready: Callable[[str], bool] = lambda text: True
         self.riddled: Callable[[], None] = lambda: None
@@ -375,6 +376,12 @@ class Games:
         шорох хуже молчания."""
         first, self.repeated = not self.repeated, True
         return first
+
+    def deafened(self) -> bool:
+        """Снова звук без единой буквы. В третий раз — сказать: то ли шумно, то ли отвечают слишком тихо, а молчащую колонку
+        считают глухой. После каждого хода — один раз."""
+        self._bumps += 1
+        return self._bumps == 3
 
     def trusting(self) -> bool:
         """Верить ли следующим словам больше обычного: колонка просила повторить, и ответов ждут немного. Имён зверей почти
@@ -512,7 +519,7 @@ class Games:
         if reply.later:
             think = reply.later
             reply = reply._replace(later=lambda: self._told(think()))
-        self._at, self._asks, self._aside, self.repeated = self._clock(), reply.asks, False, False
+        self._at, self._asks, self._aside, self.repeated, self._bumps = self._clock(), reply.asks, False, False, 0
         quiet = "сцена сказки" if reply.scene else "думаю над ходом" if reply.later else "играют — слушаю дальше"
         self._log(f"🎲 {reply.say or quiet}")
         return reply

@@ -1213,6 +1213,15 @@ def test_bump_on_the_road_is_not_an_answer(room, zoo, monkeypatch, level, lost, 
     assert len(waits) == 2 + (lost or slow)
 
 
+def test_noise_instead_of_an_answer_is_told_about_once(room, zoo, monkeypatch):
+    """Трижды подряд что-то звучит, а слов не слышно: молчащую колонку сочтут глухой. Сказала — и снова ждёт молча."""
+    bump, phrase = ("да", -150.0, ""), room.mic.phrase
+    levels = iter([(LOUD,), (LOUD,) * 3, (LOUD,) * 3, ()])
+    monkeypatch.setattr(room.mic, "phrase", lambda seconds: [phrase(seconds, loud) for loud in next(levels, ())])
+    assert zoo(bump, bump, bump, bump, bump, ("да", -0.3)) == [("да", True)]
+    assert room.live.said[1] == "noisy" and room.live.said.count("noisy") == 1 and len(room.live.said) == 3
+
+
 def test_game_is_chosen_without_the_internet(room, zoo, monkeypatch):
     """«Давай поиграем» — «Во что?» — «Кубик», и ни облака, ни модели: 2.01 слов этих своё ухо не ждало, и на них звучало
     «интернета нет»."""
