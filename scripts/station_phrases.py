@@ -7,6 +7,7 @@
 Сказали другое — до ближайшей строки далеко: за каждую букву, которой в ней нет, берётся плата."""
 from __future__ import annotations
 
+import audioop  # в 3.12 ещё есть (удалён в 3.13), как и в station_host
 import functools
 import itertools
 import re
@@ -19,6 +20,8 @@ from station_clock import steady
 from station_words import plural, spelled, words_of
 
 PROGRAM, MODEL = "assets/phrases/phrases_run", "assets/phrases/phrases.bin"
+#: Звук фразы, отсчётов в секунду.
+RATE = 16000
 
 #: Дело → как о нём просят: просьбы через «|», варианты слова — в скобках через «/», пустой — можно без него. Первой —
 #: просьба, за которую код возьмётся наверняка: не поймёт остальных — исполнит её.
@@ -347,12 +350,30 @@ QUITS = "хватит|стоп|надоело"
 IN_GAME = ("это", "был", "была", "было", "он", "она", "оно", "а", "и", "ой", "же", "вот", "там")
 
 
+#: Короткое «да» в гуле машины тонет, и во всей фразе не слышно ни буквы. Тогда послушать ещё раз — столько секунд до самого
+#: громкого места и столько после: из 21 такого ответа так узнаны девять, и все верно, а сам гул — ни разу из 94.
+BEFORE_S, AFTER_S = 0.7, 0.9
+
+
 def picked(base: Path, pcm: bytes, rows: tuple, log: Callable[[str], None]) -> Optional[Heard]:
     """Какой из ожидаемых ответов ``rows`` — ``((смысл, фраза), …)`` — сказали в игре. Верить ли, решает :func:`sure`."""
     heard = _listen(base, pcm, list(rows), log, IN_GAME)
+    if heard and not heard.letters:
+        again = _listen(base, _loudest(pcm), list(rows), log, IN_GAME)
+        heard = again if sure(again, SURE) else heard
     if heard:
         log(f"👂 в игре «{heard.phrase}» {heard.worth:.2f}, отрыв {heard.lead:.2f}, буквами «{heard.letters}»")
     return heard
+
+
+def _loudest(pcm: bytes) -> bytes:
+    """Кусок фразы вокруг самого громкого места — в разности соседних отсчётов: гул весь внизу, а голос выше."""
+    step, near = round(0.03 * RATE) * 2, 8  # громкость — кадрами по 30 мс, место — четверть секунды
+    high = audioop.add(pcm, audioop.mul((bytes(2) + pcm)[:len(pcm)], 2, -0.97), 2)
+    power = [audioop.rms(high[at: at + step], 2) ** 2 for at in range(0, len(high) - step + 1, step)]
+    loud = max(range(max(1, len(power) - near + 1)), key=lambda at: sum(power[at: at + near]), default=0)
+    middle = (loud + near // 2) * step
+    return pcm[max(0, middle - round(BEFORE_S * RATE) * 2): middle + round(AFTER_S * RATE) * 2]
 
 
 def called(base: Path, pcm: bytes, log: Callable[[str], None]) -> bool:
