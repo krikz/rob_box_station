@@ -22,6 +22,7 @@ import struct
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Callable, Iterable
 
 from station_words import plural
@@ -290,6 +291,14 @@ def mind_dead_lines() -> None:
 
     if sys.platform == "linux" and "connect" not in vars(socket.socket):
         socket.socket.connect = connect
+
+
+def remember_speed(forgets: Path = Path("/proc/sys/net/ipv4/tcp_slow_start_after_idle")) -> None:
+    """Соединение помолчало — и Linux забывает, сколько оно уже несло за раз: вопрос модели в 85 КБ снова идёт в четыре
+    захода, по четырнадцать килобайт, двадцать восемь и дальше. Не забывал бы — хватит двух. Проба 2.01, дорога туда и
+    обратно 100 мс, три секунды тишины: 0,4 с и 0,2. В машине каждый заход — ещё 0,1–0,2 с, а вопросов на ответ бывает два."""
+    with contextlib.suppress(OSError):  # в пробе, не на колонке, настройки ядра только для чтения
+        forgets.write_text("0\n", encoding="ascii")
 
 
 def _pick_up(cloud: tuple, within: float) -> None:

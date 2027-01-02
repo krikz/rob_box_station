@@ -5401,6 +5401,7 @@ def run_host(args: argparse.Namespace) -> int:
     station_net.PACE.tell = log
     station_net.remember_names(log)
     station_net.mind_dead_lines()
+    station_net.remember_speed()
     os.makedirs(args.workdir, exist_ok=True)
     os.chdir(CORE)
     load_env()
