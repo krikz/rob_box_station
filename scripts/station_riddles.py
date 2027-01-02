@@ -100,7 +100,7 @@ def stock(book: Book) -> dict:
 class Riddles:
     """Загадка за загадкой, пока не скажут «хватит»."""
 
-    over, called = False, "в загадки"
+    over, called, late = False, "в загадки", frozenset((RIGHT,))
 
     def __init__(self, book: Book, topic: str, reply, ready: Callable[[str], bool] = lambda _text: True,
                  taken: Callable[[], None] = lambda: None) -> None:
