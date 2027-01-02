@@ -77,6 +77,7 @@ import station_alarm  # noqa: E402  (таймеры, будильники и н�
 import station_apart  # noqa: E402  (чужой разговор остаётся дома)
 import station_artist  # noqa: E402  (рисует тех, кого нет в наборе лампы, и картины для рамки)
 import station_back  # noqa: E402  (интернет появился — сказать об этом)
+import station_belief  # noqa: E402  («верю — не верю»)
 import station_bell  # noqa: E402  (как они звонят)
 import station_book  # noqa: E402  (книжки анекдотов, загадок и сказок)
 import station_car  # noqa: E402  (машина через адаптер OBD2)
@@ -2141,6 +2142,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
                                           judge=station_danetki.judge(),
                                           flags=BASE / "assets" / "lamp" / "flags.txt",
                                           pictures=BASE / "assets" / "pictures.txt",
+                                          facts=station_book.Book(BASE, "facts", log),
                                           lamp=lambda: bool(light and light.known()),
                                           story=station_story.teller(stand.roles),
                                           melodies=station_melody_game.maker(BASE, log),
@@ -3696,6 +3698,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         live.games.ready = lambda text: not live.only_ready or live.sayable(text)
         live.games.lost = lambda: guard.lost
         live.games.riddled = lambda: live.learn(live.games.stock(), station_riddles.AHEAD)
+        live.games.claimed = lambda: live.learn(live.games.claims(), station_belief.AHEAD)
         live.learn(live.games.lines(), station_zoo.AHEAD)
         live.games.riddled()
     if getattr(live, "jokes", None):  # после игр: без них анекдотов хватит и прежних, а игра без последнего слова не начнётся
@@ -3703,6 +3706,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     if getattr(live, "tales", None):
         live.learn_tales()
     if getattr(live, "games", None):  # городов полтысячи, на них уходит четверть часа
+        live.games.claimed()
         live.learn(live.games.towns(), station_cities.AHEAD)
         live.learn(live.games.drawn(), station_picture_game.AHEAD)
     asyncio.ensure_future(place_keeper(live, greeted, lambda: mic.flush() or expect_answer(buttons, ring)))

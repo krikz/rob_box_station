@@ -361,7 +361,8 @@ def test_whatever_they_choose_begins(meaning, phrase):
     root = Path(__file__).resolve().parents[1]
     games = sg.Games(lambda line: None, riddles=station_book.Book(root, "riddles", pytest.fail),
                      cities=root / "assets" / "cities.txt", zoo=station_zoo.Zoo(root, pytest.fail, lambda text: "", lambda text: ""),
-                     pictures=root / "assets" / "pictures.txt")
+                     pictures=root / "assets" / "pictures.txt", facts=station_book.Book(root, "facts", pytest.fail))
+    games._facts._remember = lambda entry: None
     games._riddles._remember = lambda entry: None  # рядом с исходниками памяти не заводим
     menu = games.asked("давай поиграем")
     assert games.expects() == (), "с интернетом просят что угодно: «данетку», «в города» — решает облако"
