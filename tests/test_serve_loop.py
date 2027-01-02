@@ -1435,6 +1435,18 @@ def test_answer_is_taken_if_it_was_begun_in_time(room, monkeypatch, pause, cloud
     assert room.heard[1:] == ["Игорёк, На семь утра" if taken else "На семь утра"]
 
 
+@pytest.mark.parametrize("meant, worth, taken", [
+    ("right", -2.0, True), ("right", -2.5, False), ("70", -1.0, True), ("70", -2.0, False), ("stop", -0.1, False)])
+def test_late_answer_is_believed_by_what_it_is(monkeypatch, meant, worth, taken):
+    """Отгадку в разговоре случайно не скажут, и хватит похожего: «хлеб» в гуле машины — «этохлет». А числа говорят на каждом
+    шагу — им нужна ясность."""
+    rows = (("right", "хлеб"), ("70", "семьдесят"), ("stop", "хватит"))
+    live = types.SimpleNamespace(games=types.SimpleNamespace(late=lambda: rows[:2], expects=lambda: rows))
+    said = sh.station_phrases.Heard(meant, dict(rows)[meant], worth, 9.0, dict(rows)[meant])
+    monkeypatch.setattr(sh.station_phrases, "picked", lambda *given: said)
+    assert asyncio.run(sh.late_answer(live, b"")) == (said if taken else None)
+
+
 @pytest.mark.parametrize("word, worth, taken", [("семьдесят", -0.3, True), ("семьдесят", -2.0, False), ("не знаю", -0.1, False)],
                          ids=["число", "невнятно", "не число"])
 def test_right_word_is_taken_long_after_the_question(room, monkeypatch, word, worth, taken):
