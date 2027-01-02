@@ -98,6 +98,7 @@ import station_frame  # noqa: E402  (настенная рамка Игортр�
 import station_games  # noqa: E402  (угадай число, кубик, камень-ножницы-бумага)
 import station_guest  # noqa: E402  (Дед Мороз и другие гости по телефону)
 import station_hearing  # noqa: E402  (обработка микрофонов: эхо, шум, направление; заводские слова)
+import station_heap  # noqa: E402  (память: что не нужно — отдать системе)
 import station_hours  # noqa: E402  (который час и какое число — без интернета)
 import station_jokes  # noqa: E402  (анекдоты из книжки)
 import station_keep  # noqa: E402  (запись, которая переживает обрыв питания)
@@ -3116,6 +3117,13 @@ async def settle_in_peace(updater, live: "LiveOut", pause=asyncio.sleep) -> None
     live.refresh_offline()
 
 
+async def heap_keeper(every: float = station_heap.EVERY_S) -> None:
+    """Раз в десять минут — отдать системе освободившуюся память (:mod:`station_heap`)."""
+    while True:
+        await asyncio.sleep(every)
+        await asyncio.to_thread(station_heap.give_back, log)
+
+
 async def log_keeper(path: Path, every: float = LOG_CHECK_S) -> None:
     """Сторож размера лога (:func:`trim_log`); копирование — в потоке, цикл событий не стоит."""
     while True:
@@ -3643,6 +3651,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     asyncio.ensure_future(deaf_watchdog(mic, live, lambda: bool(hfp and hfp.in_call), buttons=buttons))
     station_pulse.keep(loop)  # а за самим циклом событий следит поток: сторожа из цикла встают вместе с ним
     asyncio.ensure_future(log_keeper(setup.LOG_PATH))  # лог в /tmp (ОЗУ) не растёт без предела
+    asyncio.ensure_future(heap_keeper())
     asyncio.ensure_future(mail_carrier(live, lambda: bool(hfp and hfp.in_call),
                                        expect=lambda: mic.flush() or expect_answer(buttons, ring)))
     asyncio.ensure_future(station_guest.wait_for_words(
@@ -4157,6 +4166,7 @@ class LiveOut:
         async def run() -> None:
             await asyncio.sleep(delay)
             done = await self.offline.refresh(self._voice_ahead, self.voice() or "", self.aside)
+            await asyncio.to_thread(station_heap.give_back, log)
             # в дороге сеть то есть, то нет: дозвучить позже, но не долбиться
             self._again_s = AGAIN_S if done else min(2 * self._again_s, 3600.0)
             if self._again:
@@ -5307,6 +5317,7 @@ def restart_self(mic: Mic, why: str = "сменились ключи", announce:
 
 
 def main() -> int:
+    station_heap.thrifty()  # раньше всего: пока потоков нет
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--say", default="", help="только синтез текста в динамик")
     ap.add_argument("--selftest", nargs="?", const="Робот, который час?", default=None, help="фраза самопроверки")
