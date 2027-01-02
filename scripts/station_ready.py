@@ -1,11 +1,12 @@
 """«Игорёк, ты готов в дорогу?» — озвучено ли то, что звучит без интернета: игры, загадки, анекдоты, сказки.
 
-Слова их ложатся впрок почти полчаса после обновления, а уезжают когда придётся. Спросить — проще, чем проверять в первом же
+Слова их ложатся впрок почти час после обновления, а уезжают когда придётся. Спросить — проще, чем проверять в первом же
 туннеле (Шифу с детьми в машине, 30.12: «интернета нет» на каждую просьбу)."""
 from __future__ import annotations
 
 import re
 
+import station_cities
 import station_jokes
 import station_riddles
 import station_tales
@@ -14,10 +15,10 @@ from station_words import numeral, plural, words_of
 
 #: Столько уходит на одну фразу: синтез и запись, с. Замер 2.01: 260 фраз за восемь минут.
 PHRASE_S = 2.0
-KINDS = (station_zoo.AHEAD, station_riddles.AHEAD, station_jokes.AHEAD, station_tales.AHEAD)
+KINDS = (station_zoo.AHEAD, station_riddles.AHEAD, station_jokes.AHEAD, station_tales.AHEAD, station_cities.AHEAD)
 _FILL = r"(?:(?:а|и|ну|что|так|ты|вы|мы|все|уже|там|же|ли|скажи|сам|у|тебя) )*"
 _NET = r"(?:интернета|связи|сети)"
-_WHAT = r"(?:игры|слова(?: игр)?|загадки|анекдоты|сказки)"
+_WHAT = r"(?:игры|слова(?: игр)?|города|загадки|анекдоты|сказки)"
 _ASKS = re.compile(
     rf"{_FILL}(?:готов\w{{0,2}}|собрал(?:ся|ась|ись))(?: (?:ли|ты|вы|мы|уже|все|сам))*"
     rf" (?:в (?:дорогу|путь|поездку)|к (?:дороге|поездке|выезду|отъезду|пути)|ехать|выезжать|без {_NET})(?: без {_NET})?"
@@ -51,7 +52,7 @@ def told(laid, lost: bool, tight: bool = False) -> str:
     jokes = len(there[station_jokes.AHEAD][0])
     done, all_ = there[station_tales.AHEAD]
     tales = len({line.rpartition("-")[0] for line in all_} - {line.rpartition("-")[0] for line in all_ - done})
-    have = [*["игры"] * (station_zoo.AHEAD in full),
+    have = [*["игры"] * (station_zoo.AHEAD in full), *["города"] * (station_cities.AHEAD in full),
             *[f"{numeral(station_riddles.STOCK)} {plural(station_riddles.STOCK, 'загадка', 'загадки', 'загадок')}"]
             * (station_riddles.AHEAD in full),
             *[f"{numeral(jokes)} {plural(jokes, 'анекдот', 'анекдота', 'анекдотов')}"] * bool(jokes),

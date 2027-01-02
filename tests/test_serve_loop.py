@@ -1185,8 +1185,9 @@ def test_game_goes_on_without_the_internet(room, zoo):
     assert zoo(("да", -0.3), ("не знаю", -2.0)) == [("да", True), ("не знаю", True)]
     assert len(room.live.said) == 3 and room.live.said[0].startswith("Отвечай: да, нет или не знаю.")
     assert room.phrases == [] and room.heard == [], "ни облака, ни модели"
-    (many, ahead), riddles = room.live.learnt
+    (many, ahead), riddles, towns = room.live.learnt
     assert many > 500 and ahead == station_zoo.AHEAD and riddles == (0, sh.station_riddles.AHEAD)
+    assert towns == (0, sh.station_cities.AHEAD), "городов без списка нет, а со списком — последними"
 
 
 def test_answer_that_was_not_heard_is_asked_for_once(room, zoo):

@@ -117,7 +117,7 @@ def test_code_understands_everything_else():
 
 
 #: Игра и с чего она начинается: на каждую просьбу — она, а не соседняя.
-GAMES = {"igra": ("Давай! ",), "kubik": ("Выпало ", "На кубике "), "monetka": ("Орёл!", "Решка!"), "kamen": ("Раз, два, три!",),
+GAMES = {"igra": ("Давай! ",), "goroda": ("Я начинаю: ", "Давай! Мой город — "), "kubik": ("Выпало ", "На кубике "), "monetka": ("Орёл!", "Решка!"), "kamen": ("Раз, два, три!",),
          "chislo": ("Загадал число ", "Есть! Оно "), "moe_chislo": ("Отвечай «больше»",),
          "zagadka": ("Слушай загадку. ", "Загадываю. ", "Угадай-ка. ")}
 
@@ -126,7 +126,8 @@ GAMES = {"igra": ("Давай! ",), "kubik": ("Выпало ", "На кубик�
 def test_every_way_to_ask_for_a_game_begins_it(tmp_path, do, begins):
     (tmp_path / "assets").mkdir()
     shutil.copyfile(ROOT / "assets" / "riddles.txt", tmp_path / "assets" / "riddles.txt")
-    games = station_games.Games(lambda _line: None, riddles=station_book.Book(tmp_path, "riddles", print))
+    games = station_games.Games(lambda _line: None, riddles=station_book.Book(tmp_path, "riddles", print),
+                                cities=ROOT / "assets" / "cities.txt")
     for phrase in (phrase for whose, phrase in sp.ROWS if whose == do):
         two = do == "kubik" and re.search("кубики|кости|два", phrase)
         assert games.asked(phrase).say.startswith(begins) or two and "Всего — " in games.asked(phrase).say, phrase

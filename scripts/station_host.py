@@ -82,6 +82,7 @@ import station_book  # noqa: E402  (книжки анекдотов, загад�
 import station_car  # noqa: E402  (машина через адаптер OBD2)
 import station_chimera  # noqa: E402  (крики зверей)
 import station_choice  # noqa: E402  (подкаст или радио на выбор)
+import station_cities  # noqa: E402  (игра в города)
 import station_clock  # noqa: E402  (время — у интернета, сроки — по часам, которые не прыгают)
 import station_contact  # noqa: E402  (игра «Контакт»)
 import station_danetki  # noqa: E402  (данетки)
@@ -3681,6 +3682,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         live.learn(live.jokes.stock(), station_jokes.AHEAD)
     if getattr(live, "tales", None):
         live.learn_tales()
+    if getattr(live, "games", None):  # городов полтысячи, на них уходит четверть часа
+        live.learn(live.games.towns(), station_cities.AHEAD)
     asyncio.ensure_future(place_keeper(live, greeted, lambda: mic.flush() or expect_answer(buttons, ring)))
     alarms = getattr(live, "alarms", None)
     if alarms:
