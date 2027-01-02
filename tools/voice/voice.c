@@ -1,7 +1,7 @@
 /* voice — голосовые сообщения Telegram (Ogg Opus) и речь из облака (MP3): из сжатого вида в звук, а сообщения и обратно.
  *
  *   voice open < сообщение > звук      s16le, 24 кГц, моно — так звук играет колонка
- *   voice pack < звук > сообщение      звук — s16le, 16 кГц, моно: так пишет микрофон
+ *   voice pack [бит/с] < звук > сообщение    звук — s16le, 16 кГц, моно: так пишет микрофон
  *   voice speech < MP3 > звук          4 байта — частота, дальше s16le, моно. Поток: кадр дошёл — кадр звучит
  *
  * Сжимает и разжимает libopus, а Ogg — страницы, на которых лежат пакеты, — разбирается и складывается здесь. MP3 разбирает
@@ -136,7 +136,7 @@ static void put_page(int flags, int64_t clock) {
     laced = filled = 0;
 }
 
-static int pack_message(const uint8_t *raw, size_t size) {
+static int pack_message(const uint8_t *raw, size_t size, int bitrate) {
     static const char maker[] = "rob_box_station";
     uint8_t head[19] = "OpusHead", tags[8 + 4 + sizeof maker - 1 + 4] = "OpusTags", packet[PACKET_MOST];
     opus_int16 frame[FRAME];
@@ -146,7 +146,7 @@ static int pack_message(const uint8_t *raw, size_t size) {
     OpusEncoder *encoder = opus_encoder_create(PACK_RATE, 1, OPUS_APPLICATION_VOIP, &error);
     if (!encoder) return fail(opus_strerror(error));
     if (!samples) return fail("звука нет");
-    opus_encoder_ctl(encoder, OPUS_SET_BITRATE(BITRATE));
+    opus_encoder_ctl(encoder, OPUS_SET_BITRATE(bitrate));
     opus_encoder_ctl(encoder, OPUS_SET_SIGNAL(OPUS_SIGNAL_VOICE));
     opus_encoder_ctl(encoder, OPUS_GET_LOOKAHEAD(&delay));
 
@@ -244,13 +244,13 @@ static int unpack_speech(void) {
 
 int main(int count, char **words) {
     size_t size;
-    int broken;
+    int broken, packs = count > 1 && !strcmp(words[1], "pack");
     uint8_t *raw;
     if (count == 2 && !strcmp(words[1], "speech")) return unpack_speech();
-    if (count != 2 || (strcmp(words[1], "open") && strcmp(words[1], "pack")))
-        return fail("voice open | pack | speech, звук — через stdin и stdout");
+    if (count != 2 + (packs && count == 3) || (strcmp(words[1], "open") && !packs))
+        return fail("voice open | pack [бит/с] | speech, звук — через stdin и stdout");
     raw = read_all(&size);
     if (!raw) return fail("нет памяти");
-    broken = words[1][0] == 'o' ? open_message(raw, size) : pack_message(raw, size);
+    broken = packs ? pack_message(raw, size, count > 2 ? atoi(words[2]) : BITRATE) : open_message(raw, size);
     return broken || fflush(stdout) ? 1 : 0;
 }

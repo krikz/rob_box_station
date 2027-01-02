@@ -29,6 +29,10 @@ from station_keep import keep, keep_json
 RATE = 24000
 #: Звук для Opus, отсчётов в секунду; столько места должно остаться на флешке, чтобы озвучивать фразы сотнями, байт.
 PACK_RATE, ROOM = 16000, 3 * 2 ** 20
+#: Плотность готовых фраз, бит в секунду: вместо обычных 32 тысяч — места нужно вдвое меньше, а на слух почти то же (PESQ
+#: 4,29 против 4,49 на двадцати записях, 2.01). Что лежит просторнее ``LOOSE``, пережимается: у 585 фраз на деле выходило
+#: 23–34 тысячи, а теперь 13–18.
+TIGHT, LOOSE = 16000, 20000
 #: Указатель (``index.json``) — сотня килобайт, и на каждую из семисот фраз переписывать его целиком — зря тереть флешку:
 #: озвученное дописываем пачками. Питание пропало — последнюю пачку озвучит заново.
 BATCH = 25
@@ -352,10 +356,36 @@ class OfflinePhrases:
 
     def _put(self, vid: str, pcm: bytes) -> Path:
         """Записать звук: в Opus, а нет программы — в IMA."""
-        small = self._opus.pack(audioop.ratecv(pcm, 2, 1, RATE, PACK_RATE, None)[0]) if self._opus else b""
+        small = self._squeezed(pcm) if self._opus else b""
         path = self.folder / f"{vid}.ogg" if small else self._file(vid)
         keep(path, small or packed(pcm))
         return path
+
+    def _squeezed(self, pcm: bytes) -> bytes:
+        return self._opus.pack(audioop.ratecv(pcm, 2, 1, RATE, PACK_RATE, None)[0], TIGHT)
+
+    def _tighten(self) -> int:
+        """Пережать следующую пачку того, что прежние версии сжали вдвое просторнее, — синтезировать заново незачем. Сколько
+        просмотрено: ноль — просторных больше нет."""
+        index = self._index() if self._opus else {}
+        loose = [vid for vid, row in index.items() if not row.get("bits") and (self.folder / f"{vid}.ogg").exists()][:2 * BATCH]
+        for vid in loose:
+            path = self.folder / f"{vid}.ogg"
+            try:
+                data = path.read_bytes()
+            except OSError:  # только что убрали — или с этого места флешка не читается
+                data = b""
+            pcm = self._opus.open(data)
+            # пережато, а указатель записать не успели: в машине питание рвётся
+            small = self._squeezed(pcm) if len(data) * 8 * 2 * RATE > LOOSE * len(pcm) > 0 else b""
+            with self._lock:
+                if not path.exists():  # анекдот рассказан, и место его уже свободно
+                    continue
+                if 0 < len(small) < len(data):
+                    keep(path, small)
+                self._unsaved[vid] = {**index[vid], "bytes": path.stat().st_size, "bits": TIGHT}
+        self._settle()
+        return len(loose)
 
     def _store(self, vid: str, pcm: bytes, text: str, voice: str) -> None:
         """Записать звук фразы — и что это за фраза."""
@@ -363,6 +393,7 @@ class OfflinePhrases:
         if path.suffix == ".ogg":
             self._file(vid).unlink(missing_ok=True)  # прежний голос, если был
         row = {"sha": _digest(text, voice), "voice": voice, "text": text, "bytes": path.stat().st_size}
+        row |= {"bits": TIGHT} if path.suffix == ".ogg" else {}
         with self._lock:
             self._unsaved[vid] = row
             full = len(self._unsaved) >= BATCH
@@ -432,8 +463,20 @@ class OfflinePhrases:
                     index.pop(vid, None)
                 self._save_index(index)
 
-    async def refresh(self, synth: Callable[[str, str], Awaitable[bytes]], voice: str) -> int:
-        """Досинтезировать варианты, которых нет или которые другим голосом/текстом. Возвращает, сколько сделано.
+    async def _made_room(self) -> bool:
+        """Хватит ли места: тесно — сперва пережать то, что лежит просторно."""
+        try:
+            while not self._roomy():
+                if not await asyncio.to_thread(self._tighten):
+                    return False
+        except OSError:
+            return False
+        return True
+
+    async def refresh(self, synth: Callable[[str, str], Awaitable[bytes]], voice: str,
+                      aside: Optional[Callable[[], Awaitable[None]]] = None) -> int:
+        """Досинтезировать варианты, которых нет или которые другим голосом/текстом, а потом пережать лежащее просторно:
+        между пачками — ``aside``, подождать, пока с колонкой говорят. Возвращает, сколько сделано.
 
         Сбой синтеза (сети нет) — не ошибка: останется старый файл, а ``cut`` скажет, что стоит попробовать ещё раз.
         """
@@ -443,8 +486,17 @@ class OfflinePhrases:
         except OSError as exc:  # места нет — прежние файлы звучат и несжатыми
             self.log(f"📦 офлайн-фразы не сжаты: {exc}")
         todo = await asyncio.to_thread(self.missing, voice)
-        if not todo:
-            return 0
+        done = await self._voiced_ahead(todo, synth, voice) if todo else 0
+        try:
+            while await asyncio.to_thread(self._tighten):
+                if aside:
+                    await aside()
+        except OSError as exc:
+            self.log(f"📦 офлайн-фразы не пережаты: {exc}")
+        return done
+
+    async def _voiced_ahead(self, todo: list, synth: Callable[[str, str], Awaitable[bytes]], voice: str) -> int:
+        """Озвучить и записать, чего нет."""
         try:
             self.folder.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
@@ -452,7 +504,7 @@ class OfflinePhrases:
             return 0
         texts, done = self.variants(), 0
         for vid in todo:
-            if vid in self._many and not self._roomy():
+            if vid in self._many and not await self._made_room():
                 self.tight = True
                 self.log("📦 офлайн-фразы: на флешке тесно, остальные озвучу, когда понадобятся")
                 break

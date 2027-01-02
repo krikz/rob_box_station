@@ -4148,7 +4148,7 @@ class LiveOut:
 
         async def run() -> None:
             await asyncio.sleep(delay)
-            done = await self.offline.refresh(self._voice_ahead, self.voice() or "")
+            done = await self.offline.refresh(self._voice_ahead, self.voice() or "", self.aside)
             # в дороге сеть то есть, то нет: дозвучить позже, но не долбиться
             self._again_s = AGAIN_S if done else min(2 * self._again_s, 3600.0)
             if self._again:

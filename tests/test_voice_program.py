@@ -18,7 +18,7 @@ FFMPEG = shutil.which("ffmpeg")
 
 
 def _run(do: str, data: bytes) -> bytes:
-    done = subprocess.run([PROGRAM, do], input=data, capture_output=True, timeout=60)
+    done = subprocess.run([PROGRAM, *do.split()], input=data, capture_output=True, timeout=60)
     assert done.returncode == 0, done.stderr.decode()
     return done.stdout
 
@@ -57,6 +57,14 @@ def test_there_and_back(seconds):
     assert letter.startswith(b"OggS") and len(letter) < 5000 * seconds + 400
     assert len(heard) == len(said) * 3 // 2  # ни тишины в начале, ни хвоста
     assert _alike(_speech(24000, seconds), heard) > 0.8  # форму волны Opus не бережёт, а слышно то же самое
+
+
+def test_ready_phrases_are_packed_tighter():
+    """Фраз впрок — полторы тысячи: плотнее, а слышно то же самое."""
+    said = _speech(16000, 5.0).tobytes()
+    usual, tight = _run("pack", said), _run("pack 16000", said)
+    assert len(tight) < 0.75 * len(usual) and len(_run("pack 32000", said)) == len(usual)
+    assert _alike(_speech(24000, 5.0), array.array("h", _run("open", tight))) > 0.8
 
 
 def test_pages_are_whole():
@@ -98,6 +106,7 @@ def test_what_arrived_is_played():
     ("open", b"", "это не Ogg"), ("open", b"ID3" + bytes(100), "это не Ogg"),
     ("open", b"OggS" + bytes(22) + b"\1\x05hello", "не Opus"), ("open", b"OggS" + bytes(24), "пустое"),
     ("pack", b"", "звука нет"), ("sing", b"", "open | pack"), ("open pack", b"", "open | pack"),
+    ("open 16000", b"", "open | pack"), ("pack 16000 2", b"", "open | pack"),
     ("speech", b"", "нет речи"), ("speech", b"ID3", "нет речи"), ("speech", b"OggS" + bytes(5000), "нет речи"),
     ("speech", b"ID3\4\0\0\0\0\x7f\x7f" + bytes(300), "нет речи")])
 def test_the_rest_is_refused(do, data, why):
