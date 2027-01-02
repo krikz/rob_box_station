@@ -3183,7 +3183,7 @@ async def fifo_phrase(fd, buttons, live, updater, reporter, bt, mic, hfp, stand)
     phrase = read_mic_fifo(fd)
     if not phrase:
         return False
-    text = buttons.address(answer_to_bell(live, phrase))
+    text = buttons.address(answer_to_bell(live, phrase), buttons.armed())
     log(f"🎤 fifo: «{text}»")
     await typed_phrase(text, live, updater, reporter, bt, mic, hfp, stand)
     return True
@@ -3476,6 +3476,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     vad = Vad(station_ear.Ear(BASE, log), name=lambda heard: station_name.in_sound(heard, WAKE_WORDS),
               on_name=lambda: loop.call_soon_threadsafe(on_name), on_pause=on_pause,
               expects=lambda: buttons.armed() or bool(getattr(live.alarms, "ringing", ())))
+    buttons.talking = lambda: not vad.idle
 
     def hush(word: str, said: str = "") -> None:
         log(f"🔑 {said or word} поверх своего голоса — замолкаю")
@@ -3762,12 +3763,13 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 continue
             name, loud = station_name.in_sound(own, WAKE_WORDS), station_name.loud(pcm, mic.levels.peak)
             early, ringing = named or name >= NAME_EARLY, bool(alarms and alarms.ringing)
-            ours = ahead or early or ringing or buttons.armed() or buttons.doubted
+            armed = buttons.armed(t1 - seconds)
+            ours = ahead or early or ringing or armed or buttons.doubted
             spelled = not ours and loud and name >= NAME_MUTTERED and await asyncio.to_thread(
                 station_phrases.called, BASE, pcm[: int(station_name.HEAD_S * RATE) * 2], log)
             early, ours = early or spelled, ours or spelled
             sounds = station_name.SURE if spelled else name
-            if station_nap.on() and not ringing and (buttons.doubted or not buttons.armed()):
+            if station_nap.on() and not ringing and (buttons.doubted or not armed):
                 await disturbed(t1, seconds, pcm, own, sounds, ours)
                 continue
             if not ours and apart.keeps(own, WAKE_WORDS, station_apart.Said(t1, seconds, pcm)):
@@ -3779,23 +3781,27 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 ring.set("think")  # своя модель слышит имя: показать сразу, а не через 2–3 с облака
             asked, trouble, wishes = steady(), "", None
             own_words = functools.partial(asyncio.to_thread, station_own_words.asked, BASE, pcm, own, log)
-            to_us = (early and loud or buttons.armed()) and not ringing
+            to_us = (early and loud or armed) and not ringing
             # гул дороги глушит и имя: слышно оно еле-еле — просьбе верим, если ясно слышно и слово
             faint = loud and name >= station_apart.FAINT_SLOW and not to_us and not ringing
             own_words = functools.partial(own_words, drowned=True) if faint else own_words
-            game = live.games.expects() if loud and to_us and not buttons.doubted and live.games else ()
+            game = live.games.expects() if to_us and not buttons.doubted and live.games else ()
             reply = await asyncio.to_thread(station_phrases.picked, BASE, pcm, game, log) if game else None
+            bump = not early and station_phrases.wordless(reply)
+            if bump and (guard.lost or station_net.PACE.slow):  # облако слушало бы кочку секунд десять, а ответ бы ждал
+                log(f"🎤 {seconds:.1f} с: ни буквы — это не ответ, жду его дальше")
+                continue
             trust = station_phrases.SURE if guard.lost else station_phrases.HASTY
             by_ear = station_phrases.sure(reply, station_phrases.REPEATED if game and live.games.trusting() else trust)
             if guard.lost and not by_ear:  # облака не дождаться: 27.12 его ждал каждый шум, 15–20 с, и колонка «висла»
-                trouble = await asyncio.to_thread(net_trouble) if early or buttons.armed() else "no_internet"
+                trouble = await asyncio.to_thread(net_trouble) if early or armed else "no_internet"
             if by_ear:  # «да», «нет», «не знаю» в игре: без облака и быстрее, и в дороге
                 heard = station_stt.Heard(text=reply.phrase, provider="своё ухо")
             elif trouble:
                 heard = station_stt.Heard(error=trouble)
             else:
                 cloud = asyncio.ensure_future(asyncio.wrap_future(ahead) if ahead else asyncio.to_thread(
-                    voice.hear, pcm, early or ringing or buttons.armed()))
+                    voice.hear, pcm, early or ringing or armed))
                 patience = 0.0 if station_net.PACE.slow else OWN_S
                 # поверх своего голоса своё ухо не спрашиваем: «расход» могла сказать и сама колонка
                 if (to_us or faint) and not buttons.doubted and not (
@@ -3827,11 +3833,12 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             if over and heard.ok and not station_unsaid.really_called(text, early, WAKE_WORDS, live.unsaid.line):
                 speak_on("имя послышалось", over)
                 continue
-            armed = buttons.armed()
             if not heard.ok:  # сбой облака — не тишина: если звали колонку, сказать, что не так
                 if ringing and loud and max(name, own.get(station_name.STOP, 0.0)) >= BELL_HEARD:
                     log(f"⏰ «стоп» звонку без облака: {station_name.loudest(own)}")
                     live.earcon() if alarms.heard() else live.say_offline("button_only")
+                elif bump:  # не понял и никто другой: это не слова
+                    continue
                 elif (early and loud) or armed:
                     if wishes is None:
                         wishes, why = await asyncio.gather(own_words(), asyncio.to_thread(why_deaf, heard, trouble))
@@ -3881,7 +3888,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 tries = kws.promote_misses(now=t1)
                 if tries:
                     log(f"🔑 вейк с {tries + 1}-й попытки: до этого {tries} фраз(ы) без имени — в kws_real/miss")
-            text = agreed(live, live.dress(live.hush(buttons.address(text))))
+            text = agreed(live, live.dress(live.hush(buttons.address(text, armed))))
             live.silent, live.only_ready = False, by_ear and guard.lost
             done = await safe_code_command(answer_to_bell(live, text), live, updater, reporter, bt, mic, hfp)
             live.only_ready = False
@@ -4847,6 +4854,7 @@ class Buttons:
         self.hfp = None  # звонок: кнопка Алисы принимает/сбрасывает (station_hfp)
         self.bug = None  # удержание кнопки: завести баг (ставится в start_setup)
         self.improv = None  # Wi-Fi с телефона (там же): после каждого отключения объявляется заново
+        self.talking: Callable[[], bool] = lambda: False  # говорят ли сейчас и разобрано ли сказанное (ставит serve)
         self._reminder: asyncio.TimerHandle | None = None
         self._told_deaf = float("-inf")  # когда сказано, что микрофон выключен
         STATION_STATE["mic_muted"] = self.deaf()
@@ -4973,12 +4981,17 @@ class Buttons:
         asyncio.get_running_loop().call_later(0.5, unmute)
 
     def _disarm(self) -> None:
-        if steady() >= self.armed_until and self._ring.state == "listen":
+        if self.armed() or self._ring.state != "listen":
+            return
+        if self.talking():  # погасить кольцо посреди ответа — сказать «не слушаю»
+            asyncio.get_running_loop().call_later(0.5, self._disarm)
+        else:
             self._ring.idle()
 
-    def armed(self) -> bool:
-        """Идёт окно «слушаю без вейка» (кнопка, голое имя, «Слушаю.»)."""
-        return steady() < self.armed_until
+    def armed(self, since: "float | None" = None) -> bool:
+        """Идёт окно «слушаю без вейка» (кнопка, голое имя, «Слушаю.»). ``since`` — шло ли оно, когда заговорили: пока
+        ответ договаривают, а облако его разбирает — в машине по пятнадцать секунд, — окно кончается."""
+        return (steady() if since is None else since) < self.armed_until
 
     def arm(self, ring: "Ring | None" = None, seconds: float = ARM_S) -> None:
         """Окно без вейка без щелчка: следующая фраза адресована колонке, и команды кода (обновись, пожалуйся)
@@ -4988,9 +5001,9 @@ class Buttons:
         ring.set("listen")
         asyncio.get_running_loop().call_later(seconds, self._disarm)
 
-    def address(self, text: str) -> str:
-        """Фраза после кнопки Алисы адресована колонке: без вейка код подставляет его сам."""
-        if not text or steady() >= self.armed_until:
+    def address(self, text: str, armed: bool) -> str:
+        """Фраза после кнопки Алисы (``armed``) адресована колонке: без вейка код подставляет его сам."""
+        if not text or not armed:
             return text
         self.armed_until = 0.0
         if any(w in text.lower() for w in WAKE_WORDS):

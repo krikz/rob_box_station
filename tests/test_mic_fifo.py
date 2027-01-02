@@ -308,7 +308,7 @@ def test_fifo_phrase_reaches_heard_text_branch():
             heard.append((text, ended - began))
             return types.SimpleNamespace(addressed=True, said=["хорошо"], reason="")
 
-    buttons = types.SimpleNamespace(address=lambda text: text)
+    buttons = types.SimpleNamespace(armed=lambda: False, address=lambda text, armed: text)
     live = types.SimpleNamespace(drain=_async_none(), trouble=_async_none(), dress=lambda text: text, gave_up=False)
 
     class _Bt:
@@ -357,7 +357,7 @@ def test_fifo_phrase_goes_through_address_and_code_command(monkeypatch):
         return True
 
     monkeypatch.setattr(sh, "code_command", code_command)
-    buttons = types.SimpleNamespace(address=lambda text: text.upper())
+    buttons = types.SimpleNamespace(armed=lambda: True, address=lambda text, armed: text.upper() if armed else text)
 
     class _Stand:
         def hear(self, *a, **k):
