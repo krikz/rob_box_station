@@ -29,7 +29,7 @@ def _game(tmp_path, *facts):
 
 @pytest.mark.parametrize("text", [
     "верю не верю", "давай играть в верю не верю", "поиграем в веришь не веришь", "сыграй с нами в «верю — не верю»",
-    "правда или неправда", "давай в правду или ложь", "игра верю не верю"])
+    "правда или неправда", "давай в правду или ложь", "правда или выдумка", "игра верю не верю"])
 def test_game_is_asked_for(tmp_path, text):
     reply = _game(tmp_path, TRUE).say(text)
     assert reply.say.startswith(f"{sb._BEGIN} У осьминога три сердца.") and reply.say.endswith("?") and reply.asks

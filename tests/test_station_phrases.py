@@ -120,7 +120,7 @@ def test_code_understands_everything_else():
 GAMES = {"igra": ("Давай! ",), "goroda": ("Я начинаю: ", "Давай! Мой город — "), "kubik": ("Выпало ", "На кубике "), "monetka": ("Орёл!", "Решка!"), "kamen": ("Раз, два, три!",),
          "chislo": ("Загадал число ", "Есть! Оно "), "moe_chislo": ("Отвечай «больше»",),
          "zagadka": ("Слушай загадку. ", "Загадываю. ", "Угадай-ка. "), "kartinki": ("Смотри на лампу", "На лампе картинка"),
-         "veryu": ("Я говорю, а ты решай",)}
+         "veryu": ("Я рассказываю, а ты думай",)}
 
 
 @pytest.mark.parametrize("do, begins", GAMES.items(), ids=GAMES)
