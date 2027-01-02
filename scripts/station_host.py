@@ -2999,14 +2999,13 @@ async def own_deed(wishes: tuple, mute: bool, live: "LiveOut", buttons: "Buttons
 async def asked_again(live: "LiveOut", buttons: "Buttons", heard: "station_phrases.Heard | None" = None) -> None:
     """Игра идёт без интернета, а ответа своё ухо не разобрало: ``heard`` — на что он похож. Ясно сказали чужое слово — в
     загадке это мимо. Нет — переспросить, на один вопрос один раз, и слушать дальше: обещать «вернётся связь — отвечу»
-    здесь не о чем. В звуке ни буквы — это кочка или гул, а не ответ: молча слушать дальше."""
-    if not station_phrases.wordless(heard):
-        move = live.games.unknown(heard.do) if station_phrases.clear(heard) else None
-        if not move and live.games.puzzled():
-            live.say_offline("not_heard")
-        elif move := move or live.games.stumped():
-            live.speak(move.say if live.sayable(move.say) else move.brief)
-        await live.drain()
+    здесь не о чем."""
+    move = live.games.unknown(heard.do) if station_phrases.clear(heard) else None
+    if not move and live.games.puzzled():
+        live.say_offline("not_heard")
+    elif move := move or live.games.stumped():
+        live.speak(move.say if live.sayable(move.say) else move.brief)
+    await live.drain()
     expect_answer(buttons, live._ring, live.patience())  # noqa: SLF001
 
 
@@ -3788,6 +3787,10 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             own_words = functools.partial(own_words, drowned=True) if faint else own_words
             game = live.games.expects() if to_us and not buttons.doubted and live.games else ()
             reply = await asyncio.to_thread(station_phrases.picked, BASE, pcm, game, log) if game else None
+            bump = not early and station_phrases.wordless(reply)
+            if bump and (guard.lost or station_net.PACE.slow):  # облако слушало бы кочку секунд десять, а ответ бы ждал
+                log(f"🎤 {seconds:.1f} с: ни буквы — это не ответ, жду его дальше")
+                continue
             trust = station_phrases.SURE if guard.lost else station_phrases.HASTY
             by_ear = station_phrases.sure(reply, station_phrases.REPEATED if game and live.games.trusting() else trust)
             if guard.lost and not by_ear:  # облака не дождаться: 27.12 его ждал каждый шум, 15–20 с, и колонка «висла»
@@ -3834,6 +3837,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                 if ringing and loud and max(name, own.get(station_name.STOP, 0.0)) >= BELL_HEARD:
                     log(f"⏰ «стоп» звонку без облака: {station_name.loudest(own)}")
                     live.earcon() if alarms.heard() else live.say_offline("button_only")
+                elif bump:  # не понял и никто другой: это не слова
+                    continue
                 elif (early and loud) or armed:
                     if wishes is None:
                         wishes, why = await asyncio.gather(own_words(), asyncio.to_thread(why_deaf, heard, trouble))
@@ -3844,7 +3849,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                     mute = why in ("no_net", "no_internet")
                     if wishes and await own_deed(wishes, mute, live, buttons, updater, reporter, bt, mic, hfp):
                         pass
-                    elif game and (mute or station_phrases.wordless(reply)):
+                    elif game and mute:
                         await asked_again(live, buttons, reply)
                     else:
                         await unanswered(live, why, station_pending.Wish(pcm, name, armed))

@@ -1195,14 +1195,17 @@ def test_answer_that_was_not_heard_is_asked_for_once(room, zoo):
     assert room.live.said[1] == "not_heard" != room.live.said[2] and not room.live.pending.wish
 
 
-@pytest.mark.parametrize("lost", [True, False], ids=["интернета нет", "облако не отвечает"])
+@pytest.mark.parametrize("lost, slow", [(True, False), (False, True), (False, False)],
+                         ids=["интернета нет", "связь медленная", "облако не отвечает"])
 @pytest.mark.parametrize("level", [LOUD, NOISE])
-def test_bump_on_the_road_is_not_an_answer(room, zoo, monkeypatch, level, lost):
-    """Гул машины и сам начинает «фразу». Ни буквы в ней нет — и «не расслышал» говорить не о чем: ребёнок ещё думает."""
+def test_bump_on_the_road_is_not_an_answer(room, zoo, monkeypatch, level, lost, slow):
+    """Гул машины и сам начинает «фразу». Ни буквы в ней нет — и «не расслышал» говорить не о чем: ребёнок ещё думает. Ответ
+    его начался сразу за кочкой, пока её разбирали, — и доходит целиком."""
     monkeypatch.setattr(sh, "INSIST_S", 0.0)
+    monkeypatch.setattr(type(sh.station_net.PACE), "slow", slow)
     room.recognise, room.error = [("", lambda: monkeypatch.setattr(sh, "net_trouble", lambda: ""))], "offline"
-    levels, phrase = iter([LOUD, level, LOUD]), room.mic.phrase
-    monkeypatch.setattr(room.mic, "phrase", lambda seconds: phrase(seconds, next(levels)))
+    phrase, levels = room.mic.phrase, iter([(LOUD,), (level, LOUD), ()])
+    monkeypatch.setattr(room.mic, "phrase", lambda seconds: [phrase(seconds, loud) for loud in next(levels)])
     assert zoo(("да", -150.0, ""), ("да", -0.3), lost=lost) == [("да", lost)]
     assert len(room.live.said) == 2 and "not_heard" not in room.live.said and not room.live.pending.wish
 
