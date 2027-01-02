@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Callable, Optional
 
 from station_book import Book
 from station_offline import ahead
-from station_phrases import QUITS, ways
+from station_phrases import QUITS, RIGHT, ways
 from station_words import ORDERS, alike, numeral, words_of
 
 if TYPE_CHECKING:
@@ -41,8 +41,6 @@ _BESIDE = frozenset("а и ну или же это этот эта может б
 
 #: Сколько загадок озвучено впрок и на что начинаются ключи их слов.
 STOCK, AHEAD = 10, "riddle-"
-#: Ответ, который ждут; прочие в книжке — ответы мимо.
-RIGHT = "right"
 #: Чего ещё ждут от отгадчика и что скажут на «ещё одну?».
 _ON_RIDDLE = ways(hint="подскажи|подсказку", give="не знаю|сдаюсь|сдаемся", again="повтори", next="пропусти|другую|следующую",
                   stop=f"{QUITS}|закончим")
