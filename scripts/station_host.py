@@ -2848,6 +2848,15 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         live.answer(rest, done)
         await live.drain()
         return True
+    clock = station_hours.asked(rest) if station_net.PACE.slow and station_clock.right() else ""
+    if clock:  # «который час?» — на медленной связи ответ готовым, а не через семь секунд
+        live.earcon()
+        keys, words = station_hours.told(clock, datetime.now()), station_hours.pieces()
+        for key in keys:
+            live.say_offline(key)
+        live.did(rest, "get_current_time", {}, " ".join(words[key] for key in keys))
+        await live.drain()
+        return True
     if station_ready.asked(rest) and getattr(live, "games", None):  # «ты готов в дорогу?» — что звучит без интернета
         live.earcon()
         live.answer(rest, await asyncio.to_thread(station_ready.told, live.offline.laid, live.games.lost(), live.offline.tight))

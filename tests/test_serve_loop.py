@@ -1251,6 +1251,21 @@ def test_it_tells_whether_it_is_ready_for_the_road(room, monkeypatch, asked):
     assert room.live.said == ["Ещё не совсем: побудь на связи пару минут, озвучу остальное."] and room.heard == []
 
 
+@pytest.mark.parametrize("slow", [True, False])
+def test_time_is_told_at_once_when_the_network_is_slow(room, monkeypatch, slow):
+    """2.01, горы: «Игорёк, время сколько» — и семь секунд тишины, пока модель думала. Ответ всё это время лежал готовым."""
+    deeds: list = []
+    monkeypatch.setattr(type(sh.station_net.PACE), "slow", slow)
+    monkeypatch.setattr(sh.station_clock, "right", lambda: True)
+    monkeypatch.setattr(_Live, "did", lambda live, *deed: deeds.append(deed), raising=False)
+    room.turn = [(["Девять ноль шесть."], _nothing)]
+    _say(room, "Игорёк, время сколько")
+    _serve(room)
+    assert len(room.heard) == (not slow) and len(deeds) == slow
+    if slow:
+        assert [said.split("-")[0] for said in room.live.said] == ["hours", "hours"] and deeds[0][3].startswith("Сейчас ")
+
+
 def test_game_is_chosen_without_the_internet(room, zoo, monkeypatch):
     """«Давай поиграем» — «Во что?» — «Кубик», и ни облака, ни модели: 2.01 слов этих своё ухо не ждало, и на них звучало
     «интернета нет»."""
