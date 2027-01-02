@@ -128,6 +128,7 @@ import station_own_words  # noqa: E402  (просьбы, понятные без
 import station_page  # noqa: E402  (страница колонки: пульт и письма)
 import station_pending  # noqa: E402  (просьба, которую не застала связь)
 import station_phrases  # noqa: E402  (просьбы без облака: какие они бывают)
+import station_picture_game  # noqa: E402  (угадай картинку на лампе)
 import station_place  # noqa: E402  («мы приехали в Казань»: город и часы)
 import station_player  # noqa: E402  (подкасты, радио, книги и сказки)
 import station_pulse  # noqa: E402  (замерло всё — запустить заново)
@@ -1387,7 +1388,7 @@ def device_facts(offered=()) -> str:
                  "«набираю» — 09.11 you said «Звоню Киру» and nothing was dialled.\n")
     state = STATE_FACT if STATUS_TOOL in offered else ""
     singing = station_song.SINGING_FACTS if station_song.SING_TOOL in offered else ""
-    lamp = station_light.LAMP_FACTS + station_games.FLAG_FACTS if station_light.LAMP_TOOL in offered else ""
+    lamp = station_light.LAMP_FACTS + station_games.LAMP_FACTS if station_light.LAMP_TOOL in offered else ""
     sweeps = station_vacuum.VACUUM_TOOL in offered
     vacuum = station_vacuum.VACUUM_FACTS if sweeps else station_vacuum.NO_VACUUM_FACTS
     drives = station_car.CAR_FACTS if station_car.CAR_TOOL in offered else ""
@@ -2139,6 +2140,7 @@ def make_stand(args: argparse.Namespace) -> "station_stand.Stand":
                                           danetki=station_book.Book(BASE, "danetki", log),
                                           judge=station_danetki.judge(),
                                           flags=BASE / "assets" / "lamp" / "flags.txt",
+                                          pictures=BASE / "assets" / "pictures.txt",
                                           lamp=lambda: bool(light and light.known()),
                                           story=station_story.teller(stand.roles),
                                           melodies=station_melody_game.maker(BASE, log),
@@ -2371,8 +2373,8 @@ NO_FLAGS = ("Флаги я показываю на лампе, а она сей�
 
 
 async def play_move(live: "LiveOut", asked: str, move: "station_games.Reply") -> bool:
-    """Ход игры: слова — сразу, а кубик, монетка или салют — на лампу, если она есть. Флаг — только на ней: не
-    отвечает лампа — нет и игры. Ход без слов — люди играют между собой: ни щелчка, ни ответа, слушаем дальше."""
+    """Ход игры: слова — сразу, а кубик, монетка или салют — на лампу, если она есть. Флаг и картинка — только на ней:
+    не отвечает лампа — нет и игры. Ход без слов — люди играют между собой: ни щелчка, ни ответа, слушаем дальше."""
     if move.scene:
         return await tell_scene(live, asked, move.scene)
     if move.later:
@@ -2387,16 +2389,16 @@ async def play_move(live: "LiveOut", asked: str, move: "station_games.Reply") ->
     if move.hot:
         live.closely()
     live.earcon()
-    light, flag = getattr(live, "light", None), move.show.startswith("flag ")
-    if flag and not (light and await asyncio.to_thread(light.near)):
+    light, only = getattr(live, "light", None), move.show.startswith(("flag ", "picture "))
+    if only and not (light and await asyncio.to_thread(light.near)):
         live.games.drop()
-        live.answer(asked, random.choice(NO_FLAGS))
+        live.answer(asked, random.choice(NO_FLAGS if move.show.startswith("flag ") else station_picture_game.NO_LAMP))
         await live.drain()
         return True
     short = move.brief and getattr(live, "only_ready", False) and not live.sayable(move.say)
     live.answer(asked, move.brief if short else move.say)
     if move.show and light and light.known():
-        threading.Thread(target=light.glimpse, args=(move.show, flag or station_mood.awake()), daemon=True).start()
+        threading.Thread(target=light.glimpse, args=(move.show, only or station_mood.awake()), daemon=True).start()
     await live.drain()
     return True
 
@@ -3702,6 +3704,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         live.learn_tales()
     if getattr(live, "games", None):  # городов полтысячи, на них уходит четверть часа
         live.learn(live.games.towns(), station_cities.AHEAD)
+        live.learn(live.games.drawn(), station_picture_game.AHEAD)
     asyncio.ensure_future(place_keeper(live, greeted, lambda: mic.flush() or expect_answer(buttons, ring)))
     alarms = getattr(live, "alarms", None)
     if alarms:

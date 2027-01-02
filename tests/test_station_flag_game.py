@@ -31,7 +31,8 @@ class _Luck(random.Random):
 
 
 def _game(*codes, lamp: bool = True):
-    games = sg.Games(lambda line: None, luck=_Luck(codes), flags=BOOK, lamp=lambda: lamp)
+    games = sg.Games(lambda line: None, luck=_Luck(codes), flags=BOOK, lamp=lambda: lamp,
+                     pictures=ROOT / "assets" / "pictures.txt")
     games.say = lambda text: games.answered(text) or games.asked(text)
     return games
 

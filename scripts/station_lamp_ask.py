@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import NamedTuple, Optional
 
+import station_picture_game
 from station_lux import colour
 from station_when import MINUTE, Phrase, spans
 from station_words import VALUES, words_of
@@ -508,6 +509,8 @@ _LOOKS = re.compile(
 def asked(text: str, near: bool = False) -> Optional[Order]:
     """Фраза без имени колонки → просьба к лампе или ``None``: решит модель. ``near`` — только что говорили о лампе:
     «выключи», «другой», «синий» — это о ней."""
+    if station_picture_game.asked(text):  # «поставь на лампе игру» — не рисунок «Игра», а игра
+        return None
     if text.startswith(_AFTER) and pictured(text):
         return Order("draw", text.removeprefix(_AFTER))
     if _TREE.fullmatch(text):

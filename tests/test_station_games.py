@@ -360,7 +360,8 @@ def test_whatever_they_choose_begins(meaning, phrase):
     """«Давай поиграем» — «во что?» — и каждый ответ, который знает своё ухо, что-то начинает."""
     root = Path(__file__).resolve().parents[1]
     games = sg.Games(lambda line: None, riddles=station_book.Book(root, "riddles", pytest.fail),
-                     cities=root / "assets" / "cities.txt", zoo=station_zoo.Zoo(root, pytest.fail, lambda text: "", lambda text: ""))
+                     cities=root / "assets" / "cities.txt", zoo=station_zoo.Zoo(root, pytest.fail, lambda text: "", lambda text: ""),
+                     pictures=root / "assets" / "pictures.txt")
     games._riddles._remember = lambda entry: None  # рядом с исходниками памяти не заводим
     menu = games.asked("давай поиграем")
     assert games.expects() == (), "с интернетом просят что угодно: «данетку», «в города» — решает облако"
