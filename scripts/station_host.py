@@ -3792,8 +3792,10 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             early, ringing = named or name >= NAME_EARLY, bool(alarms and alarms.ringing)
             armed = buttons.armed(t1 - seconds)
             ours = ahead or early or ringing or armed or buttons.doubted
-            spelled = not ours and loud and name >= NAME_MUTTERED and await asyncio.to_thread(
-                station_phrases.called, BASE, pcm[: int(station_name.HEAD_S * RATE) * 2], log)
+            by_letters = functools.partial(
+                asyncio.to_thread, station_phrases.called, BASE, pcm[: int(station_name.HEAD_S * RATE) * 2], log)
+            unsure = not ours and loud and name >= NAME_MUTTERED
+            spelled = unsure and await by_letters()
             early, ours = early or spelled, ours or spelled
             sounds = station_name.SURE if spelled else name
             if station_nap.on() and not ringing and (buttons.doubted or not armed):
@@ -3914,6 +3916,9 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
                     ring.idle()
                 continue  # очередь не чистим: после своего «Слушаю» её очистила озвучка, после шума в ней — человек
             text = station_name.called(text, WAKE_WORDS, sounds, log, awaited=armed)
+            if loud and not (unsure or armed or by_ear or ringing) and station_name.in_text(text, WAKE_WORDS) == "none" and (
+                    await by_letters()):
+                text = station_name.called(text, WAKE_WORDS, station_name.SURE, log)  # облако имя переврало, а буквами оно есть
             if station_name.in_text(heard.text, WAKE_WORDS) == "none" and (armed or text != heard.text) and not by_ear:
                 live.to_me.wonder(heard.text, armed)
             live.called = station_name.in_text(text, WAKE_WORDS) == "start"  # назвал человек, а не код — ниже
