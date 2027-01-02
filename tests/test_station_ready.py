@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import station_cities  # noqa: E402
 import station_jokes  # noqa: E402
 import station_offline as so  # noqa: E402
 import station_ready as ready  # noqa: E402
@@ -28,17 +29,24 @@ def test_what_is_not(text):
     assert not ready.asked(text)
 
 
-def _laid(zoo=0, riddles=0, jokes=0, tales=0, voiced=1.0) -> dict:
+def _laid(zoo=0, riddles=0, jokes=0, tales=0, cities=0, voiced=1.0) -> dict:
     """Фразы: сколько каждого рода и какая их доля уже озвучена."""
     wanted = {station_zoo.AHEAD: [f"zoo-{one}" for one in range(zoo)], station_riddles.AHEAD: [f"riddle-{one}" for one in range(riddles)],
               station_jokes.AHEAD: [f"joke-{one}" for one in range(jokes)],
+              station_cities.AHEAD: [f"city-{one}" for one in range(cities)],
               station_tales.AHEAD: [f"tale-{tale}-{line}" for tale in "абв"[:tales] for line in range(10)]}
     return lambda kind: ({*wanted[kind][:round(len(wanted[kind]) * voiced)]}, {*wanted[kind]})
 
 
 def test_everything_is_ready():
     assert ready.told(_laid(500, 120, 30, 3), lost=False) == (
-        "Готов! Без интернета у меня есть игры, тридцать загадок, тридцать анекдотов и три сказки. Таймер, будильник и всё о машине — тоже.")
+        "Готов! Без интернета у меня есть игры, семьдесят загадок, тридцать анекдотов и три сказки. "
+        "Таймер, будильник и всё о машине — тоже.")
+
+
+def test_cities_are_ready_too():
+    assert "есть игры, города, семьдесят загадок" in ready.told(_laid(500, 120, 30, 3, 650), lost=False)
+    assert ready.asked("города озвучены?") and ready.asked("готовы ли города")
 
 
 @pytest.mark.parametrize("voiced, lost, said", [

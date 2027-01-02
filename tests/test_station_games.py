@@ -360,7 +360,7 @@ def test_whatever_they_choose_begins(meaning, phrase):
     """«Давай поиграем» — «во что?» — и каждый ответ, который знает своё ухо, что-то начинает."""
     root = Path(__file__).resolve().parents[1]
     games = sg.Games(lambda line: None, riddles=station_book.Book(root, "riddles", pytest.fail),
-                     zoo=station_zoo.Zoo(root, pytest.fail, lambda text: "", lambda text: ""))
+                     cities=root / "assets" / "cities.txt", zoo=station_zoo.Zoo(root, pytest.fail, lambda text: "", lambda text: ""))
     games._riddles._remember = lambda entry: None  # рядом с исходниками памяти не заводим
     menu = games.asked("давай поиграем")
     assert games.expects() == (), "с интернетом просят что угодно: «данетку», «в города» — решает облако"
@@ -380,15 +380,16 @@ def test_words_of_the_games_are_voiced_once():
 
 
 @pytest.mark.parametrize("text", ["загадай число", "брось кубик", "камень ножницы бумага", "загадай загадку", "угадай животное",
-                                  "давай поиграем"])
+                                  "давай поиграем", "играем в города"])
 def test_game_that_is_not_voiced_yet_says_so(tmp_path, text):
     """Обновилась за завтраком и через десять минут уехала: слова легли не все, а молчать посреди игры хуже, чем не начинать."""
     (tmp_path / "assets").mkdir()
-    for name in ("riddles.txt", "zoo.txt"):
+    for name in ("riddles.txt", "zoo.txt", "cities.txt"):
         (tmp_path / "assets" / name).write_bytes((Path(__file__).resolve().parents[1] / "assets" / name).read_bytes())
     games = sg.Games(lambda line: None, riddles=station_book.Book(tmp_path, "riddles", pytest.fail),
+                     cities=tmp_path / "assets" / "cities.txt",
                      zoo=station_zoo.Zoo(tmp_path, pytest.fail, lambda text: "", lambda text: ""))
-    lines = [*games.lines().values(), *games.stock().values()]
+    lines = [*games.lines().values(), *games.stock().values(), *games.towns().values()]
     voiced: set = set()
     voiced.update(sentences(sg.PHRASES["not_learnt"][1]))  # и говорит об этом тем, что уже звучит
     games.ready = lambda said: bool(said) and set(sentences(said)) <= voiced

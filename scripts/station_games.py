@@ -7,8 +7,8 @@
 29.12), а «случайное» у неё всякий раз одно и то же. Ответа колонка ждёт без имени, а к броску и к победе на лампе —
 картинка (``station_dice``).
 
-Животное, число, загадка, камень-ножницы-бумага, кубик и монетка идут и без интернета: ответы узнаёт своё ухо
-(:meth:`Games.expects`), а слова озвучены впрок (:meth:`Games.lines`, :meth:`Games.stock`)."""
+Животное, города, число, загадка, камень-ножницы-бумага, кубик и монетка идут и без интернета: ответы узнаёт своё ухо
+(:meth:`Games.expects`), а слова озвучены впрок (:meth:`Games.lines`, :meth:`Games.towns`, :meth:`Games.stock`)."""
 from __future__ import annotations
 
 import random
@@ -83,15 +83,16 @@ _GIVEN_UP = "Хорошо, сдаюсь: не угадал."
 _ODDLY = "Так не бывает: ответы не сходятся. Признавайся, какое оно!"
 _SHOW, _WHICH, _CHOSE = "Раз, два, три! Я уже выбрал. А у тебя что?", "Камень, ножницы или бумага?", "Ещё раз? Я уже выбрал."
 _FELL, _SIDE_UP = ("Выпало {}.", "На кубике — {}."), ("Решка!", "Орёл!")
-_SHORT_MENU = ("Пока интернета нет, можно так: твоё животное, число, загадка, камень-ножницы-бумага, кубик или монетка. "
-               "Во что?")
+_SHORT_MENU = ("Пока интернета нет, можно так: твоё животное, города, число, загадка, камень-ножницы-бумага, кубик или "
+               "монетка. Во что?")
 #: И чего ждут в ответ.
 _ON_GUESS = ways(hint="подскажи|подсказку", stop=f"сдаюсь|не знаю|{QUITS}")
 _ON_THINK = ways(more="(/мое/бери) (больше/выше)|побольше|мало|маловато",
                  less="(/мое/бери) (меньше/ниже)|поменьше|много|многовато",
                  yes=RIGHTLY, no=WRONGLY, stop=QUITS)
 _ON_HANDS = (*((hand, hand) for hand in _HANDS), *ways(again="еще раз|давай", no="нет|не хочу", stop=QUITS))
-_ON_MENU = ways(beast="(/угадай) животное|зверя", number="(/загадай/угадай) число", riddle="(/загадай) загадку|загадки",
+_ON_MENU = ways(beast="(/угадай) животное|зверя", town="(/в/давай в/играть в) города", number="(/загадай/угадай) число",
+                riddle="(/загадай) загадку|загадки",
                 hands="(/в) камень ножницы (/бумага)", dice="(/брось) кубик", coin="(/брось) монетку", stop=QUITS)
 
 #: Что об играх знает модель: в слова играет она, а где тайна или случай — код.
@@ -397,6 +398,10 @@ class Games:
         """Слова игр, которым интернет не нужен, — озвучить впрок: ключ → предложение."""
         return {**(self._zoo.lines() if self._zoo else {}), **ahead(station_zoo.AHEAD, _spoken())}
 
+    def towns(self) -> dict:
+        """Города и всё, что в этой игре говорят, — озвучить впрок."""
+        return station_cities.lines(self._cities) if self._cities else {}
+
     def stock(self) -> dict:
         """Загадки впрок; загадали одну — запас другой."""
         return station_riddles.stock(self._riddles) if self._riddles and self._riddles.entries else {}
@@ -446,6 +451,8 @@ class Games:
         """Озвучена ли начатая игра впрок: слова ложатся по порядку, и хватает последнего."""
         if isinstance(self._game, station_zoo.Seek):
             return self._zoo.voiced()
+        if isinstance(self._game, station_cities.Cities):
+            return self.ready(station_cities.starter(self._cities))
         lines = station_riddles.spoken(self._riddles) if isinstance(self._game, station_riddles.Riddles) else ahead("", _spoken())
         return self.ready([*lines.values()][-1])
 
@@ -479,7 +486,7 @@ class Games:
         if _RPS.fullmatch(said):
             return self._start(lambda: self._deal(Hands(self._luck.choice)))
         if self._cities and station_cities.asked(said):
-            return self._start(lambda: self._deal(station_cities.Cities(self._cities, Reply, self._luck.choice)))
+            return self._start(lambda: self._deal(station_cities.Cities(self._cities, Reply, self._luck.choice, self.ready)))
         if self._contact and station_contact.asked(said):
             return self._start(self._in_contact)
         if self._danetki and self._danetki.entries and station_danetki.asked(said):
