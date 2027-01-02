@@ -2025,6 +2025,34 @@ def test_what_the_lamp_says_later_is_said_in_the_event_loop(monkeypatch):
     assert said == [("Нарисовал.", threading.get_ident()), ("Убрал.", threading.get_ident())]
 
 
+@pytest.mark.parametrize("slow, voiced, thinks, hums", [
+    (True, True, 0.12, 1), (True, True, 0.0, 0), (False, True, 0.12, 0), (True, False, 0.12, 0)],
+    ids=["думает долго", "ответила сразу", "связь быстрая", "ещё не озвучено"])
+def test_while_the_model_thinks_on_the_road_it_hums(monkeypatch, pace, slow, voiced, thinks, hums):
+    """1–2.01 в дороге первого слова ждали шесть секунд, и тишина после щелчка похожа на поломку."""
+    monkeypatch.setattr(sh, "MULL_S", 0.05)
+    if slow:
+        pace.note(0.5)
+    hummed: list = []
+    live = types.SimpleNamespace(ready=lambda key: voiced and key == "mulls", mull=lambda: hummed.append(1))
+
+    async def turn() -> None:
+        with sh.mulling(live):
+            await asyncio.sleep(thinks)
+        await asyncio.sleep(0.1)  # ответ уже есть: хмыкать поздно
+
+    asyncio.run(turn())
+    assert len(hummed) == hums
+
+
+@pytest.mark.parametrize("now, busy, said", [(None, False, ["mulls"]), (("Ответ.", None, ""), False, []), (None, True, [])],
+                         ids=["тихо", "ответ озвучивается", "ответ звучит"])
+def test_it_does_not_hum_over_the_answer(now, busy, said):
+    told: list = []
+    sh.LiveOut.mull(types.SimpleNamespace(_now=now, busy=lambda: busy, say_offline=told.append))
+    assert told == said
+
+
 def test_what_the_code_asked_is_asked_once():
     """Спросил будильник, пылесос, память, почта, проигрыватель, игра, список или машина — ответ без имени; второй раз
     его не ждём, даже если спросили разом. А позвали — «ты здесь?» — без имени ждём просьбу."""
