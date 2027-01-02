@@ -3008,7 +3008,7 @@ async def late_answer(live: "LiveOut", pcm: bytes) -> "station_phrases.Heard | N
     awaited = live.games.late() if live.games else ()
     if not awaited:
         return None
-    heard = await asyncio.to_thread(station_phrases.picked, BASE, pcm, live.games.expects(), lambda line: None)
+    heard = await asyncio.to_thread(station_phrases.picked, BASE, pcm, live.games.expects(), lambda line: None, True)
     if not heard or heard.do not in {meant for meant, _phrase in awaited}:
         return None
     # слово загадки случайно не скажут, а числа в разговоре — на каждом шагу
@@ -3812,9 +3812,10 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             faint = loud and name >= station_apart.FAINT_SLOW and not to_us and not ringing
             own_words = functools.partial(own_words, drowned=True) if faint else own_words
             game = live.games.expects() if to_us and not buttons.doubted and live.games else ()
-            reply = late or (await asyncio.to_thread(station_phrases.picked, BASE, pcm, game, log) if game else None)
+            alone = guard.lost or station_net.PACE.slow  # облака нет, или слушать оно будет секунд десять
+            reply = late or (await asyncio.to_thread(station_phrases.picked, BASE, pcm, game, log, alone) if game else None)
             bump = not early and station_phrases.wordless(reply)
-            if bump and (guard.lost or station_net.PACE.slow):  # облако слушало бы кочку секунд десять, а ответ бы ждал
+            if bump and alone:
                 log(f"🎤 {seconds:.1f} с: ни буквы — это не ответ")
                 if live.games.deafened():
                     live.say_offline("noisy")

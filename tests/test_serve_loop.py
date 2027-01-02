@@ -1156,7 +1156,8 @@ def zoo(room, monkeypatch):
     def play(*heard, lost: bool = True) -> list:
         answers = iter(heard)
 
-        def picked(base, pcm, rows, log):
+        def picked(base, pcm, rows, log, twice):
+            assert twice == room.guard.lost or not room.guard.lost, "облака нет — ухо слушает дважды"
             phrase, worth, *letters = next(answers)
             assert not phrase or phrase in {one for _meaning, one in rows}
             return sh.station_phrases.Heard(phrase and "да", phrase, worth, 9.0, *(letters or [phrase])) if phrase else None
@@ -1472,7 +1473,7 @@ def test_right_word_is_taken_long_after_the_question(room, monkeypatch, word, wo
             room.mic.record(20.0, QUIET)
             room.mic.phrase(1.0)
 
-    def picked(base, pcm, rows, log):
+    def picked(base, pcm, rows, log, twice):
         log("о чём говорили рядом")
         return sh.station_phrases.Heard("70" if word == "семьдесят" else "stop", word, worth, 9.0, word)
 

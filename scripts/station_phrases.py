@@ -369,20 +369,31 @@ IN_GAME = ("это", "был", "была", "было", "он", "она", "оно
 #: Короткое «да» в гуле машины тонет, и во всей фразе не слышно ни буквы. Тогда послушать ещё раз — столько секунд до самого
 #: громкого места и столько после: из 21 такого ответа так узнаны девять, и все верно, а сам гул — ни разу из 94.
 BEFORE_S, AFTER_S = 0.7, 0.9
+#: Буквы есть, а ответа не узнала — может быть, говорит ребёнок: голос его выше вместе со всеми призвуками, а ухо училось на
+#: взрослых. Тогда послушать то же ниже и медленнее во столько раз. Женские голоса, поднятые в 1,45 раза: ответов понято 74 из
+#: ста, со второй попытки — 89, отгадок 78 и 89, чисел 92 и 98; в 1,3 — 92 и 95. Взрослым это ни помогает, ни мешает. Фразу
+#: длиннее стольких секунд второй раз не слушаем: ответы короче.
+LOWER, LONG_S = 1.25, 5.0
 
 
-def picked(base: Path, pcm: bytes, rows: tuple, log: Callable[[str], None]) -> Optional[Heard]:
-    """Какой из ожидаемых ответов ``rows`` — ``((смысл, фраза), …)`` — сказали в игре. Верить ли, решает :func:`sure`."""
+def picked(base: Path, pcm: bytes, rows: tuple, log: Callable[[str], None], twice: bool = False) -> Optional[Heard]:
+    """Какой из ожидаемых ответов ``rows`` — ``((смысл, фраза), …)`` — сказали в игре. Верить ли, решает :func:`sure`.
+    ``twice`` — не узнала с первого раза — послушать ещё раз, иначе: облака нет, и переспросить, кроме себя, некого."""
     rows = [*rows, *((do, sound) for do, phrase in rows for sound in SOUNDS.get(phrase, ()))]
     heard = _listen(base, pcm, rows, log, IN_GAME)
-    if heard and not heard.letters:
-        again = _listen(base, _loudest(pcm), rows, log, IN_GAME)
+    if twice and heard and not sure(heard, SURE) and (not heard.letters or len(pcm) <= LONG_S * RATE * 2):
+        again = _listen(base, _lower(pcm) if heard.letters else _loudest(pcm), rows, log, IN_GAME)
         heard = again if sure(again, SURE) else heard
     if not heard:
         return None
     heard = heard._replace(phrase=_WRITTEN.get(heard.phrase, heard.phrase))
     log(f"👂 в игре «{heard.phrase}» {heard.worth:.2f}, отрыв {heard.lead:.2f}, буквами «{heard.letters}»")
     return heard
+
+
+def _lower(pcm: bytes) -> bytes:
+    """То же ниже и медленнее: детский голос становится взрослым."""
+    return audioop.ratecv(pcm, 2, 1, RATE, round(RATE * LOWER), None)[0]
 
 
 def _loudest(pcm: bytes) -> bytes:
