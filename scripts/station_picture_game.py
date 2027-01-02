@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable, NamedTuple, Optional
 
 from station_offline import ahead
-from station_phrases import QUITS, RIGHT, ways
+from station_phrases import QUITS, RIGHT, Likely, ways
 from station_words import ORDERS, alike, numeral, words_of
 
 if TYPE_CHECKING:
@@ -50,15 +50,18 @@ _AGAIN = frozenset("повтори покажи еще раз снова сна�
 AHEAD, ENOUGH = "picture-", 12
 #: Сколько после вопроса ответ ещё быстрый, с: открыты две-три клетки. И после скольких промахов отгадку скажет сама.
 QUICK_S, MISSES = 14.0, 5
+#: Слова подобраны ухом колонки: в «Мимо! Ещё попытка!» её голосом оно слышало имя (0,74).
 _BEGIN = ("Смотри на лампу: картинка откроется по кусочкам. Что это?", "На лампе картинка за занавесом. Угадывай, что там!")
 _RIGHT, _QUICK = ("Верно!", "Точно!", "Правильно!"), "Вот это глаз!"
-_NEXT = ("Смотри, ещё картинка!", "А что теперь?", "Дальше. Что это?")
-_MISS = ("Нет. Смотри ещё!", "Не то. Подожди, откроется побольше.", "Мимо! Ещё попытка!")
+_NEXT = ("Смотри, ещё картинка!", "А что теперь?", "Дальше. Что там?")
+_MISS = ("Нет. Смотри ещё!", "Не то. Подожди, откроется побольше.", "Мимо. Угадывай дальше!")
 _NEARLY = ("Почти! А точнее?", "Близко! А как точнее?")
 _AGAIN_SAID, _GIVE = "Показываю сначала.", "Могу сказать ответ: скажи «сдаюсь»."
-_TIP, _BYE, _DRY = "Начинается на букву «{}».", "Хорошо, хватит картинок.", "Картинки кончились!"
+_TIP, _BYE, _DRY = "Начинается на букву «{}».", "Хорошо, хватит картинок.", "Больше картинок у меня нет."
 #: Лампа не отвечает — и игры нет.
 NO_LAMP = ("Картинки я показываю на лампе, а она сейчас не отвечает.", "В картинки играем с лампой, а её в сети не видно.")
+#: «Птица» на попугая: почти верно, и говорят такое чаще прочего.
+NEAR = Likely("near")
 _ON_PICTURE = ways(hint="подскажи|подсказку", give="не знаю|сдаюсь|сдаемся|дальше|(/давай) следующую", again="покажи еще раз",
                    stop=f"{QUITS}|закончим")
 
@@ -126,7 +129,7 @@ class Pictures:
     def expects(self) -> tuple:
         """Что на картинке, что почти то, что нарисовано на прочих — чтобы «волк» не сошёл за «вол» — и просьбы к игре."""
         shown, meant = self._shown[-1], {}
-        for meaning, names in ((RIGHT, (shown.name, *shown.others)), ("near", shown.near),
+        for meaning, names in ((RIGHT, (shown.name, *shown.others)), (NEAR, shown.near),
                                *((one.name, (one.name, *one.others)) for one in self._all)):
             for name in names:
                 meant.setdefault(" ".join(words_of(name)), meaning)
@@ -134,7 +137,7 @@ class Pictures:
 
     def unknown(self, meant: str):
         """Сказали ясно, а такого среди картинок нет — мимо. Похоже больше всего на верный ответ — лучше переспросить."""
-        return None if meant in (RIGHT, "near") else self._missed()
+        return None if meant in (RIGHT, NEAR) else self._missed()
 
     def take(self, said: "Said"):
         """Что на картинке, «подскажи», «сдаюсь», «дальше», «хватит» — или ``None``: сказали о другом."""
