@@ -2340,6 +2340,19 @@ def without_wake(text: str) -> "str | None":
     return " ".join(keep).strip(" ,.!?;:")
 
 
+#: Сказано до имени — и просьба после него значит другое: «не надо, Игорёк, включать», «хватит, Игорёк, петь».
+DENIED = frozenset("не нет хватит перестань прекрати довольно зачем почему если когда пока".split())
+
+
+def called_late(text: str) -> str:
+    """«Студия, ты что… Игорёк, выключи радио» (1.01, дома): до имени говорили не ей. Просьба — то, что после него, с именем
+    впереди. Имя первым или последним — пусто."""
+    words = text.split()
+    last = max((place for place, word in enumerate(words) if word.lower().strip(",.!?;:«»") in WAKE_WORDS), default=0)
+    before, after = without_wake(" ".join(words[:last + 1])), " ".join(words[last + 1:])
+    return f"{WAKE_WORDS[0]}, {after}" if before and after and DENIED.isdisjoint(words_of(before)) else ""
+
+
 #: «Какая у тебя громкость», «насколько громко ты говоришь»: слова вопроса и всё, что может стоять рядом. Любое другое
 #: слово — вопрос уже не о громкости колонки («какая громкость вредна для слуха»), на него отвечает модель.
 VOLUME_ASK = frozenset("какая какой какова каков сколько насколько скажи назови".split())
@@ -2863,6 +2876,12 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         live.answer(rest, done)
         await live.drain()
         return True
+    if station_phrases.here(rest):  # «ты здесь?» — «слушаю», и дальше уже без имени
+        live.earcon()
+        live.say_offline("heard")
+        live.hailed = not getattr(live, "wordless", bool)()
+        await live.drain()
+        return True
     clock = station_hours.asked(rest) if station_net.PACE.slow and station_clock.right() else ""
     if clock:  # «который час?» — на медленной связи ответ готовым, а не через семь секунд
         live.earcon()
@@ -2963,7 +2982,10 @@ async def safe_code_command(text: str, live: "LiveOut", updater, reporter, bt, m
     До 07.12 вызов в цикле ``serve`` стоял вне ``try``: исключение в команде кода (обновление, песня, жалоба) завершало
     процесс, и колонка молчала, пока её не поднимет init-цикл."""
     try:
-        return await code_command(text, live, updater, reporter, bt, mic, hfp)
+        if await code_command(text, live, updater, reporter, bt, mic, hfp):
+            return True
+        late = called_late(text)
+        return bool(late) and await code_command(late, live, updater, reporter, bt, mic, hfp)
     except Exception as exc:  # noqa: BLE001
         log(f"команда кода упала: {type(exc).__name__}: {str(exc)[:200]}")
         live.tone("error")
@@ -4080,6 +4102,8 @@ class LiveOut:
     hushes, partying = 0, False
     #: Ядро закрыло ход словами «не ответил — повтори»: что делать дальше, решает :func:`gave_up`.
     gave_up = False
+    #: «Ты здесь?» — «слушаю»: просьба сейчас прозвучит, и уже без имени.
+    hailed = False
 
     def __init__(self, stand, voice: Voice, mic: Mic | None, ring: "Ring | None" = None) -> None:
         import functools  # noqa: PLC0415
@@ -4600,8 +4624,9 @@ class LiveOut:
     def asking(self) -> bool:
         """Спросила ли колонка сама, а не моделью: «на когда поставить?», «запустить пылесос?». Второй раз — уже нет."""
         choice = getattr(getattr(self, "player", None), "choice", None)
-        return any([one.asking() for one in (self.alarms, self.vacuum, self.memory, self.mail, self.offer, self.games,
-                                             self.lists, self.call, self.place, self.car, choice) if one])
+        hailed, self.hailed = self.hailed, False
+        return any([hailed, *(one.asking() for one in (self.alarms, self.vacuum, self.memory, self.mail, self.offer, self.games,
+                                                       self.lists, self.call, self.place, self.car, choice) if one)])
 
     def closely(self) -> None:
         """На эту фразу ответят вплотную: слушать сразу, как она договорена."""

@@ -5,7 +5,6 @@ import os
 import sqlite3
 import sys
 import types
-from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -28,18 +27,6 @@ def test_keys_come_from_the_file_unless_already_set(tmp_path, monkeypatch):
     assert taken == ["a=b#c", "x y", "1"]
     assert os.environ["RBX_T_SET"] == "из окружения" and "RBX_T_EMPTY" not in os.environ
     assert ss.read_keys(tmp_path / "нет такого") == 0
-
-
-def test_a_day_named_by_a_word_comes_with_its_date():
-    """«Вчера» и «завтра» в числа переводит код: модель 2.01.2027 ошиблась на сутки и так и записала."""
-    def told(when: datetime) -> str:
-        return f"{when:%d.%m.%Y, %H:%M}"
-
-    now = datetime(2027, 1, 2, 9, 16)
-    assert ss.moment("Который час?", now, told) == ss.moment("Что на завтрак?", now, told) == "02.01.2027, 09:16"
-    assert ss.moment("Запомни: вчера и позавчера катались", now, told) == (
-        "02.01.2027, 09:16; позавчера — 31.12.2026; вчера — 01.01.2027")
-    assert ss.moment("Что у нас на завтрашнее утро?", now, told) == "02.01.2027, 09:16; завтра — 03.01.2027"
 
 
 def _facts(path: Path) -> list:

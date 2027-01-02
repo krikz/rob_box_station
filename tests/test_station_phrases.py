@@ -113,8 +113,15 @@ def test_code_understands_everything_else():
     assert all(station_zoo.asked(phrase) not in (None, station_zoo.Hide) for do, phrase in sp.ROWS if do == "zveri")
     numbered = {do for do in sp.WISHES if " " in do}
     known = {*CAR, *MEDIA, *LAMP, *PHONE, *night, "chas", "den", "prazdnik", "bez_taimera", "stop", "gromche", "tishe", "anekdot",
-             "skazka", "pesnya", "zveri", *GAMES, "son", "podyom", *sp.IDLE, *numbered, ""}
+             "skazka", "pesnya", "zveri", *GAMES, "son", "podyom", "zdes", *sp.IDLE, *numbered, ""}
     assert known == set(sp.WISHES)
+
+
+@pytest.mark.parametrize("text, called", [
+    ("ты здесь?", True), ("Ну ты тут", True), ("алло!", True), ("а ты меня слышишь?", True), ("ты ещё здесь", True),
+    ("ты здесь был вчера?", False), ("ты слышишь, как поёт кот", False), ("кто здесь", False), ("", False), ("ну", False)])
+def test_whether_it_is_only_called(text, called):
+    assert sp.here(text) == called
 
 
 #: Игра и с чего она начинается: на каждую просьбу — она, а не соседняя.

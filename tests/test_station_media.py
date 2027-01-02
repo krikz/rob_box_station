@@ -255,7 +255,8 @@ def test_songs_are_a_station_and_a_song_is_a_song(words, title):
 @pytest.mark.parametrize("words, known", [
     ("джаз", True), ("европу плюс", True), ("релакс фм", True), ("новости", True), ("спокойную классическую", False),
     ("новогоднее", True), ("хип-хоп", True), ("песню", False),
-    ("звезду", False), ("маяк", False), ("огонь", False), ("лампу", False), ("звёздное небо", False), ("радио", False)])
+    ("звезду", False), ("маяк", False), ("огонь", False), ("лампу", False), ("звёздное небо", False), ("радио", False),
+    ("новогоднее радио", True), ("радио маяк", True), ("наше радио", True), ("какое радио", False), ("радио сломалось", False)])
 def test_radio_nobody_called_radio(words, known):
     """«Включи звезду» — скорее лампе: такую станцию надо назвать радио."""
     assert media.known_radio(FOLDER, words) is known

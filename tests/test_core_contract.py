@@ -266,7 +266,7 @@ async def failure(key):
 async def turns():
     out = {}
     out["yes_to_nothing"] = await turn("Игорёк, да", [])  # первым: сразу после своих слов колонка примет «да» за ответ
-    out["clock"] = await turn("Игорёк, который час?", [])
+    out["clock"] = await turn("Игорёк, время сколько?", [])
     out["date"] = await turn("Игорёк, а что завтра за день?", [])
     out["time"] = await turn("Игорёк, который час в Токио?", [
         ToolCall("c1", "get_current_time", {}),
@@ -363,7 +363,7 @@ async def turns():
     # Память, голос и поиск: их обработчики — в station_stand и station_host.
     out["remember"] = await turn("Игорёк, запомни: код домофона тридцать восемь", [
         ToolCall("c1", "memory_save", {"fact": "Код домофона — 38"})])
-    out["recall"] = await turn("Игорёк, какой код домофона?", [
+    out["recall"] = await turn("Игорёк, какой код домофона ты записал вчера?", [
         ToolCall("c1", "command", {"speech": "Тридцать восемь."})])
     # Модель ответила «Запомнил» и тул не позвала: записывает код ядра, как бы колонку ни звали.
     out["dictated"] = await turn("Игорёк, запомни: на даче две кошки", [
@@ -737,8 +737,10 @@ def test_time_and_date_are_told_without_the_model(contract):
 
 
 def test_model_is_told_what_day_it_is(contract):
-    """27.12 на «какой сегодня праздник» она искала «3 ноября»: дату взяла из старой выдачи поиска."""
-    assert re.search(r"<now>[а-я]+, \d{1,2} [а-я]+ 20\d\d, \d\d:\d\d</now>", _turn(contract, "recall")["asked"])
+    """27.12 на «какой сегодня праздник» она искала «3 ноября»: дату взяла из старой выдачи поиска. А какого числа было
+    «вчера», 2.01 посчитала сама — и ошиблась на сутки."""
+    day = r"[а-я]+, \d{1,2} [а-я]+ 20\d\d"
+    assert re.search(rf"<now>{day}, \d\d:\d\d; вчера — {day}</now>", _turn(contract, "recall")["asked"])
 
 
 def test_weather_is_asked_for_the_home_place(contract):

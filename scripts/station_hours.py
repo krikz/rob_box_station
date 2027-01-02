@@ -8,7 +8,6 @@
 На медленной связи — то же: 2.01 на «время сколько» модель отвечала через семь секунд, а ответ всё это время лежал готовым."""
 from __future__ import annotations
 
-import re
 from datetime import datetime
 
 from station_words import plural, spelled, words_of
@@ -38,18 +37,21 @@ def pieces() -> dict:
     return {PIECE + key: text for key, text in {**hours, "m0": "ровно.", **minutes, **days, **dates, **months}.items()}
 
 
-_FILL = r"(?:(?:а|и|ну|ка|же|скажи|подскажи|пожалуйста|мне|нам|слушай) )*"
-_NOW = r"(?: (?:сейчас|там|у нас|пожалуйста|скажи))*"
-_TIME = re.compile(rf"{_FILL}(?:который{_NOW} час|сколько{_NOW} врем(?:я|ени)|какое{_NOW} время|врем(?:я|ени){_NOW} сколько"
-                   rf"|(?:сейчас |точное )?время){_NOW}")
-_DAY = re.compile(rf"{_FILL}(?:(?:сегодня |сейчас )?как(?:ое|ой|ая) (?:сегодня |сейчас )?(?:число|день(?: недели)?|дата)"
-                  rf"|(?:число|дата) как(?:ое|ая)|(?:сегодня |сегодняшн\w\w )(?:число|дата)){_NOW}(?: сегодня)?")
+#: Слова, которые вопроса не меняют.
+_AROUND = frozenset("а и ну ка же то скажи подскажи пожалуйста мне нам слушай сейчас теперь уже там у нас точно".split())
+#: Вопрос → о чём он. Вопросительное слово говорят и последним: «время сколько», «день какой сегодня».
+_ASKED = {way: what for what, asks in (
+    ("time", "который час|какой час|сколько времени|сколько время|какое время|сколько натикало"),
+    ("day", "какое число|какой день|какой день недели|какая дата")) for first, _, rest in (
+    ask.partition(" ") for ask in asks.split("|")) for way in (f"{first} {rest}", f"{rest} {first}")} | {
+    "время": "time", "точное время": "time"}
 
 
 def asked(text: str) -> str:
     """О чём спросили: ``time`` — который час, ``day`` — какое сегодня число; «сколько времени в Омске» и прочее — пусто."""
-    said = " ".join(words_of(text))
-    return "time" if _TIME.fullmatch(said) else "day" if _DAY.fullmatch(said) else ""
+    said = [word for word in words_of(text) if word not in _AROUND]
+    question = " ".join(word for word in said if not word.startswith("сегодня"))
+    return "day" if len(said) == 2 and question in ("число", "дата") else _ASKED.get(question, "")
 
 
 def told(what: str, now: datetime) -> list:

@@ -639,6 +639,36 @@ def test_without_wake_anywhere_in_phrase():
     assert sh.without_wake("набери маму") is None
 
 
+@pytest.mark.parametrize("said, asked", [
+    ("Студия, ты что, игорёк выключи радио", "игорёк, выключи радио"),  # 1.01, дома: до имени говорили не колонке
+    ("Включи игорёк включи игорёк, радио джаз!", "игорёк, радио джаз!"),
+    ("Игорёк, выключи радио", ""), ("Выключи радио, Игорёк!", ""), ("Игорёк, Игорёк, выключи радио", ""), ("выключи радио", ""),
+    ("Не надо, Игорёк, петь", ""), ("Хватит, Игорёк, рисовать кота", "")])
+def test_request_after_the_name_when_something_else_was_said_before_it(monkeypatch, said, asked):
+    monkeypatch.setattr(sh, "WAKE_WORDS", ["игорёк"])
+    assert sh.called_late(said) == asked
+
+
+@pytest.mark.parametrize("phrase, known", [
+    ("Скажи там, Игорёк, через пять минут напомни мне снять макароны", True), ("Поставь, Игорёк, таймер на пять минут", True),
+    ("Не надо, Игорёк, напомни через пять минут маме", False), ("Кот, Игорёк, спит", False)])
+def test_what_was_said_before_the_name_does_not_hide_the_request(tmp_path, phrase, known):
+    """1.01 «Скажи там, Игорёк, через пять минут напомни…» ушло к модели: вместе с началом код просьбы не узнал."""
+    live, phone = _Live(), types.SimpleNamespace(handle=lambda _rest: asyncio.sleep(0))
+    live.alarms = sh.station_alarm.Alarms(tmp_path, lambda _line: None)
+    assert asyncio.run(sh.safe_code_command(phrase, live, None, None, phone, None)) is known
+    assert len(live.alarms.items) == known
+
+
+@pytest.mark.parametrize("letter, hailed", [(None, True), ([], False)], ids=["голосом", "в чате"])
+def test_when_called_it_answers_at_once_and_listens(letter, hailed):
+    """1.01 на «Игорёк, ты здесь?» модель отвечала через четыре секунды, а 30.12 в машине — через девять."""
+    live = _Live()
+    live.wordless = lambda: letter is not None
+    assert asyncio.run(sh.code_command("Игорёк, ты здесь?", live, None, None, None, None))
+    assert live.said == ["[heard]"] and live.hailed is hailed
+
+
 def test_phone_tool_registered_and_dispatches(monkeypatch):
     tc, kn = _fake_core(monkeypatch)
     assert sh.register_tool(sh.PHONE_TOOL, sh.PHONE_TOOL_DESCRIPTION, sh.PHONE_TOOL_PARAMETERS)
@@ -1997,16 +2027,18 @@ def test_what_the_lamp_says_later_is_said_in_the_event_loop(monkeypatch):
 
 def test_what_the_code_asked_is_asked_once():
     """Спросил будильник, пылесос, память, почта, проигрыватель, игра, список или машина — ответ без имени; второй раз
-    его не ждём, даже если спросили разом."""
+    его не ждём, даже если спросили разом. А позвали — «ты здесь?» — без имени ждём просьбу."""
     asks = [True] * 11
     device = types.SimpleNamespace(asking=lambda: asks.pop() if asks else False)
     live = types.SimpleNamespace(alarms=device, vacuum=device, memory=device, mail=device, offer=device, games=device,
-                                 lists=device, call=device, place=device, car=device,
+                                 lists=device, call=device, place=device, car=device, hailed=False,
                                  player=types.SimpleNamespace(choice=device))
+    assert sh.LiveOut.asking(live) and not sh.LiveOut.asking(live)
+    live.hailed = True
     assert sh.LiveOut.asking(live) and not sh.LiveOut.asking(live)
     assert not sh.LiveOut.asking(types.SimpleNamespace(
         alarms=None, vacuum=None, memory=None, mail=None, offer=None, games=None, lists=None, call=None, place=None,
-        car=None))
+        car=None, hailed=False))
 
 
 class _Proc:

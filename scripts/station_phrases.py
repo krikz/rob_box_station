@@ -263,14 +263,16 @@ def _ways(rules: str) -> list:
 #: О машине: пока облако ещё думает, отвечать о ней стоит только в ней самой.
 CAR = frozenset("""rashod oshibki sbros temperatura za_bortom maslo probeg akkumulyator benzin mashina skorost oboroty
     diagnostika proverka propuski shumit podklyuchis zapis hvatit_zapis grafiki poezdka""".split())
-#: Отвечает на это сама модель — когда есть кому: «ты здесь?» без сети — «слушаю», а с сетью — слово за слово.
-IDLE = frozenset(("zdes", "spasibo"))
+#: Отвечает на это сама модель — когда есть кому: «молодец» без сети — щелчок, а с сетью — слово за слово.
+IDLE = frozenset(("spasibo",))
 #: Лишнее слово меняет вопрос: «сколько времени в Омске», «какой день недели был вчера». Строже и без облака.
 EXACT = frozenset(("chas", "den"))
 #: Слова, которые вокруг просьбы ничего не значат: имя колонки, вежливость.
 AROUND = ("игорек", "пожалуйста", "скажи", "слушай", "давай", "теперь", "ну")
 #: [(дело, фраза)] — строки списка по порядку: программа отвечает номером строки.
 ROWS = [(do, phrase) for do, rules in WISHES.items() for phrase in _ways(rules)]
+#: «Ты здесь?» — зовут, а не спрашивают. Облако слышит и то, что буквами не разобрать.
+_HERE = {phrase for do, phrase in ROWS if do == "zdes"} | {"ты еще здесь", "ты еще тут", "ты там", "алло", "ау", "прием"}
 #: Чем просьбу закончить, если как сказали код не понял. «Продолжай» — ещё и о том, что слушали в прошлый раз.
 FIRST = {do: next(phrase for whose, phrase in ROWS if whose == do) for do in WISHES}
 SURELY = {do: (phrase,) for do, phrase in FIRST.items()} | {"prodolzhai": ("продолжай", "продолжай слушать")}
@@ -288,6 +290,12 @@ def listed(rows: Iterable, around: tuple = ()) -> bytes:
 
 
 LISTED = listed(ROWS)
+
+
+def here(text: str) -> bool:
+    """«Ты здесь?», «алло!»: отвечать сразу. Модель на это думала четыре секунды, а в машине — девять (30.12–1.01)."""
+    return " ".join(word for word in words_of(text) if word not in (*AROUND, "а", "и", "эй", "ка")) in _HERE
+
 
 #: Цена буквы, которой в строке нет. Цена строки — на букву, ноль — сказано ровно это.
 WASTE = 3.0

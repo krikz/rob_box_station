@@ -24,6 +24,8 @@ import threading
 import time
 from typing import Callable, Iterable
 
+from station_words import plural
+
 #: Столько соединение живёт без дела, с. Сами облака не рвут его и дольше: Яндекс — где-то между 100 и 150 с,
 #: DeepSeek и MiniMax держали все 150 (замер 26.12).
 KEEP_S = 100.0
@@ -69,8 +71,15 @@ class Pace:
         was = self.slow
         self._took.append(seconds)
         if self.slow != was:
-            self.tell("🌐 связь " + ("снова быстрая" if was else f"медленная: облако берёт трубку за {self.usual:.1f} с"
-                                                                 " — жду дольше, шлю меньше"))
+            self.tell("🌐 связь " + ("снова быстрая" if was else f"{self._why()} — жду дольше, шлю меньше"))
+
+    def _why(self) -> str:
+        """Чем она медленная: облако всегда берёт трубку долго — или обычно быстро, но то и дело замирает."""
+        if self.usual > SLOW_S:
+            return f"медленная: облако берёт трубку за {self.usual:.1f} с"
+        jerks = [took for took in list(self._took) if took > JERK_S]
+        return (f"рывками: обычно облако берёт трубку за {self.usual:.2f} с, а за две минуты "
+                f"{len(jerks)} {plural(len(jerks), 'раз', 'раза', 'раз')} — до {max(jerks):.1f} с")
 
     def strained(self) -> None:
         """Фраза не прошла, хотя интернет есть: связь узкая. 30.12 трубку брали быстро, а фразы пропадали три подряд."""
