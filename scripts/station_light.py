@@ -393,17 +393,19 @@ class Light:
         self._visitor(what, wake, self._stage, MOMENT_S)
 
     def glimpse(self, show: str, wake: bool) -> None:
-        """К игре (:mod:`station_games`): кубик, монетка, отгадка или салют победителю — на несколько секунд; флаг и
-        буква ждут, пока думает человек."""
+        """К игре (:mod:`station_games`): кубик, монетка, отгадка или салют победителю — на несколько секунд; флаг,
+        буква и картинка за занавесом ждут, пока думает человек."""
+        kind, _, what = show.partition(" ")
+        hidden = lux.figures_called(self._figures, [words_of(one) for one in what.split("|")]) if kind == "picture" else {}
         answer = lux.figure_called(self._figures, show.removeprefix("figure ")) if show.startswith("figure ") else None
         flag = [flag for flag in flags.flags(self._flags) if f"flag {flag.code}" == show] if (
             show.startswith("flag ")) else []
         sheet = {"name": lux.titled(answer.names[0]), "who": answer.names[0], "does": "jump"} if answer else {
             "name": "Победа", "show": "fireworks"}
         picture = {"name": "Игра", "line": "На лампе — игра.",
-                   "source": flags.show(flag) if flag else station_dice.picture(show) or scene.compose(
-                       sheet, self._figures)}
-        stays = GLIMPSE_S * (4 if show.startswith(("letter", "flag")) else 1)
+                   "source": lux.veiled(hidden[0], hidden.get(1)) if hidden else flags.show(flag) if flag else
+                   station_dice.picture(show) or scene.compose(sheet, self._figures)}
+        stays = GLIMPSE_S * {"letter": 4, "flag": 4, "picture": 6}.get(kind, 1)
         self._visitor(show, wake, lambda job: not self._put_up(job, picture), stays)
 
     def near(self) -> bool:

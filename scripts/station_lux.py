@@ -5,7 +5,10 @@ Lux (``docs/LUX.md`` прошивки mylamp); здесь — всё, что к�
 
 from __future__ import annotations
 
+import collections
 import hashlib
+import itertools
+import random
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -623,6 +626,47 @@ def figure_show(figure: Figure) -> str:
             + layer("figure", name, *look, f"x = {left:g} + k * 16 - t * 1.5",
                     f"y = {top:g} + sin(t * 1.6 + k * 2) * {sway:g}")
             + "}\n")
+
+
+#: Загадка-картинка: сколько точек в клетке занавеса; секунды — сколько видна прошлая отгадка, сколько закрыт весь занавес,
+#: через сколько открывается следующая клетка и следующая пустая.
+CELL, TOLD_S, SHUT_S, OPENS_S, EMPTY_S = 4, 4.0, 2.0, 2.2, 0.8
+
+
+def _still(drawing: Drawing) -> tuple:
+    """Где стоит фигурка, которая занимает свою половину лампы, вместе с каймой."""
+    return (16 - len(drawing.rows[0]) - 2) // 2, max(0, (15 - len(drawing.rows)) // 2)
+
+
+def veiled(figure: Figure, told: Optional[Figure] = None, luck=random) -> str:
+    """Загадка на лампе: фигурка за занавесом, и клетки его пропадают по одной — сперва те, под которыми почти пусто.
+    ``told`` — прошлая отгадка: сначала прыгает она."""
+    drawing, name, begins = figure.big, f"big_{figure.slug}", TOLD_S * bool(told)
+    left, top = _still(drawing)
+    under = collections.Counter(((left + 1 + x) // CELL, (top + 1 + y) // CELL)
+                                for y, row in enumerate(drawing.rows) for x, dot in enumerate(row) if dot != ".")
+    cells = sorted(itertools.product(range(16 // CELL), repeat=2), key=lambda cell: (under[cell] // 3, luck.random()))
+    look = [stepping(drawing, 2)] if drawing.step else [BLINK] if drawing.alive else []
+    drawn, opens = [layer("hidden", name, *look, f"x = {left} + k * 16 - t * 1.5", f"y = {top}",
+                          f"visible = t > {begins + 0.6 * bool(told):g}")], begins + SHUT_S
+    for column, row in cells:
+        dark = (column + row) % 2
+        drawn.append(layer(f"cell{column}{row}", "dot", f"scale = {CELL}", f"x = {column * CELL} + k * 16 - t * 1.5",
+                           f"y = {row * CELL}", f"color hsv({230 if dark else 262} + 14 * sin(t + {column + 2 * row}), 1, "
+                           f"{0.34 if dark else 0.5})", f"alpha = clamp(({opens:g} - t) * 4, 0, 1)"
+                           + f" * clamp((t - {begins:g}) * 3, 0, 1)" * bool(told), "z = 2"))
+        opens += OPENS_S if under[column, row] > 2 else EMPTY_S
+    both, old = "for k = 0; k < 2; k = k + 1 {\n", ""
+    if told:
+        x, y = _still(told.big)
+        old = (both + layer("told", f"big_{told.slug}", f"x = {x} + k * 16 - t * 1.5", f"y = {2 * y} - {2 * y} * abs(sin(t * 4))",
+                            f"visible = t < {begins + 0.3:g}", "z = 1")
+               + "}\nfor k = 0; k < 10; k = k + 1 {\n"
+               + layer("spark", "dot", "x = fmod(k * 13 + 5, 32)", "y = fmod(k * 7 + 2, 16)", "color hsv(k * 36, 1, 1)",
+                       f"alpha = pow(max(0, sin(t * 3 + k * 2.1)), 4) * step(t, {begins:g})", "z = -1") + "}\n")
+    seen = {figure.slug: drawing, **({told.slug: told.big} if told else {})}
+    return (f'effect "Что это?"\n\n{NO_CLOCK}\n' + "".join(declared(f"big_{slug}", one) for slug, one in seen.items()) + DOT
+            + both + "".join(drawn) + "}\n" + old)
 
 
 # ------------------------------------------------------------------ картинка от модели
