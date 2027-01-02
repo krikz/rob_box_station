@@ -393,11 +393,15 @@ class Light:
         self._visitor(what, wake, self._stage, MOMENT_S)
 
     def glimpse(self, show: str, wake: bool) -> None:
-        """К игре (:mod:`station_games`): кубик, монетка, отгадка или салют победителю — на несколько секунд; флаг,
-        буква и картинка за занавесом ждут, пока думает человек."""
+        """К игре (:mod:`station_games`): кубик, монетка, отгадка, о ком речь или салют победителю — на несколько секунд;
+        флаг, буква и картинка за занавесом ждут, пока думает человек."""
         kind, _, what = show.partition(" ")
         hidden = lux.figures_called(self._figures, [words_of(one) for one in what.split("|")]) if kind == "picture" else {}
-        answer = lux.figure_called(self._figures, show.removeprefix("figure ")) if show.startswith("figure ") else None
+        answer = lux.figure_called(self._figures, what) if kind == "figure" else None
+        if kind == "about":  # «у осьминога три сердца» — осьминог; никого из набора не назвали — лампа горит как горела
+            answer = next(iter(lux.figures_in(self._figures, what)), None)
+            if not answer:
+                return
         flag = [flag for flag in flags.flags(self._flags) if f"flag {flag.code}" == show] if (
             show.startswith("flag ")) else []
         sheet = {"name": lux.titled(answer.names[0]), "who": answer.names[0], "does": "jump"} if answer else {
