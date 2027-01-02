@@ -33,10 +33,15 @@ class _Phone(sg.Call):
 
     def _role(self, role, **_more):
         self.asked_of.append(role)
+        lock, told = threading.Lock(), {}
 
         def model(question):
-            self.asked_of.append(question)
-            answer = self.answers.pop(0)
+            """Спрашивают дважды разом — ответ один и тот же."""
+            with lock:
+                if question not in told:
+                    self.asked_of.append(question)
+                    told[question] = self.answers.pop(0)
+            answer = told[question]
             if isinstance(answer, Exception):
                 raise answer
             return answer if isinstance(answer, str) else json.dumps(answer, ensure_ascii=False)
@@ -187,7 +192,7 @@ def test_a_long_talk_ends_by_itself():
 @pytest.mark.parametrize("broken", [TimeoutError(), "Здравствуй, дружок", '{"say": ""}', "[]", {"wish": "мяч"}])
 def test_a_bad_line_is_a_blizzard(broken):
     """Модель не ответила или ответила не листом: гость не расслышал, а во второй раз подряд — простился."""
-    phone = _Phone(broken, broken, {"say": "Слышу!"}, *[broken] * 4)  # спрашивает он дважды
+    phone = _Phone(broken, {"say": "Слышу!"}, broken, broken)
     phone.dial(MOROZ)
     assert phone.reply("привет") in MOROZ.muffled and not phone.leaving
     assert phone.reply("привет") == "Слышу!"
@@ -195,9 +200,8 @@ def test_a_bad_line_is_a_blizzard(broken):
     assert phone.reply("это я") in MOROZ.bye and phone.leaving
 
 
-def test_a_stuck_line_is_asked_again(monkeypatch):
-    """Соединение зависло насовсем — второй запрос отвечает за секунды; зависли оба — «метель»."""
-    monkeypatch.setattr(sg, "HEDGE_S", 0.05)
+def test_a_stuck_line_has_a_twin(monkeypatch):
+    """Соединение зависло насовсем — отвечает второй запрос, посланный разом с первым; зависли оба — «метель»."""
     monkeypatch.setattr(sg, "THINK_S", 0.4)
     phone, stuck = _Phone({"say": "Слышу!"}), threading.Event()
     phone.dial(MOROZ)
@@ -250,7 +254,7 @@ def test_guests_are_folk_heroes_with_faces_and_voices():
         assert lux.figure_called(figures, guest.sheet["who"]), guest.who
         assert station_scene.compose(guest.sheet, figures)
         assert sg.manner(guest.who) == guest.voice and sg.manner(guest.who) is not guest.voice
-        for lines in (guest.hello, guest.nudge, guest.muffled, guest.bye):
+        for lines in (guest.hello, guest.nudge, guest.muffled, guest.bye, guest.hum):
             assert len(set(lines)) >= 2 and all("смотри" not in line.lower() for line in lines)
         assert len(guest.asks) >= 8 and guest.hello[0].count("?") >= 1
     assert len({guest.voice["voice"] for guest in sg.GUESTS}) == len(sg.GUESTS)
@@ -278,6 +282,10 @@ class _Live:
     def __init__(self, phone, *, typed=False) -> None:
         self.call, self.heard, self.waiting, self._ring, self.light, self.player = phone, [], True, None, None, None
         self.wordless = lambda: typed
+        self.offline = types.SimpleNamespace(voiced=lambda key: key != "hum-0-0")  # первого хмыканья Деда Мороза ещё нет
+
+    def say_offline(self, key):
+        self.heard.append(("впрок", key))
 
     def answer(self, asked, said):
         self.heard.append(("колонка", said))
@@ -318,6 +326,28 @@ def test_a_call_from_the_first_tone_to_the_last():
         assert not phone.on and not stays()
 
     asyncio.run(talk())
+
+
+def test_while_he_thinks_he_hums(monkeypatch):
+    """Мычит гость каждый раз по-новому и только то, что уже озвучено, а ответил сразу — не мычит вовсе."""
+    monkeypatch.setattr(sg, "HUM_S", 0.05)
+    phone = _Phone()
+    live, slow = _Live(phone), threading.Event()
+    phone.reply = lambda text: slow.wait(0 if text == "быстро" else 0.3) or "Вот!"
+
+    async def talk():
+        phone.dial(MOROZ)
+        for text in ("я Ваня", "быстро", "и Маша", "и кот"):
+            await sg.answer(live, text)
+
+    asyncio.run(talk())
+    first, _, _, second, _, third, _ = live.heard
+    assert [line for _who, line in live.heard].count("Вот!") == 4
+    assert first != second != third and {first, second, third} <= {("впрок", f"hum-0-{number}") for number in (1, 2, 3)}
+    lines, whose = sg.hums()
+    assert lines.keys() == whose.keys() and whose["hum-2-0"] == "Баба-Яга" and len(lines) == sum(len(guest.hum) for guest in sg.GUESTS)
+    phone.hang_up()
+    assert phone.hum(live.offline.voiced) == ""
 
 
 def test_a_call_from_the_chat_and_just_words():

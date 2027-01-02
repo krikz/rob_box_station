@@ -908,7 +908,7 @@ class Voice:
 
     async def synth_pcm(self, text: str, voice: str | None = None) -> bytes:
         """Синтез целиком в PCM 24 кГц (офлайн-фразы заранее, обычным темпом: просьба о нём — ненадолго)."""
-        manner = station_tales.manner(voice) or {"voice": voice or None}
+        manner = station_guest.manner(voice) or station_tales.manner(voice) or {"voice": voice or None}
         return await self.tts.synthesize_bytes(text, manner.pop("voice"), format=TTS_FORMAT, **manner)
 
     async def play_pcm(self, pcm: bytes, mic: Mic | None = None, on_sound=None) -> None:
@@ -3726,6 +3726,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     live.refresh_offline(delay=8.0)  # пока сеть есть — досинтезировать фразы на случай, когда её не будет
     if getattr(live, "jokes", None):
         live.learn(station_hours.pieces())
+        live.learn(station_guest.hums()[0], station_guest.HUM, station_guest.hums()[1])
     if getattr(live, "games", None):
         live.games.ready = lambda text: not live.only_ready or live.sayable(text)
         live.games.lost = lambda: guard.lost

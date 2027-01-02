@@ -27,8 +27,13 @@ from station_words import numeral, plural, quoted, without_labels, words_of
 WAIT_S, PATIENCE_S, LOST_S = 16.0, 30.0, 120.0
 #: Реплик человека в одном разговоре: на последней гость прощается сам. Столько слов разговора видит модель.
 TURNS, SEEN = 16, 24
-#: Ждать модель, с: молчит — спросить ещё раз (соединение, случается, зависает насовсем), а потом — «метель на линии».
-HEDGE_S, THINK_S = 4.0, 12.0
+#: Ждать модель, с, — а потом «метель на линии». Спрашиваем её сразу дважды: вопрос короткий, а каждое восьмое новое
+#: соединение с облаком зависает. 2.01 один запрос отвечал за 1,7–6,2 с, а два раза из двадцати восьми не ответил вовсе.
+THINK_S, TWICE = 12.0, 2
+#: Молчит дольше, с, — гость тем временем хмыкнет: 1.01 его ответа трижды ждали по девять секунд в тишине.
+HUM_S = 2.2
+#: С чего начинаются ключи хмыканий в запасе озвученного (:mod:`station_offline`).
+HUM = "hum-"
 #: Список, в который попадает желание: взрослые спросят «что в списке желаний?».
 WISHES = "желаний"
 RATE = 24000
@@ -36,7 +41,8 @@ RATE = 24000
 
 class Guest(NamedTuple):
     """Кому звонят. ``name`` — слова, по которым его узнают; ``voice`` — голос, темп и тон; ``sheet`` — он на лампе;
-    ``asks`` — о чём спросить: без подсказки модель пять раз подряд узнавала, наряжена ли ёлка."""
+    ``asks`` — о чём спросить: без подсказки модель пять раз подряд узнавала, наряжена ли ёлка; ``hum`` — что мычит, пока
+    думает: секунда-другая, и слова, в которых своё ухо не слышит «стоп» (в «слышу, слышу» — слышит)."""
 
     who: str
     whom: str
@@ -49,6 +55,7 @@ class Guest(NamedTuple):
     nudge: tuple
     muffled: tuple
     bye: tuple
+    hum: tuple
 
 
 MOROZ = Guest(
@@ -67,7 +74,8 @@ MOROZ = Guest(
     ("Ох, метель на линии, не расслышал! Повтори-ка ещё разок.",
      "Трещит в трубке, ничего не разобрать. Как ты сказал?"),
     ("Ну, беги, дружок, а мне пора: кони заждались. До встречи!",
-     "До свидания! Слушайся маму с папой, а я поехал. Но-о, милые!"))
+     "До свидания! Слушайся маму с папой, а я поехал. Но-о, милые!"),
+    ("Так-так…", "Ну-ка, ну-ка…", "Дай подумать…", "Сейчас, дружок…"))
 GUESTS = (MOROZ, Guest(
     "Снегурочка", "Снегурочку", r"снегур\w+",
     {"voice": "Russian_PessimisticGirl", "speed": 1.0, "pitch": 3, "emotion": "happy"},
@@ -81,7 +89,8 @@ GUESTS = (MOROZ, Guest(
      "Привет! Снегурочка слушает. Я как раз подарки укладываю! А как тебя зовут?"),
     ("Алло! Ты тут, дружок? Я тебя не слышу.", "Ой, что-то тихо. Ты ещё на проводе?"),
     ("Ой, вьюга шумит, не расслышала! Скажи ещё раз.", "Ничего не слышно, снег на проводах. Повтори, пожалуйста!"),
-    ("Пока-пока! Побегу помогать дедушке. С наступающим!", "До свидания, дружок! Бегу, белки проголодались.")), Guest(
+    ("Пока-пока! Побегу помогать дедушке. С наступающим!", "До свидания, дружок! Бегу, белки проголодались."),
+    ("Так-так-так…", "Ой, сейчас скажу!", "Угу, слушаю.")), Guest(
     "Баба-Яга", "Бабу-Ягу", r"баб\w* ?(?:яг\w+|ежк\w+)",
     {"voice": "Russian_CrazyQueen", "speed": 0.95, "pitch": -3},
     {"name": "Баба-Яга", "who": "Баба-Яга", "does": "fly"},
@@ -94,7 +103,8 @@ GUESTS = (MOROZ, Guest(
      "Фу-фу, кому это не спится? Баба-Яга слушает! Ты кто таков будешь?"),
     ("Алло! Чего молчишь, касатик? Аль язык проглотил?", "Эй, милок, ты там не уснул?"),
     ("Чего-чего? Филин ухает, не слыхать! Повтори, касатик.", "Тьфу ты, помехи! Скажи-ка ещё раз."),
-    ("Ну, бывай, касатик! Каша убегает.", "Всё, милок, полетела я: ступа греется. Не поминай лихом!")))
+    ("Ну, бывай, касатик! Каша убегает.", "Всё, милок, полетела я: ступа греется. Не поминай лихом!"),
+    ("Так-так, касатик…", "Хе-хе, погоди-ка.", "Дай-ка покумекаю.")))
 
 _RULES = """Ты — {who}. {role}
 Сегодня {day}. Тебе позвонили из дома, где живёт говорящая колонка: она вас и соединила. Скорее всего, звонит ребёнок —
@@ -218,6 +228,13 @@ def manner(voice: Optional[str]) -> Optional[dict]:
     return next((dict(guest.voice) for guest in GUESTS if guest.who == voice), None)
 
 
+def hums() -> tuple:
+    """Хмыканья гостей — озвучить впрок: ключ → слова и ключ → чьим голосом."""
+    lines = {f"{HUM}{place}-{number}": (line, guest.who) for place, guest in enumerate(GUESTS)
+             for number, line in enumerate(guest.hum)}
+    return {key: line for key, (line, _who) in lines.items()}, {key: who for key, (_line, who) in lines.items()}
+
+
 def season(today: date) -> str:
     """Чем гость занят: 31 декабря тройка уже запряжена, а в июле до праздника далеко."""
     left = (date(today.year, 12, 31) - today).days
@@ -285,6 +302,7 @@ class Call:
         self._asks_left: list = []
         self._at, self._turns, self._nudged = 0.0, 0, False
         self._asides = 0  # столько реплик подряд сказаны не ему
+        self._hummed = ""  # чем хмыкнул в прошлый раз
         #: Когда попросили диктовать письмо и ждём ли его без имени колонки.
         self._letter_at, self._asks = float("-inf"), False
 
@@ -393,9 +411,16 @@ class Call:
         self._lines.append(f"{guest.who}: {sheet['say']}")
         return sheet["say"]
 
+    def hum(self, ready: Callable[[str], bool]) -> str:
+        """Ключ хмыканья, которое уже озвучено (``ready`` от ключа), — не того же, что в прошлый раз. Нет такого — пусто."""
+        place = GUESTS.index(self.guest) if self.guest else -1
+        known = [key for key in hums()[0] if key.startswith(f"{HUM}{place}-") and key != self._hummed and ready(key)]
+        self._hummed = random.choice(known) if known else ""
+        return self._hummed
+
     def _sheet(self, question: str) -> dict:
         """Лист модели — от того запроса, что ответит первым. Не вышло — исключение."""
-        model, answers, error, waiting = self._model, queue.Queue(), None, 0
+        model, answers, error = self._model, queue.Queue(), None
         until = time.monotonic() + THINK_S
 
         def ask() -> None:
@@ -404,17 +429,16 @@ class Call:
             except Exception as exc:  # noqa: BLE001 — сеть, лимит, не тот ответ: у провайдера их десяток
                 answers.put(exc)
 
-        for patience in (HEDGE_S, THINK_S):
+        for _ in range(TWICE):
             threading.Thread(target=ask, daemon=True).start()
-            waiting += 1
-            while waiting:
-                try:
-                    got = answers.get(timeout=max(0.01, min(patience, until - time.monotonic())))
-                except queue.Empty:
-                    break
-                if isinstance(got, dict):
-                    return got
-                waiting, error = waiting - 1, got
+        for _ in range(TWICE):
+            try:
+                got = answers.get(timeout=max(0.01, until - time.monotonic()))
+            except queue.Empty:
+                break
+            if isinstance(got, dict):
+                return got
+            error = got
         raise error or TimeoutError("модель молчит")
 
     def _leave(self, guest: Guest) -> str:
@@ -456,10 +480,15 @@ async def greet(live, asked: str, guest: Union[Guest, str]) -> None:
 
 
 async def answer(live, text: str) -> None:
-    """Сказанное человеком — гостю, а что он ответил — вслух."""
+    """Сказанное человеком — гостю, а что он ответил — вслух. Думает долго — пока хмыкнет."""
     if live._ring:  # noqa: SLF001
         live._ring.set("think")  # noqa: SLF001
-    await _say(live, await asyncio.to_thread(live.call.reply, text))
+    reply = asyncio.ensure_future(asyncio.to_thread(live.call.reply, text))
+    await asyncio.wait({reply}, timeout=HUM_S)
+    hum = "" if reply.done() else live.call.hum(live.offline.voiced)
+    if hum:
+        live.say_offline(hum)
+    await _say(live, await reply)
 
 
 async def _say(live, line: str) -> None:
