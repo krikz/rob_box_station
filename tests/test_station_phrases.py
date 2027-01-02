@@ -297,6 +297,15 @@ def test_doubt_of_the_net_is_a_price_too():
     assert sp.sure(clear, sp.SURE) and not sp.sure(seal, sp.SURE)
 
 
+@pytest.mark.parametrize("right, other, heard, lead", [
+    (-0.9, -0.8, "хлеб", 0.5), (-0.1, -3.0, "хлеб", 3.5), (-1.5, -0.1, "лед", 0.8)], ids=["на волосок", "ясно", "сказали другое"])
+def test_right_answer_to_a_riddle_wins_by_a_hair(right, other, heard, lead):
+    """2.01, в гуле машины: «это хлеб» слышно как «этохлет», лёд к нему на волосок ближе — и на верный ответ звучало «Мимо!»."""
+    told = sp.understood("\n".join([*sorted((f"{right} 0", f"{other} 1"), key=lambda line: -float(line.split()[0])), "= -0.2 этохлет"]),
+                         [(sp.RIGHT, "хлеб"), ("лед", "лед")])
+    assert (told.phrase, told.price) == (heard, right if heard == "хлеб" else other) and told.lead == pytest.approx(lead)
+
+
 @pytest.mark.parametrize("letters, heard", [
     ("игорек какой расход", True), ("и горек какой расход", True), ("игарек расход", True), ("какой расход игорек", True),
     ("какой расход", False), ("игорь иди сюда", False), ("егор какой расход", False), ("", False),

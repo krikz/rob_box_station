@@ -291,6 +291,10 @@ SURE, HASTY, LEAD = -2.1, -1.2, 0.15
 REPEATED = -3.0
 #: Насколько уверенно слышны буквы ясно сказанного слова. На 332 верных ответах в загадках за чужое слово приняты три.
 CLEAR = -0.4
+#: Загадку отгадывают, а не называют что попало: верному ответу (``RIGHT``) верим и тогда, когда соседний слышится чуть
+#: лучше, — настолько. Из 332 верных, сказанных в гуле машины, «мимо» звучало на пять, а теперь на один; чужое слово
+#: сошло бы за верный дважды на десять тысяч.
+RIGHT, LIKELY = "right", 0.6
 #: Какую долю букв строки надо услышать: гул глотает просьбу, от неё остаётся «о» — и дешевле всех обходится «повой».
 ENOUGH = 0.5
 #: Букв после имени меньше — просьбы ещё не было: «Игорёк!» — и человек переводит дух. Тогда вместо просьбы — ``ALONE``.
@@ -453,8 +457,9 @@ def named(letters: str) -> bool:
 def understood(told: str, rows: list = ROWS) -> Heard:
     """Ответ программы: «цена номер» — по строке на фразу, лучшая первой, и последней — «= уверенность буквы»."""
     *lines, last = told.splitlines()
-    found = [(float(price), *rows[int(number)]) for price, number in map(str.split, lines)]
-    price, do, phrase = found[0]
-    second = next((other for other, whose, _phrase in found if whose != do), float("-inf"))
+    found = [(price + LIKELY * (do == RIGHT), price, do, phrase) for price, (do, phrase) in (
+        (float(price), rows[int(number)]) for price, number in map(str.split, lines))]
+    best, price, do, phrase = max(found, key=lambda row: row[0])
+    second = max((other for other, _price, whose, _phrase in found if whose != do), default=float("-inf"))
     _mark, certain, *letters = last.split()
-    return Heard(do, phrase, price + DOUBT * float(certain), price - second, " ".join(letters), price)
+    return Heard(do, phrase, price + DOUBT * float(certain), best - second, " ".join(letters), price)
