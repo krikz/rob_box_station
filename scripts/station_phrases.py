@@ -350,6 +350,18 @@ def ways(**meant: str) -> tuple:
 
 #: Так игру бросают.
 QUITS = "хватит|стоп|надоело"
+#: «Угадал?» — и что на это говорят.
+RIGHTLY = ("да|ага|угу|да да|конечно|да конечно|(/да/ага/ура/ты/да ты) угадал|(/да/ага) угадала|(/да) (правильно/верно)"
+           "|точно|да точно")
+WRONGLY = "нет|неа|нет нет|(/нет/неа/ты/нет ты) не угадал|(/нет) не угадала|(/нет) (неправильно/неверно)"
+#: «Ещё раз?», «Ещё одну?» — и ответы.
+GO_ON = ("да|ага|угу|(/да) давай|(/да/давай/да давай) еще|(/да/давай/да давай) еще (раз/одну/разок)|(/да/еще) хочу|хочу еще"
+         "|(/да) конечно|(/да) загадывай")
+NO_MORE = f"нет|неа|(/нет) не надо|нет спасибо|(/нет/нет больше/больше) не хочу|потом|(/все/нет) хватит|{QUITS}"
+#: Как слышится то, что пишется иначе. «Не угадал» своё ухо слышит как «нилгадал», а ближе всего к этому «угадал»: из 192
+#: ответов на «Это слон?», в тишине и в гуле, два-три понимались наоборот. С этими строками — ни одного.
+SOUNDS = {"не угадал": ("нилгадал", "нелгадал"), "не угадала": ("нилгадала",), "неправильно": ("неправильна", "ниправильна")}
+_WRITTEN = {sound: phrase for phrase, sounds in SOUNDS.items() for sound in sounds}
 #: Вокруг ответа в игре: «это был бегемот», «ну нет же».
 IN_GAME = ("это", "был", "была", "было", "он", "она", "оно", "а", "и", "ой", "же", "вот", "там")
 
@@ -361,12 +373,15 @@ BEFORE_S, AFTER_S = 0.7, 0.9
 
 def picked(base: Path, pcm: bytes, rows: tuple, log: Callable[[str], None]) -> Optional[Heard]:
     """Какой из ожидаемых ответов ``rows`` — ``((смысл, фраза), …)`` — сказали в игре. Верить ли, решает :func:`sure`."""
-    heard = _listen(base, pcm, list(rows), log, IN_GAME)
+    rows = [*rows, *((do, sound) for do, phrase in rows for sound in SOUNDS.get(phrase, ()))]
+    heard = _listen(base, pcm, rows, log, IN_GAME)
     if heard and not heard.letters:
-        again = _listen(base, _loudest(pcm), list(rows), log, IN_GAME)
+        again = _listen(base, _loudest(pcm), rows, log, IN_GAME)
         heard = again if sure(again, SURE) else heard
-    if heard:
-        log(f"👂 в игре «{heard.phrase}» {heard.worth:.2f}, отрыв {heard.lead:.2f}, буквами «{heard.letters}»")
+    if not heard:
+        return None
+    heard = heard._replace(phrase=_WRITTEN.get(heard.phrase, heard.phrase))
+    log(f"👂 в игре «{heard.phrase}» {heard.worth:.2f}, отрыв {heard.lead:.2f}, буквами «{heard.letters}»")
     return heard
 
 

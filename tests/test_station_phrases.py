@@ -343,6 +343,22 @@ def _hum(seconds: float, at: float, loud: int = 6000) -> bytes:
                              for n in range(count))).tobytes()
 
 
+def test_words_are_looked_for_as_they_sound(monkeypatch, tmp_path):
+    """2.01: «Это слон?» — «Не угадала!», а своё ухо слышит «нилгадала», и «угадала» к этому ближе. Игра такого слова не знает,
+    и получает его написанным верно."""
+    lists: list = []
+
+    def listen(base, pcm, rows, log, around=()):
+        lists.append(rows)
+        return sp.Heard("no", "нилгадала", -0.5, 2.0, "нилгадала")
+
+    monkeypatch.setattr(sp, "_listen", listen)
+    rows = sp.ways(yes=sp.RIGHTLY, no=sp.WRONGLY)
+    assert sp.picked(tmp_path, SECOND, rows, lambda line: None).phrase == "не угадала"
+    assert lists[0][:len(rows)] == [*rows] and {("no", "нилгадал"), ("no", "неправильна")} <= {*lists[0][len(rows):]}
+    assert not {phrase for _do, phrase in rows} & {*sp._WRITTEN}, "слова игр — как пишутся"
+
+
 def test_loudest_place_is_the_voice_and_not_the_hum():
     """Голос в гуле вдвое тише самого гула, а в разности соседних отсчётов — в десять раз громче."""
     sound = _hum(4.0, 1.5)
