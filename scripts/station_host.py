@@ -3665,6 +3665,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         live.learn(station_hours.pieces())
     if getattr(live, "games", None):
         live.games.ready = lambda text: not live.only_ready or live.sayable(text)
+        live.games.lost = lambda: guard.lost
         live.games.riddled = lambda: live.learn(live.games.stock(), station_riddles.AHEAD)
         live.learn(live.games.lines(), station_zoo.AHEAD)
         live.games.riddled()
@@ -3804,7 +3805,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             reply = late or (await asyncio.to_thread(station_phrases.picked, BASE, pcm, game, log) if game else None)
             bump = not early and station_phrases.wordless(reply)
             if bump and (guard.lost or station_net.PACE.slow):  # облако слушало бы кочку секунд десять, а ответ бы ждал
-                log(f"🎤 {seconds:.1f} с: ни буквы — это не ответ, жду его дальше")
+                log(f"🎤 {seconds:.1f} с: ни буквы — это не ответ")
+                expect_answer(buttons, ring, live.patience())  # кочка могла его и заглушить: скажут ещё раз
                 continue
             trust = station_phrases.SURE if guard.lost else station_phrases.HASTY
             by_ear = station_phrases.sure(reply, station_phrases.REPEATED if game and live.games.trusting() else trust)

@@ -1200,7 +1200,9 @@ def test_answer_that_was_not_heard_is_asked_for_once(room, zoo):
 @pytest.mark.parametrize("level", [LOUD, NOISE])
 def test_bump_on_the_road_is_not_an_answer(room, zoo, monkeypatch, level, lost, slow):
     """Гул машины и сам начинает «фразу». Ни буквы в ней нет — и «не расслышал» говорить не о чем: ребёнок ещё думает. Ответ
-    его начался сразу за кочкой, пока её разбирали, — и доходит целиком."""
+    его начался сразу за кочкой, пока её разбирали, — и доходит целиком. А сказанный под кочку ждут заново: его повторят."""
+    expect, waits = sh.expect_answer, []
+    monkeypatch.setattr(sh, "expect_answer", lambda *asked: waits.append(asked) or expect(*asked))
     monkeypatch.setattr(sh, "INSIST_S", 0.0)
     monkeypatch.setattr(type(sh.station_net.PACE), "slow", slow)
     room.recognise, room.error = [("", lambda: monkeypatch.setattr(sh, "net_trouble", lambda: ""))], "offline"
@@ -1208,6 +1210,17 @@ def test_bump_on_the_road_is_not_an_answer(room, zoo, monkeypatch, level, lost, 
     monkeypatch.setattr(room.mic, "phrase", lambda seconds: [phrase(seconds, loud) for loud in next(levels)])
     assert zoo(("да", -150.0, ""), ("да", -0.3), lost=lost) == [("да", lost)]
     assert len(room.live.said) == 2 and "not_heard" not in room.live.said and not room.live.pending.wish
+    assert len(waits) == 2 + (lost or slow)
+
+
+def test_game_is_chosen_without_the_internet(room, zoo, monkeypatch):
+    """«Давай поиграем» — «Во что?» — «Кубик», и ни облака, ни модели: 2.01 слов этих своё ухо не ждало, и на них звучало
+    «интернета нет»."""
+    begins = iter([("давай поиграем",)])
+    monkeypatch.setattr(sh.station_own_words, "asked", lambda base, pcm, own, log: next(begins, ()))
+    assert zoo(("кубик", -0.3)) == [("кубик", True)]
+    assert room.live.said[0].startswith("Пока интернета нет, можно так") or room.live.said[0].startswith("Давай! Могу")
+    assert room.live.said[1].startswith(("Выпало", "На кубике")) and room.phrases == []
 
 
 def test_answer_said_again_is_trusted_more(room, zoo):

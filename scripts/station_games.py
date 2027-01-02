@@ -340,6 +340,8 @@ class Games:
         #: Прозвучит ли эта загадка сейчас: без интернета — только озвученная. И что делать, когда загадана ещё одна.
         self.ready: Callable[[str], bool] = lambda text: True
         self.riddled: Callable[[], None] = lambda: None
+        #: Нет ли интернета сейчас, пока ждут ответа.
+        self.lost: Callable[[], bool] = lambda: False
 
     def asking(self) -> bool:
         """Ждут ли ответа без имени. Второй раз — уже нет."""
@@ -357,7 +359,7 @@ class Games:
     def expects(self) -> tuple:
         """Что сейчас могут ответить, если это известно заранее: ``((смысл, фраза), …)`` — «да», «нет», «не знаю». Такое
         колонка узнаёт на слух сама (:func:`station_phrases.picked`): и без интернета, и быстрее."""
-        if isinstance(self._game, Menu) and self.ready(""):  # интернет есть — на «во что?» отвечают чем угодно: «данетку»
+        if isinstance(self._game, Menu) and not self.lost():  # интернет есть — на «во что?» отвечают чем угодно: «данетку»
             return ()
         return self._game.expects() if self.on() and hasattr(self._game, "expects") else ()
 

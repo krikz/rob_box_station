@@ -1,5 +1,7 @@
 """Просьбы целиком без облака: своя модель слышит буквы, программа выбирает строку списка, а код её понимает."""
+import array
 import json
+import math
 import os
 import re
 import shutil
@@ -323,6 +325,42 @@ def test_bare_name_is_not_a_request_yet(base, letters, alone):
     (base / sp.PROGRAM).write_text(SPEAKS.format(answers=_answer(("повой", -1.3), ("машина", -4.0), letters=letters)),
                                    encoding="utf-8")
     assert (sp.asked(base, SECOND, print) == sp.ALONE) == alone
+
+
+def _hum(seconds: float, at: float, loud: int = 6000) -> bytes:
+    """Гул машины, громкий и низкий, а в нём — четверть секунды голоса."""
+    count, middle = round(seconds * sp.RATE), round(at * sp.RATE)
+    return array.array("h", (round(loud * math.sin(0.02 * n) + 2500 * math.sin(0.5 * n) * (abs(n - middle) < 2000))
+                             for n in range(count))).tobytes()
+
+
+def test_loudest_place_is_the_voice_and_not_the_hum():
+    """Голос в гуле вдвое тише самого гула, а в разности соседних отсчётов — в десять раз громче."""
+    sound = _hum(4.0, 1.5)
+    piece = sp._loudest(sound)
+    assert piece in sound and len(piece) == pytest.approx((sp.BEFORE_S + sp.AFTER_S) * sp.RATE * 2, abs=2)
+    assert sound.index(piece) / 2 / sp.RATE + sp.BEFORE_S == pytest.approx(1.5, abs=0.1)
+    assert sp._loudest(b"") == b"" and sp._loudest(sound[:4000]) == sound[:4000]
+
+
+@pytest.mark.parametrize("first, again, heard, asked", [
+    (("да", -150.0, 9.0, ""), ("да", -0.7, 9.0, "да"), "да", 2),
+    (("да", -150.0, 9.0, ""), ("нет", -2.5, 9.0, "ет"), "", 2), (("да", -150.0, 9.0, ""), None, "", 2),
+    (("нет", -2.5, 0.1, "де"), ("да", -0.7, 9.0, "да"), "де", 1)],
+    ids=["узнала со второго раза", "и тогда не уверена", "программа упала", "буквы есть - второй раз не слушает"])
+def test_short_answer_drowned_in_the_hum_is_listened_to_again(monkeypatch, tmp_path, first, again, heard, asked):
+    """«Да» в трёх секундах гула: во всей фразе ни буквы, а в самом громком месте — слышно."""
+    answers, sounds, sound = iter((first, again)), [], _hum(4.0, 1.5)
+
+    def listen(base, pcm, rows, log, around=()):
+        sounds.append(pcm)
+        told = next(answers)
+        return told and sp.Heard("да", *told[:3], told[3])
+
+    monkeypatch.setattr(sp, "_listen", listen)
+    reply = sp.picked(tmp_path, sound, (("да", "да"), ("нет", "нет")), lambda line: None)
+    assert reply.letters == heard and sp.wordless(reply) == (not heard)
+    assert sounds == [sound, sp._loudest(sound)][:asked]
 
 
 def test_silence_is_not_a_request():

@@ -364,7 +364,7 @@ def test_whatever_they_choose_begins(meaning, phrase):
     games._riddles._remember = lambda entry: None  # рядом с исходниками памяти не заводим
     menu = games.asked("давай поиграем")
     assert games.expects() == (), "с интернетом просят что угодно: «данетку», «в города» — решает облако"
-    games.ready = lambda text: bool(text)
+    games.lost = lambda: True
     assert (meaning, phrase) in games.expects()
     assert set(_spoken(menu._replace(say=""), set())) <= set(games.lines().values())
     move = games.answered(phrase) or games.asked(phrase)
