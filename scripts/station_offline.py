@@ -313,6 +313,15 @@ class OfflinePhrases:
         parts = sentences(text)
         return parts if len(parts) > 1 and all(map(self.ready, parts)) else []
 
+    def laid(self, kind: str) -> Tuple[set, set]:
+        """Что этого рода — с таким началом ключа — озвучено и что должно быть. Каталог читаем один раз: фраз семьсот."""
+        try:
+            there = {path.stem for path in self.folder.iterdir() if path.suffix in (".ogg", ".ima", ".raw")}
+        except OSError:
+            there = set()
+        wanted = {vid for vid in self.variants() if vid.startswith(kind)}
+        return wanted & there, wanted
+
     def voiced(self, vid: str) -> bool:
         """Озвучен ли этот вариант."""
         return self._sound(vid) is not None

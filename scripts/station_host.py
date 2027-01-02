@@ -129,6 +129,7 @@ import station_phrases  # noqa: E402  (просьбы без облака: ка�
 import station_place  # noqa: E402  («мы приехали в Казань»: город и часы)
 import station_player  # noqa: E402  (подкасты, радио, книги и сказки)
 import station_pulse  # noqa: E402  (замерло всё — запустить заново)
+import station_ready  # noqa: E402  («ты готов в дорогу?»: что озвучено на жизнь без интернета)
 import station_routine  # noqa: E402  (сценарии: «спокойной ночи» — и всё погасло)
 import station_song  # noqa: E402  (пение CHIMERA — тоже без сети)
 import station_spent  # noqa: E402  (сколько ушло на Яндекс)
@@ -2844,6 +2845,11 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
     if done:  # «что ты тут делал без меня?»: модель помнит только разговор
         live.earcon()
         live.answer(rest, done)
+        await live.drain()
+        return True
+    if station_ready.asked(rest) and getattr(live, "games", None):  # «ты готов в дорогу?» — что звучит без интернета
+        live.earcon()
+        live.answer(rest, await asyncio.to_thread(station_ready.told, live.offline.laid, live.games.lost()))
         await live.drain()
         return True
     jokes = getattr(live, "jokes", None)
