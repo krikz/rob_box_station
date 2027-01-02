@@ -3806,6 +3806,10 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             bump = not early and station_phrases.wordless(reply)
             if bump and (guard.lost or station_net.PACE.slow):  # облако слушало бы кочку секунд десять, а ответ бы ждал
                 log(f"🎤 {seconds:.1f} с: ни буквы — это не ответ")
+                if live.games.deafened():
+                    live.say_offline("noisy")
+                    await live.drain()
+                    mic.flush()
                 expect_answer(buttons, ring, live.patience())  # кочка могла его и заглушить: скажут ещё раз
                 continue
             trust = station_phrases.SURE if guard.lost else station_phrases.HASTY
