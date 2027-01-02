@@ -424,7 +424,7 @@ def test_from_env_reads_the_gain_ceiling(monkeypatch):
     assert st.SttChain.from_env(providers).gain_max == 0
 
 
-# -- медленная связь (30.12, колонка в машине: шесть просьб подряд — «распознавание не отвечает») --------------------
+# -- плохая связь (30.12, колонка в машине: шесть просьб подряд — «распознавание не отвечает») -----------------------
 
 
 @pytest.fixture
@@ -479,23 +479,23 @@ def test_what_did_not_pack_goes_as_it_is(road):
     assert sent[0][1] == PCM and "format=lpcm" in sent[0][0]
 
 
-def test_at_home_nothing_is_packed(monkeypatch):
-    monkeypatch.setattr(st.station_net, "PACE", st.station_net.Pace())
-    yandex, sent = _yandex()
-    slow = _Fake("minimax", ["поздно"], delay=0.5)
-    heard = st.SttChain([slow, yandex], hedge_s=5, gain_max=0).hear(LONG, rush=True)
-    assert heard.provider == "yandex" and slow.calls == 1 and sent[0][1] == LONG
+@pytest.mark.parametrize("answers, waits, asked", [
+    ({}, 5, 0), ({"status": 500}, 5, 1), ({"delay": 1.0}, 0.1, 1)], ids=["ответил", "отказал", "молчит"])
+def test_called_phrase_goes_packed_and_to_one_at_home_too(pace, answers, waits, asked):
+    """2.01 связь казалась быстрой, и просьба шла шестнадцать секунд: несжатая и сразу двоим. Второй — если первый не смог."""
+    yandex, sent = _yandex(**answers)
+    other = _Fake("minimax", ["запасной"])
+    heard = st.SttChain([other, yandex], hedge_s=waits, short_s=2.0).hear(SHORT, rush=True)
+    assert heard.text == ("запасной" if asked else "игорёк") and other.calls == asked
+    assert sent[0][1] == b"OggS" and not any("связь медленная" in note for note in heard.notes)
 
 
-@pytest.mark.parametrize("lost, packed", [(False, True), (True, False)])
-def test_phrase_after_a_lost_one_goes_packed(pace, lost, packed):
+@pytest.mark.parametrize("lost", [False, True])
+def test_phrase_that_did_not_get_through_means_a_narrow_net(pace, lost):
     """Трубку облако берёт быстро, а фраза не дошла: связь узкая. Интернета нет вовсе — это другое."""
     pace.lost = lost
-    yandex, sent = _yandex()
     broken = _Fake("minimax", [st.SttError("offline", "timeout")])
-    assert st.SttChain([broken], hedge_s=5).hear(LONG, rush=True).error == "offline" and pace.slow is packed
-    assert st.SttChain([yandex], gain_max=0).hear(LONG).text == "игорёк"
-    assert sent[0][1] == (b"OggS" if packed else LONG)
+    assert st.SttChain([broken], hedge_s=5).hear(LONG, rush=True).error == "offline" and pace.slow is not lost
 
 
 def test_on_the_road_without_a_packer_both_are_asked_as_before(road):
