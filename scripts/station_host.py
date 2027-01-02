@@ -864,7 +864,7 @@ class Voice:
 
         self.tts = MiniMaxTTSProvider(
             client=station_net.steady("AsyncClient", MiniMaxTTSProvider.DEFAULT_TIMEOUT),
-            default_voice=station_tts.HOME_VOICE)
+            default_voice=station_tts.HOME_VOICE, cache_size=0)  # сказанное он держал бы в памяти, 128 фраз — до сорока мегабайт
         self.spent = station_spent.Spent(BASE, log)
         self.mp3 = station_mp3.Mp3(BASE, log)
         self.spare = station_tts.Yandex.maybe_from_env(self.spent.said, self.mp3)

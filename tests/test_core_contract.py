@@ -583,6 +583,7 @@ report = {
             "understand.timeout", "understand.ceiling", "understand.provider_failed"},
         "соединения распознавания и голоса": [url for _client, url in sh.Voice().lines()] == [
             "https://api.minimax.io", MiniMaxTTSProvider.DEFAULT_BASE_URL + "/v1/t2a_v2"],
+        "сказанного синтез в памяти не держит": sh.Voice().tts._cache_size == 0,
         "речь просят сжатой": voice_asked() == {"sample_rate": 24000, "bitrate": 32000, "format": "mp3", "channel": 1},
     },
     "facts": sh.device_facts(offered),
