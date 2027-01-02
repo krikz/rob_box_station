@@ -10,6 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_book  # noqa: E402
+import station_chimera  # noqa: E402
 import station_dice as sd  # noqa: E402
 import station_games as sg  # noqa: E402
 import station_host as sh  # noqa: E402
@@ -361,7 +362,8 @@ def test_whatever_they_choose_begins(meaning, phrase):
     root = Path(__file__).resolve().parents[1]
     games = sg.Games(lambda line: None, riddles=station_book.Book(root, "riddles", pytest.fail),
                      cities=root / "assets" / "cities.txt", zoo=station_zoo.Zoo(root, pytest.fail, lambda text: "", lambda text: ""),
-                     pictures=root / "assets" / "pictures.txt", facts=station_book.Book(root, "facts", pytest.fail))
+                     pictures=root / "assets" / "pictures.txt", facts=station_book.Book(root, "facts", pytest.fail),
+                     calls=root / "assets" / "cries.txt", cries=station_chimera.load_cries(root))
     games._facts._remember = lambda entry: None
     games._riddles._remember = lambda entry: None  # рядом с исходниками памяти не заводим
     menu = games.asked("давай поиграем")

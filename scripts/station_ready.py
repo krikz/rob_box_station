@@ -8,6 +8,7 @@ import re
 
 import station_belief
 import station_cities
+import station_cry_game
 import station_jokes
 import station_riddles
 import station_tales
@@ -16,8 +17,8 @@ from station_words import numeral, plural, words_of
 
 #: Столько уходит на одну фразу: синтез и запись, с. Замер 2.01: 260 фраз за восемь минут.
 PHRASE_S = 2.0
-KINDS = (station_zoo.AHEAD, station_riddles.AHEAD, station_jokes.AHEAD, station_tales.AHEAD, station_belief.AHEAD,
-         station_cities.AHEAD)
+KINDS = (station_zoo.AHEAD, station_riddles.AHEAD, station_cry_game.AHEAD, station_jokes.AHEAD, station_tales.AHEAD,
+         station_belief.AHEAD, station_cities.AHEAD)
 _FILL = r"(?:(?:а|и|ну|что|так|ты|вы|мы|все|уже|там|же|ли|скажи|сам|у|тебя) )*"
 _NET = r"(?:интернета|связи|сети)"
 _WHAT = r"(?:игры|слова(?: игр)?|города|загадки|анекдоты|сказки)"

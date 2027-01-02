@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import station_alarm_ask  # noqa: E402
 import station_book  # noqa: E402
 import station_car_ask  # noqa: E402
+import station_chimera  # noqa: E402
 import station_games  # noqa: E402
 import station_hearing  # noqa: E402
 import station_hfp  # noqa: E402
@@ -120,7 +121,7 @@ def test_code_understands_everything_else():
 GAMES = {"igra": ("Давай! ",), "goroda": ("Я начинаю: ", "Давай! Мой город — "), "kubik": ("Выпало ", "На кубике "), "monetka": ("Орёл!", "Решка!"), "kamen": ("Раз, два, три!",),
          "chislo": ("Загадал число ", "Есть! Оно "), "moe_chislo": ("Отвечай «больше»",),
          "zagadka": ("Слушай загадку. ", "Загадываю. ", "Угадай-ка. "), "kartinki": ("Смотри на лампу", "На лампе картинка"),
-         "veryu": ("Я рассказываю, а ты думай",)}
+         "veryu": ("Я рассказываю, а ты думай",), "golosa": ("Закрой глаза", "Слушай внимательно")}
 
 
 @pytest.mark.parametrize("do, begins", GAMES.items(), ids=GAMES)
@@ -130,7 +131,8 @@ def test_every_way_to_ask_for_a_game_begins_it(tmp_path, do, begins):
         shutil.copyfile(ROOT / "assets" / name, tmp_path / "assets" / name)
     games = station_games.Games(lambda _line: None, riddles=station_book.Book(tmp_path, "riddles", print),
                                 cities=ROOT / "assets" / "cities.txt", pictures=ROOT / "assets" / "pictures.txt",
-                                facts=station_book.Book(tmp_path, "facts", print))
+                                facts=station_book.Book(tmp_path, "facts", print), calls=ROOT / "assets" / "cries.txt",
+                                cries=station_chimera.load_cries(ROOT))
     for phrase in (phrase for whose, phrase in sp.ROWS if whose == do):
         two = do == "kubik" and re.search("кубики|кости|два", phrase)
         assert games.asked(phrase).say.startswith(begins) or two and "Всего — " in games.asked(phrase).say, phrase
