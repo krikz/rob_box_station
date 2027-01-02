@@ -660,6 +660,19 @@ def test_what_was_said_before_the_name_does_not_hide_the_request(tmp_path, phras
     assert len(live.alarms.items) == known
 
 
+def test_one_word_is_a_request_the_code_knows(tmp_path):
+    """«Игорёк, музыку!» — так просят чаще, чем целой фразой. Каждую просьбу, в которую слово превращается, код понимает."""
+    asked, phone = [], types.SimpleNamespace(handle=lambda _rest: asyncio.sleep(0), player=lambda: asyncio.sleep(0))
+    live, listens = _Live(), types.SimpleNamespace(playing=False, asked=lambda rest: asked.append(rest))
+    live.player = listens
+    for word in ("Музыку!", "книгу", "города"):
+        asyncio.run(sh.code_command(f"Игорёк, {word}", live, None, None, phone, None))
+    assert asked == ["включи музыку", "включи книгу", "давай играть в города"]
+    games = sh.station_games.Games(print, cities=Path(sh.__file__).parents[1] / "assets/cities.txt")
+    for ask in set(sh.ONE_WORD.values()) - {"спой песню"}:  # что поёт, проверяет сам певец
+        assert sh.station_media_ask.asked(ask) or games.asked(ask), ask
+
+
 @pytest.mark.parametrize("letter, hailed", [(None, True), ([], False)], ids=["голосом", "в чате"])
 def test_when_called_it_answers_at_once_and_listens(letter, hailed):
     """1.01 на «Игорёк, ты здесь?» модель отвечала через четыре секунды, а 30.12 в машине — через девять."""

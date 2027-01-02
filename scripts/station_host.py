@@ -2624,6 +2624,14 @@ async def fall_asleep(live: "LiveOut", asked: str, order: "station_nap.Order", b
     await live.drain()
 
 
+#: Одно слово вместо просьбы — «Игорёк, музыку!» — и просьба, которую код уже понимает. «Анекдот», «сказку», «загадку» он и
+#: так узнаёт.
+ONE_WORD = {word: ask for words, ask in (
+    ("музыку музыка", "включи музыку"), ("подкаст подкасты", "включи подкаст"), ("книгу аудиокнигу", "включи книгу"),
+    ("песню песенку песня", "спой песню"), ("игру игры игра", "давай поиграем"), ("города", "давай играть в города")
+) for word in words.split()}
+
+
 async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: Mic, hfp=None) -> bool:
     """Команды, которые решает код (ADR-0148), — после вейка: сценарий, будильник, лампа, время, громкость,
     обновление, песня, жалоба, звонок, Bluetooth. Выполнил — ``True``."""
@@ -2802,6 +2810,7 @@ async def code_command(text: str, live: "LiveOut", updater, reporter, bt, mic: M
         live.go_on()
         await live.drain()
         return True
+    rest = ONE_WORD.get(" ".join(words_of(rest)), rest)  # раньше — нельзя: «что добавить в список?» — «книгу»
     order = await listening_order(live, rest, bool(wish), bt)
     if order:  # «включи подкаст про космос», «радио джаз», а когда играет — «дальше», «перемотай назад»
         await reply_of(live, live.player.do, order, busy="searching" if order.do in ("start", "other") else "")
