@@ -180,6 +180,15 @@ def test_request_with_the_answer_in_it_is_still_a_request(table, text, answer):
     assert table.answered(text) is None and table.answered(f"это {answer}").show == f"figure {answer}"
 
 
+def test_answer_is_awaited_while_they_think(table):
+    """«Снеговик!» звучит и через минуту. «Не знаю» к тому времени говорят уже друг другу, а «да» — на «ещё одну?»."""
+    table.say("загадай загадку")
+    answer = table.answer()
+    assert (sr.RIGHT, " ".join(words_of(answer))) in table.late()
+    assert {meant for meant, _phrase in table.late()} == {sr.RIGHT}
+    assert table.say(answer).show and table.late() == ()
+
+
 def test_after_other_talk_only_a_clear_answer_counts(table):
     """29.12: загадка ждала, рассказали анекдот — и на «ещё один» она ответила «Не то. Ещё попытка!»."""
     table.say("загадай загадку")

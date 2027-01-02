@@ -2996,6 +2996,19 @@ async def own_deed(wishes: tuple, mute: bool, live: "LiveOut", buttons: "Buttons
     return False
 
 
+async def late_answer(live: "LiveOut", pcm: bytes) -> "station_phrases.Heard | None":
+    """Думали дольше, чем колонка ждала ответа без имени, а отгадали верно: «Снеговик!» Решает своё ухо: рядом говорят и о
+    другом, и это остаётся дома — ни в облако не идёт, ни в журнал."""
+    awaited = live.games.late() if live.games else ()
+    if not awaited:
+        return None
+    heard = await asyncio.to_thread(station_phrases.picked, BASE, pcm, live.games.expects(), lambda line: None)
+    if not (station_phrases.sure(heard, station_phrases.HASTY) and heard.do in {meant for meant, _phrase in awaited}):
+        return None
+    log(f"👂 отгадка без имени: «{heard.phrase}» {heard.worth:.2f}, отрыв {heard.lead:.2f}")
+    return heard
+
+
 async def asked_again(live: "LiveOut", buttons: "Buttons", heard: "station_phrases.Heard | None" = None) -> None:
     """Игра идёт без интернета, а ответа своё ухо не разобрало: ``heard`` — на что он похож. Ясно сказали чужое слово — в
     загадке это мимо. Нет — переспросить, на один вопрос один раз, и слушать дальше: обещать «вернётся связь — отвечу»
@@ -3772,7 +3785,9 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             if station_nap.on() and not ringing and (buttons.doubted or not armed):
                 await disturbed(t1, seconds, pcm, own, sounds, ours)
                 continue
-            if not ours and apart.keeps(own, WAKE_WORDS, station_apart.Said(t1, seconds, pcm)):
+            late = None if ours or ringing else await late_answer(live, pcm)
+            armed = armed or bool(late)
+            if not (ours or late) and apart.keeps(own, WAKE_WORDS, station_apart.Said(t1, seconds, pcm)):
                 aside = t1
                 continue
             live.begin(t1)
@@ -3786,7 +3801,7 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             faint = loud and name >= station_apart.FAINT_SLOW and not to_us and not ringing
             own_words = functools.partial(own_words, drowned=True) if faint else own_words
             game = live.games.expects() if to_us and not buttons.doubted and live.games else ()
-            reply = await asyncio.to_thread(station_phrases.picked, BASE, pcm, game, log) if game else None
+            reply = late or (await asyncio.to_thread(station_phrases.picked, BASE, pcm, game, log) if game else None)
             bump = not early and station_phrases.wordless(reply)
             if bump and (guard.lost or station_net.PACE.slow):  # облако слушало бы кочку секунд десять, а ответ бы ждал
                 log(f"🎤 {seconds:.1f} с: ни буквы — это не ответ, жду его дальше")

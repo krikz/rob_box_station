@@ -1413,6 +1413,38 @@ def test_answer_is_taken_if_it_was_begun_in_time(room, monkeypatch, pause, cloud
     assert room.heard[1:] == ["Игорёк, На семь утра" if taken else "На семь утра"]
 
 
+@pytest.mark.parametrize("word, worth, taken", [("семьдесят", -0.3, True), ("семьдесят", -2.0, False), ("не знаю", -0.1, False)],
+                         ids=["число", "невнятно", "не число"])
+def test_right_word_is_taken_long_after_the_question(room, monkeypatch, word, worth, taken):
+    """Думают и дольше двенадцати секунд, а рядом говорят и о другом: колонка узнаёт только ответ, прочее остаётся дома."""
+    arm, games, lines = sh.Buttons.arm, station_games.Games(_nothing_said), []
+
+    def asked(buttons, ring=None, seconds: float = sh.ARM_S) -> None:
+        arm(buttons, ring, seconds)
+        if room.hears["igorek"] > 0.5:
+            room.hears = {"igorek": 0.03}
+            room.mic.record(20.0, QUIET)
+            room.mic.phrase(1.0)
+
+    def picked(base, pcm, rows, log):
+        log("о чём говорили рядом")
+        return sh.station_phrases.Heard("70" if word == "семьдесят" else "stop", word, worth, 9.0, word)
+
+    monkeypatch.setattr(sh, "log", lines.append)
+    monkeypatch.setattr(sh, "steady", lambda: room.mic.now)
+    monkeypatch.setattr(sh.Buttons, "arm", asked)
+    monkeypatch.setattr(sh.station_phrases, "picked", picked)
+    monkeypatch.setattr(_Live, "games", games)
+    monkeypatch.setattr(_Live, "asking", lambda live: games.asking())
+    monkeypatch.setattr(_Live, "learn", lambda live, lines, ahead: None, raising=False)
+    monkeypatch.setattr(_Live, "answer", lambda live, asked, said: live.said.append(said), raising=False)
+    room.hears = {"igorek": 0.97}
+    _say(room, "Игорёк, загадай число")
+    _serve(room)
+    assert len(room.live.said) == 1 + taken and len(room.phrases) == 1, "ответ узнало своё ухо, облаку его не слышать"
+    assert ("👂 отгадка без имени: «семьдесят» -0.30, отрыв 9.00" in lines) == taken and "о чём говорили рядом" not in lines
+
+
 @pytest.mark.parametrize("talking, state", [(True, "listen"), (False, "off")])
 def test_ring_does_not_go_out_in_the_middle_of_an_answer(monkeypatch, talking, state):
     """Кольцо говорит «слушаю», пока колонка ждёт ответа. Срок вышел, а человек ещё говорит — она слушает."""
