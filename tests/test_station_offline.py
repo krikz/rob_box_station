@@ -298,6 +298,18 @@ def test_no_room_to_shrink_is_not_silence(tmp_path):
     assert _sounds_like(cache.pcm("a"), "V", "Раз.")
 
 
+def test_of_two_same_phrases_the_voiced_one_sounds(tmp_path):
+    """2.01, долгая проба без интернета: «Раз, два, три!» из игры лежало озвученным, но то же есть среди прочих фраз, его
+    ещё не озвучили — и игра начиналась молча."""
+    cache = so.OfflinePhrases(tmp_path, print, {"game_count": "Раз, два, три!"})
+    cache.learn({"zoo-1": "Раз, два, три!", "zoo-2": "Я уже выбрал."})
+    for vid in ("zoo-1", "zoo-2"):
+        (tmp_path / f"{vid}.ogg").write_bytes(b"OggS")
+    assert cache.key_for("Раз, два, три!") == "zoo-1" and cache.pieces("Раз, два, три! Я уже выбрал.") == ["Раз, два, три!", "Я уже выбрал."]
+    (tmp_path / "zoo-1.ogg").unlink()
+    assert cache.key_for("Раз, два, три!") == "game_count" and not cache.ready("Раз, два, три!")
+
+
 def test_key_for_and_missing_file(tmp_path):
     cache = so.OfflinePhrases(tmp_path, print)
 
