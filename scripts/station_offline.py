@@ -288,10 +288,13 @@ class OfflinePhrases:
 
     def key_for(self, text: str, whose: str = "") -> str:
         """id варианта по тексту (фраза кода совпала с офлайн-фразой) или пусто. Одно и то же говорят двое — тот, что голосом
-        ``whose``."""
+        ``whose``; лежит оно под двумя именами — то, что уже озвучено."""
         norm = " ".join((text or "").split())
         same = [vid for vid, t in self.variants().items() if t == norm]
-        return next((vid for vid in same if whose and self._whose.get(vid) == whose), same[0] if same else "")
+        same = [vid for vid in same if whose and self._whose.get(vid) == whose] or same
+        if len(same) > 1:
+            return next(filter(self.voiced, same), same[0])
+        return same[0] if same else ""
 
     def learn(self, phrases: Dict[str, str], instead: str = "", whose: Optional[Dict[str, str]] = None) -> bool:
         """Ещё фразы, ключ → текст: их просят озвучить заранее. Есть новые — ``True``. ``instead`` — начало ключа: прежние
