@@ -210,7 +210,7 @@ def test_full_flash_is_left_for_what_matters(tmp_path, monkeypatch):
     cache = so.OfflinePhrases(tmp_path, log.append, {"a": "Раз."})
     cache.learn({"car-1": "Бак полный.", "car-2": "В баке половина."})
     assert asyncio.run(cache.refresh(_synth(calls), "V")) == 1 and calls == [("Раз.", "V")]
-    assert any("тесно" in line for line in log)
+    assert any("тесно" in line for line in log) and cache.tight
 
 
 def test_no_room_to_shrink_is_not_silence(tmp_path):

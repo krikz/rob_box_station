@@ -230,8 +230,8 @@ class OfflinePhrases:
         self._opus, self._many = opus, set()
         #: Чей голос у фразы, если не голос колонки: герои сказок.
         self._whose: Dict[str, str] = {}
-        #: Озвучка оборвалась: пропала сеть.
-        self.cut = False
+        #: Озвучка оборвалась: пропала сеть — или кончилось место.
+        self.cut = self.tight = False
         #: Озвучено, но в указателе на флешке этого ещё нет.
         self._unsaved: Dict[str, dict] = {}
         self._lock = threading.Lock()
@@ -437,7 +437,7 @@ class OfflinePhrases:
 
         Сбой синтеза (сети нет) — не ошибка: останется старый файл, а ``cut`` скажет, что стоит попробовать ещё раз.
         """
-        self.cut = False
+        self.cut = self.tight = False
         try:
             await asyncio.to_thread(self._shrink)
         except OSError as exc:  # места нет — прежние файлы звучат и несжатыми
@@ -453,6 +453,7 @@ class OfflinePhrases:
         texts, done = self.variants(), 0
         for vid in todo:
             if vid in self._many and not self._roomy():
+                self.tight = True
                 self.log("📦 офлайн-фразы: на флешке тесно, остальные озвучу, когда понадобятся")
                 break
             text, whose = texts[vid], self._whose.get(vid, voice)

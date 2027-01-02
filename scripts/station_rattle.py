@@ -23,8 +23,8 @@ from station_opus import Opus
 
 #: Сколько слушать, с; короче записи от прерванной просьбы не храним.
 SECONDS, SHORTEST_S = 30.0, 8.0
-#: Где лежат, сколько последних — и сколько места, байт, оставить на флешке самой колонке.
-RATE, FOLDER, KEPT, SPARE = 16000, "noises", 2, 4 << 20
+#: Где лежат, сколько последних — и сколько места, байт, после записи должно остаться на флешке самой колонке.
+RATE, FOLDER, KEPT, SPARE = 16000, "noises", 2, 3 << 20
 
 BEGIN = "Слушаю полминуты. Помолчите, пожалуйста."
 SHOWN = "Запись пришлю в Телеграм."
@@ -54,15 +54,16 @@ def wav(sound: bytes) -> bytes:
 
 
 def store(base: Path, name: str, sound: bytes, rows: list) -> Path:
-    """На флешку: ``<когда>.wav`` и рядом ``.json`` с показаниями. Из прежних остаётся одна. Говорить в машине могли и
-    люди: читать это — только колонке."""
+    """На флешку: ``<когда>.wav`` и рядом ``.json`` с показаниями. Из прежних остаётся одна, а тесно — ни одной. Говорить в
+    машине могли и люди: читать это — только колонке."""
     folder = base / FOLDER
     folder.mkdir(parents=True, exist_ok=True)
-    for path in sorted(folder.glob("*.wav"), reverse=True)[KEPT - 1:]:
+    old, left = sorted(folder.glob("*.wav"), reverse=True), shutil.disk_usage(folder).free - len(sound) - SPARE
+    if left + sum(path.stat().st_size for path in old) < 0:
+        raise OSError("на флешке тесно")
+    for path in old[KEPT - 1 if left >= 0 else 0:]:
         path.with_suffix(".json").unlink(missing_ok=True)
         path.unlink()
-    if shutil.disk_usage(folder).free < SPARE:
-        raise OSError("на флешке тесно")
     keep(folder / f"{name}.wav", wav(sound), 0o600)
     keep(folder / f"{name}.json", json.dumps({"columns": ["second", "rpm", "kmh"], "rows": rows}), 0o600)
     return folder / f"{name}.wav"

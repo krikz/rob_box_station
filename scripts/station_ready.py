@@ -42,8 +42,9 @@ def _minutes(left: int) -> str:
     return "пару минут" if minutes < 3 else f"минут {numeral(5 * max(1, round(minutes / 5)))}"
 
 
-def told(laid, lost: bool) -> str:
-    """Ответ. ``laid`` — :meth:`station_offline.OfflinePhrases.laid`: что этого рода озвучено и что должно быть."""
+def told(laid, lost: bool, tight: bool = False) -> str:
+    """Ответ. ``laid`` — :meth:`station_offline.OfflinePhrases.laid`: что этого рода озвучено и что должно быть; ``lost`` —
+    нет интернета, ``tight`` — места на флешке."""
     there = {kind: laid(kind) for kind in KINDS}
     left = sum(len(all_ - done) for done, all_ in there.values())
     full = {kind for kind, (done, all_) in there.items() if all_ and not all_ - done}
@@ -58,6 +59,8 @@ def told(laid, lost: bool) -> str:
     if not left:
         return f"Готов! Без интернета у меня есть {_listed(have)}. Таймер, будильник и всё о машине — тоже."
     already = f" Уже есть {_listed(have)}." if have else ""
+    if tight:
+        return f"Не совсем: место на флешке кончилось, остальное записать некуда.{already}"
     if lost:
         return f"Не совсем: интернета нет, и озвучить остальное не могу.{already}"
     return f"Ещё не совсем: побудь на связи {_minutes(left)}, озвучу остальное.{already}"
