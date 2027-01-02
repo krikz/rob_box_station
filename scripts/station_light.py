@@ -70,7 +70,7 @@ _PICTURES, _ITSELF = ("draw", "effect", "next"), ("on", "off")
 _CHOSEN = (*_PICTURES, "color", "text", "put", "exhibit", "cycle", "photo")
 _STAYS = "Сам картинки больше не меняю."
 #: На это лампа отвечает словами, а таймер сна у неё свой: в назначенный час исполнять тут нечего.
-_TOLD = ("now", "list", "climate", "thermometer", "studio", "address", "sleep")
+_TOLD = ("now", "list", "climate", "thermometer", "studio", "address", "look", "sleep")
 #: Сколько градусов бывает в комнате: другое — оговорка.
 _ROOM_C = (5, 40)
 #: Почему лампа не поправила градусы: её слово → что сказать человеку.
@@ -1016,6 +1016,10 @@ class Light:
         self._kept = lux.load_pictures(self._shelf)
         return f"На лампе — {name}. Запомнил: попросишь вслух — покажу."
 
+    def _look(self, lamp: Lamp, seen: dict, _what: str) -> str:
+        """«Найди лампу»: раз дошло до ответа — нашлась. Нет её — скажет :meth:`do`."""
+        return "Лампа на связи, но не горит." if self._dark(lamp, seen) else f"Лампа на связи. {self._now(lamp, seen, '')}"
+
     def _address(self, lamp: Lamp, seen: dict, _what: str) -> str:
         """«Какой адрес у лампы?» — его набирают на телефоне, поэтому числами: имя ``mylamp.local`` знает не каждый."""
         numbers = ", ".join(lamp.base_url.rpartition("/")[2].partition(":")[0].split("."))
@@ -1415,8 +1419,8 @@ _DEEDS = {
               "they name goes after the number («меняй новогодние картинки» — «5 новогодние картинки»); 0 — stop "
               "that; empty — every 5",
     "dance": "1 — a drawn picture dances while music plays, as it does unless told otherwise; 0 — it does not",
-    "next": "", "cycle": "", "exhibit": "", "studio": "", "photo": "", "address": "", "list": "", "now": "",
-    "climate": "",
+    "next": "", "cycle": "", "exhibit": "", "studio": "", "photo": "", "address": "", "look": "", "list": "",
+    "now": "", "climate": "",
     "thermometer": "what a real thermometer in the room shows, in degrees, when the person says the lamp is wrong "
                    "about it («на градуснике 22, поправь лампу»): the lamp then takes its own heat away; 0 — stop "
                    "that; empty — ask how much it is",
@@ -1445,8 +1449,9 @@ def tool_row(light: Light) -> tuple:
         "`next` — the next ready picture, `cycle` — all of them in turn, `exhibit` — in turn those that "
         "people of this home drew by hand on the lamp's own page («покажи, что дети нарисовали»), `studio` — tell how "
         "to draw by hand there («хочу порисовать»), `photo` — tell how to send it a picture from a phone («как тебе "
-        "передать картинку?»), `address` — its address in the home network, to open its page from a phone, `list` — "
-        "which there are, `now` — what is on the lamp, `save` — remember the present picture, to show it by its name "
+        "передать картинку?»), `address` — its address in the home network, to open its page from a phone: only when they "
+        "ask for the address; `look` — find the lamp and tell whether it answers («найди лампу», «ты её видишь?»), "
+        "`list` — which there are, `now` — what is on the lamp, `save` — remember the present picture, to show it by its name "
         "later, `climate` — temperature and humidity in the room by its sensor.")
     what = "; ".join(f"`{do}` — {meaning}" for do, meaning in _DEEDS.items() if meaning)
     return LAMP_TOOL, text, {"type": "object", "required": ["do"], "properties": {

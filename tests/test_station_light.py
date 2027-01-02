@@ -350,6 +350,13 @@ def test_older_lamp_has_no_timer(home):
 # ------------------------------------------------------------------ связь
 
 
+def test_lamp_that_is_found_says_what_is_on_it(home):
+    """2.01: лампа молчала, её попросили найти — и колонка продиктовала адрес."""
+    assert home.do("look") == "Лампа на связи. На лампе — Огонь."
+    home.do("off")
+    assert home.do("look") == "Лампа на связи, но не горит."
+
+
 @pytest.mark.parametrize("deed", list(station_light._DEEDS))
 def test_no_lamp_no_promises(home, deed):
     home.lamp.there = False

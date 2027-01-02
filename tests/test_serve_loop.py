@@ -834,6 +834,21 @@ def test_name_drowned_by_the_road_gets_a_second_opinion(room, monkeypatch, name,
     assert given == [3.2] * (name > 0.05)  # имя — в начале фразы
 
 
+@pytest.mark.parametrize("letters, heard", [
+    (True, f"{sh.WAKE_WORDS[0]}, рисуй игры на лампе"), (False, "Верёвка, рисуй игры на лампе")],
+                         ids=["буквы слышат имя", "и буквы не слышат"])
+def test_name_the_cloud_wrote_wrong_is_read_by_letters(room, monkeypatch, letters, heard):
+    """2.01: «Игорёк, рисуй игры» облако записало «Верёвка рисуй…», и просьба пропала, а буквами было ясно: «игорек рисуй»."""
+    given: list = []
+    monkeypatch.setattr(sh.station_phrases, "called", lambda base, pcm, log: given.append(len(pcm) / 2 / sh.RATE) or letters)
+    room.hears = {"igorek": 0.7}
+    room.recognise, room.turn = [("Верёвка, рисуй игры на лампе", _nothing)], [(["Рисую."], _nothing)]
+    room.mic.record(1.0, QUIET)
+    room.mic.phrase(4.0)
+    _serve(room)
+    assert room.heard == [heard] and given == [3.2]
+
+
 @pytest.mark.parametrize("name, lost, asked, turns", [(0.97, False, 3, 1), (0.3, False, 1, 0), (0.97, True, 1, 0)],
                          ids=["звали", "не звали", "интернета нет"])
 def test_phrase_that_got_lost_on_the_way_is_sent_again(room, monkeypatch, name, lost, asked, turns):

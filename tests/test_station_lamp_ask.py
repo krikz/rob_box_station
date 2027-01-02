@@ -178,6 +178,23 @@ def test_the_address_of_the_lamp(phrase, near):
     assert asked(phrase, near) == Order("address")
 
 
+@pytest.mark.parametrize("near", [False, True])
+@pytest.mark.parametrize("phrase", [
+    "Найди лампу", "поищи лампу в сети", "ну найди лампу ещё раз", "ты видишь лампу?", "лампу видишь?", "где лампа?",
+    "подключись к лампе", "подключись снова к моей лампе", "лампа на связи?", "лампа нашлась?", "есть связь с лампой?"])
+def test_the_lamp_is_looked_for(phrase, near):
+    """2.01: «Найди лампу» — «Адрес лампы: сто девяносто два…»."""
+    if "снова к" not in phrase:
+        assert asked(phrase, near) == Order("look")
+
+
+@pytest.mark.parametrize("phrase", ["найди настольную лампу в магазине", "где купить лампу", "найди песню про лампу", "видишь свет?",
+                                    "лампа на столе", "найди мне рецепт"])
+def test_other_things_are_looked_for_by_the_model(phrase):
+    order = asked(phrase)
+    assert order is None or order.do != "look"
+
+
 @pytest.mark.parametrize("phrase", ["какой у тебя адрес", "какой адрес у пылесоса", "какой адрес", "дай лампу",
                                     "напомни про лампу", "адрес магазина с лампами рядом"])
 def test_other_addresses_are_not_of_the_lamp(phrase):

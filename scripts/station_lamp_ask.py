@@ -494,6 +494,17 @@ def _dances(text: str) -> Optional[Order]:
     return Order("dance", "0" if said["enough"] else "1", guess="ламп" not in text.lower() and not said["ours"])
 
 
+#: «Найди лампу», «ты видишь лампу?», «лампа на связи?» 2.01 на первое колонка продиктовала её адрес.
+_LOOKS = re.compile(
+    r"(?:(?:а|и|ну|ка|ты|пожалуйста|теперь|снова|опять|попробуй|тогда) )*"
+    r"(?:(?:найди|найти|поищи|ищи|отыщи|подключись к|подключайся к|подключи|соединись с)"
+    r" (?:(?:нашу|свою|мою|эту|нашей|своей|моей) )?ламп(?:у|е|ой)"
+    r"|(?:видишь|нашел|нашла|слышишь)(?: ли)?(?: ты)? ламп[уы]|ламп[уы] (?:видишь|нашел|нашла|слышишь)"
+    r"|где (?:(?:наша|моя) )?лампа"
+    r"|лампа (?:нашлась|на связи|в сети|подключена|подключилась|видна|на месте)|(?:есть )?связь с лампой(?: есть)?)"
+    r"(?: (?:снова|опять|заново|еще раз|пожалуйста|в сети|по сети))*")
+
+
 def asked(text: str, near: bool = False) -> Optional[Order]:
     """Фраза без имени колонки → просьба к лампе или ``None``: решит модель. ``near`` — только что говорили о лампе:
     «выключи», «другой», «синий» — это о ней."""
@@ -505,6 +516,8 @@ def asked(text: str, near: bool = False) -> Optional[Order]:
         return mended
     if dances := _dances(text):
         return dances
+    if _LOOKS.fullmatch(" ".join(words_of(text))):
+        return Order("look")
     if _NEW_YEAR.fullmatch(text):
         return Order("effect", "новогодний отсчёт", guess="ламп" not in text.lower())
     return _hands(text) or _follows(text) or _sleepy(text, near) or _closed(text, near) or _open(text, near)
