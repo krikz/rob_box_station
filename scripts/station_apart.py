@@ -11,6 +11,9 @@
   (:meth:`Apart.keeps`). Из тех тридцати двух под это подошли две;
 * «который час… Игорёк!» — просьба прозвучала до имени: её распознают, когда прозвучит имя (:meth:`Apart.recall`).
 
+А слышно оно вполсилы — решает второе мнение, буквы (:func:`station_phrases.called`): ясно звучит другое — фраза тоже
+остаётся дома. Раньше облаку доставались и такие, по два десятка в день.
+
 Ушей нет или колонку зовут не Игорьком — всё как раньше. Выключить — ``RBX_EAR_GATE=0``."""
 
 from __future__ import annotations
@@ -51,18 +54,21 @@ class Apart:
         self._said: collections.deque = collections.deque(maxlen=3)
         self._called = float("-inf")  # когда кончилась прошлая короткая фраза без имени
 
-    def keeps(self, own: dict, wake_words: Iterable[str], said: Said) -> bool:
-        """Оставить ли фразу дома. ``own`` — что слышало в ней своё ухо; ушей нет — имя могло и прозвучать."""
-        short = said.seconds <= CALL_S
+    def keeps(self, own: dict, wake_words: Iterable[str], said: Said, other: bool = False) -> bool:
+        """Оставить ли фразу дома. ``own`` — что слышало в ней своё ухо; ушей нет — имя могло и прозвучать. ``other`` —
+        буквами ясно слышно другое: тогда и половинной силы имени мало."""
+        short, name = said.seconds <= CALL_S, own.get(station_name.NAME, 1.0)
         faint = FAINT_SLOW if station_net.PACE.slow else HINT if short else FAINT
-        if not (self._on and station_name.learnt(wake_words)) or own.get(station_name.NAME, 1.0) >= faint:
+        doubted = other and not short and faint <= name < station_name.MAYBE
+        if not (self._on and station_name.learnt(wake_words)) or name >= faint and not doubted:
             return False
         again = short and said.ended - said.seconds - self._called <= AGAIN_S
         self._called = said.ended if short and not again else float("-inf")
         if again:
             return False
         self._said.append(said)
-        self._log(f"🔇 {said.seconds:.1f} с: имени не слышно ({station_name.loudest(own)}) — остаётся дома")
+        self._log(f"🔇 {said.seconds:.1f} с: имени {'нет среди букв' if doubted else 'не слышно'} ({station_name.loudest(own)}) — "
+                  "остаётся дома")
         return True
 
     def recall(self, since: float) -> list:

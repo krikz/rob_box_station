@@ -3881,15 +3881,15 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
             by_letters = functools.partial(
                 asyncio.to_thread, station_phrases.called, BASE, pcm[: int(station_name.HEAD_S * RATE) * 2], log)
             unsure = not ours and loud and name >= NAME_MUTTERED
-            spelled = unsure and await by_letters()
-            early, ours = early or spelled, ours or spelled
+            spelled = await by_letters() if unsure else None
+            early, ours = early or bool(spelled), ours or bool(spelled)
             sounds = station_name.SURE if spelled else name
             if station_nap.on() and not ringing and (buttons.doubted or not armed):
                 await disturbed(t1, seconds, pcm, own, sounds, ours)
                 continue
             late = None if ours or ringing else await late_answer(live, pcm)
             armed = armed or bool(late)
-            if not (ours or late) and apart.keeps(own, WAKE_WORDS, station_apart.Said(t1, seconds, pcm)):
+            if not (ours or late) and apart.keeps(own, WAKE_WORDS, station_apart.Said(t1, seconds, pcm), spelled is False):
                 aside = t1
                 continue
             live.begin(t1)

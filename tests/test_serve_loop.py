@@ -818,11 +818,12 @@ def test_without_the_internet_the_cloud_is_not_waited_for(room, monkeypatch, nam
 
 
 @pytest.mark.parametrize("name, letters, heard", [
-    (0.1, True, [f"{sh.WAKE_WORDS[0]}, Как дела?"]), (0.1, False, []),
-    (0.3, True, [f"{sh.WAKE_WORDS[0]}, Как дела?"]), (0.3, False, ["Как дела?"]), (0.02, True, [])],
-    ids=["слышно буквами", "и буквами нет", "облако имени не записало", "решает облако", "имени нет"])
+    (0.1, True, [f"{sh.WAKE_WORDS[0]}, Как дела?"]), (0.1, None, []),
+    (0.3, True, [f"{sh.WAKE_WORDS[0]}, Как дела?"]), (0.3, None, ["Как дела?"]), (0.3, False, []), (0.02, True, [])],
+    ids=["слышно буквами", "и буквами нет", "облако имени не записало", "решает облако", "ясно слышно другое", "имени нет"])
 def test_name_drowned_by_the_road_gets_a_second_opinion(room, monkeypatch, name, letters, heard):
-    """В гуле ухо слышит имя на 0,1 — и просьба оставалась дома, а облако писало её без имени. Буквы слышат его и там."""
+    """В гуле ухо слышит имя на 0,1 — и просьба оставалась дома, а облако писало её без имени. Буквы слышат его и там. А
+    ясно слышно другое — облаку об этом разговоре знать незачем."""
     given: list = []
     monkeypatch.setattr(sh.station_phrases, "called", lambda base, pcm, log: given.append(len(pcm) / 2 / sh.RATE) or letters)
     room.hears = {"igorek": name}

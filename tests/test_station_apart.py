@@ -61,6 +61,29 @@ def test_a_short_phrase_with_a_hint_of_the_name_is_a_call(monkeypatch, name, sec
     assert _apart().keeps({"igorek": name, "stop": 0.2}, IGOREK, _said(100.0, seconds)) is home
 
 
+@pytest.mark.parametrize("name, seconds, other, slow, home", [
+    (0.3, 4.0, True, False, True),    # имя послышалось, а буквами ясно другое
+    (0.3, 4.0, False, False, False),  # не разобрать — решит облако
+    (0.3, 2.0, True, False, False),   # короткая — скорее зовут
+    (0.55, 4.0, True, False, False),  # имя слышно уже не вполсилы
+    (0.3, 4.0, True, True, True)])
+def test_half_heard_name_is_checked_by_letters(monkeypatch, name, seconds, other, slow, home):
+    """1–2.01 имя на 0,15–0,5 послышалось в трёх с половиной десятках чужих фраз, и все они ушли в облако."""
+    pace = station_net.Pace()
+    monkeypatch.setattr(station_net, "PACE", pace)
+    for _ in range(4 * slow):
+        pace.note(1.0)
+    lines: list = []
+    apart = _apart(lines)
+    assert apart.keeps({"igorek": name}, IGOREK, _said(100.0, seconds), other) is home
+    assert len(lines) == len(apart.recall(0.0)) == home and all("нет среди букв (igorek 0.30)" in line for line in lines)
+
+
+def test_letters_change_nothing_when_the_gate_is_off(monkeypatch):
+    monkeypatch.setenv("RBX_EAR_GATE", "0")
+    assert not _apart().keeps({"igorek": 0.3}, IGOREK, _said(100.0), True)
+
+
 def test_called_twice_in_a_row_is_heard():
     """«Игорёк!.. Игорёк!»: первую ухо проспало, вторая идёт в облако. Не помогла и она — снова со второй."""
     apart = _apart()
