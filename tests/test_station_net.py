@@ -41,6 +41,16 @@ def test_pace_of_home_and_of_the_road(pace):
     assert not pace.slow and len(told) == 2 and "за 0.5 с" in told[0] and "снова быстрая" in told[1]
 
 
+def test_jerky_net_is_told_as_it_is(pace):
+    """2.01 в журнале стояло «медленная: облако берёт трубку за 0.1 с», а дело было в двух заминках."""
+    told: list = []
+    pace.tell = told.append
+    for took in (0.05, 0.05, 0.05, 0.05, 0.9, 0.05, 0.05, 0.05, 1.24):
+        pace.note(took)
+    assert told == ["🌐 связь рывками: обычно облако берёт трубку за 0.05 с, а за две минуты 2 раза — до 1.2 с"
+                    " — жду дольше, шлю меньше"]
+
+
 def test_net_where_a_phrase_did_not_get_through_is_narrow(monkeypatch):
     """30.12, 16:34: трубку облака брали быстро, а три просьбы подряд до них не дошли."""
     now, told = [100.0], []

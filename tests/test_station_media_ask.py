@@ -38,13 +38,13 @@ from station_media_ask import Order, asked  # noqa: E402
     ("включи аудиокнигу Белые ночи", "book", "белые ночи", False), ("включи книгу Чехова", "book", "чехова", False),
     ("почитай мне книгу", "book", "", False),
     ("включи сказку", "tale", "", False), ("включи сказку про колобка", "tale", "колобка", True),
-    ("включи сказку Золушка", "tale", "золушка", False)])
+    ("включи сказку Золушка", "tale", "золушка", False), ("радио!", "radio", "", False)])
 def test_what_to_turn_on(text, kind, what, topic):
     assert asked(text) == Order("start", kind, what, topic)
 
 
 @pytest.mark.parametrize("text", ["включи джаз", "включи Европу Плюс", "включи огонь", "включи звёздное небо",
-                                  "включи голос королевы"])
+                                  "включи голос королевы", "новогоднее радио", "радио джаз", "какое радио"])
 def test_radio_that_was_not_named_is_a_guess(text):
     """Радио это или лампа, решит список станций (``station_media.known_radio``)."""
     order = asked(text)
@@ -81,7 +81,7 @@ def test_remote_control_while_it_plays(text, do, seconds):
 
 
 @pytest.mark.parametrize("text", [
-    "стоп", "громче", "который час", "расскажи анекдот", "выключи лампу", "поставь таймер на час",
+    "стоп", "громче", "который час", "расскажи анекдот", "выключи лампу", "поставь таймер на час", "радио",
     "включи музыку погромче", "поставь музыку потише"])
 def test_the_rest_is_not_ours_even_then(text):
     order = asked(text, near=True)

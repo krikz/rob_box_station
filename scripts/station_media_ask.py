@@ -53,6 +53,8 @@ _RULES = [(kind, re.compile(rf"{_START} {_ANY}{rule}")) for kind, rule in (
 )]
 _GUESS = re.compile(rf"{_START} {_ANY}(?P<what>\S+(?: \S+){{0,2}})")
 _NOISE = re.compile(rf"(?:{_START} {_ANY})?(?P<what>.+)")
+#: Радио назвали, а «включи» — нет: «новогоднее радио» (31.12 за ним ходили к модели), «радио джаз».
+_JUST_RADIO = re.compile(r"(?:\S+ ){1,2}радио|радио(?: \S+){1,2}")
 
 _THING = (r"(?:(?:этот|эту|это|наш|нашу|мой|мою) )?(?:подкаст|передачу|выпуск|радио|станцию|книгу|аудиокнигу|главу"
           r"|сказку|музыку|воспроизведение|звук|шум|слушать|играть|читать)")
@@ -146,5 +148,8 @@ def asked(text: str, near: bool = False) -> Optional[Order]:
             if kind == RADIO and re.fullmatch(r"друг\w+", what):  # «другое радио», когда ничего не играет, — любое
                 what = ""
             return Order("start", kind, what, bool(named.get("about")))
+    if line == "радио" and not near:
+        return Order("start", RADIO)
     match = _GUESS.fullmatch(line)
-    return Order("start", RADIO, match["what"], guess=True) if match else None
+    what = match["what"] if match else line if _JUST_RADIO.fullmatch(line) else ""
+    return Order("start", RADIO, what, guess=True) if what else None
