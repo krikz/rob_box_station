@@ -10,12 +10,16 @@
 * первый молчит дольше ``RBX_STT_HEDGE_S`` (2 с) — следующий запускается параллельно, берётся первый ответ со словами;
 * фраза короче ``RBX_STT_SHORT_S`` (3 с, секунда из них — запас до неё) — следующий сразу, но не чаще
   ``RBX_STT_SHORT_PER_HOUR`` (30) раз в час: на коротких первый почти всегда отвечает пусто (см. :class:`SttChain`);
-* колонку звали (``rush``) — следующий сразу и без счёта: Яндекс отвечает за 0,5–0,9 с, MiniMax — за 1,3–2,9 с;
+* колонку звали (``rush``) — сразу Яндекс: он отвечает за 0,5–0,9 с, MiniMax — за 1,3–2,9. И он один: несжатая копия для
+  MiniMax занимала дорогу, а первым тот успел в четырёх обращениях из 180 (30.12–2.01) — в трёх из них несжатая фраза до
+  Яндекса так и не дошла. MiniMax — если Яндекс отказал или молчит дольше хеджа;
 * пустой ответ, пока спрошен кто-то ещё, — не тишина: ждём второго до ``RBX_STT_EMPTY_WAIT_S`` (1,5 с);
 * перед отправкой фраза усиливается до полной шкалы (:func:`loud`, не больше чем в ``RBX_STT_GAIN_MAX`` раз, 60):
   на тихий звук MiniMax отвечает пусто;
-* связь медленная (``station_net.PACE``) — фраза уходит сжатой, ввосьмеро короче, и одному Яндексу: 30.12 в машине две
-  несжатые копии закупоривали дорогу, и пропадали обе. Остальные — если он отказал или молчит втрое дольше хеджа;
+* Яндексу фраза всегда уходит сжатой, ввосьмеро короче: на восьмидесяти фразах, в тишине и в гуле машины, он понял её так
+  же, как несжатую (2.01). 30.12 в машине две несжатые копии закупоривали дорогу, и пропадали обе, а 2.01, когда связь
+  казалась быстрой, одна просьба шла шестнадцать секунд;
+* связь медленная (``station_net.PACE``) — Яндексу одному и без зова, а остальным — если он молчит втрое дольше хеджа;
 * отказали все — :class:`Heard` с ``error`` (``limited`` — все упёрлись в лимит, ``offline`` — сеть, ``error``).
 
 Решает код (ADR-0148): что считать отказом и кого звать — здесь, а не в модели.
@@ -129,8 +133,8 @@ class YandexSTT:
     def __init__(self, api_key: str, folder_id: str = "", transport: Optional[Callable] = None,
                  timeout: float = 8.0, lang: str = "ru-RU", spent: Optional[Callable] = None,
                  pack: Optional[Callable[[bytes], bytes]] = None) -> None:
-        """``spent(секунд)`` — записать распознанное в счёт (``station_spent``); ``pack`` — сжать звук в Ogg Opus для
-        медленной связи (``station_opus``), пусто — не вышло."""
+        """``spent(секунд)`` — записать распознанное в счёт (``station_spent``); ``pack`` — сжать звук в Ogg Opus
+        (``station_opus``), пусто — не вышло: уйдёт как есть."""
         self.api_key, self.folder_id, self.lang = api_key.strip(), folder_id.strip(), lang
         self.spent, self.pack = spent or (lambda seconds: None), pack
         self.transport = transport or Line(timeout)
@@ -149,7 +153,7 @@ class YandexSTT:
         if pcm[:4] == b"RIFF":  # пришёл WAV — заголовок Яндексу не нужен (format=lpcm)
             pcm = pcm[44:]
         pcm = pcm[:YANDEX_MAX_BYTES - (YANDEX_MAX_BYTES % 2)]
-        packed = self.pack(pcm) if self.pack and station_net.PACE.slow else b""
+        packed = self.pack(pcm) if self.pack else b""
         sound = {"format": "oggopus"} if packed else {"format": "lpcm", "sampleRateHertz": str(RATE)}
         query = {"lang": self.lang, **sound, "topic": "general"}
         if self.folder_id:
@@ -313,8 +317,8 @@ class SttChain:
         return done
 
     def hear(self, pcm: bytes, rush: bool = False) -> Heard:
-        """Распознать фразу. ``rush`` — колонку звали, человек ждёт ответа: первые двое спрошены сразу. Фраза не прошла ни
-        к кому, а связь казалась быстрой — следующая пойдёт сжатой."""
+        """Распознать фразу. ``rush`` — колонку звали, человек ждёт ответа: сразу к тому, кто берёт сжатое, а нет такого — к
+        двоим. Фраза не прошла ни к кому, хотя связь казалась быстрой, — значит, узкая."""
         heard = self._heard(pcm, rush)
         if heard.error == "offline" and not station_net.PACE.lost:
             station_net.PACE.strained()
@@ -333,7 +337,8 @@ class SttChain:
 
         audio = loud(pcm, self.gain_max)  # облаку — погромче: на тихий звук MiniMax отвечает пусто
         hedge_s = station_net.PACE.wait(self.hedge_s)
-        alone = station_net.PACE.slow and any(getattr(provider, "pack", None) for provider in queue)
+        slow = station_net.PACE.slow
+        alone = (rush or slow) and any(getattr(provider, "pack", None) for provider in queue)
         if alone:
             queue.sort(key=lambda provider: not getattr(provider, "pack", None))
 
@@ -349,7 +354,7 @@ class SttChain:
         launch()
         length = seconds_of(pcm)
         if alone:
-            notes.append("связь медленная: фраза сжата, спрошен один")
+            notes += ["связь медленная: спрошен один"] * slow
         elif queue and rush:
             launch()
         elif queue and 0 < length <= self.short_s and self._early_allowed(notes):
