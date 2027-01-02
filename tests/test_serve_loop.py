@@ -1222,6 +1222,18 @@ def test_noise_instead_of_an_answer_is_told_about_once(room, zoo, monkeypatch):
     assert room.live.said[1] == "noisy" and room.live.said.count("noisy") == 1 and len(room.live.said) == 3
 
 
+@pytest.mark.parametrize("asked", ["ты готов в дорогу?", "ты готов ехать?", "что ты умеешь без интернета?"])
+def test_it_tells_whether_it_is_ready_for_the_road(room, monkeypatch, asked):
+    """Слова игр ложатся впрок полчаса, а уезжают когда придётся. Отвечает код: модель об этом не знает."""
+    monkeypatch.setattr(_Live, "games", station_games.Games(_nothing_said))
+    monkeypatch.setattr(_Live, "learn", lambda live, lines, ahead="": None, raising=False)
+    monkeypatch.setattr(_Live, "offline", types.SimpleNamespace(laid=lambda kind: (set(), {f"{kind}1"})), raising=False)
+    monkeypatch.setattr(_Live, "answer", lambda live, asked, said: live.said.append(said), raising=False)
+    _say(room, f"Игорёк, {asked}")
+    _serve(room)
+    assert room.live.said == ["Ещё не совсем: побудь на связи пару минут, озвучу остальное."] and room.heard == []
+
+
 def test_game_is_chosen_without_the_internet(room, zoo, monkeypatch):
     """«Давай поиграем» — «Во что?» — «Кубик», и ни облака, ни модели: 2.01 слов этих своё ухо не ждало, и на них звучало
     «интернета нет»."""
