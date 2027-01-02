@@ -49,8 +49,11 @@ def test_hieroglyphs_are_not_words(monkeypatch, heard, text):
     for name, module in (("rob_box_llm", types.ModuleType("rob_box_llm")), (package.__name__, package),
                          (provider.__name__, provider)):
         monkeypatch.setitem(sys.modules, name, module)
-    cloud = types.SimpleNamespace(transcribe=lambda wav: types.SimpleNamespace(text=heard))
-    assert st.MiniMaxSTT(cloud).recognize(PCM) == text
+    sent: list = []
+    cloud = types.SimpleNamespace(transcribe=lambda sound: sent.append(sound) or types.SimpleNamespace(text=heard))
+    for pack in (None, lambda pcm: b"OggS", lambda pcm: b""):  # сжимать нечем, сжалась, не вышло
+        assert st.MiniMaxSTT(cloud, pack).recognize(PCM) == text
+    assert sent == [PCM, b"OggS", PCM]
 
 
 def test_429_goes_to_fallback_without_pause():
@@ -498,7 +501,7 @@ def test_phrase_that_did_not_get_through_means_a_narrow_net(pace, lost):
     assert st.SttChain([broken], hedge_s=5).hear(LONG, rush=True).error == "offline" and pace.slow is not lost
 
 
-def test_on_the_road_without_a_packer_both_are_asked_as_before(road):
+def test_on_the_road_without_a_swift_one_both_are_asked_as_before(road):
     slow, y = _Fake("minimax", ["поздно"], delay=0.5), _Fake("yandex", ["быстро"])
     assert st.SttChain([slow, y], hedge_s=5).hear(LONG, rush=True).provider == "yandex" and slow.calls == 1
 
@@ -509,7 +512,7 @@ def test_silent_cloud_makes_the_guard_look_at_the_net(road):
     road.hurry = broken.set
 
     class _Waits:
-        name, pack = "yandex", staticmethod(lambda pcm: b"OggS")
+        name, swift = "yandex", True
 
         def recognize(self, _pcm):
             assert broken.wait(5)

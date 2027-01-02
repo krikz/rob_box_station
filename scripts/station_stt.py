@@ -10,15 +10,15 @@
 * первый молчит дольше ``RBX_STT_HEDGE_S`` (2 с) — следующий запускается параллельно, берётся первый ответ со словами;
 * фраза короче ``RBX_STT_SHORT_S`` (3 с, секунда из них — запас до неё) — следующий сразу, но не чаще
   ``RBX_STT_SHORT_PER_HOUR`` (30) раз в час: на коротких первый почти всегда отвечает пусто (см. :class:`SttChain`);
-* колонку звали (``rush``) — сразу Яндекс: он отвечает за 0,5–0,9 с, MiniMax — за 1,3–2,9. И он один: несжатая копия для
-  MiniMax занимала дорогу, а первым тот успел в четырёх обращениях из 180 (30.12–2.01) — в трёх из них несжатая фраза до
-  Яндекса так и не дошла. MiniMax — если Яндекс отказал или молчит дольше хеджа;
+* колонку звали (``rush``) — сразу Яндекс: он отвечает за 0,5–0,9 с, MiniMax — за 1,3–2,9. И он один: MiniMax успел первым
+  в четырёх обращениях из 180 (30.12–2.01) — в трёх из них несжатая фраза до Яндекса так и не дошла. MiniMax — если
+  Яндекс отказал или молчит дольше хеджа;
 * пустой ответ, пока спрошен кто-то ещё, — не тишина: ждём второго до ``RBX_STT_EMPTY_WAIT_S`` (1,5 с);
 * перед отправкой фраза усиливается до полной шкалы (:func:`loud`, не больше чем в ``RBX_STT_GAIN_MAX`` раз, 60):
   на тихий звук MiniMax отвечает пусто;
-* Яндексу фраза всегда уходит сжатой, ввосьмеро короче: на восьмидесяти фразах, в тишине и в гуле машины, он понял её так
-  же, как несжатую (2.01). 30.12 в машине две несжатые копии закупоривали дорогу, и пропадали обе, а 2.01, когда связь
-  казалась быстрой, одна просьба шла шестнадцать секунд;
+* фраза всегда уходит сжатой, ввосьмеро короче: в тишине и в гуле машины облака понимают её так же, как несжатую, а
+  отвечают быстрее (2.01: Яндекс — восемьдесят фраз, MiniMax — сорок). 30.12 в машине две несжатые копии закупоривали
+  дорогу, и пропадали обе, а 2.01, когда связь казалась быстрой, одна просьба шла шестнадцать секунд;
 * связь медленная (``station_net.PACE``) — Яндексу одному и без зова, а остальным — если он молчит втрое дольше хеджа;
 * отказали все — :class:`Heard` с ``error`` (``limited`` — все упёрлись в лимит, ``offline`` — сеть, ``error``).
 
@@ -126,9 +126,10 @@ class Line:
 
 
 class YandexSTT:
-    """Yandex SpeechKit REST v1 (синхронное распознавание короткого аудио), ключ ``Api-Key``."""
+    """Yandex SpeechKit REST v1 (синхронное распознавание короткого аудио), ключ ``Api-Key``. ``swift`` — отвечает быстрее
+    других: позвали колонку — спрашивают его."""
 
-    name = "yandex"
+    name, swift = "yandex", True
 
     def __init__(self, api_key: str, folder_id: str = "", transport: Optional[Callable] = None,
                  timeout: float = 8.0, lang: str = "ru-RU", spent: Optional[Callable] = None,
@@ -190,17 +191,18 @@ class MiniMaxSTT:
 
     name = "minimax"
 
-    def __init__(self, provider) -> None:
-        self.provider = provider
+    def __init__(self, provider, pack: Optional[Callable[[bytes], bytes]] = None) -> None:
+        """``pack`` — как у Яндекса."""
+        self.provider, self.pack = provider, pack
 
     @classmethod
-    def maybe_from_env(cls) -> Optional["MiniMaxSTT"]:
+    def maybe_from_env(cls, pack: Optional[Callable[[bytes], bytes]] = None) -> Optional["MiniMaxSTT"]:
         try:
             from rob_box_llm.stt_providers import minimax_provider as mm  # noqa: PLC0415
         except ImportError:
             return None
         provider = mm.MiniMaxSTTProvider.maybe_from_env(client=station_net.steady("Client", mm.DEFAULT_TIMEOUT))
-        return cls(provider) if provider is not None else None
+        return cls(provider, pack) if provider is not None else None
 
     def line(self) -> tuple:
         return self.provider._client, self.provider._base_url  # noqa: SLF001
@@ -208,9 +210,9 @@ class MiniMaxSTT:
     def recognize(self, pcm: bytes) -> str:
         from rob_box_llm.stt_providers import minimax_provider as mm  # noqa: PLC0415
 
-        wav = pcm if pcm[:4] == b"RIFF" else mm.ensure_wav_container(pcm, sample_rate=RATE)
+        bare = pcm[44:] if pcm[:4] == b"RIFF" else pcm
         try:
-            return ours((self.provider.transcribe(wav).text or "").strip())
+            return ours((self.provider.transcribe(self.pack and self.pack(bare) or pcm).text or "").strip())
         except mm.MiniMaxSTTRateLimitError as exc:
             raise SttError("limited", "HTTP 429") from exc
         except getattr(mm, "MiniMaxSTTQuotaError", mm.MiniMaxSTTRateLimitError) as exc:
@@ -265,9 +267,9 @@ class SttChain:
     @classmethod
     def from_env(cls, available: Optional[dict] = None, **given) -> "SttChain":
         """Цепочка по ``RBX_STT_ORDER``; ``available`` — имя → провайдер (тесты), иначе ключи из окружения. ``given`` —
-        Яндексу: он считает, во что встал."""
+        им: ``pack`` обоим, остальное Яндексу — он считает, во что встал."""
         if available is None:
-            available = {"minimax": MiniMaxSTT.maybe_from_env(), "yandex": YandexSTT.maybe_from_env(**given)}
+            available = {"minimax": MiniMaxSTT.maybe_from_env(given.get("pack")), "yandex": YandexSTT.maybe_from_env(**given)}
         order = [n.strip().lower() for n in os.environ.get("RBX_STT_ORDER", "minimax,yandex").split(",") if n.strip()]
         chosen = [available.get(name) for name in order]
         return cls(chosen, short_s=_env_float("RBX_STT_SHORT_S", 3.0),
@@ -317,7 +319,7 @@ class SttChain:
         return done
 
     def hear(self, pcm: bytes, rush: bool = False) -> Heard:
-        """Распознать фразу. ``rush`` — колонку звали, человек ждёт ответа: сразу к тому, кто берёт сжатое, а нет такого — к
+        """Распознать фразу. ``rush`` — колонку звали, человек ждёт ответа: сразу к быстрому (``swift``), а нет такого — к
         двоим. Фраза не прошла ни к кому, хотя связь казалась быстрой, — значит, узкая."""
         heard = self._heard(pcm, rush)
         if heard.error == "offline" and not station_net.PACE.lost:
@@ -338,9 +340,9 @@ class SttChain:
         audio = loud(pcm, self.gain_max)  # облаку — погромче: на тихий звук MiniMax отвечает пусто
         hedge_s = station_net.PACE.wait(self.hedge_s)
         slow = station_net.PACE.slow
-        alone = (rush or slow) and any(getattr(provider, "pack", None) for provider in queue)
+        alone = (rush or slow) and any(getattr(provider, "swift", False) for provider in queue)
         if alone:
-            queue.sort(key=lambda provider: not getattr(provider, "pack", None))
+            queue.sort(key=lambda provider: not getattr(provider, "swift", False))
 
         def launch() -> None:
             provider = queue.pop(0)
