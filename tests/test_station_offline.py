@@ -1,6 +1,7 @@
 """Офлайн-фразы: синтез заранее, пересинтез при смене голоса, сбой синтеза не роняет и не стирает старое."""
 import array
 import asyncio
+import json
 import math
 import sys
 from pathlib import Path
@@ -20,7 +21,7 @@ def _speech(voice: str, text: str) -> bytes:
 def _sounds_like(heard: bytes, voice: str, text: str) -> bool:
     """Тот же звук, с потерями сжатия: ошибка не больше десятой доли сигнала."""
     got, want = array.array("h", heard), array.array("h", _speech(voice, text))
-    return len(got) == len(want) and sum(abs(a - b) for a, b in zip(got, want)) < 0.1 * sum(map(abs, want))
+    return abs(len(got) - len(want)) < 4 and sum(abs(a - b) for a, b in zip(got, want)) < 0.1 * sum(map(abs, want))
 
 
 def _synth(log: list, fail_after: int = 99):
@@ -100,7 +101,7 @@ class _Opus:
     def __init__(self, works=True):
         self.works, self.kept = works, {}
 
-    def pack(self, sound):
+    def pack(self, sound, bits=0):
         if not self.works:
             return b""
         name = b"OggS%d" % len(self.kept)
@@ -187,6 +188,82 @@ def test_phrases_of_older_versions_are_packed_without_a_synthesis(tmp_path, olde
     assert sorted(path.name for path in tmp_path.glob("*.[iro]*")) == ["a.ogg", "b.ogg"]
     assert len(cache.pcm("a")) == len(_speech("V", "Раз.")) // 3 * 2 and cache.missing("V") == []
     assert asyncio.run(cache.refresh(_synth(calls), "V")) == 0 and len(log) == 1
+
+
+class _Weighed(_Opus):
+    """Сжатое весит столько, сколько велено: ``bits`` бит в секунду."""
+
+    def pack(self, sound, bits=0):
+        name = b"OggS%05d" % len(self.kept)
+        self.kept[name] = so.audioop.ratecv(sound, 2, 1, so.PACK_RATE, so.RATE, None)[0]
+        return name + bytes(len(sound) // 2 * (bits or 32000) // 8 // so.PACK_RATE)
+
+    def open(self, message):
+        return self.kept.get(message[:9], b"")
+
+
+def _roomy_before(folder: Path, phrases: dict, opus) -> None:
+    """Фразы, какими их оставила версия до v0.32.0: в Opus, но вдвое просторнее."""
+    cache = so.OfflinePhrases(folder, print, {}, opus=opus)
+    cache.learn(phrases)
+    loose = lambda pcm: opus.pack(so.audioop.ratecv(pcm, 2, 1, so.RATE, so.PACK_RATE, None)[0])  # noqa: E731
+    cache._squeezed = loose
+    asyncio.run(cache.refresh(_synth([]), "V"))
+    index = {vid: {key: value for key, value in row.items() if key != "bits"} for vid, row in cache._index().items()}
+    (folder / "index.json").write_text(json.dumps(index), encoding="utf-8")
+
+
+def _weight(folder: Path) -> int:
+    return sum(path.stat().st_size for path in folder.glob("*.ogg"))
+
+
+def test_what_lies_loose_is_packed_tighter(tmp_path):
+    """2.01: игры, загадки и анекдоты впрок — пять мегабайт из десяти свободных, а сжаты вдвое слабее, чем можно."""
+    phrases, opus = {f"zoo-{number}": f"Это зверь номер {number}?" for number in range(3 * so.BATCH)}, _Weighed()
+    _roomy_before(tmp_path, phrases, opus)
+    before, calls, asides = _weight(tmp_path), [], []
+
+    async def aside() -> None:
+        asides.append(len([row for row in cache._index().values() if row.get("bits")]))
+
+    cache = so.OfflinePhrases(tmp_path, print, {}, opus=opus)
+    cache.learn(phrases | {"zoo-new": "А это кто?"})
+    assert asyncio.run(cache.refresh(_synth(calls), "V", aside)) == 1 and [text for text, _voice in calls] == ["А это кто?"]
+    assert 0.45 < _weight(tmp_path) / before < 0.6 and asides == [2 * so.BATCH + 1, 3 * so.BATCH + 1]  # пачками, пропуская вперёд
+    assert _sounds_like(cache.pcm("zoo-7"), "V", phrases["zoo-7"]) and cache.missing("V") == []
+    packed = len(opus.kept)
+    assert asyncio.run(cache.refresh(_synth(calls), "V", aside)) == 0 and len(opus.kept) == packed and len(asides) == 2
+
+
+def test_phrase_packed_just_before_the_power_went_is_not_spoilt_twice(tmp_path):
+    opus = _Weighed()
+    _roomy_before(tmp_path, {"zoo-1": "Это слон?"}, opus)
+    cache = so.OfflinePhrases(tmp_path, print, {"zoo-1": "Это слон?"}, opus=opus)
+    (tmp_path / "zoo-1.ogg").write_bytes(tight := cache._squeezed(_speech("V", "Это слон?")))  # а в указателе — по-прежнему
+    asyncio.run(cache.refresh(_synth([]), "V"))
+    assert (tmp_path / "zoo-1.ogg").read_bytes() == tight and cache._index()["zoo-1"]["bits"] == so.TIGHT
+
+
+def test_file_that_cannot_be_read_is_left_alone(tmp_path):
+    """Битое место на флешке — не повод пережимать его вечно."""
+    opus = _Weighed()
+    _roomy_before(tmp_path, {"zoo-1": "Это слон?", "zoo-2": "Это кит?"}, opus)
+    (tmp_path / "zoo-1.ogg").unlink()
+    (tmp_path / "zoo-1.ogg").mkdir()
+    cache = so.OfflinePhrases(tmp_path, print, {"zoo-1": "Это слон?", "zoo-2": "Это кит?"}, opus=opus)
+    asyncio.run(asyncio.wait_for(cache.refresh(_synth([]), "V"), 20))
+    assert all(row["bits"] == so.TIGHT for row in cache._index().values()) and _sounds_like(cache.pcm("zoo-2"), "V", "Это кит?")
+
+
+def test_tight_flash_first_packs_what_lies_loose(tmp_path, monkeypatch):
+    """Места на новые фразы нет, а прежние лежат вдвое просторнее нужного."""
+    opus, log = _Weighed(), []
+    _roomy_before(tmp_path, {f"zoo-{number}": f"Это зверь номер {number}?" for number in range(40)}, opus)
+    whole = _weight(tmp_path)
+    monkeypatch.setattr(so.shutil, "disk_usage", lambda _path: type("Room", (), {"free": so.ROOM + whole // 4 * 3 - _weight(tmp_path)}))
+    cache = so.OfflinePhrases(tmp_path, log.append, {}, opus=opus)
+    cache.learn({f"zoo-{number}": f"Это зверь номер {number}?" for number in range(40)} | {"zoo-new": "А это кто?"})
+    assert asyncio.run(cache.refresh(_synth([]), "V")) == 1 and cache.voiced("zoo-new") and not cache.tight
 
 
 def test_program_that_does_not_work_leaves_them_as_they_are(tmp_path):

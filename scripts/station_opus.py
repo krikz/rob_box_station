@@ -38,17 +38,18 @@ class Opus:
         """Фраза с микрофона, 16 кГц → сообщение. Пусто — не вышло."""
         return self._do("pack", even(sound))
 
-    def pack(self, sound: bytes) -> bytes:
-        """Фраза, 16 кГц → Ogg Opus: ввосьмеро короче — распознаванию по медленной связи. Пусто — не вышло."""
-        return self._do("pack", sound)
+    def pack(self, sound: bytes, bits: int = 0) -> bytes:
+        """Фраза, 16 кГц → Ogg Opus: ввосьмеро короче — распознаванию по медленной связи. ``bits`` — плотнее обычного, бит в
+        секунду. Пусто — не вышло."""
+        return self._do("pack", sound, *[str(bits)] * bool(bits))
 
-    def _do(self, what: str, data: bytes) -> bytes:
+    def _do(self, what: str, data: bytes, *more: str) -> bytes:
         if not data:
             return b""
         try:
             if not os.access(self._program, os.X_OK):
                 self._program.chmod(0o755)  # обновление кладёт файлы без права запуска
-            done = self._run([str(self._program), what], input=data, capture_output=True, timeout=WAIT_S)
+            done = self._run([str(self._program), what, *more], input=data, capture_output=True, timeout=WAIT_S)
         except (OSError, subprocess.SubprocessError) as exc:
             self._log(f"🗣 голосовое: {type(exc).__name__}: {exc}")
             return b""

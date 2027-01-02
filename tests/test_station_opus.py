@@ -41,6 +41,12 @@ def test_a_message_is_opened_and_packed(tmp_path):
     assert asked[1][0] == "pack" and audioop.rms(asked[1][1], 2) > 2000 and lines == []
 
 
+def test_ready_phrases_are_packed_tighter_than_letters(tmp_path):
+    opus, asked = _opus(tmp_path, None)[0], []
+    opus._run = lambda command, **_how: asked.append(command[1:]) or SimpleNamespace(returncode=0, stdout=b"OggS", stderr=b"")
+    assert opus.pack(_tone(300)) == opus.pack(_tone(300), 16000) == b"OggS" and asked == [["pack"], ["pack", "16000"]]
+
+
 @pytest.mark.parametrize("answer, why", [
     (SimpleNamespace(returncode=1, stdout=b"scrap", stderr="voice: это не Ogg\n".encode()), "это не Ogg"),
     (subprocess.TimeoutExpired("voice", 30), "TimeoutExpired"), (OSError("нет программы"), "нет программы")])
