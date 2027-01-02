@@ -3664,7 +3664,6 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
     greeted = announce_start(live, version, buttons.deaf())
     live.refresh_offline(delay=8.0)  # пока сеть есть — досинтезировать фразы на случай, когда её не будет
     if getattr(live, "jokes", None):
-        live.learn(live.jokes.stock(), station_jokes.AHEAD)
         live.learn(station_hours.pieces())
     if getattr(live, "games", None):
         live.games.ready = lambda text: not live.only_ready or live.sayable(text)
@@ -3672,6 +3671,8 @@ async def serve(voice: Voice, args: argparse.Namespace) -> None:
         live.games.riddled = lambda: live.learn(live.games.stock(), station_riddles.AHEAD)
         live.learn(live.games.lines(), station_zoo.AHEAD)
         live.games.riddled()
+    if getattr(live, "jokes", None):  # после игр: без них анекдотов хватит и прежних, а игра без последнего слова не начнётся
+        live.learn(live.jokes.stock(), station_jokes.AHEAD)
     if getattr(live, "tales", None):
         live.learn_tales()
     asyncio.ensure_future(place_keeper(live, greeted, lambda: mic.flush() or expect_answer(buttons, ring)))

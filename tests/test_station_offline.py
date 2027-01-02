@@ -124,6 +124,32 @@ def test_hundreds_of_phrases_take_even_less_room(tmp_path):
     assert asyncio.run(cache.refresh(_synth(calls), "V")) == 0 and len(calls) == 2
 
 
+def test_index_is_not_rewritten_for_every_phrase(tmp_path, monkeypatch):
+    """Семьсот фраз — семьсот раз по сотне килобайт: зря тереть флешку. Сеть пропала посреди пачки — озвученное записано."""
+    saves, keep = [], so.keep
+    monkeypatch.setattr(so, "keep", lambda path, data: (path.name == "index.json" and saves.append(path)) or keep(path, data))
+    cache = so.OfflinePhrases(tmp_path, print, {f"a{number}": f"Номер {number}." for number in range(60)})
+    assert asyncio.run(cache.refresh(_synth([], fail_after=58), "V")) == 58 and cache.cut
+    assert len(saves) == 58 // so.BATCH + 1
+    assert so.OfflinePhrases(tmp_path, print, dict(cache.phrases)).missing("V") == ["a58", "a59"]
+
+
+def test_phrase_that_goes_while_the_others_are_voiced_is_forgotten(tmp_path):
+    """Анекдот рассказан, пока впрок озвучивают другие: места он больше не занимает."""
+    calls: list = []
+    cache = so.OfflinePhrases(tmp_path, print, {}, opus=_Opus())
+    cache.learn({"joke-1": "Первый.", "joke-2": "Второй.", "joke-3": "Третий."}, "joke-")
+    told = _synth(calls)
+
+    async def synth(text: str, voice: str) -> bytes:
+        if text == "Третий.":
+            cache.learn({"joke-2": "Второй.", "joke-3": "Третий."}, "joke-")
+        return await told(text, voice)
+
+    assert asyncio.run(cache.refresh(synth, "V")) == 3
+    assert sorted(path.name for path in tmp_path.glob("*.ogg")) == ["joke-2.ogg", "joke-3.ogg"] and cache.missing("V") == []
+
+
 def test_phrase_is_put_together_of_voiced_sentences(tmp_path):
     cache = so.OfflinePhrases(tmp_path, print, {"a": "Мимо!", "b": "Это белый медведь?", "c": "Вопросов — шесть."})
     asyncio.run(cache.refresh(_synth([], fail_after=2), "V1"))  # сеть оборвалась на третьей
