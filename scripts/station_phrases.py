@@ -308,6 +308,10 @@ SURE, HASTY, LEAD = -2.1, -1.2, 0.15
 REPEATED = -3.0
 #: Насколько уверенно слышны буквы ясно сказанного слова. На 332 верных ответах в загадках за чужое слово приняты три.
 CLEAR = -0.4
+#: А так — когда рядом ясно говорят о другом. Имя на 0,15–0,5 ухо слышит и в чужой речи: у 146 таких фраз из 152 буквы ясные, и
+#: похожего на имя среди них нет (в домашних записях с музыкой и шумом — у 16 из 51). Из четырёх тысяч обращений — как есть, в
+#: гуле машины, поднятых до детского голоса — так вышло в трёх.
+OTHER = -0.5
 #: Загадку отгадывают, а не называют что попало: верному ответу (``RIGHT``) верим и тогда, когда соседний слышится чуть
 #: лучше, — настолько. Из 332 верных, сказанных в гуле машины, «мимо» звучало на пять, а теперь на один; чужое слово
 #: сошло бы за верный дважды на десять тысяч.
@@ -431,14 +435,19 @@ def _loudest(pcm: bytes) -> bytes:
     return pcm[max(0, middle - round(BEFORE_S * RATE) * 2): middle + round(AFTER_S * RATE) * 2]
 
 
-def called(base: Path, pcm: bytes, log: Callable[[str], None]) -> bool:
-    """Второе мнение об имени, когда первое ухо слышит его еле-еле: есть ли оно среди букв. Нет — о чём говорили, в журнал
+def called(base: Path, pcm: bytes, log: Callable[[str], None]) -> Optional[bool]:
+    """Второе мнение об имени, когда первое ухо слышит его еле-еле. ``True`` — среди букв оно есть. ``False`` — ясно слышно
+    другое: ни имени, ни похожего на него, ни знакомой просьбы. ``None`` — не разобрать. Не звали — о чём говорили, в журнал
     не идёт: это чужой разговор."""
     heard = _listen(base, pcm, [("", AROUND[0])], log)
-    if not (heard and named(heard.letters)):
-        return False
-    log(f"👂 имя слышно буквами: «{heard.letters}»")
-    return True
+    if heard is None:
+        return None
+    if named(heard.letters):
+        log(f"👂 имя слышно буквами: «{heard.letters}»")
+        return True
+    if heard.worth - heard.price < DOUBT * OTHER or _like_name(heard.letters):
+        return None
+    return None if sure(_listen(base, pcm, ROWS, log), SURE) else False
 
 
 def _listen(base: Path, pcm: bytes, rows: list, log: Callable[[str], None], around: tuple = ()) -> Optional[Heard]:
@@ -503,6 +512,13 @@ def named(letters: str) -> bool:
     words = letters.split()
     return any(station_name.distance(word, AROUND[0]) <= 1 and word not in _IGOR
                for word in (*words, *map("".join, zip(words, words[1:]))))
+
+
+def _like_name(letters: str) -> bool:
+    """Есть ли среди букв хоть похожее на имя: «горе включи», «саорекдавай», «игек» — так оно выходит, когда сказано неясно."""
+    said = letters.replace(" ", "")
+    return any(station_name.distance(said[at: at + size], AROUND[0]) <= 2
+               for size in range(4, 9) for at in range(len(said) - size + 1))
 
 
 def understood(told: str, rows: list = ROWS) -> Heard:

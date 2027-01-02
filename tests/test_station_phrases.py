@@ -320,17 +320,21 @@ def test_right_answer_to_a_riddle_wins_by_a_hair(right, other, heard, lead):
     assert (told.phrase, told.price) == (heard, right if heard == "хлеб" else other) and told.lead == pytest.approx(lead)
 
 
-@pytest.mark.parametrize("letters, heard", [
-    ("игорек какой расход", True), ("и горек какой расход", True), ("игарек расход", True), ("какой расход игорек", True),
-    ("какой расход", False), ("игорь иди сюда", False), ("егор какой расход", False), ("", False),
-    ("поехали с игорем", False), ("набери игоре александровича", False)])
-def test_second_opinion_about_the_name(base, letters, heard):
-    """Первое ухо слышит имя на 0,4 и в чужой речи, а буквами в 3400 чужих фразах «игорек» послышался один раз. Не звали —
-    о чём говорили, в журнал не попадает: разговор чужой."""
-    (base / sp.PROGRAM).write_text(SPEAKS.format(answers=f"-1.0 0\n= -0.2 {letters}"), encoding="utf-8")
+@pytest.mark.parametrize("letters, certain, price, heard", [
+    ("игорек какой расход", -0.2, -9.0, True), ("и горек какой расход", -0.2, -9.0, True), ("игарек расход", -0.9, -9.0, True),
+    ("какой расход игорек", -0.2, -9.0, True),
+    ("а я ему и говорю", -0.2, -9.0, False), ("егор какой", -0.2, -9.0, None), ("игорь иди сюда", -0.2, -9.0, None),
+    ("поехали с игорем", -0.2, -9.0, None), ("горе лючи подкас", -0.2, -9.0, None),  # похоже на имя — решит облако
+    ("а я ему и говорю", -0.6, -9.0, None), ("", -99, -9.0, None),  # не разобрать
+    ("какой расход", -0.2, 0.0, None)])  # просьбу слышно, а имя утонуло
+def test_second_opinion_about_the_name(base, letters, certain, price, heard):
+    """Первое ухо слышит имя на 0,4 и в чужой речи, а буквами в 3400 чужих фразах «игорек» послышался один раз. Ясно слышно
+    другое — говорят не ей. Не звали — о чём говорили, в журнал не попадает: разговор чужой."""
+    (base / sp.PROGRAM).write_text(SPEAKS.format(answers=f"{price} 0\n= {certain} {letters}"), encoding="utf-8")
     lines: list = []
-    assert sp.called(base, SECOND, lines.append) == heard == bool(lines)
-    assert (base / f"{sp.PROGRAM}.given").read_bytes().partition(b"\n")[2] == sp.listed([("", "игорек")]) + b"\0" + SECOND
+    assert sp.called(base, SECOND, lines.append) is heard and bool(lines) == bool(heard)
+    if heard:
+        assert (base / f"{sp.PROGRAM}.given").read_bytes().partition(b"\n")[2] == sp.listed([("", "игорек")]) + b"\0" + SECOND
 
 
 @pytest.mark.parametrize("letters, enough", [
