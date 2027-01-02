@@ -3003,7 +3003,10 @@ async def late_answer(live: "LiveOut", pcm: bytes) -> "station_phrases.Heard | N
     if not awaited:
         return None
     heard = await asyncio.to_thread(station_phrases.picked, BASE, pcm, live.games.expects(), lambda line: None)
-    if not (station_phrases.sure(heard, station_phrases.HASTY) and heard.do in {meant for meant, _phrase in awaited}):
+    if not heard or heard.do not in {meant for meant, _phrase in awaited}:
+        return None
+    # слово загадки случайно не скажут, а числа в разговоре — на каждом шагу
+    if not station_phrases.sure(heard, station_phrases.SURE if heard.do == station_phrases.RIGHT else station_phrases.HASTY):
         return None
     log(f"👂 отгадка без имени: «{heard.phrase}» {heard.worth:.2f}, отрыв {heard.lead:.2f}")
     return heard
